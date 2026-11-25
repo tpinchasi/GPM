@@ -28,7 +28,7 @@ _FAILURES = {
 #: Every kind of event the machine record is built from, and the renting code reads back — the
 #: hardware a host was rented on, the hosts a burst rented (D165). Kept when the decision log is
 #: pruned (D195): one or a few per rental, and the pool's only memory of a machine.
-MACHINE_EVENT_KINDS = frozenset({"rented", "prepared", "eviction", "released", "host_gone", *_FAILURES})
+MACHINE_EVENT_KINDS = frozenset({"rented", "prepared", "host_ready", "eviction", "released", "host_gone", *_FAILURES})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -106,6 +106,7 @@ def build(events: Iterable[dict[str, Any]], requests: Iterable[dict[str, Any]]) 
     rented_at: dict[str, float] = {}
     ended_at: dict[str, float] = {}
     ready_minutes: dict[str, list[float]] = {}
+    counted_ready: set[str] = set()      # host ids whose readiness is counted, once each
     last_seen = 0.0
 
     for event in events:
@@ -129,7 +130,11 @@ def build(events: Iterable[dict[str, Any]], requests: Iterable[dict[str, Any]]) 
         machine = machine_of.get(host_id or "")
         if machine is None:
             continue  # a rental this log does not reach back far enough to have seen
-        if kind == "prepared":
+        # Ready once per rental: `prepared` where a preparation path says so, `host_ready` where
+        # the pass first finds its models resident — whichever comes first. (Found live: hosts
+        # became ready with no `prepared`, so no time to ready was ever measured.)
+        if kind in ("prepared", "host_ready") and host_id not in counted_ready:
+            counted_ready.add(host_id)
             ready[machine] = ready.get(machine, 0) + 1
             started = rented_at.get(host_id or "")
             if started:

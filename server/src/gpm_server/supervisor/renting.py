@@ -146,6 +146,9 @@ class RentedHost:
     #: The disk it was rented with — the search's minimum, raised to what its models need.
     disk_gb: Optional[float] = None
     ready_at: Optional[float] = None
+    #: Its time to ready is in the event log (`host_ready`), once per rental: not again when a
+    #: restart adopts it ready.
+    ready_recorded: bool = False
     parked_at: Optional[float] = None
     #: Spend settled for its current lease, and from when the rate has run since (see estimate).
     accrued: float = 0.0
@@ -3242,6 +3245,7 @@ class Fleet:
                 # Paused for idleness: load, not the lease, brings it back.
                 self.unit(host.workload, self.group_of_host(host)).idle_gate = True
             was_ready = host.state == "ready"
+            host.ready_recorded = was_ready
             if was_ready:
                 # Readiness is re-verified, never assumed — and the clock on "not ready in
                 # time" starts now, not when the host was created (D50).
