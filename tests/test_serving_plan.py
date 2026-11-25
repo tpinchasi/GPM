@@ -181,6 +181,22 @@ def test_the_stop_gap_covers_the_start_then_ends_when_the_model_is_ready():
     assert ready.hosted_after_s is None, "its only hosted source is the stop-gap's: nothing once ready"
 
 
+def test_when_full_waits_for_a_machine_of_its_own_or_the_end_of_the_gap():
+    """§14.1: when_full once steady's workers are all busy, or steady has no ready host and no gap
+    is open. Found live: a starting workload whose until_ready had no hosted source (or whose
+    rule had kept its stop-gap's out) went to its when_full burst at once."""
+    plan = parse_serve({"until_ready": ["shared"], "when_full": [{"hosted": {"after_s": 5, "budget": {"per_day": 2}}}]})
+    starting = at(plan, preparing=True, model_ready=False)
+    assert starting.hosted_after_s is None and "when_full" not in starting.hosted_roles, "its requests wait, as read back"
+    assert at(plan, preparing=True, model_ready=True).hosted_after_s == 5, "a machine of its own ready and busy"
+    assert at(plan, preparing=True, model_ready=False, now=61 * 60).hosted_after_s == 5, "the stop-gap has ended"
+    replacing = at(plan, preparing=False, model_ready=False, gap_ends_at=200.0)
+    assert replacing.hosted_after_s is None, "a replacement leaving nothing of its own ready waits too"
+    assert at(plan, preparing=False, model_ready=True, gap_ends_at=200.0).hosted_after_s == 5
+    no_cover = parse_serve({"when_full": [{"hosted": {"after_s": 5, "budget": {"per_day": 2}}}]})
+    assert at(no_cover, preparing=True, model_ready=False).hosted_after_s is None, "until_ready none: it waits"
+
+
 def test_the_start_is_covered_for_at_most_max_min():
     assert at(STOP_GAP, preparing=True, model_ready=False, now=59 * 60).covering
     assert not at(STOP_GAP, preparing=True, model_ready=False, now=61 * 60).covering

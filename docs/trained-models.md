@@ -51,7 +51,8 @@ A host on these engines may hold no model yet: it waits for the first one you ad
 *Models → Add a trained model*:
 
 1. **Comes as:** `onnx` or `container`.
-2. **ONNX:** choose the file, or name a hub file (`owner/repo/model.onnx`), then **Read the file**.
+2. **ONNX:** choose the file, or name a hub file (`owner/repo/model.onnx`, or in a folder:
+   `owner/repo/onnx/model.onnx`), then **Read the file**.
    The pool reads the file's inputs and outputs from the file itself, without running it.
 3. **Say how each input arrives:**
    - `image`: the app sends a picture (base64). The pool decodes it, resizes it to the size you
@@ -76,10 +77,10 @@ The same can be written in the pool's file:
 catalog:
   pets:
     variants:
-      - tag: "upload/<sha256>"            # or owner/repo/model.onnx on the hub
+      - tag: "upload/<sha256>"            # or owner/repo/model.onnx, owner/repo/onnx/model.onnx on the hub
         engine: onnx
         max_batch: 16
-        needs: { memory_gb: 1 }
+        needs: { card: true }             # optional: only machines with a card
         spec:
           inputs:
             image: { as: image, input: pixel_values, size: [224, 224], channels: rgb, layout: nchw,
@@ -184,6 +185,15 @@ is not rented from for an image that needs one.
 > the images you rent (a registry's read-only, repository-scoped token), never your account
 > password. Removing a login removes the pool's copy; a credential RunPod saved for it stays in your
 > RunPod account until you delete it there.
+
+## Known issues
+
+- **CoreML on a Mac can answer wrongly.** On a Mac the ONNX server runs a build through ONNX
+  Runtime's CoreML provider, which computed a common classifier wrongly, without an error (a
+  tabby cat as "barbershop"; the processor's answer from the same file: "tiger cat"). GPM runs
+  models; how a runtime computes them is the runtime's. Check a build's answers on a Mac against
+  the same input on another machine before relying on them
+  ([examples/live-checks/09-onnx-classifier](../examples/live-checks/09-onnx-classifier)).
 
 ## Not yet
 

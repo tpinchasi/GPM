@@ -130,13 +130,14 @@ def response_format() -> dict[str, Any]:
 
 SYSTEM = """You write serving plans for GPM, a pool that serves AI models to applications.
 A serving plan (`serve`) says where a workload's requests go and when, as JSON:
-- steady: where it runs — "rented" (machines rented for it, the default), "local" or "fixed" (the operator's own machines, with `reserve`).
-- until_ready: a stop-gap used only while its rented machines are prepared (at the start, and while an evicted one is replaced): "shared", "local", "fixed" machines, then {"hosted": {"budget": {...}}} hosted APIs. `max_min` limits it.
+- steady: where it runs — "rented" (machines rented for it, the default), "local" or "fixed" (the operator's own machines, with `reserve`: {"local": workers} or {"fixed": workers}).
+- until_ready: a stop-gap used only while its rented machines are prepared: "shared", "local", "fixed" machines, then {"hosted": {"budget": {...}}} hosted APIs. `max_min` is the most minutes it lasts each time; `during` lists when it covers: "start", "replacement", "scale_up".
 - when_full: what helps when every worker is busy: {"hosted": {"after_s": seconds, "budget": {...}}}, {"rented": {"after_min": minutes, "max_hosts": n, "budget": {...}}}.
-- A budget is {"per_day": dollars} and/or {"per_month": dollars}. A source may have a "name".
+- A budget is {"per_day": dollars} and/or {"per_month": dollars}. A source may have a "name", which rules refer to.
+- substitute: [{"model": "<another model>", "after_s": seconds}] — a request that has waited that long is answered by that model instead.
 - defaults: {"keep_on": "no_hosted"} keeps requests that send no option off hosted APIs.
-- rules: [{"name", "when", "then"}] — when: priority, keep_on, between "HH:MM-HH:MM" (with days), spent_over, evictions; then: use_only, never_use, after_s, steady. `tz` is an IANA time zone for windows.
-Answer with the plan's JSON only: no prose, no field the schema does not have. Leave out what the description does not ask for. Never invent a budget larger than the description allows; where it names none, choose a small one."""
+- rules: [{"name", "when", "then"}] — when: priority, keep_on, between "HH:MM-HH:MM" (with days), spent_over {"budget", "period", "share"}, evictions {"count", "within_h"}; then: use_only, never_use, after_s, steady, substitute (false keeps requests from the substitute). `tz` is an IANA time zone for windows.
+Answer with the plan's JSON only: no prose, no field the schema does not have. Leave out what the description does not ask for. Never add a source or a budget the description does not ask for; never invent a budget larger than the description allows."""
 
 
 def messages(description: str, plan: Optional[Mapping[str, Any]]) -> list[dict[str, str]]:

@@ -25,7 +25,8 @@ from ..configplan import CannotEdit, set_in_list_item, set_values
 from ..uploads import digest_of
 
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
-_HUB_FILE = re.compile(r"^(?!.*\.\.)([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*\.onnx)$")
+#: A hub file: its repository, and its path there — at the root or in folders, up to 8 deep (D205).
+_HUB_FILE = re.compile(r"^(?!.*\.\.)(?!.*__)([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)/((?:[A-Za-z0-9][A-Za-z0-9._-]*/){0,8}[A-Za-z0-9][A-Za-z0-9._-]*\.onnx)$")
 
 
 def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse],
@@ -55,7 +56,7 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
                 return {**onnxfile.read(handle), "size_bytes": path.stat().st_size}
         found = _HUB_FILE.match(str(source.get("hub") or ""))
         if found is None:
-            raise ValueError("send `upload` (its sha256) or `hub` (owner/repo/file.onnx)")
+            raise ValueError("send `upload` (its sha256) or `hub` (owner/repo/file.onnx, or owner/repo/folder/file.onnx)")
         repo, file = found.groups()
         limit = supervisor.config.models.max_upload_mb * 2**20
         token = hub_token()

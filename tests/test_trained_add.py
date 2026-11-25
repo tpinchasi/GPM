@@ -121,12 +121,14 @@ def test_a_hub_file_is_read_through_the_hub(pool):
     supervisor, api, _ = pool
 
     async def hub(request):
-        if request.url.path == "/owner/colours/resolve/main/model.onnx":
+        if request.url.path in ("/owner/colours/resolve/main/model.onnx", "/owner/colours/resolve/main/onnx/model.onnx"):
             return httpx.Response(200, content=MODEL)
         return httpx.Response(404)
 
     supervisor._hub_transport = httpx.MockTransport(hub)
     seen = api.post("/pool/models/inspect", json={"hub": "owner/colours/model.onnx"})
     assert seen.status_code == 200 and seen.json()["outputs"][0]["name"] == "logits"
+    nested = api.post("/pool/models/inspect", json={"hub": "owner/colours/onnx/model.onnx"})
+    assert nested.status_code == 200 and nested.json()["outputs"][0]["name"] == "logits", "in a folder (D205)"
     assert api.post("/pool/models/inspect", json={"hub": "owner/missing/model.onnx"}).status_code == 404
     assert api.post("/pool/models/inspect", json={"hub": "../etc/passwd.onnx"}).status_code == 400

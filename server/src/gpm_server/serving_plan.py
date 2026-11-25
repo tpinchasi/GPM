@@ -1529,6 +1529,14 @@ def route(plan: ServingPlan, *, preparing: bool, model_ready: bool, created_at: 
         gap_reason in plan.during and fresh and short and gap_ends_at is not None and now < gap_ends_at
     )
     covering = bool(plan.until_ready) and (starting or replacing)
+    # when_full (§14.1): once steady's workers are all busy — the model has a ready host of the
+    # workload's own — or steady has none and no gap is open. Never while a start or a gap leaves
+    # it nothing of its own: until_ready covers then, or the request waits, as the readback says.
+    # (Found live: a plan whose until_ready had no hosted source sent a starting workload's
+    # requests to its when_full hosted burst at once.) A stale supervisor's start keeps when_full
+    # as §13 had it — its paid stop-gap is closed, its bursts are not — so the shorthand still
+    # routes as today (D198).
+    full = model_ready or not (starting or replacing) or not fresh
     borrows = plan.borrows() if covering else ()
     kinds: Optional[frozenset[str]] = None
     if borrows and "shared" not in borrows:
@@ -1540,11 +1548,12 @@ def route(plan: ServingPlan, *, preparing: bool, model_ready: bool, created_at: 
     waits: list[float] = []
     if covering and fresh:
         waits += [s.after_s or 0.0 for s in plan.role_hosted("until_ready")]
-    waits += [s.after_s if s.after_s is not None else 5.0 for s in plan.role_hosted("when_full")]
+    if full:
+        waits += [s.after_s if s.after_s is not None else 5.0 for s in plan.role_hosted("when_full")]
     order = plan.order() if covering else ()
     if not fresh:
         order = tuple(t for t in order if t != "hosted")
-    roles = (("until_ready",) if covering and fresh else ()) + ("when_full",)
+    roles = (("until_ready",) if covering and fresh else ()) + (("when_full",) if full else ())
     usable = [s for role in roles for s in plan.role_hosted(role)]
     ids: Optional[frozenset[str]] = None
     if usable and all(s.providers for s in usable):
