@@ -112,6 +112,9 @@ def test_a_build_on_the_wrong_engines_host_or_a_container_while_they_are_off_is_
     assert wrong_host.status_code == 400 and wrong_host.json()["error"] == "wrong_engine"
     image = {"tag": "registry.example/me/x@sha256:" + "a" * 64, "engine": "container", "port": 8080}
     assert "containers are off" in api.post("/pool/models/test", json={"build": image}).json()["problems"][0]
+    # An image by a tag alone can move (D180): Test refuses it, as the configuration does (found live).
+    moved = api.post("/pool/models/test", json={"build": dict(image, tag="registry.example/me/x:latest")})
+    assert moved.status_code == 400 and "by digest" in moved.json()["detail"], moved.text
     refused = api.post("/pool/models/trained", json={"name": "boxes", "build": image})
     assert refused.status_code == 400 and "containers are off" in refused.text
     assert api.post("/pool/models/test", json={"build": {"tag": "x", "engine": "vllm"}}).status_code == 400

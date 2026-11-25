@@ -1,0 +1,38 @@
+[
+  {
+    "name": "simple",
+    "description": "Cover the start with the shared machines, then hosted APIs up to $2 a day. When every worker is busy, use hosted APIs after 10 seconds, at most $5 a day."
+  },
+  {
+    "name": "a time window",
+    "description": "Between 22:00 and 06:00 New York time, never use hosted APIs. Cover the start with shared machines, then hosted APIs up to $1 a day."
+  },
+  {
+    "name": "spend and a substitute",
+    "description": "Use hosted APIs when full after 5 seconds with a $100 monthly budget, but stop using them once 80% of that month's budget is spent. Answer with gemma-4-e4b as a substitute after 30 seconds."
+  },
+  {
+    "name": "a change",
+    "description": "Also keep requests that say nothing off hosted APIs, and limit the stop-gap to 20 minutes.",
+    "plan": {
+      "until_ready": [
+        "shared",
+        {
+          "hosted": {
+            "budget": {
+              "per_day": 2
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "own machines",
+    "description": "Run it on 2 of the operator's local workers. When they are busy, use hosted APIs after 20 seconds, up to $4 a day."
+  },
+  {
+    "name": "evictions",
+    "description": "Cover start-up with shared machines for at most 15 minutes. If machines are evicted 3 times in 6 hours, never use the shared machines."
+  }
+]

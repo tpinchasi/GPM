@@ -1,0 +1,37 @@
+{
+  "until_ready": [
+    "shared",
+    {
+      "name": "cover",
+      "hosted": {
+        "budget": {
+          "per_day": 2
+        }
+      }
+    }
+  ],
+  "max_min": 30,
+  "substitute": [
+    {
+      "model": "gemma-4-e4b",
+      "after_s": 20
+    }
+  ],
+  "defaults": {
+    "keep_on": "no_hosted"
+  },
+  "tz": "UTC",
+  "rules": [
+    {
+      "name": "nights off hosted",
+      "when": {
+        "between": "22:00-06:00"
+      },
+      "then": {
+        "never_use": [
+          "cover"
+        ]
+      }
+    }
+  ]
+}

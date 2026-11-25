@@ -1,0 +1,25 @@
+{
+  "until_ready": [
+    "shared"
+  ],
+  "tz": "America/New_York",
+  "rules": [
+    {
+      "name": "on-demand after evictions",
+      "when": {
+        "evictions": {
+          "count": 3,
+          "within_h": 24
+        }
+      },
+      "then": {
+        "steady": {
+          "rented": {
+            "kind": "on_demand"
+          }
+        }
+      },
+      "until": "end_of_day"
+    }
+  ]
+}

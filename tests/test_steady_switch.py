@@ -181,3 +181,21 @@ def test_a_switch_between_kinds_hands_over_a_host_at_a_time(programs):  # noqa: 
         assert drained == ["old-3", "old-2", "old-1"], "a whole new base ready: the last old one goes"
     finally:
         fleet.workloads, fleet.hosts_of, fleet.drain = workloads, hosts_of, drain
+
+
+def test_the_plan_says_when_a_switch_cannot_fit_the_pools_rented_hosts(programs, monkeypatch):  # noqa: F811
+    """Make-before-break rents the new machines beside the old: a pool allowing one rented host
+    can never switch one. Found live: the plan check accepted it and said nothing."""
+    body = {"name": "night", "model": BIG, "hours": 1, "latency_s": 30, "parallel": 2, "max_spend": 5.0,
+            "serve": {"rules": [SPOT]}}
+
+    def warnings():
+        answer = httpx.post(f"{programs.control_url}/pool/workloads/plan", headers={"Authorization": f"Bearer {ADMIN}"},
+                            json=body, timeout=60)
+        assert answer.status_code == 200, answer.text
+        return answer.json()["plan"]["serving"]["warnings"]
+
+    assert not [w for w in warnings() if "max_rented_hosts" in w], "room for both"
+    monkeypatch.setattr(programs.supervisor.config.limits, "max_rented_hosts", 1)
+    said = [w for w in warnings() if "max_rented_hosts" in w]
+    assert said and said[0].startswith("rule 'evicted' rents its new machines beside the old") and "cannot happen" in said[0]
