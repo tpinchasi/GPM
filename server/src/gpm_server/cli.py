@@ -466,14 +466,25 @@ def _control_json(args: argparse.Namespace, method: str, path: str, body: Option
 
 def _say_plan(plan: dict) -> None:
     models = plan.get("models") or []
+    builds = plan.get("builds") or {}
+
+    def named(model: str, build: Optional[str]) -> str:
+        # A model nothing is rented for (reserved workers, hosted APIs alone) has no build here.
+        return f"{model} ({build})" if build else model
+
+    def at_once(target: dict) -> str:
+        latency = target.get("latency_s")
+        return f"{target['parallel']} at once" + (f", {latency:g}s p95" if latency is not None else "")
+
     if len(models) > 1:
         print(f"workload {plan['name']}, for {plan['hours']:g}h:")
         for target in models:
-            print(f"  {target['model']} ({plan['builds'][target['model']]}): {target['parallel']} at once, "
-                  f"{target['latency_s']:g}s p95")
+            print(f"  {named(target['model'], builds.get(target['model']))}: {at_once(target)}")
     else:
-        print(f"workload {plan['name']}: {plan['model']} ({plan['build']}), {plan['parallel']} at once, "
-              f"{plan['latency_s']:g}s p95, for {plan['hours']:g}h")
+        # What was asked for, not what is rented: a workload on reserved workers rents 0 at once.
+        target = models[0] if models else plan
+        print(f"workload {plan['name']}: {named(plan['model'], plan.get('build'))}, {at_once(target)}, "
+              f"for {plan['hours']:g}h")
     if len(models) > 1 and "groups" in plan:
         for name, option in (plan.get("placements") or {}).items():
             priced = f"{option['hosts']} host(s), ${option['expected']:.2f} expected" if not option.get("refused") \
@@ -490,13 +501,15 @@ def _say_plan(plan: dict) -> None:
         print(f"  budget: ${plan['max_spend']:.2f}" + (" (derived)" if plan["budget_derived"] else ""))
     elif "hosts_at_start" in plan:
         first = plan["first_host"]
-        measured = "measured" if plan["workers_measured"] else "not measured yet"
-        print(f"  starts on {plan['hosts_at_start']} host(s) at {plan['workers_per_host']} at once each ({measured})")
-        print(f"  first host: {first['kind'].replace('_', '-')} {first['hardware']} on {first['machine']} "
-              f"at ${first['hourly']:.3f}/h; ready in about {plan['minutes_to_serve']:.0f} min")
+        if first is not None:
+            measured = "measured" if plan["workers_measured"] else "not measured yet"
+            print(f"  starts on {plan['hosts_at_start']} host(s) at {plan['workers_per_host']} at once each ({measured})")
+            print(f"  first host: {first['kind'].replace('_', '-')} {first['hardware']} on {first['machine']} "
+                  f"at ${first['hourly']:.3f}/h; ready in about {plan['minutes_to_serve']:.0f} min")
         for reason in plan.get("reasons", []):
             print(f"  {reason}")
-        print(f"  budget: ${plan['max_spend']:.2f}" + (" (derived)" if plan["budget_derived"] else ""))
+        if first is not None:
+            print(f"  budget: ${plan['max_spend']:.2f}" + (" (derived)" if plan["budget_derived"] else ""))
     if plan.get("refused"):
         print(f"  refused: {plan['refused']}")
 
@@ -631,7 +644,9 @@ def _workload(args: argparse.Namespace) -> int:
             return 1
         plan = answer["plan"]
         if args.json:
-            print(json.dumps(answer, indent=2))
+            # Creating prints one document, the creation's answer (its plan included), at the end.
+            if args.action == "plan" or plan.get("refused"):
+                print(json.dumps(answer, indent=2))
         else:
             _say_plan(plan)
             if plan.get("serving"):
@@ -654,6 +669,9 @@ def _workload(args: argparse.Namespace) -> int:
         if status != 201:
             print(answer.get("detail") or json.dumps(answer), file=sys.stderr)
             return 1
+        if args.json:
+            print(json.dumps(answer, indent=2))
+            return 0
         print(f"\ncreated: lease {answer['workload']['lease']['lease_id']}, up to ${answer['workload']['lease']['max_spend']:.2f}")
         _say_connection(answer["connection"])
         return 0

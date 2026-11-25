@@ -1019,11 +1019,14 @@ class Workloads:
         self.supervisor.events.record(
             "workload_created",
             f"workload {req.name}: "
-            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95" for t in req.on_machines]
+            # Every model not served by hosted APIs alone: a workload on reserved workers rents for
+            # none of them, and is still named by them.
+            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95" for t in req.all_targets
+                         if t.model not in req.hosted_alone]
                         + ([f"{', '.join(req.hosted_alone)} by hosted APIs alone"] if req.hosted_alone else []))
             + (f", for {req.hours:g}h — {plan['hosts_at_start']} host(s)"
                + (f" placed {plan['placement']}" if len(req.on_machines) > 1 else f" at {plan['workers_per_host']} each")
-               + f", up to ${budget:.2f}" if req.on_machines else f", for {req.hours:g}h — no machine"),
+               + f", up to ${budget:.2f}" if req.on_machines else f", for {req.hours:g}h — no machine rented"),
             numbers={"workload": req.name, "key_id": key_id, "plan": plan, "provisioner": provisioner},
             lease_id=lease.lease_id,
         )

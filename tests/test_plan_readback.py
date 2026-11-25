@@ -299,3 +299,32 @@ def test_the_now_line_says_where_it_runs_what_it_spent_and_when_the_stop_gap_end
     assert "its stop-gap has ended; requests wait." in said and "Next request: waits for its machines." in said
     listed = httpx.get(f"{programs.control_url}/pool/workloads", headers={"Authorization": f"Bearer {ADMIN}"}).json()
     assert all(w["now"]["said"] for w in listed["workloads"])
+
+
+# --- found in the live check of S19 (2026-11-25) ---
+
+
+def test_a_workload_on_reserved_workers_outlives_the_dollar_check_and_the_cli_says_its_plan(
+        programs, capsys, monkeypatch):  # noqa: F811
+    """A workload that rents nothing has a lease of hours with no dollar cap: the supervisor's
+    dollar check left it alone only by luck before — on a live pool it ended the pass after it was
+    created ("spend $0 reached $0"). The command line said its plan by its rented first host,
+    which it has none of, and `create --json` printed two documents."""
+    args = ["workload", "plan", "owned", "--model", BIG, "--latency", "30", "--parallel", "2", "--hours", "2",
+            "--serve", "-"]
+    serve = json.dumps({"steady": "local", "reserve": {"local": 2}})
+    code, out, err = cli(programs, capsys, monkeypatch, *args, stdin=serve)
+    assert code == 0, err
+    assert out.startswith(f"workload owned: {BIG}, 2 at once, 30s p95, for 2h\n"), out
+    assert "first host" not in out and "budget:" not in out and "nothing is rented" in out
+    code, out, err = cli(programs, capsys, monkeypatch, "workload", "create", *args[2:], "--json", stdin=serve)
+    assert code == 0, err
+    created = json.loads(out)  # one document: the creation's answer
+    assert created["workload"]["name"] == "owned" and created["connection"]["api_key"]
+    fleet = programs.supervisor.fleet
+    lease = programs.supervisor.leases.get(created["workload"]["lease"]["lease_id"])
+    assert not lease.allow_rent and lease.max_spend == 0
+    assert programs.loop.run(fleet.enforce_lease_limits(lease)) is False
+    assert programs.supervisor.leases.get(lease.lease_id).is_open, "hours, not dollars: still open"
+    summary = programs.supervisor.events.recent(5, kind="workload_created")[0]["summary"]
+    assert summary.startswith(f"workload owned: {BIG} at 2 at once, 30s p95, for 2h — no machine rented"), summary

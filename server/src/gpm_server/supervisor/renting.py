@@ -919,8 +919,13 @@ class Fleet:
         the lease was closed."""
         spent, estimate = self.lease_spend(lease)
         limit = lease.max_spend * (1 - self.margin())
+        # A lease that cannot rent and has no cap — a workload served by hosted APIs alone (D165)
+        # or on the operator's reserved workers (D199) — holds hours, not dollars: nothing is
+        # billed to it (its hosted budgets are enforced on their own), so $0 spent is not "the cap
+        # reached". Found live: such a workload ended on the pass after it was created.
+        no_dollars = not lease.allow_rent and lease.max_spend <= 0
 
-        if spent >= limit:
+        if not no_dollars and spent >= limit:
             self.events.record(
                 "lease_capped",
                 f"spend ${spent:.4f} reached ${limit:.4f} — the cap of ${lease.max_spend:.2f} "
