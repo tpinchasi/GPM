@@ -19,4 +19,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-_Filled in from the live check before the release._
+2026-11-25, gpm-server 0.56.0, the owner's laptop pool with Vast, RunPod and Verda: 6 passed. Every plan read back against the live market (a 2x RTX 3090 bid at $0.20/h). The time to ready was the estimate (3 min) where the machines measured 9-10 min: the history had no time to ready at all — fixed in 0.56.0 (`host_ready`).

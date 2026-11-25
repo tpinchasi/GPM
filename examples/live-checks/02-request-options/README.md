@@ -25,4 +25,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-_Filled in from the live check before the release._
+2026-11-25, gpm-server 0.56.0: 11 passed. Refusals came in about 1 ms.

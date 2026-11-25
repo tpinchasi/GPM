@@ -30,7 +30,8 @@ from live import Checks, chat, control, fresh, needs_a_cap, ok_json, route, run,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default="gemma4:31b", help="a model the pool can rent")
-    parser.add_argument("--opens-in", type=float, default=20, help="minutes from creation to the window")
+    parser.add_argument("--opens-in", type=float, default=40,
+                        help="minutes from creation to the window: after the base is ready")
     parser.add_argument("--name", default=fresh("live-steady-switch"))
     needs_a_cap(parser)
     args = parser.parse_args()
@@ -65,6 +66,11 @@ def main() -> int:
     stop = threading.Event()
     try:
         wait_until(lambda: view()["state"] == "serving", "the base ready", within=45 * 60, every=15)
+        if datetime.datetime.now(datetime.timezone.utc) >= opens:
+            # The market was slow (an eviction, a machine that never started): the switch came while
+            # the base was still preparing, and was made at once, with nothing to hand over.
+            c.check("the base was ready before the window opened", False, "rerun with a larger --opens-in")
+            return c.done()
         base = [h for h in machines() if h.get("state") == "ready"]
         c.check("the base is an interruptible machine", base and base[0].get("interruptible") is True, base)
         c.note(f"base: {base[0].get('host_id')} {base[0].get('hardware')} at ${base[0].get('bid_hourly')}/h")

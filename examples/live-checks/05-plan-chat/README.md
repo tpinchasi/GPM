@@ -23,4 +23,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-_Filled in from the live check before the release._
+2026-11-25, gpm-server 0.56.0, the chat on gemma-4-e4b (Ollama, Apple silicon): 24 passed; answers in 8-64 s; a cancelled request gave its worker back in 0.4 s. Of six descriptions, the model wrote three plans the pool accepted — one of them what was asked — and three it refused with reasons: a small model's answers, held to the plan's schema.

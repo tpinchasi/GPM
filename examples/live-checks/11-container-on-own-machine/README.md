@@ -61,4 +61,4 @@ an image on every machine whose owner has not set `run_containers: never`.
 
 ## Last run
 
-_Filled in from the live check before the release._
+2026-11-25, gpm-server 0.56.0, gpm-agent 0.20.0, a Mac with Rancher Desktop, the tiny pipeline on the processor: 15 passed. Its first run found Test saying ok to an image named by a tag, which Add then refuses — fixed in 0.56.0. Served 38 s after it was added; a 256x256 picture in 3.3 s.
