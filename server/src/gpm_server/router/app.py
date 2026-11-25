@@ -197,8 +197,15 @@ class ClientGone(Exception):
 _ANTHROPIC_READER = AnthropicHostedEngine()
 
 
-def _authorised(state: RouterState, request: Request) -> bool:
-    return _identity(state, request) is not None
+async def _who(state: RouterState, request: Request) -> Optional[Identity]:
+    """The request's identity, as `_identity` — and where its key reaches nothing yet, after one
+    look at the keys again: a workload's or a named app's key works from the moment the control
+    API answers with it."""
+    who = _identity(state, request)
+    if who is None and (request.headers.get("authorization") or request.headers.get("x-api-key")):
+        await state.registry.catch_up()
+        who = _identity(state, request)
+    return who
 
 
 def _no_capacity(reason: str, detail: Optional[str] = None) -> JSONResponse:
@@ -677,7 +684,7 @@ def create_app(
 
     @app.get("/pool/status")
     async def pool_status(request: Request) -> Response:
-        who = _identity(state, request)
+        who = await _who(state, request)
         if who is None:
             return _error(401, "unauthorized", detail="missing or invalid app key")
         if who.provisioner is not None:
@@ -879,8 +886,8 @@ def create_app(
 
     provisioning = state.registry.provisioning_store
 
-    def _provisioner_of(request: Request) -> tuple[Optional[str], Optional[JSONResponse]]:
-        who = _identity(state, request)
+    async def _provisioner_of(request: Request) -> tuple[Optional[str], Optional[JSONResponse]]:
+        who = await _who(state, request)
         if who is None:
             return None, _error(401, "unauthorized", detail="missing or invalid key")
         if who.provisioner is None:
@@ -892,7 +899,7 @@ def create_app(
 
     @app.post("/pool/provisioning/requests")
     async def provisioning_request(request: Request) -> Response:
-        provisioner, refused = _provisioner_of(request)
+        provisioner, refused = await _provisioner_of(request)
         if refused is not None:
             return refused
         raw = await request.body()
@@ -928,7 +935,7 @@ def create_app(
 
     @app.get("/pool/provisioning/requests/{request_id}")
     async def provisioning_answer(request: Request, request_id: str) -> Response:
-        provisioner, refused = _provisioner_of(request)
+        provisioner, refused = await _provisioner_of(request)
         if refused is not None:
             return refused
         asked = await asyncio.to_thread(provisioning.get_request, request_id)
@@ -938,7 +945,7 @@ def create_app(
 
     @app.get("/pool/provisioning/workloads/{name}")
     async def provisioning_workload(request: Request, name: str) -> Response:
-        provisioner, refused = _provisioner_of(request)
+        provisioner, refused = await _provisioner_of(request)
         if refused is not None:
             return refused
         workload = state.registry.workloads.get(name)
@@ -958,7 +965,7 @@ def create_app(
     async def provisioning_policy(request: Request, name: str) -> Response:
         """A program changing its workload's spending policy (D165): recorded here, checked
         against its grant and answered by the supervisor, as every provisioning request is."""
-        provisioner, refused = _provisioner_of(request)
+        provisioner, refused = await _provisioner_of(request)
         if refused is not None:
             return refused
         workload = state.registry.workloads.get(name)
@@ -986,7 +993,7 @@ def create_app(
 
     @app.post("/pool/provisioning/workloads/{name}/end")
     async def provisioning_end(request: Request, name: str) -> Response:
-        provisioner, refused = _provisioner_of(request)
+        provisioner, refused = await _provisioner_of(request)
         if refused is not None:
             return refused
         workload = state.registry.workloads.get(name)
@@ -1065,7 +1072,7 @@ def create_app(
 
     @app.get("/w/{name}/pool/status")
     async def workload_pool_status(request: Request, name: str) -> Response:
-        who = _identity(state, request)
+        who = await _who(state, request)
         if who is None:
             return _error(401, "unauthorized", detail="missing or invalid app key")
         if who.workload != name:
@@ -1079,7 +1086,7 @@ def create_app(
         this process carries inference traffic — and nothing here changes the pool: `in_pool`
         says which names a request may use today.
         """
-        who = _identity(state, request)
+        who = await _who(state, request)
         if who is None:
             return _error(401, "unauthorized", detail="missing or invalid app key")
         if who.workload is not None or who.provisioner is not None:
@@ -1112,7 +1119,7 @@ def create_app(
         actual; then the router's budget for bytes held at once — counted from the moment the
         bytes start arriving, not once they all have, or a hundred uploads being read at once
         would each find the budget empty."""
-        if _identity(state, request) is None:
+        if await _who(state, request) is None:
             return _error(401, "unauthorized", detail="missing or invalid app key")
         encoding = (request.headers.get("content-encoding") or "identity").strip().lower()
         if encoding != "identity":
@@ -1186,7 +1193,7 @@ def create_app(
         session_id = request.headers.get("x-gpm-session")
         started = time.monotonic()
 
-        who = _identity(state, request)
+        who = await _who(state, request)
         if who is None:
             return _error(401, "unauthorized", detail="missing or invalid app key")
         if who.provisioner is not None:
