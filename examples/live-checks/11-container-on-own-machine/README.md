@@ -24,6 +24,41 @@ python check.py --image 127.0.0.1:5005/gpm/text-to-image@sha256:<digest> --host 
 
 Set the pool's addresses and keys first: see [the index](../README.md).
 
+## Setting it up on one machine
+
+What the owner's laptop pool ran it with (macOS, Docker from Rancher Desktop). Each step is the
+operator's, once:
+
+```sh
+# 1. A registry the machine's Docker can pull from — here a throwaway one on loopback; any
+#    registry works, a private one with a pull-only login (see ../12-text-to-image-rented).
+docker run -d --name live-registry -p 127.0.0.1:5005:5000 registry:2
+# 2. The image, for a processor (it loads a tiny public pipeline unless MODEL says otherwise).
+docker build -f ../text-to-image-server/Dockerfile.cpu -t 127.0.0.1:5005/gpm/text-to-image:cpu ../text-to-image-server
+docker push 127.0.0.1:5005/gpm/text-to-image:cpu      # prints the digest the build names
+# 3. An agent for containers on the machine; its key goes in the pool's environment.
+gpm-agent -c container.json init --engine container --port 8108 --engine-url http://127.0.0.1:8191
+#    Rancher Desktop's socket is not Docker's usual place: add to container.json
+#    "docker_socket": "~/.rd/docker.sock", then
+gpm-agent -c container.json serve
+```
+
+and in `pool.yaml`, through `gpm config apply`:
+
+```yaml
+hosts:
+  - id: mac-container
+    kind: local
+    engine: container
+    workers: 1
+    transport: { type: http, base_url: "http://127.0.0.1:8191" }
+    agent: { url: "http://127.0.0.1:8108", bearer_env: GPM_CONTAINER_AGENT_KEY }
+```
+
+Containers are off by default: `PATCH /pool/containers` with `{"enabled": true, "confirm": "<the
+pool's name>"}`, or the console's Models screen. With them on, anyone holding the admin key can run
+an image on every machine whose owner has not set `run_containers: never`.
+
 ## Last run
 
 _Filled in from the live check before the release._

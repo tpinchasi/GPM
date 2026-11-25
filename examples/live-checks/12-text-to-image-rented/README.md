@@ -25,6 +25,44 @@ python check.py --model flux-schnell --spend-up-to 2
 
 Set the pool's addresses and keys first: see [the index](../README.md).
 
+## Setting it up
+
+1. **The weights, once.** Accept the model's terms on the hub, sign in (`hf auth login`) and to
+   the registry with a token that may push (`docker login ghcr.io`), then:
+
+   ```sh
+   python bake.py --image ghcr.io/<you>/text-to-image --repo black-forest-labs/FLUX.1-schnell
+   ```
+
+   It prints the image by digest. Keep the image **private**: its weights came with your hub login.
+
+2. **A pull-only login for the registry**, on the console (Models → Add a trained model →
+   Container → Private registries) or `PUT /pool/containers/registry-logins`: a token that can only
+   pull (GitHub: a classic token with `read:packages` alone). The pool hands it only to the
+   provider's create call (D183).
+
+3. **The pool's file**, through `gpm config apply` (containers on first: `PATCH /pool/containers`):
+
+   ```yaml
+   catalog:
+     flux-schnell:
+       variants:
+         - tag: "ghcr.io/<you>/text-to-image@sha256:<the digest bake.py printed>"
+           engine: container
+           port: 8080
+           # Vast and RunPod start a machine with their own command: the build says how its server starts.
+           start: ["python", "/app/server.py", "--model", "/weights", "--port", "8080"]
+           needs: { card: true }
+   rented:
+     engine: container             # a pool rents one engine at a time
+     models: [flux-schnell]        # a container build alone
+     offer_policy: { min_gpu_memory_gb: 40, min_disk_gb: 100, max_all_in_hourly: 0.80 }
+   ```
+
+   A card of 40 GB or more holds FLUX.1-schnell's weights (about 34 GB) with room to make a
+   picture; a smaller one would need its weights moved between the card and memory for every
+   picture. The disk holds the image both as downloaded and unpacked.
+
 ## Last run
 
 _Filled in from the live check before the release._
