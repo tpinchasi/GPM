@@ -61,8 +61,9 @@ def main() -> int:
     args = parser.parse_args()
     weights = args.weights or Path.home() / ".cache" / "gpm-live-checks" / "weights" / args.repo.replace("/", "__")
 
-    sh("hf", "download", args.repo, "--local-dir", str(weights), "--include",
-       *[p if p.endswith(".json") else f"{p}/*" for p in PARTS])
+    patterns = [p if p.endswith(".json") else f"{p}/*" for p in PARTS]
+    sh("hf", "download", args.repo, "--local-dir", str(weights),
+       *[arg for pattern in patterns for arg in ("--include", pattern)])  # one --include per pattern
     server = f"{args.image}:server"
     sh("docker", "buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--sbom=false",
        "-f", str(SERVER / "Dockerfile"), "-t", server, "--push", str(SERVER))
