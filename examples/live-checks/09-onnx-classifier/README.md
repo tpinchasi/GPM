@@ -30,4 +30,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-2026-11-25, gpm-server 0.56.0, gpm-agent 0.20.0, a Mac (Apple silicon): 3 passed; served 30 s after it was added. The pool answered "barbershop" 0.585 for the cat; the processor, from the same file and picture, "tiger cat" 0.413 — CoreML's known issue.
+2026-11-25, gpm-server 0.58.0 (before D206), gpm-agent 0.20.0, a Mac (Apple silicon): 3 passed; served 30 s after it was added. The pool answered "barbershop" 0.585 for the cat; the processor, from the same file and picture, "tiger cat" 0.413 — CoreML's known issue.
