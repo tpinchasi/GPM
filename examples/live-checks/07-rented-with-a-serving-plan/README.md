@@ -31,4 +31,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-2026-11-25, gpm-server 0.58.0 (before D206), Vast (a 2x RTX 3090 bid, outbid once and won back): 13 passed. Ready after 9.1 min. Spent $0.099 on the machine and $0.0032 on hosted APIs. Its first run, on 0.55.0, found that a starting workload's requests went to its when_full burst once a rule had kept its stop-gap's hosted API out — fixed in 0.58.0.
+2026-11-25, gpm-server 0.59.0 (before D206 and D207), Vast (a 2x RTX 3090 bid, outbid once and won back): 13 passed. Ready after 9.1 min. Spent $0.099 on the machine and $0.0032 on hosted APIs. Its first run, on 0.55.0, found that a starting workload's requests went to its when_full burst once a rule had kept its stop-gap's hosted API out — fixed in 0.59.0.

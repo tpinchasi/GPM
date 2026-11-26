@@ -5,8 +5,8 @@
 What it checks:
   - The plan check says it rents nothing and can spend $0; the command line prints such a plan.
   - It is created serving, and still serves after several supervisor passes (before gpm-server
-    0.58.0 it ended on the next pass: its lease has no dollar cap).
-  - Its key works at once (before 0.58.0, not until the router's next poll).
+    0.59.0 it ended on the next pass: its lease has no dollar cap).
+  - Its key works at once (before 0.59.0, not until the router's next poll).
   - Its requests go to `steady/local`; with the worker busy, its request goes before a shared
     request that was queued first; a shared request uses the worker while it is idle.
   - Its Now line; changing its plan (a default) while it runs; ending it.

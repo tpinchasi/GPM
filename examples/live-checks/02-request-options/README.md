@@ -25,4 +25,4 @@ Set the pool's addresses and keys first: see [the index](../README.md).
 
 ## Last run
 
-2026-11-25, gpm-server 0.58.0 (before D206): 11 passed. Refusals came in about 1 ms.
+2026-11-25, gpm-server 0.59.0 (before D206 and D207): 11 passed. Refusals came in about 1 ms.

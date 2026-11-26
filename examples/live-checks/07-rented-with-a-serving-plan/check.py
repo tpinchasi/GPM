@@ -98,7 +98,7 @@ def main() -> int:
     created = ok_json(control("POST", "/pool/workloads", body), 201)
     key = created["connection"]["api_key"]
     started = time.monotonic()
-    # A pool before gpm-server 0.58.0 refuses a new key until its router's next poll (up to 2 s).
+    # A pool before gpm-server 0.59.0 refuses a new key until its router's next poll (up to 2 s).
     wait_until(lambda: httpx.get(f"{ROUTER}/w/{args.name}/pool/status", timeout=10,
                                  headers={"Authorization": f"Bearer {key}"}).status_code != 401,
                "the workload's key known to the router", within=30, every=0.5)
