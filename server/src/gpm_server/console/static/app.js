@@ -2379,6 +2379,7 @@ const TEARDOWN_FIELDS = [
   ["teardown", "destroy_idle_minutes", "range", "and destroyed at this; blank means 2.5x the pause", 0, 120, 1],
   ["teardown", "max_starting_minutes", "range", "its engine never answered — give it up rather than bill for the whole window", 1, 30, 1],
   ["teardown", "max_preparing_minutes", "range", "started, but never finished its model set", 5, 90, 5],
+  ["teardown", "max_pull_retrying_minutes", "range", "its image download kept retrying with no layer finishing; 0 never gives up", 0, 60, 1],
   ["teardown", "drain_timeout_s", "range", "how long in-flight requests get once a host is going", 30, 900, 30],
   ["teardown", "deadman_minutes", "range", "the host ends itself after this with no heartbeat and no traffic", 5, 120, 5],
   ["teardown", "deadman_action", "choice", "what it does when it fires", ["destroy", "stop"]],
