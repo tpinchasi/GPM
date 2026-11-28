@@ -1,4 +1,4 @@
-"""A text-to-image model on a rented machine with a card: its image from a private registry, its
+"""A text-to-image model on a rented machine with a card: its image from a registry by digest, its
 weights from the hub through the pool's agent (S16, D183, D208).
 
     python check.py --model flux-schnell --spend-up-to 2

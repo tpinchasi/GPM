@@ -5661,7 +5661,7 @@ class Fleet:
         )
 
     async def destroy(self, host: RentedHost, reason: str) -> None:
-        self.record_download(host, "given up")  # what it ran at is known, whatever it was given up for
+        self.record_download(host, "when it was released")  # whatever it was released for
         if host.copy_task is not None and not host.copy_task.done():
             host.copy_task.cancel()  # a copy to a host that is going is work for nobody
         ok = await self._destroy_instance(host.instance, reason, host.connection_name)
