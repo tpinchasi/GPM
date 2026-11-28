@@ -1136,6 +1136,10 @@ class TeardownConfig(BaseModel):
     #: A host that is still not ready after this is destroyed: something is wrong with it,
     #: and it has been billing the whole time.
     max_preparing_minutes: float = 30.0
+    #: A host still starting whose provider reports its image download retrying, with no layer
+    #: finishing, for this long is given up and its machine avoided (D209): seen live, a machine
+    #: retried one 3.8 GB layer for an hour. 0 turns it off.
+    max_pull_retrying_minutes: float = Field(default=10.0, ge=0)
     #: The longest lease allowed on a provider with no instance-scoped credential, where
     #: nothing on the host can stop it billing.
     max_hours_without_deadman: float = 1.0

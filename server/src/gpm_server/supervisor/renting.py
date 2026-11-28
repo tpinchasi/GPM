@@ -92,6 +92,12 @@ def provider_words(status: InstanceStatus) -> Optional[str]:
     return one_line or None
 
 
+#: Docker's own words for an image download, as a provider relays them (D209): a layer being tried
+#: again, and a layer done. Only these are read; anything else a provider says leaves the clock alone.
+_PULL_RETRYING = re.compile(r"\bRetrying in \d+ seconds?\b")
+_LAYER_DONE = ("Pull complete", "Already exists", "Download complete")
+
+
 class PullTooSlow(Exception):
     """Raised from inside a download's progress report to stop it: the machine's link is far
     below what its offer advertised, and every minute of waiting is billed."""
@@ -240,6 +246,9 @@ class RentedHost:
     #: for the operator watching, not for any decision.
     stage: str = ""
     progress: dict = dataclasses.field(default_factory=dict)
+    #: Since when its provider has reported the image download retrying with no layer finishing
+    #: (D209); None while it moves or has not been seen retrying.
+    pull_retrying_since: Optional[float] = None
     #: Its download as measured while it runs (D208): what the machine history records of it, and
     #: what the slow-download floor judges on either way of preparing.
     download: download_speed.DownloadMeter = dataclasses.field(default_factory=download_speed.DownloadMeter)
@@ -3554,6 +3563,39 @@ class Fleet:
 
     # --- recover what is broken ---
 
+    async def _image_pull_stuck(self, host: RentedHost, status: InstanceStatus) -> bool:
+        """Give up a host whose image download keeps failing (D209), where its provider relays the
+        download's own words. A layer cut and tried again from the start never arrives on a slow
+        enough link — seen live, one 3.8 GB layer retried for an hour — and nothing of the pool's
+        runs on the machine until the image is there. Judged while the host is still starting:
+        retrying with no layer finishing for `max_pull_retrying_minutes`."""
+        limit = self.rented.teardown.max_pull_retrying_minutes
+        if limit <= 0 or host.engine_seen_at is not None or host.agent is not None \
+                or status.state != InstanceState.SCHEDULING:
+            host.pull_retrying_since = None
+            return False
+        words = provider_words(status) or ""
+        if any(done in words for done in _LAYER_DONE):
+            host.pull_retrying_since = None  # a layer finished: it is moving
+            return False
+        if not _PULL_RETRYING.search(words):
+            return False
+        now = time.time()
+        host.pull_retrying_since = host.pull_retrying_since or now
+        minutes = (now - host.pull_retrying_since) / 60
+        if minutes < limit:
+            return False
+        self.avoid(host.offer.machine_id, "its image download kept retrying")
+        self.events.record(
+            "image_pull_stuck",
+            f"{host.host_id}: the provider's download of its image has been retrying for {minutes:.0f} minutes "
+            f"with no layer finishing (limit {limit:g}); giving it up. The provider says: {words}",
+            numbers={"minutes": round(minutes, 1), "machine": host.offer.machine_id},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+        await self.destroy(host, f"its image download kept retrying for {minutes:.0f} minutes")
+        return True
+
     async def handle_evictions(self) -> None:
         for host in list(self.hosts.values()):
             if host.released:
@@ -3595,6 +3637,9 @@ class Fleet:
                     lease_id=host.lease_id,
                 )
                 await self.destroy(host, "came up without its start-up material")
+                continue
+
+            if await self._image_pull_stuck(host, status):
                 continue
 
             if status.state != InstanceState.STOPPED:

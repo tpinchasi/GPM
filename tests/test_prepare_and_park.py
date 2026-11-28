@@ -1154,3 +1154,60 @@ async def test_an_offer_judged_by_a_measured_speed_is_kept_so_an_older_release_c
 
     beside = _offer_beside(ref["offer_beside"])
     assert beside["advertised_download_mbps"] == 561.0 and beside["download_basis"].startswith("measured")
+
+
+# --- an image download that keeps retrying (D209) ---
+
+
+def _starting(fleet, host, said):
+    from gpm_server.providers.base import InstanceState
+
+    found = fleet.provider.instances[host.instance.instance_id]
+    found.state = InstanceState.SCHEDULING
+    found.reported = said
+    host.engine_seen_at = None
+
+
+async def test_a_host_whose_image_download_keeps_retrying_is_given_up_saying_what_the_provider_said(fleet):
+    """Seen live: a machine's Docker retried one 3.8 GB layer for an hour, and the pool waited out
+    its whole start limit with nothing of its own on the machine."""
+    fleet.rented.teardown.max_pull_retrying_minutes = 0.002  # about a tenth of a second
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    _starting(fleet, host, "6a48c043a157: Retrying in 1 second")
+    await fleet.handle_evictions()
+    assert not host.released, "one sighting starts the clock"
+    await asyncio.sleep(0.2)
+    await fleet.handle_evictions()
+    assert host.released
+    stuck = next(e for e in fleet.events.recent() if e["kind"] == "image_pull_stuck")
+    assert "6a48c043a157: Retrying in 1 second" in stuck["summary"]
+    assert host.offer.machine_id in fleet.avoided_now()
+
+
+async def test_a_layer_finishing_is_progress_and_restarts_the_clock(fleet):
+    fleet.rented.teardown.max_pull_retrying_minutes = 0.002
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    _starting(fleet, host, "aa: Retrying in 2 seconds")
+    await fleet.handle_evictions()
+    await asyncio.sleep(0.2)
+    _starting(fleet, host, "bb: Pull complete")
+    await fleet.handle_evictions()
+    _starting(fleet, host, "cc: Retrying in 2 seconds")
+    await fleet.handle_evictions()
+    assert not host.released and host.pull_retrying_since is not None
+
+
+async def test_a_host_that_has_started_or_has_the_setting_off_is_not_judged_by_its_download(fleet):
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    fleet.rented.teardown.max_pull_retrying_minutes = 0
+    _starting(fleet, host, "aa: Retrying in 2 seconds")
+    await fleet.handle_evictions()
+    await fleet.handle_evictions()
+    assert not host.released and host.pull_retrying_since is None
+    fleet.rented.teardown.max_pull_retrying_minutes = 0.002
+    _starting(fleet, host, "aa: Retrying in 2 seconds")
+    host.engine_seen_at = time.time()  # its engine answered once: the image is long since there
+    await fleet.handle_evictions()
+    await asyncio.sleep(0.2)
+    await fleet.handle_evictions()
+    assert not host.released

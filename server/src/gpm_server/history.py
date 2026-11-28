@@ -23,6 +23,7 @@ _FAILURES = {
     "prepare_failed": "could not hold the model set",
     "host_stuck_starting": "never started",
     "host_without_startup": "came up without its start-up script",
+    "image_pull_stuck": "its image download kept retrying",
 }
 
 #: Every kind of event the machine record is built from, and the renting code reads back — the

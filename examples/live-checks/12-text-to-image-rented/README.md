@@ -75,7 +75,8 @@ The pool's agent fetches hub files in a way that resumes after a cut. So the ima
              hub: black-forest-labs/FLUX.1-schnell
              include: [model_index.json, "scheduler/*", "text_encoder/*", "text_encoder_2/*",
                        "tokenizer/*", "tokenizer_2/*", "transformer/*", "vae/*"]
-           size_gb: 38                 # the image and its weights: for the plan's time to serve
+           # No size_gb: the pool reads it as weights to fit on the card (38 GB would ask for a card
+           # of 51 GB); the card is chosen by min_gpu_memory_gb below.
    rented:
      engine: container             # a pool rents one engine at a time
      models: [flux-schnell]        # a container build alone

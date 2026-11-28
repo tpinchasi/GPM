@@ -130,7 +130,9 @@ the pool's configured limits, never loosen them. An abandoned lease expires by i
 engine has never answered — stuck scheduling or starting — so it is ended early rather than
 billed for the whole preparing window. `teardown.min_pull_mbps` over `slow_pull_grace_s`: its
 download is far below what the offer advertised — over the engine's API or through the host's agent
-alike (D208). Each rental's download speed is measured and recorded once (`download_measured`), and
+alike (D208). `teardown.max_pull_retrying_minutes` (D209): its provider reports the image download
+retrying with no layer finishing (Docker's `Retrying in N seconds`, as Vast relays it), so it is
+given up with the provider's words (`image_pull_stuck`) rather than left to the start limit. Each rental's download speed is measured and recorded once (`download_measured`), and
 read back as the machine's history. Either way, and on a download that fails for
 good, the **machine** is skipped for `avoid_failed_machine_minutes`, or the best-ranked offer —
 the machine that just failed — is simply rented again.
