@@ -35,7 +35,7 @@ temporary one (`gpm key create --role admin --label live-check`, then `gpm key r
 | [09-onnx-classifier](09-onnx-classifier) | An ONNX image classifier from the hub (a file in a folder), on the operator's machine | Nothing |
 | [10-onnx-rented](10-onnx-rented) | The same classifier on a rented machine with a card | One small machine |
 | [11-container-on-own-machine](11-container-on-own-machine) | A text-to-image container run by the operator's own agent, and how the agent runs it | Nothing |
-| [12-text-to-image-rented](12-text-to-image-rented) | FLUX.1-schnell baked into a private image, on a rented machine | One large machine |
+| [12-text-to-image-rented](12-text-to-image-rented) | FLUX.1-schnell on a rented machine: the image from a private registry, its weights from the hub through the pool's agent | One large machine |
 | [text-to-image-server](text-to-image-server) | The image 11 and 12 run: any diffusers text-to-image pipeline behind `/v1/predict` | — |
 
 [live.py](live.py) is what they share: the addresses and keys, a check that says what it saw, and

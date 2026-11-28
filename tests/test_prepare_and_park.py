@@ -5,6 +5,7 @@ preparing answers "get one ready before I start" and "keep one warm between runs
 """
 
 import asyncio
+import dataclasses
 import time
 
 import httpx
@@ -645,6 +646,37 @@ async def test_a_download_far_slower_than_promised_gives_the_host_up(tmp_path):
     assert host.offer.machine_id in avoided
 
 
+async def test_a_small_layer_after_a_large_one_is_not_read_as_the_download_crawling(tmp_path):
+    """Found in review of D208: the engine reports each layer on its own, so the small layer after
+    a model's large one starts again near nothing. Once the floor could see a full window, it read
+    that as a collapse in speed and gave up a host just as its download finished."""
+    database = Database(tmp_path / "layers.sqlite3")
+    fleet = make_fleet(database, FakeProvider(), teardown={
+        "pull_retry_after_s": 0, "min_pull_mbps": 50, "slow_pull_grace_s": 0.3,
+    })
+    loop = BackgroundLoop()
+    engine_fake = FakeOllama(resident=set())
+    engine_fake.pull_bytes = 60_000_000     # 60 MB over 0.8 s: about 600 Mbps, well over the floor
+    engine_fake.pull_delay_s = 0.4
+    engine_fake.pull_small_layers = [500, 12_000]
+    server = ServerHandle(engine_fake.app, loop)
+    try:
+        fleet.provider.engine_urls = [server.base_url]
+        host = await fleet.prepare(max_spend=1.00, max_hours=2)
+        client = build_client(fleet.config.hosts[0].transport, fleet.config.pool, server.base_url)
+        try:
+            loaded = await fleet.load_model_set(host, OllamaEngine(), client)
+        finally:
+            await client.aclose()
+        events = fleet.events.recent()
+    finally:
+        server.stop()
+        loop.stop()
+        database.close()
+    assert loaded and "host_too_slow" not in {e["kind"] for e in events}
+    assert host.download.moved >= 60_000_000, "the meter adds the layers up"
+
+
 async def test_a_fast_enough_download_is_left_alone_and_reports_its_speed(tmp_path):
     loaded, events, engine = await _prepare_over(tmp_path, min_pull_mbps=50, slow_pull_grace_s=0.0)
     assert loaded and "host_too_slow" not in {e["kind"] for e in events}
@@ -1045,3 +1077,80 @@ async def test_an_engine_that_does_not_report_where_it_runs_is_not_accused(fleet
     finally:
         server.stop()
         loop.stop()
+
+
+# --- a download's real speed, through the agent and in the history (D208) ---
+
+
+async def test_a_download_through_the_agent_far_slower_than_promised_gives_the_host_up(fleet, monkeypatch):
+    """Seen live: a machine advertised at 561 Mbps fetched at about 20. The floor that held for a
+    download over the engine's API now holds for one through the agent, too."""
+    from gpm_server.supervisor import agents, hostagent
+
+    fleet.rented.teardown.min_pull_mbps = 50
+    fleet.rented.teardown.slow_pull_grace_s = 0.2
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    host.agent = hostagent.RentedAgent(url="http://127.0.0.1:1", secret="gpmg_" + "0" * 64)
+    (tag,) = sorted(fleet.required_tags)
+    done = [0]
+
+    async def crawling(agent, tags, residency, transport=None, **_):
+        done[0] += 100_000  # a tenth of a megabyte a call: a few Mbps at most
+        return {"models": [{"tag": tag, "on_disk": False, "loaded": False, "size_bytes": None,
+                            "pulling": {"tag": tag, "completed_bytes": done[0], "total_bytes": 10_000_000_000}}]}
+
+    monkeypatch.setattr(agents, "hold", crawling)
+    for _ in range(4):
+        assert await fleet.load_model_set_through_agent(host) is False
+        if host.released:
+            break
+        await asyncio.sleep(0.1)
+    assert host.released, "given up"
+    slow = next(e for e in fleet.events.recent() if e["kind"] == "host_too_slow")
+    assert "under the 50 Mbps floor" in slow["summary"] and "advertised" in slow["summary"]
+    assert host.offer.machine_id in fleet.avoided_now()
+
+
+async def test_a_measured_download_is_recorded_once_and_the_next_offer_on_that_machine_is_judged_by_it(fleet):
+    from gpm_server.download_speed import DownloadMeter
+
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    advertised = host.offer.download_mbps
+    host.download = DownloadMeter(moved=250_000_000, seconds=100.0, recent=[(100.0, 250_000_000)])
+    fleet.record_download(host, "prepared")
+    fleet.record_download(host, "given up")
+    (said,) = [e for e in fleet.events.recent() if e["kind"] == "download_measured"]
+    assert said["numbers"]["mbps"] == 20.0 and said["numbers"]["advertised_mbps"] == advertised
+    assert said["numbers"]["machine"] == host.offer.machine_id
+
+    judged = fleet.with_measured_download(host.offer)
+    assert judged.download_mbps == 20.0 and judged.advertised_download_mbps == advertised
+    assert "measured on this machine" in judged.download_basis
+    other = dataclasses.replace(host.offer, machine_id="never-rented")
+    assert fleet.with_measured_download(other) == other, "one measurement on a provider is not yet its shortfall"
+
+
+async def test_one_pods_speed_is_not_every_pods_where_a_machine_id_names_a_class_of_cards(fleet):
+    from gpm_server.download_speed import DownloadMeter
+
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    host.download = DownloadMeter(moved=250_000_000, seconds=100.0, recent=[(100.0, 250_000_000)])
+    fleet.record_download(host, "prepared")
+    provider = fleet.provider_for(host.offer)
+    provider.capabilities = dataclasses.replace(provider.capabilities, machine_ids_are_machines=False)
+    assert fleet.with_measured_download(host.offer) == host.offer
+
+
+async def test_an_offer_judged_by_a_measured_speed_is_kept_so_an_older_release_can_adopt_its_host(fleet):
+    from gpm_server.providers import Offer
+
+    host = await fleet.prepare(max_spend=1.00, max_hours=1)
+    host.offer = dataclasses.replace(host.offer, download_mbps=20.0, advertised_download_mbps=561.0,
+                                     download_basis="measured on this machine before")
+    ref = fleet.published_ref(host)
+    assert "advertised_download_mbps" not in ref["offer"] and "download_basis" not in ref["offer"]
+    Offer(**ref["offer"])  # what an older release builds, which refuses fields it does not know
+    from gpm_server.supervisor.renting import _offer_beside
+
+    beside = _offer_beside(ref["offer_beside"])
+    assert beside["advertised_download_mbps"] == 561.0 and beside["download_basis"].startswith("measured")

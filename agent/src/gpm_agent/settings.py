@@ -184,6 +184,10 @@ class Settings:
     run_containers: str = "follow"
     #: The Docker Engine's socket, an absolute path. Unset: the system's usual place.
     docker_socket: Optional[str] = None
+    #: A rented machine that **is** a container build's image (D183, D208): the agent runs beside
+    #: the build's own server and never runs Docker; it only fetches the build's weights, which the
+    #: pool's start-up script waits for before it starts the server. Set by the pool's install.
+    container_in_place: bool = False
 
     def check(self) -> None:
         if not is_loopback(self.host) and not (self.tls_certfile and self.tls_keyfile):
@@ -214,6 +218,13 @@ class Settings:
             not isinstance(self.docker_socket, str) or not Path(self.docker_socket).expanduser().is_absolute()
         ):
             raise SettingsError("docker_socket must be the socket's absolute path; leave it unset for the usual place")
+        if not isinstance(self.container_in_place, bool):
+            raise SettingsError("container_in_place must be true or false")
+        if self.container_in_place and (self.engine != "container" or self.install_engines):
+            raise SettingsError(
+                "container_in_place is for a machine that is a container build's image (engine: container), "
+                "and installs no engine"
+            )
         if self.engines_path is not None and (
             not isinstance(self.engines_path, str) or not Path(self.engines_path).expanduser().is_absolute()
         ):

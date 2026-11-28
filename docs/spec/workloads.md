@@ -163,7 +163,7 @@ cost_bid       = bid_all_in × H  +  P_evict(H) × (time_to_ready × bid_all_in 
 - `P_evict(H)` is the machine's eviction rate per rented hour from the machine history (D69),
   or `workloads.eviction_prior_per_hour` where the machine has none;
 - `time_to_ready` is measured for the machine or the class where the history has it, else the
-  model's size over the offer's download speed plus the engine's load time;
+  model's size over the offer's download speed (as measured, D208) plus the engine's load time;
 - `lost_work` is the answers in flight on one host, priced at their mean generation time — a
   host with siblings loses a share of the workload's throughput, a lone host loses all of it.
 

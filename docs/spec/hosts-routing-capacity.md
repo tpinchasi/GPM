@@ -612,7 +612,16 @@ catalog:
         serves: [predict]
         port: 8080
         needs: { memory_gb: 6, card: true }
+        # Optional (D208): weights from the hub, fetched by the host's agent and given to the
+        # container read-only at /gpm/weights (GPM_WEIGHTS), rather than carried in the image.
+        weights: { hub: "owner/detector-weights", include: ["config.json", "weights/*"] }
 ```
+
+A container build's `weights` (D208) name a hub repository and, in `include`, shell-style patterns
+matched against each file's whole path in it (`*` crosses folders); unset, the agent takes its
+usual choice (everything but documentation, one weight format). A pattern matching nothing is
+refused. Large weights belong here rather than in an image: a provider's Docker pulls each layer in
+one request, and a registry's signed link can expire before a large layer arrives (seen live).
 
 **Refused or waited for.** When no build of the model that any configured host, rented profile or
 rented engine could hold would take the request, the answer is `400 kind_not_served` or `400

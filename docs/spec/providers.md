@@ -243,6 +243,14 @@ the offer carries it in `assumed` (D138): the market marks it (download speed as
 rental's event names what was assumed. RunPod's are `assumed_download_mbps` (1000) and
 `assumed_reliability` (0.99); *verified* there means its Secure Cloud.
 
+**A download speed is the one measured** (D208). An advertised speed has been twenty-five times the
+truth, so each rental's download is measured and recorded (`download_measured`), and an offer is
+judged by that machine's median measured speed where there is one and the provider's identifier
+names one machine (RunPod's names a class of cards), else by its advertised figure scaled down by
+the median shortfall measured on that connection (three distinct machines or more, each once, never
+above the figure), else as advertised. Only time while bytes move is measured. The offer keeps the advertised figure in
+`advertised_download_mbps` and says what the speed used rests on in `download_basis`.
+
 ## 7. Console
 
 ### 7.1 Provider accounts (on the Providers screen, beside hosted APIs) — built
@@ -419,7 +427,10 @@ hosted` host and catalog builds.
   image. Vast takes it as `image_login`; RunPod keeps it as a registry credential, saved once per
   login under a random name and named on each pod. A provider's error text is scrubbed of the
   password before it is recorded; an unreadable store stops renting. On a marketplace the machine's
-  own Docker pulls, so the login should be a pull-only token.
+  own Docker pulls, so the login should be a pull-only token. A build that names `weights` (D208) is
+  rented the same way, its image without them: the agent is installed first (`--in-place`) and
+  fetches them, and the start-up script starts the server once they are complete, with
+  `GPM_WEIGHTS` naming them.
 - **A hub file's read-only token** (D184): on a machine one of whose builds is a hub file its agent
   fetches, the supervisor's read-only token (never the write token) is copied over the SSH session
   that installs the agent, as an owner-only file read into the agent's environment as `HF_TOKEN`

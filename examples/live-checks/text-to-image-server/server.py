@@ -7,10 +7,10 @@
     GET  /v1/models   -> {"object": "list", "data": [{"id": "<model>"}]}
     GET  /health      -> 200 once the weights are loaded and one image has been made; 503 before
 
-Any diffusers text-to-image pipeline loads: a directory baked into the image (`--model /weights`),
-or a public hub repository. Nothing is fetched while serving; set HF_HUB_OFFLINE=1 in an image
-whose weights are baked in. One image is made at a time — the pool sends one request per worker,
-and this server is one worker.
+Any diffusers text-to-image pipeline loads: the directory the pool's agent fetched from the hub
+(`GPM_WEIGHTS`, read-only, with HF_HUB_OFFLINE=1 — D208), any other directory (`--model`), or a
+public hub repository. One image is made at a time — the pool sends one request per worker, and
+this server is one worker.
 
 Standard library HTTP only, so the image carries nothing beyond the model's own libraries.
 """
@@ -204,8 +204,10 @@ def handler(model: Model) -> type[BaseHTTPRequestHandler]:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", default=os.environ.get("MODEL"),
-                        help="a directory of diffusers weights, or a public hub repository (default: $MODEL)")
+    # GPM_WEIGHTS: where the pool's agent put a build's weights from the hub (D208), read-only.
+    parser.add_argument("--model", default=os.environ.get("GPM_WEIGHTS") or os.environ.get("MODEL"),
+                        help="a directory of diffusers weights, or a public hub repository "
+                             "(default: $GPM_WEIGHTS, where the pool put them, else $MODEL)")
     parser.add_argument("--name", help="the name /v1/models answers; the model's by default")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--host", default="0.0.0.0", help="the container's own interface; the pool publishes it on loopback")
@@ -218,7 +220,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="width and height when a request names none (default: $SIDE, else 1024)")
     args = parser.parse_args(argv)
     if not args.model:
-        parser.error("name the model: --model, or MODEL in the environment")
+        parser.error("name the model: --model, or GPM_WEIGHTS or MODEL in the environment")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stdout)
     model = Model(args.model, args.name or args.model.rstrip("/").rsplit("/", 1)[-1], args.dtype, args.device,
                   args.offload, args.steps, args.side)

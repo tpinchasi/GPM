@@ -98,6 +98,7 @@ async def install(
     installs_engine: bool = False,
     hub_token: Optional[str] = None,
     hub_endpoint: Optional[str] = None,
+    in_place: bool = False,
 ) -> str:
     """Put the agent on one host and return the key it minted.
 
@@ -106,6 +107,9 @@ async def install(
     so it never appears in a command line, the agent's settings or the provider's instance spec.
     `hub_endpoint` goes with it as `HF_ENDPOINT`: the token is sent only to the hub it was checked
     against.
+
+    `in_place`: the machine is a container build's image (D208) — the agent fetches the build's
+    weights beside its server and runs nothing; the pool's start-up script starts the server.
 
     `run(command) -> (code, output)` and `push(data, path) -> (code, output)` are the pool's
     existing ways of reaching a rented host: one SSH exec, and one with a file on its input.
@@ -141,6 +145,10 @@ async def install(
         f"--engine-url http://127.0.0.1:{engine_port} "
         f"--heartbeat-file {HEARTBEAT} "
         + (
+            # A machine that is a container build's image (D208): weights only, never Docker, and
+            # nothing to restart — the start-up script waits for the weights and starts the server.
+            "--in-place"
+            if in_place else
             # An engine the agent installs and runs itself (ONNX Runtime, S15): from the locked set
             # it carries, and restarted by the agent — no start-up material of the pool's (D150).
             "--install-engines"

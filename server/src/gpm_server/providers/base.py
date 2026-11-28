@@ -183,6 +183,10 @@ class Offer:
     storage_per_gb_hourly: float = 0.0
     download_per_gb: float = 0.0
     download_mbps: float = 0.0
+    #: The provider's own figure, where the pool judges the offer by a measured one instead (D208):
+    #: `download_mbps` then holds what was measured, and `download_basis` says on what it rests.
+    advertised_download_mbps: Optional[float] = None
+    download_basis: str = ""
     #: The machine's accelerator driver, as the provider reports it ("595.84"). None
     #: where a provider does not say. An engine image needs a floor, and a machine below
     #: it runs on the CPU instead of the accelerator being paid for (D81).
