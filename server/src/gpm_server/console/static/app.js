@@ -3974,6 +3974,7 @@ screens.models = (status) => {
 // and the hosts that hold it in one change. The draft lives across renders until it is added.
 const trained = { kind: "onnx", tag: "", file: null, inputs: [], outputs: [], name: "", port: 8080,
   max_batch: 8, memory_gb: "", card: false, hosts: new Set(), problems: null, busy: "", start: "",
+  weightsHub: "", weightsInclude: "", weightsFound: null,
   logins: null, login: { registry: "", username: "", password: "" } };
 
 function trainedBuild() {
@@ -3985,7 +3986,11 @@ function trainedBuild() {
   if (trained.kind === "container") {
     // One word a line: the argument list a rented machine starts the image's server with (D183).
     const start = trained.start.split("\n").map((w) => w.trim()).filter(Boolean);
-    return { ...build, port: Number(trained.port), ...(start.length ? { start } : {}) };
+    // Weights from the hub (D208): the agent fetches them onto each machine that holds the model.
+    const include = trained.weightsInclude.split("\n").map((p) => p.trim()).filter(Boolean);
+    const weights = trained.weightsHub.trim()
+      ? { weights: { hub: trained.weightsHub.trim(), ...(include.length ? { include } : {}) } } : {};
+    return { ...build, port: Number(trained.port), ...(start.length ? { start } : {}), ...weights };
   }
   const numbers = (text) => text.split(",").map((v) => Number(v.trim())).filter((v) => !Number.isNaN(v));
   const inputs = {}, outputs = {};
@@ -4029,6 +4034,17 @@ function readDeclarations(found) {
     keep: true, as: (o.shape || []).length === 2 ? "scores" : "tensor", labels: "", softmax: true, top_k: "" }));
 }
 
+// What Test found no longer stands once either weights field changes: taken off the page at once,
+// since redrawing the form on every key would take the cursor out of the field.
+function weightsChanged() {
+  trained.weightsFound = null;
+  document.getElementById("weights-found")?.remove();
+}
+
+function bytesWords(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
+}
+
 function trainedPanel(status) {
   const redraw = () => render();
   const field = (label, input) => el("label", { class: "field" }, el("span", { class: "k" }, label), input);
@@ -4045,10 +4061,23 @@ function trainedPanel(status) {
     readDeclarations(await api.inspectModel(trained.tag.startsWith("upload/") ? { upload: trained.tag } : { hub: trained.tag.trim() }));
     trained.problems = null;
   });
-  const test = busy("testing", async () => { trained.problems = (await api.testModel(trainedBuild())).problems; });
+  // Patterns with no repository would be dropped from the build without a word.
+  const weightsNamed = () => {
+    if (trained.kind === "container" && trained.weightsInclude.trim() && !trained.weightsHub.trim()) {
+      throw new Error("Name the repository the weights come from, or clear the list of files.");
+    }
+  };
+  const test = busy("testing", async () => {
+    weightsNamed();
+    const tested = await api.testModel(trainedBuild());
+    trained.problems = tested.problems;
+    trained.weightsFound = tested.weights || null;
+  });
   const add = busy("adding", async () => {
+    weightsNamed();
     await api.addTrained({ name: trained.name.trim(), build: trainedBuild(), hosts: [...trained.hosts] });
-    Object.assign(trained, { tag: "", file: null, inputs: [], outputs: [], name: "", problems: null, hosts: new Set() });
+    Object.assign(trained, { tag: "", file: null, inputs: [], outputs: [], name: "", problems: null, hosts: new Set(),
+      weightsHub: "", weightsInclude: "", weightsFound: null });
     await refresh();
   });
   const containers = async () => {
@@ -4112,6 +4141,21 @@ function trainedPanel(status) {
             oninput: (e) => { trained.start = e.target.value; } }, trained.start)),
           el("p", { class: "muted" }, "Only for renting: a provider starts a rented machine with its own command, not the image's. ",
             "Your own machines run the image's own entrypoint."),
+          field("Weights from the hub", text(trained.weightsHub, (v) => { trained.weightsHub = v; weightsChanged(); },
+            { placeholder: "owner/repository — leave empty if the image carries them", class: "mono" })),
+          el("div", {},
+            field("Which files", el("textarea", { rows: 4, class: "mono",
+              placeholder: "one pattern a line, e.g.\nmodel_index.json\ntransformer/*\nvae/*",
+              oninput: (e) => { trained.weightsInclude = e.target.value; weightsChanged(); } }, trained.weightsInclude)),
+            el("p", { class: "muted" }, "With weights named, the pool's agent fetches these onto each machine that holds the model — ",
+              "a rented one with the hub's read-only token if one is saved, your own with its own HF_TOKEN — and the server finds them ",
+              "at $GPM_WEIGHTS (read-only, offline). Test reads the hub as a rented machine would."),
+            el("p", { class: "muted" }, "No files listed: the agent's usual ",
+              "choice — everything but documentation, one weight format. On rented machines the pool's agent must go on them ",
+              "(agent_on_rented_hosts)."),
+            trained.weightsFound ? el("p", { id: "weights-found" }, pill("found on the hub", "ok"),
+              ` ${trained.weightsFound.all_files ? "at most " : ""}${trained.weightsFound.files} files, `
+              + `${bytesWords(trained.weightsFound.size_bytes)} to fetch onto each machine`) : null),
           registryLogins()),
     onnx && trained.inputs.length ? el("div", {},
       el("h3", {}, "What it takes in"),

@@ -135,3 +135,102 @@ def test_a_hub_file_is_read_through_the_hub(pool):
     assert nested.status_code == 200 and nested.json()["outputs"][0]["name"] == "logits", "in a folder (D205)"
     assert api.post("/pool/models/inspect", json={"hub": "owner/missing/model.onnx"}).status_code == 404
     assert api.post("/pool/models/inspect", json={"hub": "../etc/passwd.onnx"}).status_code == 400
+
+
+def test_a_container_builds_weights_are_found_on_the_hub_as_the_agent_will_find_them(pool):
+    """D208's weights, checked by Test before anything rents: each pattern matched against the
+    repository's listing as the agent matches it, and what it would fetch said."""
+    supervisor, api, _ = pool
+    listing = [
+        {"type": "file", "path": "model_index.json", "size": 500},
+        {"type": "file", "path": "transformer/diffusion.safetensors", "size": 2_000_000_000},
+        {"type": "file", "path": "vae/vae.safetensors", "size": 300_000_000},
+        {"type": "file", "path": "flux1-schnell.safetensors", "size": 23_000_000_000},
+        {"type": "file", "path": "transformer/.gpm-complete", "size": 1},
+        {"type": "directory", "path": "vae"},
+    ]
+
+    async def hub(request):
+        if request.url.path == "/api/models/owner/painter/tree/main":
+            assert request.url.params.get("recursive") == "true", "folders' files are listed too"
+            return httpx.Response(200, json=listing)
+        if request.url.path == "/api/models/owner/gated/tree/main":
+            return httpx.Response(401)
+        return httpx.Response(404)
+
+    supervisor._hub_transport = httpx.MockTransport(hub)
+    image = {"tag": "registry.example/me/painter@sha256:" + "b" * 64, "engine": "container", "port": 8080}
+
+    def test_with(weights):
+        answer = api.post("/pool/models/test", json={"build": dict(image, weights=weights)})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    found = test_with({"hub": "owner/painter", "include": ["model_index.json", "transformer/*", "vae/*"]})
+    assert found["weights"] == {"files": 3, "size_bytes": 2_300_000_500, "all_files": False}, "the pool's own file is not counted"
+    assert test_with({"hub": "owner/painter"})["weights"]["files"] == 4, "no include: at most every file"
+
+    unmatched = test_with({"hub": "owner/painter", "include": ["text_encoder/*"]})
+    assert any("matches 'text_encoder/*'" in p for p in unmatched["problems"]) and "weights" not in unmatched
+    assert any("no repository owner/missing" in p for p in test_with({"hub": "owner/missing"})["problems"])
+    assert any("read-only token" in p for p in test_with({"hub": "owner/gated"})["problems"])
+    bad = api.post("/pool/models/test", json={"build": dict(image, weights={"hub": "../etc"})})
+    assert bad.status_code == 400, "a repository id or nothing"
+    # Added as tested: the weights land in the catalog with the build.
+    assert api.patch("/pool/containers", json={"enabled": True, "confirm": "trained"}).status_code == 200
+    text, version = supervisor.store.read()
+    studio = ("  - id: studio\n    kind: local\n    engine: container\n"
+              "    transport: {type: http, base_url: 'http://127.0.0.1:8191'}\n"
+              "    agent: {url: 'http://127.0.0.1:8097', bearer_env: BOX_AGENT_KEY}\n")
+    head, tail = text.split("hosts:\n", 1)
+    put = api.put("/pool/config", json={"text": f"{head}hosts:\n{studio}{tail}", "version": version})
+    assert put.status_code == 200, put.text
+    weights = {"hub": "owner/painter", "include": ["model_index.json", "transformer/*", "vae/*"]}
+    added = api.post("/pool/models/trained", json={"name": "painter", "build": dict(image, weights=weights),
+                                                   "hosts": ["studio"]})
+    assert added.status_code == 200, added.text
+    assert supervisor.config.catalog["painter"].variants[0].weights.include == weights["include"]
+
+
+def test_the_weights_are_read_as_a_rented_machine_would_and_what_its_agent_refuses_is_said(pool):
+    """Found by review: Test read with the write token where a rented machine only ever gets the
+    read-only one (D184), passed a repository with nothing to fetch, and passed listings the agent
+    refuses whole."""
+    from gpm_server import hubbuilds
+    from gpm_server.credentials import CredentialStore
+
+    supervisor, api, _ = pool
+    seen_auth = []
+    listings = {
+        "owner/gated": [{"type": "file", "path": "w.safetensors", "size": 10}],
+        "owner/empty": [{"type": "file", "path": ".gpm-complete", "size": 1}],
+        "owner/escape": [{"type": "file", "path": "ok.json", "size": 1}, {"type": "file", "path": "a/../../b", "size": 1}],
+    }
+
+    async def hub(request):
+        repo = request.url.path.removeprefix("/api/models/").removesuffix("/tree/main")
+        seen_auth.append(request.headers.get("authorization"))
+        if repo == "owner/garbled":
+            return httpx.Response(200, content=b"<html>not json</html>")
+        if repo == "owner/gated" and request.headers.get("authorization") != "Bearer read-token-for-tests":
+            return httpx.Response(401)
+        return httpx.Response(200, json=listings.get(repo, []))
+
+    supervisor._hub_transport = httpx.MockTransport(hub)
+    image = {"tag": "registry.example/me/painter@sha256:" + "c" * 64, "engine": "container", "port": 8080}
+
+    def problems(repo):
+        answer = api.post("/pool/models/test", json={"build": dict(image, weights={"hub": repo})})
+        assert answer.status_code == 200, answer.text
+        return answer.json()["problems"]
+
+    store = CredentialStore(supervisor.config.credentials_dir() / "hub")
+    store.put("write", "write-token-for-tests", {"hub": hubbuilds.hub_url()})
+    assert any("read-only token" in p for p in problems("owner/gated")), "a write token alone is not what a rented machine gets"
+    assert "Bearer write-token-for-tests" not in seen_auth
+    store.put("read", "read-token-for-tests", {"hub": hubbuilds.hub_url()})
+    assert not [p for p in problems("owner/gated") if "weights" in p]
+
+    assert any("holds no file to fetch" in p for p in problems("owner/empty"))
+    assert any("will not write" in p for p in problems("owner/escape"))
+    assert any("does not understand" in p for p in problems("owner/garbled"))

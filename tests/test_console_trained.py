@@ -107,5 +107,10 @@ def test_a_model_is_read_described_tested_and_added_and_containers_turned_on(ser
         assert "not-a-real-password" not in page.js("document.body.innerHTML")
         page.js("__type(__field('Start on a rented machine').querySelector('textarea'), 'python\\n-m\\nserver'); true")
         assert page.js("JSON.stringify(trainedBuild().start)") == '["python","-m","server"]'
+        # Weights from the hub (D208): a repository and the files of it, one pattern a line.
+        assert page.js("'weights' in trainedBuild()") is False, "none until a repository is named"
+        page.js("__type(__field('Weights from the hub').querySelector('input'), 'owner/painter');"
+                "__type(__field('Which files').querySelector('textarea'), 'model_index.json\\n transformer/* \\n\\n'); true")
+        assert page.js("JSON.stringify(trainedBuild().weights)") == '{"hub":"owner/painter","include":["model_index.json","transformer/*"]}'
     assert supervisor.config.containers.enabled
     assert supervisor.registry_logins().listed() == [{"registry": "ghcr.io", "username": "me"}]

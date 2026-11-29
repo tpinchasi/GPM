@@ -21,6 +21,7 @@ saved as a repository name, which the agent fetches under its own rules (D97).
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from collections import Counter
@@ -457,6 +458,55 @@ async def exact_size_gb(repo: str, *, client: Optional[httpx.AsyncClient] = None
     finally:
         if owned:
             await client.aclose()
+
+
+class WeightsNotFound(LookupError):
+    """A container build's `weights` the hub would not give: no such repository, one it refuses
+    without a token, or a pattern that matches none of its files."""
+
+
+async def weights_found(repo: str, include: Optional[list[str]], *, token: Optional[str] = None,
+                        transport: Optional[httpx.AsyncBaseTransport] = None) -> dict[str, Any]:
+    """What a container build's `weights` would fetch (D208), read from the repository's own
+    listing as the host's agent reads it: each of `include`'s shell-style patterns matched against
+    a file's whole path (`*` crosses folders), a pattern matching nothing refused, the pool's own
+    `.gpm-` files never counted. Without `include`, every file — the most the agent would take,
+    since its usual choice leaves documentation and a second weight format out."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        async with httpx.AsyncClient(base_url=hub_url(), transport=transport, follow_redirects=True,
+                                     timeout=30.0) as client:
+            listing = await client.get(f"/api/models/{repo}/tree/main", params={"recursive": "true"},
+                                       headers=headers)
+    except httpx.HTTPError as exc:
+        raise HubUnavailable(f"the model hub did not answer: {exc or type(exc).__name__}") from exc
+    if listing.status_code in (401, 403):
+        raise WeightsNotFound(f"the hub refused {repo} ({listing.status_code}): a gated repository needs the hub's "
+                              "read-only token saved in the pool, and its terms accepted on the hub")
+    if listing.status_code == 404:
+        raise WeightsNotFound(f"the hub has no repository {repo}")
+    if listing.status_code != 200:
+        raise WeightsNotFound(f"listing {repo} answered {listing.status_code}")
+    try:
+        entries = listing.json()
+        files = [(e["path"], int(e.get("size") or 0)) for e in entries
+                 if isinstance(e, dict) and e.get("type") == "file" and isinstance(e.get("path"), str)]
+    except (ValueError, TypeError, AttributeError):
+        raise WeightsNotFound(f"the hub answered for {repo} in a shape this pool does not understand") from None
+    for path, _ in files:
+        # The agent refuses the whole listing for one such path (it would not write it): said here.
+        if any(part in ("", ".", "..") or "\\" in part or "\0" in part for part in path.split("/")):
+            raise WeightsNotFound(f"the hub's listing of {repo} holds {path!r}, a path the pool's agent will not write")
+    for pattern in include or []:
+        # Matched before the pool's own files are set aside, as the agent matches them.
+        if not any(fnmatch.fnmatchcase(path, pattern) for path, _ in files):
+            raise WeightsNotFound(f"no file in the hub's listing of {repo} matches {pattern!r}")
+    taken = [(path, size) for path, size in files
+             if (include is None or any(fnmatch.fnmatchcase(path, p) for p in include))
+             and not path.rsplit("/", 1)[-1].startswith(".gpm-")]
+    if not taken:
+        raise WeightsNotFound(f"{repo} holds no file to fetch")
+    return {"files": len(taken), "size_bytes": sum(size for _, size in taken), "all_files": include is None}
 
 
 def hub_url() -> str:
