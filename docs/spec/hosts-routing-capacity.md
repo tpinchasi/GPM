@@ -403,12 +403,17 @@ rented:
   `rented.models` beside `rent_profiles`; and a model in the set held by no configured host and
   no rented profile.
 - **A profile may list its models alone** (D211): `chat: [gemma4]`, where each model has exactly one
-  build a rented machine can run (a build naming no engine counts; a hosted API's does not). The file
+  build a rented machine can run (a build naming no engine counts; a hosted API's, or one for an
+  engine whose server a machine's own agent starts (D148), does not). The file
   is read as if each model's build were written. A model with several such builds needs the build
   said, and listing it alone is refused with the builds to choose from; one with none is refused.
   Both forms may sit in one file.
-- **A profile's engine is its builds'** (D211): a build naming no engine takes `rented.engine`. A
-  profile whose builds run on two engines is refused — a machine runs one engine. Machines of an
+- **A profile's engine is its builds'** (D211): the one engine its builds name. A build naming no
+  engine is any machine engine's and goes with the others; a profile none of whose builds names one
+  runs `rented.engine`. Where renting is set up (D172), a profile whose builds name two engines is
+  refused — a machine runs one engine — as is one whose engine no rented machine runs (a hosted
+  API, `auto`, an engine started by a machine's own agent). While renting is not set up, the file
+  is read as before, by `rented.engine` alone. Machines of an
   engine other than `rented.engine` start as `rented.engine_setup.<engine>` says (`image`, `images`,
   `engine_start`, `engine_options`, `engine_port`, each as its top-level namesake), or with that
   engine's defaults where it has no entry; the top-level fields are `rented.engine`'s setup, so

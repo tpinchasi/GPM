@@ -99,7 +99,7 @@ def test_a_profiles_engine_is_its_builds_and_an_unmarked_build_takes_rented_engi
 
 def test_a_profile_mixing_two_engines_is_refused():
     with pytest.raises(ValueError, match=r"holds builds for ollama and container: a machine runs one engine — split it"):
-        config({"mixed": {CHAT: "chat:7b", IMAGES: PAINTER}}, containers=True)
+        config({"mixed": {EMBED: "embed:v1", IMAGES: PAINTER}}, containers=True)
 
 
 def test_until_the_second_stage_every_profile_runs_rented_engine():
@@ -172,3 +172,83 @@ def test_a_container_profiles_build_is_its_image_and_port():
     assert loaded.rented_container_build("images").tag == PAINTER
     assert loaded.rented_image(profile="images") == PAINTER
     assert loaded.engine_port(profile="images") == 8080
+
+
+# --- found by review ---
+
+
+def _not_set_up(profiles, catalog, model_set, hosts, **rented):
+    """A pool whose renting is not set up (D172): no disk, no hourly ceiling."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": model_set, "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]},
+        "catalog": catalog,
+        "hosts": hosts,
+        "rented": {"provider": "fake", "model_profiles": profiles, **rented},
+    })
+
+
+LAPTOP = {"id": "laptop", "kind": "local", "workers": 1, "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}
+
+
+def test_while_renting_is_not_set_up_the_file_is_read_as_before():
+    """Found by review: these loaded before D211, and the per-engine checks refused them though
+    nothing could be rented. Until renting is set up, `rented.engine` alone is checked."""
+    split = _not_set_up({"e": {EMBED: "embed:v1"}}, {EMBED: CATALOG[EMBED]}, [EMBED],
+                        [{**LAPTOP, "models": [EMBED]}], split_across_cards={"e": 2})
+    assert not split.rented.set_up and split.rented_engines() == ["vllm"]
+
+    hosted = _not_set_up({"api": {CLAUDE: "claude-model"}}, {CHAT: CATALOG[CHAT], CLAUDE: CATALOG[CLAUDE]},
+                         [CHAT, CLAUDE],
+                         [{**LAPTOP, "models": [CHAT]},
+                          {"id": "api", "kind": "hosted", "engine": "anthropic-api",
+                           "transport": {"type": "https", "base_url": "https://api.example/v1"}}])
+    assert hosted.engines_in_use() == ["ollama", "anthropic-api", "vllm"]
+
+
+def test_a_profile_whose_engine_no_rented_machine_runs_is_refused():
+    with pytest.raises(ValueError, match=r"rented.model_profiles.api holds builds for anthropic-api, which a rented "
+                                         r"machine cannot run: it is a hosted API"):
+        PoolConfig.model_validate({
+            "pool": {"name": "test", "model_set": [CHAT, CLAUDE], "models_per_host": "declared"},
+            "auth": {"app_keys": ["k"]},
+            "catalog": {CHAT: CATALOG[CHAT], CLAUDE: CATALOG[CLAUDE]},
+            "hosts": [{**LAPTOP, "models": [CHAT]},
+                      {"id": "api", "kind": "hosted", "engine": "anthropic-api",
+                       "transport": {"type": "https", "base_url": "https://api.example/v1"}}],
+            "rented": {"provider": "fake", "engine": "ollama",
+                       "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                       "model_profiles": {"api": {CLAUDE: "claude-model"}}},
+        })
+
+
+SPEECH = "speech"
+SPEECH_BUILDS = {"variants": [{"tag": "org/Whisper-v3", "engine": "vllm", "serves": ["transcribe"]},
+                              {"tag": "org/whisper-ggml/ggml-large-v3.bin", "engine": "whisper-cpp", "serves": ["transcribe"]}]}
+
+
+WHISPER_BOX = {**LAPTOP, "models": [SPEECH], "engine": "whisper-cpp",
+               "agent": {"url": "http://127.0.0.1:8096", "bearer_env": "NOT_SET_FOR_TESTS"}}
+
+
+def test_models_alone_counts_only_builds_a_rented_machine_runs():
+    """Found by review: a whisper.cpp build (D148) was counted, so a model with one vLLM build and
+    one whisper.cpp build listed alone was refused as having two."""
+    audio = [{"image": "vllm/vllm-openai:v0.33.0", "min_driver": "580", "capabilities": ["audio-decoding"]}]
+    loaded = _not_set_up({"s": [SPEECH]}, {SPEECH: SPEECH_BUILDS}, [SPEECH], [WHISPER_BOX], images=audio)
+    assert loaded.rented.model_profiles["s"] == {SPEECH: "org/Whisper-v3"}
+    only_whisper = {"variants": [SPEECH_BUILDS["variants"][1]]}
+    with pytest.raises(ValueError, match="lists 'speech', which has no build a rented machine can run"):
+        _not_set_up({"s": [SPEECH]}, {SPEECH: only_whisper}, [SPEECH], [WHISPER_BOX])
+
+
+def test_unmarked_builds_go_with_the_engine_the_others_name():
+    """Found by review: a build naming no engine is any machine engine's, so a profile of one
+    unmarked build and one vLLM build is a vLLM profile, not a mixed one."""
+    profiles = {"p": {CHAT: "chat:7b", EMBED: "org/Embed-v1"}}
+    loaded = _not_set_up(profiles, {CHAT: CATALOG[CHAT], EMBED: CATALOG[EMBED]}, [CHAT, EMBED],
+                         [{**LAPTOP, "models": [CHAT, EMBED]}], engine="ollama")
+    assert loaded.profile_engine("p") == "vllm"
+    with pytest.raises(ValueError, match=r"more than one engine \(ollama, vllm\)") as refused:
+        config(profiles)
+    assert "holds builds for" not in str(refused.value), "not refused as mixed"
