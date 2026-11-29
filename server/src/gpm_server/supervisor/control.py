@@ -558,7 +558,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "models": [{"model": model, "build": build, "size_gb": sizes.get(model)} for model, build in models.items()],
                 "needs": needs.as_dict() if needs else None,
                 "cards_per_copy": cards,
-                "proxy": fleet.proxy_for(list(models)) if fleet is not None else None,
+                "proxy": fleet.proxy_for(list(models), supervisor.config.profile_engine(name)) if fleet is not None else None,
             })
         return view
 
@@ -718,7 +718,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             _pinned(
                                 variants_for_host(list(host.builds), supervisor.config.catalog,
                                                   frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)
-                                if host.builds else rented_variants,
+                                if host.builds else (rented_variants if fleet.engine_of(host).name
+                                                      == supervisor.config.rented_engine() else variants_for_host(
+                                    fleet.rented_models, supervisor.config.catalog,
+                                    frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)),
                                 host.builds),
                             getattr(host, "resident", frozenset()),
                             getattr(host, "resident", frozenset()),

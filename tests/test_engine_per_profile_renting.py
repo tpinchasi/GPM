@@ -5,11 +5,18 @@ imaged, started, recorded and published with its own profile's engine, and a rep
 bought as the host it replaces was. Against the fake provider; nothing here spends money.
 """
 
+import dataclasses
+
+import httpx
 import pytest
 from gpm_server.config import PoolConfig
 from gpm_server.db import Database
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, default_offer
+from gpm_server.registry_logins import RegistryLogin
+from gpm_server.state import RouterState
+from gpm_server.supervisor import Supervisor
+from gpm_server.supervisor.control import create_control_app
 from gpm_server.supervisor.renting import Fleet
 
 BIG, PAINTER_MODEL = "big:26b", "painter"
@@ -109,24 +116,178 @@ async def test_a_replacement_is_bought_as_the_host_it_replaces(make_fleet):
     assert fleet.profile_for_new_host() == "images"
 
     await fleet.give_up_for_value(ollama, "worse value than the market", 0.5)
-    assert fleet.profile_for_new_host() == "chat", "bought as the host it replaces was"
+    assert fleet.profile_for_new_host(lease.lease_id) == "chat", "bought as the host it replaces was"
+    assert fleet.profile_for_new_host() == "images", "a hold is its lease's alone"
+    other = open_lease(fleet)
+    assert fleet.profile_for_new_host(other.lease_id) == "images", "another lease does not use it"
     replacement = await fleet.rent_one(lease, [])
     assert (replacement.profile, replacement.engine) == ("chat", "ollama")
-    assert fleet.profile_for_new_host() == "images", "the held replacement is done"
+    assert fleet.profile_for_new_host(lease.lease_id) == "images", "the held replacement is done"
+
+
+async def test_a_hold_never_comes_before_a_model_no_host_serves(make_fleet):
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    images = next(h for h in hosts if h.profile == "images")
+    ollama = next(h for h in hosts if h.profile == "chat")
+    await fleet.destroy(images, "gone")
+    fleet.replace_later(ollama)
+    assert fleet.profile_for_new_host(lease.lease_id) == "images", "the painter has no host at all: it comes first"
+
+
+async def test_a_hold_no_offer_meets_is_used_by_one_search_and_blocks_nothing(make_fleet):
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    ollama = next(h for h in hosts if h.profile == "chat")
+    fleet.replace_later(ollama)
+    fleet.provider.offers = []
+    assert await fleet.rent_one(lease, []) is None
+    assert fleet.replacement_profiles == [], "used by the search that found nothing"
+    fleet._waiting_by_model = {PAINTER_MODEL: 5}
+    assert fleet.profile_for_new_host(lease.lease_id) == "images"
+
+
+async def test_a_lost_re_bid_holds_the_profile_for_its_replacement(make_fleet):
+    fleet = make_fleet(config(mode="interruptible"))
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    ollama = next(h for h in hosts if h.profile == "chat")
+    ollama.rebid_at = 0.0  # re-bid long ago, and the machine is still not ours
+    fleet.provider.evict(ollama.instance.instance_id)
+    await fleet.handle_evictions()
+    assert any(e["kind"] == "rebid_lost" for e in fleet.events.recent(20))
+    assert fleet.profile_for_new_host(lease.lease_id) == "chat"
+
+
+# --- what a mixed pool says and keeps ---
+
+
+async def test_a_container_profiles_private_image_is_given_its_login_in_a_pool_of_another_engine(make_fleet):
+    """Found by review: the login was decided by the pool-wide container build, which a pool whose
+    rented.engine is another has none of — so the machine was created unable to pull."""
+    fleet = make_fleet(config(rent=("chat", "images")))
+    login = RegistryLogin("registry.example", "me", "not-a-real-password", "k1")
+    fleet.registry_login = lambda image: login if image.startswith("registry.example/") else None
+    lease = open_lease(fleet)
+    chat, images = await fleet.rent_one(lease, []), await fleet.rent_one(lease, [])
+    assert images.profile == "images" and fleet.provider.registry_logins[images.instance.instance_id] == login
+    assert chat.instance.instance_id not in fleet.provider.registry_logins, "Ollama's image needs none"
+
+    refusing = make_fleet(config(rent=("chat", "images")))
+    refusing.provider.capabilities = dataclasses.replace(refusing.provider.capabilities, private_images=False)
+    refusing.registry_login = fleet.registry_login
+    lease = open_lease(refusing)
+    assert (await refusing.rent_one(lease, [])).profile == "chat"
+    assert await refusing.rent_one(lease, []) is None
+    assert "takes a registry login, and registry.example needs one" in (refusing.last_refusal or "")
+    assert refusing.provider.calls.count("create") == 1
+
+
+async def test_a_container_profile_with_weights_gets_its_agent_first_in_a_pool_of_another_engine(make_fleet):
+    weighted = {**CATALOG, PAINTER_MODEL: {"variants": [{**CATALOG[PAINTER_MODEL]["variants"][0],
+                                                          "weights": {"hub": "org/painter-weights"}}]}}
+    cfg = PoolConfig.model_validate({**config().model_dump(mode="json", exclude_none=True), "catalog": weighted})
+    fleet = make_fleet(cfg)
+    lease = open_lease(fleet)
+    host = next(h for h in [await fleet.rent_one(lease, []) for _ in range(2)] if h.profile == "images")
+    assert fleet.weights_through_agent(host)
+    onstart = fleet.provider.instances[host.instance.instance_id].spec.onstart
+    assert fleet.rented_weights_dir(host.builds) in onstart, "the start waits for the weights"
+
+
+async def test_a_mixed_pool_survives_a_restart_each_host_on_its_engine_and_port(make_fleet):
+    from gpm_server.db import HostRow
+
+    first = make_fleet(config())
+    lease = open_lease(first)
+    hosts = [await first.rent_one(lease, []) for _ in range(3)]
+    successor = make_fleet(config())
+    successor.provider = first.provider
+    rows = [HostRow(host_id=h.host_id, kind="rented-interruptible", transport_type="http", priority=20,
+                    dial_url="http://x", state="ready", workers=h.workers, capabilities=(), variants={},
+                    resident=frozenset(), lease_id=h.lease_id, provider_ref=first.published_ref(h),
+                    hourly_rate=h.bid_hourly) for h in hosts]
+    await successor.adopt(rows)
+    for h in hosts:
+        adopted = successor.hosts[h.host_id]
+        assert (adopted.engine, adopted.engine_port) == (h.engine, h.engine_port)
+        assert successor.engine_of(adopted).name == h.engine
+
+
+async def test_published_rows_and_console_rows_say_each_hosts_own_engine(tmp_path):
+    cfg = config()
+    cfg.auth.admin_keys = ["gpmx_mixed_admin"]
+    database = Database(tmp_path / "gpm.sqlite3")
+    try:
+        supervisor = Supervisor(cfg, database)
+        fleet = supervisor.fleet
+        fleet.provider_for("fake").offers = [default_offer(f"o-{i}", f"m-{i}") for i in range(1, 6)]
+        lease = open_lease(fleet)
+        hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+        for h in hosts:
+            h.dial_url = "http://127.0.0.1:1"
+        supervisor._publish_rented()
+        published = {row.host_id: row.engine for row in supervisor.table.all() if row.host_id in fleet.hosts}
+        assert published == {h.host_id: h.engine for h in hosts}
+
+        app = create_control_app(supervisor, cfg)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://pool") as client:
+            status = (await client.get("/pool/status", headers={"Authorization": "Bearer gpmx_mixed_admin"})).json()
+        assert {r["host_id"]: r["engine"] for r in status["rented"]} == {h.host_id: h.engine for h in hosts}
+    finally:
+        database.close()
+
+
+async def test_images_are_refreshed_for_every_engine_the_pool_rents(tmp_path):
+    database = Database(tmp_path / "gpm.sqlite3")
+    try:
+        cfg = config(image=None, engine_setup={})
+        supervisor = Supervisor(cfg, database)
+        asked = []
+        supervisor.fleet.image_tracker.due = lambda engines: True
+        async def refresh(engines):
+            asked.append(list(engines))
+        supervisor.fleet.image_tracker.refresh = refresh
+        supervisor._refresh_images()
+        await supervisor._image_refresh
+        assert asked == [["vllm", "ollama"]], "every rented engine with no image named; the container build has none"
+    finally:
+        database.close()
+
+
+def test_the_router_counts_a_rented_profile_of_another_engine_as_a_holder(tmp_path):
+    """Found by review: only `rented.engine`'s builds counted, so a request only a vLLM profile could
+    serve was refused `input_not_accepted` in a pool renting Ollama by default."""
+    vision = {"variants": [{"tag": "org/Vision-8B", "engine": "vllm", "inputs": ["image"]}]}
+    cfg = PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": ["vision"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": {"vision": vision}, "hosts": [],
+        "rented": {"provider": "fake", "engine": "ollama", "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                   "model_profiles": {"see": ["vision"]}, "rent_profiles": ["see"]},
+    })
+    database = Database(tmp_path / "gpm.sqlite3")
+    try:
+        state = RouterState(cfg, database)
+        assert any(h.host_id is None for h in state._holders["vision"]), "a rented vLLM machine could hold it"
+    finally:
+        database.close()
 
 
 # --- the per-engine checks the first stage could not reach ---
 
 
 def test_a_container_profile_beside_another_engine_holds_one_model_that_says_how_it_starts():
-    tiny = {"variants": [{"tag": "tiny:1b"}]}  # names no engine: goes with the container build
+    second = "registry.example/me/other@sha256:" + "c" * 64
+    other = {"variants": [{"tag": second, "engine": "container", "port": 8081, "start": ["python", "-m", "other"]}]}
     with pytest.raises(ValueError, match=r"rented.model_profiles.both holds one model"):
         PoolConfig.model_validate({
-            "pool": {"name": "test", "model_set": [BIG, PAINTER_MODEL, "tiny"], "models_per_host": "declared"},
-            "auth": {"app_keys": ["k"]}, "catalog": {**CATALOG, "tiny": tiny}, "containers": {"enabled": True},
+            "pool": {"name": "test", "model_set": [BIG, PAINTER_MODEL, "other"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["k"]}, "catalog": {**CATALOG, "other": other}, "containers": {"enabled": True},
             "hosts": [],
             "rented": {"provider": "fake", "engine": "ollama", "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
-                       "model_profiles": {"chat": {BIG: BIG}, "both": {PAINTER_MODEL: PAINTER, "tiny": "tiny:1b"}},
+                       "model_profiles": {"chat": {BIG: BIG}, "both": {PAINTER_MODEL: PAINTER, "other": second}},
                        "rent_profiles": ["chat", "both"]},
         })
     no_start = {**CATALOG, PAINTER_MODEL: {"variants": [{"tag": PAINTER, "engine": "container", "port": 8080}]}}

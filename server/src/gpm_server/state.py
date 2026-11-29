@@ -165,7 +165,9 @@ class RouterState:
                 for variant in self._builds_of(name)
                 if any(self._engine_takes(engine, variant) for engine in engines)
             )
-        self._rented_engine = config.rented_engine() if config.rented is not None else None
+        # Every engine the pool rents machines of (D211): a request is held by a rented host where
+        # any of them could serve a build of it.
+        self._rented_engines = tuple(config.rented_engines()) if config.rented is not None else ()
         # Every name a request can reach a host by — catalogued names, build tags, the model
         # set's own names — judged now. A name learned some other way is judged when asked,
         # from the same learned facts.
@@ -207,11 +209,11 @@ class RouterState:
             for host_id, tags in self._host_tags.items()
             if variant.tag in tags
         ]
-        if self._rented_engine is not None:
+        if self._rented_engines:
             found += [
                 _Holder(None, variant.tag, variant.kinds(), variant.accepts())
                 for variant in self._builds_of(name)
-                if self._engine_takes(self._rented_engine, variant)
+                if any(self._engine_takes(engine, variant) for engine in self._rented_engines)
             ]
         return tuple(found)
 

@@ -427,7 +427,15 @@ rented:
   start, options and port, and the agent and weights its engine needs. What a host runs is kept in
   its record (`engine`, `engine_port`, D93), so a restarted supervisor, a restart, and the router's
   host table follow the machine, not what the pool buys now. A workload group's machine runs the
-  engine its builds name the same way.
+  engine its builds name the same way; a workload without a profile is given `rented.engine`'s
+  builds, and rents that engine's machines. `rented.engine_proxy` is `rented.engine`'s setting: a
+  machine of another engine runs the router in front of one process per model only where it holds
+  several models under an engine that serves one per process (D96, D111). Several container
+  images are several profiles, one model each, whatever `rented.engine` is.
+- **A profile whose engine differs from `rented.engine`** takes a build naming no engine only where
+  that engine can fetch it as written — a hub engine, a repository `owner/name` — and is refused
+  otherwise, saying which build; a profile holding a build no rented machine runs (a hosted API's)
+  is refused saying so.
 - With `rent_profiles` empty the pool rents as it did before profiles: `rented.models` and
   `pool.models_per_host` decide, and `rented.engine_proxy` puts the router on every machine.
   `models_per_host` still says what *configured* hosts hold.

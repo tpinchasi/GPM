@@ -208,8 +208,8 @@ def test_while_renting_is_not_set_up_the_file_is_read_as_before():
 
 
 def test_a_profile_whose_engine_no_rented_machine_runs_is_refused():
-    with pytest.raises(ValueError, match=r"rented.model_profiles.api holds builds for anthropic-api, which a rented "
-                                         r"machine cannot run: it is a hosted API"):
+    with pytest.raises(ValueError, match=r"rented.model_profiles.api holds 'claude' as 'claude-model', a build for "
+                                         r"anthropic-api, which a rented machine cannot run: it is a hosted API"):
         PoolConfig.model_validate({
             "pool": {"name": "test", "model_set": [CHAT, CLAUDE], "models_per_host": "declared"},
             "auth": {"app_keys": ["k"]},
@@ -243,11 +243,69 @@ def test_models_alone_counts_only_builds_a_rented_machine_runs():
         _not_set_up({"s": [SPEECH]}, {SPEECH: only_whisper}, [SPEECH], [WHISPER_BOX])
 
 
-def test_unmarked_builds_go_with_the_engine_the_others_name():
+def test_unmarked_builds_go_with_the_engine_the_others_name_where_it_can_fetch_them():
     """Found by review: a build naming no engine is any machine engine's, so a profile of one
-    unmarked build and one vLLM build is a vLLM profile, not a mixed one."""
-    profiles = {"p": {CHAT: "chat:7b", EMBED: "org/Embed-v1"}}
-    loaded = _not_set_up(profiles, {CHAT: CATALOG[CHAT], EMBED: CATALOG[EMBED]}, [CHAT, EMBED],
-                         [{**LAPTOP, "models": [CHAT, EMBED]}], engine="ollama")
+    unmarked build and one vLLM build is a vLLM profile, not a mixed one — but only where vLLM can
+    fetch the unmarked build as written. An Ollama tag is not a hub repository (D147)."""
+    with pytest.raises(ValueError, match=r"holds 'chat:7b' as 'chat:7b', which names no engine, and its other builds "
+                                         r"run vllm, which cannot fetch it as written \(a hub repository"):
+        config({"p": {CHAT: "chat:7b", EMBED: "org/Embed-v1"}})
+    repo = {"variants": [{"tag": "org/Chat-7B"}]}  # names no engine, and is a hub repository
+    loaded = PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": ["chat-repo", EMBED], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": {"chat-repo": repo, EMBED: CATALOG[EMBED]}, "hosts": [],
+        "rented": {"provider": "fake", "engine": "ollama", "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                   "model_profiles": {"p": {"chat-repo": "org/Chat-7B", EMBED: "org/Embed-v1"}}, "rent_profiles": ["p"]},
+    })
     assert loaded.profile_engine("p") == "vllm"
-    assert config(profiles).profile_engine("p") == "vllm", "where renting is set up too: not refused as mixed"
+
+
+def test_while_renting_is_not_set_up_a_profile_runs_rented_engine():
+    loaded = _not_set_up({"p": {EMBED: "org/Embed-v1"}}, {EMBED: CATALOG[EMBED]}, [EMBED],
+                         [{**LAPTOP, "models": [EMBED]}], engine="ollama")
+    assert loaded.profile_engine("p") == "ollama" and loaded.rented_engines() == ["ollama"]
+
+
+def test_while_renting_is_not_set_up_an_image_need_of_another_engine_is_not_asked():
+    """Found by review: as before D211, a profile rented while renting is not set up is judged by
+    `rented.engine` alone — a vLLM speech build there needs no audio image yet."""
+    loaded = _not_set_up({"speech": {SPEECH: "org/Whisper-v3"}}, {SPEECH: SPEECH_BUILDS}, [SPEECH], [WHISPER_BOX],
+                         engine="ollama", rent_profiles=["speech"])
+    assert not loaded.rented.set_up
+
+
+def test_a_hosted_build_beside_a_machines_build_is_refused_for_what_it_is_not_split():
+    with pytest.raises(ValueError, match=r"holds 'claude' as 'claude-model', a build for anthropic-api.*cannot run") as refused:
+        PoolConfig.model_validate({
+            "pool": {"name": "test", "model_set": [CHAT, CLAUDE], "models_per_host": "declared"},
+            "auth": {"app_keys": ["k"]}, "catalog": {CHAT: CATALOG[CHAT], CLAUDE: CATALOG[CLAUDE]},
+            "hosts": [{**LAPTOP, "models": [CHAT]},
+                      {"id": "api", "kind": "hosted", "engine": "anthropic-api",
+                       "transport": {"type": "https", "base_url": "https://api.example/v1"}}],
+            "rented": {"provider": "fake", "engine": "ollama",
+                       "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                       "model_profiles": {"both": {CHAT: "chat:7b", CLAUDE: "claude-model"}}},
+        })
+    assert "split it" not in str(refused.value)
+
+
+def test_several_container_images_are_several_profiles_under_a_container_pool():
+    second = "registry.example/me/other@sha256:" + "c" * 64
+    catalog = {IMAGES: CATALOG[IMAGES], "other": {"variants": [{"tag": second, "engine": "container", "port": 8081,
+                                                               "start": ["python", "-m", "other"]}]}}
+    loaded = PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": [IMAGES, "other"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": catalog, "containers": {"enabled": True}, "hosts": [],
+        "rented": {"provider": "fake", "engine": "container",
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                   "model_profiles": {"a": [IMAGES], "b": ["other"]}, "rent_profiles": ["a", "b"]},
+    })
+    assert loaded.engine_port(profile="a") == 8080 and loaded.engine_port(profile="b") == 8081
+    with pytest.raises(ValueError, match=r"rented.model_profiles.ab holds one model"):
+        PoolConfig.model_validate({
+            "pool": {"name": "test", "model_set": [IMAGES, "other"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["k"]}, "catalog": catalog, "containers": {"enabled": True}, "hosts": [],
+            "rented": {"provider": "fake", "engine": "container",
+                       "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                       "model_profiles": {"ab": {IMAGES: PAINTER, "other": second}}, "rent_profiles": ["ab"]},
+        })

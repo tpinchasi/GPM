@@ -647,10 +647,10 @@ class Fleet:
         #: Images a host's agent found not to carry what they were listed as carrying, by image
         #: (D146): not rented again for those needs while this supervisor runs.
         self.images_lacking: dict[str, set[str]] = {}
-        #: Profiles of machines given up whose lease still wants them, with when (D211): the next
-        #: machine is bought as one of them, so a replacement holds what the host it replaces held,
-        #: on the same engine, rather than whatever the choice of a profile would say afresh.
-        self.replacement_profiles: list[tuple[str, float]] = []
+        #: Profiles of machines given up, each with its lease and when (D211): that lease's next
+        #: machine is bought as it, so a replacement holds what the host it replaces held, on the same
+        #: engine, rather than whatever the choice of a profile would say afresh. Used by one search.
+        self.replacement_profiles: list[tuple[str, Optional[str], float]] = []
         #: The engine's newest releases, where the pool names no image (D177).
         from ..engine_images import ImageTracker
 
@@ -1262,8 +1262,8 @@ class Fleet:
         process per model (D96): where the pool says so, or where it holds several models under
         an engine that serves one per process (D111) — a profile of two is a router of two. For
         the machine's own engine (D211); `rented.engine` where none is said."""
-        if self.rented.engine_proxy:
-            return True
+        if self.rented.engine_proxy and (engine is None or engine == self.config.rented_engine()):
+            return True  # `rented.engine`'s setting (D96); another engine's machines follow their own rule (D211)
         many = len(models) > 1 if models is not None else False
         runs = self._engine_named(engine) if engine else self.engine
         return many and bool(getattr(runs, "serves_one_model", False))
@@ -1659,24 +1659,23 @@ class Fleet:
         model at a time (D94)? Then which it is bought for, and which may be let go, matter."""
         return bool(self.rented.rent_profiles) or self.one_model_per_host
 
-    def profile_for_new_host(self) -> Optional[str]:
+    def profile_for_new_host(self, lease_id: Optional[str] = None, use_hold: bool = False) -> Optional[str]:
         """Which profile the next machine is bought as (D111) — D95's rule, over profiles.
 
         1. **A profile holding a model no host serves** — the first such model in the order the
-           operator listed profiles, and the first profile holding it. Availability first.
-        2. **Otherwise the profile whose models' requests are waiting most.**
-        3. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
+           operator listed profiles, and the first profile holding it — or, of those, the one this
+           lease holds for a host it lost (D211). Availability first.
+        2. **Otherwise the profile this lease holds for a host it lost** (D211).
+        3. **Otherwise the profile whose models' requests are waiting most.**
+        4. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
+
+        `use_hold`: the rental about to search, which uses up the hold it follows, found or not.
         """
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
         names = list(profiles)
-        now = time.time()
-        self.replacement_profiles = [(p, at) for p, at in self.replacement_profiles
-                                     if p in profiles and now - at < self.REPLACEMENT_HOLD_S]
-        if self.replacement_profiles:
-            # A replacement first: it is bought as the host it replaces was (D211).
-            return self.replacement_profiles[0][0]
+        held = self._holds(lease_id, profiles)
         live = self.hosts_of(None)
         serving: dict[str, int] = {}
         for host in live:
@@ -1684,7 +1683,11 @@ class Fleet:
                 serving[model] = serving.get(model, 0) + 1
         for model in self.rented_models:
             if not serving.get(model):
-                return next(name for name in names if model in profiles[name])
+                holding = [name for name in names if model in profiles[name]]
+                chosen = next((name for name in held if name in holding), holding[0])
+                return self._held(chosen, lease_id, use_hold)
+        if held:
+            return self._held(held[0], lease_id, use_hold)
 
         waiting = getattr(self, "_waiting_by_model", {})
         demand = {name: sum(waiting.get(model, 0) for model in profiles[name]) for name in names}
@@ -1699,16 +1702,36 @@ class Fleet:
     REPLACEMENT_HOLD_S = 1800.0
 
     def replace_later(self, host: RentedHost) -> None:
-        """Hold this host's profile for the machine that replaces it (D211)."""
-        if host.profile and not host.workload:
-            self.replacement_profiles.append((host.profile, time.time()))
+        """Hold this host's profile for the machine its lease buys to replace it (D211)."""
+        if host.profile and not host.workload and host.lease_id:
+            self.replacement_profiles.append((host.profile, host.lease_id, time.time()))
+
+    def _holds(self, lease_id: Optional[str], profiles: Mapping[str, Any]) -> list[str]:
+        """The profiles this lease holds for hosts it lost, oldest first. A hold whose lease has
+        closed, whose profile is no longer rented, or that is older than the hold, is dropped."""
+        now = time.time()
+
+        def standing(lease: Optional[str]) -> bool:
+            found = self.leases.get(lease) if lease else None
+            return found is not None and found.is_open
+
+        self.replacement_profiles = [(p, lease, at) for p, lease, at in self.replacement_profiles
+                                     if p in profiles and now - at < self.REPLACEMENT_HOLD_S and standing(lease)]
+        return [p for p, lease, _ in self.replacement_profiles if lease_id is not None and lease == lease_id]
+
+    def _held(self, profile: str, lease_id: Optional[str], use: bool) -> str:
+        """`profile`, chosen; where it was this lease's hold and a rental is about to search for it,
+        the hold is used up — one search, whatever it finds, so a hold no offer meets cannot
+        keep the pool from buying anything else."""
+        if use and lease_id is not None:
+            for i, (held, lease, _) in enumerate(self.replacement_profiles):
+                if held == profile and lease == lease_id:
+                    del self.replacement_profiles[i]
+                    break
+        return profile
 
     def _replaced(self, profile: Optional[str]) -> None:
-        """A machine was bought as this profile: one held replacement of it is done."""
-        for i, (held, _) in enumerate(self.replacement_profiles):
-            if held == profile:
-                del self.replacement_profiles[i]
-                return
+        """Kept for callers that record a rental; a hold is used up by the search that follows it."""
 
     def builds_for_new_host(self) -> dict[str, str]:
         """The builds the next machine is bought to fetch, where a profile names them."""
@@ -2096,11 +2119,13 @@ class Fleet:
                 lease_id=host.lease_id,
             )
 
-    def registry_login_for(self, image: str) -> Any:
-        """The operator's login for `image`'s registry, for a container build (D183) — None for any
-        other engine's image, or where none is saved."""
+    def registry_login_for(self, image: str, builds: Optional[Mapping[str, str]] = None) -> Any:
+        """The operator's login for `image`'s registry, where it is the image of the container build
+        being rented (D183) — that machine's own builds' (D211) — None for any other engine's image,
+        or where none is saved."""
         found = getattr(self, "registry_login", None)
-        if found is None or self.config.rented_container_build() is None:
+        container = self.container_build_for(builds)
+        if found is None or container is None or container.tag != image:
             return None
         return found(image)
 
@@ -3809,6 +3834,7 @@ class Fleet:
                     host_id=host.host_id,
                     lease_id=host.lease_id,
                 )
+                self.replace_later(host)
                 await self.destroy(host, "outbid, and the re-bid did not win it back")
                 continue
 
@@ -3881,6 +3907,7 @@ class Fleet:
 
             if decision.action == "rebid":
                 if capped is None:
+                    self.replace_later(host)
                     await self.destroy(host, "re-bid would cross a ceiling")
                     continue
                 try:
@@ -4725,9 +4752,12 @@ class Fleet:
         else:
             # Which profile and models this machine is bought for, decided before the search: what
             # it will hold sets the least card and disk worth looking at (D94, D111).
-            profile = self.profile_for_new_host()
-            for_this_host = self.models_for_new_host()
-            builds = self.builds_for_new_host()
+            profile = self.profile_for_new_host(lease.lease_id, use_hold=True)
+            if profile is not None:
+                for_this_host = tuple(self.rented.model_profiles[profile])
+                builds = dict(self.rented.model_profiles[profile])
+            else:
+                for_this_host, builds = self.models_for_new_host(), {}
             cards_per_copy = self.rented.cards_per_copy(profile)
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
@@ -4903,7 +4933,7 @@ class Fleet:
 
             provider = self.provider_for(offer)
             try:
-                login = self.registry_login_for(image)
+                login = self.registry_login_for(image, builds)
             except Exception as exc:  # noqa: BLE001 — said, and nothing rented this round
                 # The saved logins cannot be read (D183): an image needing one, rented without it,
                 # would bill until it is given up, never having pulled.
