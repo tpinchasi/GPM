@@ -380,3 +380,43 @@ def test_a_profile_of_one_model_is_offered_every_source(make_pool):
         text = page.js("__editing().textContent")
         assert "on the model hub and in Ollama's library" in text, "a container profile of one model is not held to its engine"
         assert [BIG, BIG_FP4] in page.js("__poolRows()") and [BIG, BIG] in page.js("__poolRows()")
+
+
+def test_the_plan_says_which_image_changed_and_how(make_pool):
+    """From review: an image's least driver changed and the plan said "its images changes from A to A"."""
+    data = with_rented(POOL, engine_setup={"ollama": {"images": [{"image": OLLAMA_IMAGE, "min_driver": "550"}]}})
+    supervisor, api, path, _ = make_pool(data)
+    text = path.read_text().replace("min_driver: '550'", "min_driver: '580'").replace('min_driver: "550"', 'min_driver: "580"')
+    assert "580" in text
+    said = [c["detail"] for c in api.post("/pool/config/plan", json={"text": text}).json()["changes"] if c["kind"] == "engine_setup"]
+    assert said == [f"ollama's rented machines: image {OLLAMA_IMAGE}'s least driver changes from 550 to 580; "
+                    "it applies to hosts rented from now on"]
+
+
+def test_each_engines_fetch_hint_is_said_alike_by_the_file_and_the_console(pool):
+    """whisper.cpp's builds are one .bin file of a hub repository, not a repository."""
+    supervisor, api, _, _ = pool
+    offers = api.get("/pool/status").json()["engine"]["offers"]
+    assert offers["whisper-cpp"]["fetch_hint"] == supervisor.config._fetch_hint("whisper-cpp")
+    assert "owner/repo/file.bin" in offers["whisper-cpp"]["fetch_hint"]
+    assert offers["vllm"]["fetch_hint"] == supervisor.config._fetch_hint("vllm")
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+@pytest.mark.timeout(240)
+def test_the_default_engine_warns_of_builds_it_cannot_fetch_and_a_profile_of_one_is_held_to_it(make_pool):
+    """From review: choosing an engine for builds that name none said nothing until the save was
+    refused; and a profile of one model took such a build the engine cannot fetch."""
+    supervisor, api, path, url = make_pool(OLLAMA_POOL)
+    with open_page(f"{url}/ui/#rented/engine") as page:
+        _open(page, url)
+        assert not page.js("!!__editor().querySelector('.default-engine-warning')")
+        page.js("{const s = __editor().querySelector('.default-engine select'); s.value = 'vllm'; s.dispatchEvent(new Event('change'));} true")
+        warning = page.js("__editor().querySelector('.default-engine-warning').textContent")
+        assert f'"{CHAT_TAG}" in small' in warning and "cannot fetch" in warning
+        page.js("__click('Replace the model…', __card('images'))")
+        page.js(f"""{{const t = __section("In the pool").nextElementSibling;
+            const tr = [...t.querySelectorAll(":scope > tbody > tr")].find((tr) => tr.querySelectorAll("td")[1].textContent === {json.dumps(CHAT_TAG)});
+            const b = tr.querySelectorAll("button"); b[b.length - 1].click();}} true""")
+        assert "cannot fetch it as written" in page.js("__editing().textContent")
+        assert page.js("__held(__card('images'))") == [[PAINTER_MODEL, PAINTER]], "nothing replaced"

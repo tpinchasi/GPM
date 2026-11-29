@@ -31,7 +31,15 @@ from pydantic import ValidationError
 
 from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
-from ..config import AUTO_ENGINES, HUB_REPO, ConfigError, EngineSetup, PoolConfig, Variant
+from ..config import (
+    AUTO_ENGINES,
+    HUB_REPO,
+    ConfigError,
+    EngineSetup,
+    PoolConfig,
+    Variant,
+    fetch_hint_of,
+)
 from ..configplan import (
     CannotEdit,
     Change,
@@ -249,8 +257,7 @@ def engine_offers() -> dict[str, Any]:
             # hub repository where it builds from the hub, or anything — so the console holds a
             # profile's builds to the rule the file does, without naming engines.
             "fetch_pattern": _fetch_pattern(engine),
-            "fetch_hint": getattr(engine, "build_tag_hint", None) or (
-                "a hub repository, owner/name" if getattr(engine, "builds_on_hub", False) else "a build it fetches"),
+            "fetch_hint": fetch_hint_of(engine),
             "options": {
                 key: {"label": option.label, "families": list(option.families)}
                 for key, option in (getattr(engine, "options", None) or {}).items()

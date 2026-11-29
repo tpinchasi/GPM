@@ -2584,6 +2584,21 @@ function fetchable(status, engine, tag) {
   try { return new RegExp(offer.fetch_pattern).test(tag); } catch (error) { return true; }
 }
 
+// The builds naming no engine that rented.engine, as chosen, cannot fetch as written (D211): each in a
+// profile none of whose builds names one, so it runs rented.engine. Said before the save is refused.
+function defaultEngineWarning(status, d) {
+  const cannot = [];
+  for (const p of d.profiles) {
+    if (p.models.some((m) => m.build && buildEngine(status, d, m.model, m.build))) continue;
+    for (const m of p.models) if (m.build && !fetchable(status, d.rented, m.build)) cannot.push(`"${m.build}" in ${p.name}`);
+  }
+  if (!cannot.length) return null;
+  const hint = ((status.engine.offers || {})[d.rented] || {}).fetch_hint || "a build it fetches";
+  return el("p", { class: "error default-engine-warning" },
+    `${d.rented} cannot fetch ${cannot.join(", ")} as written (it expects ${hint}): `
+    + "choose variants that name their engine, or keep the engine these were written for");
+}
+
 // The engines a rented machine can run, what a profile may pick builds of (D211).
 const rentableEngines = (status, d) => status.engine.rentable || [d.rented];
 
@@ -2644,6 +2659,7 @@ function profilesTab(status, draw) {
         el("select", { "aria-label": "rented.engine", onchange: (ev) => { d.rented = ev.target.value; d.migrated = false; draw(); } },
           ...[...new Set([d.rented, ...rentableEngines(status, d)])].map((name) =>
             el("option", { value: name, ...(d.rented === name ? { selected: true } : {}) }, name)))),
+      defaultEngineWarning(status, d),
       el("p", { class: "muted" },
         "Each machine the pool rents is bought as one ticked profile: one holding a model no host serves yet first, then the one whose requests are waiting most. "
         + "What a profile holds sets the least card and disk the search asks for."),
@@ -3135,8 +3151,9 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does, engine
   // A machine runs one engine (D211): a variant of another engine than the ones a profile already
   // holds is refused here, as the file would refuse it; and a build naming no engine goes with the
   // profile's engine only where that engine fetches it as written.
-  if (status && profile.several) {
-    const rest = profile.models.filter((m) => m.model !== model && m.build);
+  if (status) {
+    // A profile of one model keeps only the variant chosen; one of several, the others too.
+    const rest = profile.several ? profile.models.filter((m) => m.model !== model && m.build) : [];
     const others = [...new Set(rest.map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
     if (engine && others.length && !others.includes(engine)) {
       finder.error = `"${profile.name}" holds builds for ${others.join(" and ")}, and this one is for ${engine}: `
@@ -3146,11 +3163,11 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does, engine
     const runs = engine || others[0] || d.rented;
     const unmarked = rest.filter((m) => !buildEngine(status, d, m.model, m.build)).map((m) => m.build);
     if (!engine) unmarked.push(tag);
-    const cannot = rest.length ? unmarked.find((t) => !fetchable(status, runs, t)) : null;
+    const cannot = unmarked.find((t) => !fetchable(status, runs, t));
     if (cannot) {
       const hint = ((status.engine.offers || {})[runs] || {}).fetch_hint || "a build it fetches";
       finder.error = `"${cannot}" names no engine, and with this one "${profile.name}" runs ${runs}, which cannot fetch it as written `
-        + `(it expects ${hint}): choose a ${runs} variant of it, or put this in a profile of its own`;
+        + `(it expects ${hint}): choose a variant that names its engine${rest.length ? ", or put this in a profile of its own" : ""}`;
       return;
     }
   }

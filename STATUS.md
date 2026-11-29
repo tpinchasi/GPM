@@ -45,6 +45,10 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Next actions, in order
 
 - **D211, an engine per rented profile, built in stages on `feature/engine-per-profile`** (gpm-server 0.61.0, local, stacked on #120). **Stage 1 (configuration) is built**: profiles listing models alone, each profile's engine read from its builds (mixed refused), `rented.engine_setup.<engine>`, and the configuration's helpers taking a profile or an engine (`profile_engine`, `rented_engines`, `rented_setup`, `rented_image(engine, profile)`, `engine_port(engine, profile)`, `rented_container_build(profile)`, `image_needs(tags, engine)`). **Stage 2 (renting) is built**: each machine sized, imaged, started, recorded and published with its profile's engine; replacements keep their profile. **Stage 3 (console) is built** on `feature/engine-per-profile-console` (stacked on the stage-2 branch): each profile's engine on its card, the finder across every rentable engine with the cross-engine refusal, one Machine setup tab per engine, `engine_setup` written, and an engine switch moving setups in one write. Next: an independent review of stage 3, then push and a pull request on the owner's word.
+- **Follow-ups found in D211's review, older than D211, not done there** (the console's file editor, D51):
+  - an untouched console save re-quotes `engine:` and `image:`, and writes `model_profiles` / `rent_profiles` back on one line, losing comments inside them;
+  - `set_values` leaves a garbage tail when a value contains ` #`;
+  - a named `rented.image` cannot be cleared from the console without switching engines.
 - **Pull requests #119 (`fix/live-check-findings`, 0.59.0 / 0.22.0) and #120 (`feature/container-weights`, 0.60.0 / 0.23.0; D208, D209, D210), stacked: merge #119 first.** Pushed 2026-11-29. #120 holds:
   - a container build's `weights` fetched from the hub by the agent, with the agent going first (`--in-place`) on a rented machine that is the image;
   - download speeds measured and used instead of advertised ones;

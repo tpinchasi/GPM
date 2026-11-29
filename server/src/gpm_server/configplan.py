@@ -120,6 +120,10 @@ def _engine_setup_changes(current: PoolConfig, candidate: PoolConfig) -> list[Ch
             a, b = getattr(before, field), getattr(after, field)
             if a == b:
                 continue
+            if field == "images" and [i.image for i in a] == [i.image for i in b]:
+                # The same images, one of them described otherwise: say which, and what.
+                parts.extend(_image_changes(a, b))
+                continue
             if field == "images":
                 a, b = [i.image for i in a], [i.image for i in b]
             if b in (None, []):
@@ -130,6 +134,18 @@ def _engine_setup_changes(current: PoolConfig, candidate: PoolConfig) -> list[Ch
                 parts.append(f"its {label} changes from {_said(a)} to {_said(b)}")
         changes.append(Change("engine_setup", f"{engine}'s rented machines: {'; '.join(parts)}; it applies to hosts rented from now on"))
     return changes
+
+
+def _image_changes(before: Sequence[Any], after: Sequence[Any]) -> list[str]:
+    """What changed about each image named on both sides: its least driver, note, capabilities."""
+    said = []
+    for old, new in zip(before, after, strict=True):
+        for field, label in (("min_driver", "least driver"), ("note", "note"), ("capabilities", "capabilities")):
+            a, b = getattr(old, field), getattr(new, field)
+            if a != b:
+                said.append(f"image {new.image}'s {label} changes from {_said(a) if a not in (None, []) else 'none'} "
+                            f"to {_said(b) if b not in (None, []) else 'none'}")
+    return said
 
 
 def _said(value: Any) -> str:

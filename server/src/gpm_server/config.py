@@ -2371,8 +2371,7 @@ class PoolConfig(BaseModel):
             found = get_engine(engine)
         except EngineNotFound:
             return "a build it fetches"
-        return getattr(found, "build_tag_hint", None) or ("a hub repository, owner/name"
-                                                         if getattr(found, "builds_on_hub", False) else "a build it fetches")
+        return fetch_hint_of(found)
 
     def _setup_named(self, engine: str) -> str:
         """Where this engine's setup is written: `rented` for `rented.engine`, else its own entry."""
@@ -3140,6 +3139,18 @@ class PoolConfig(BaseModel):
                     raise ValueError(
                         f"{name!r}'s build {variant.tag!r} is not one {variant.engine} can fetch: expected {hint}"
                     )
+
+
+def fetch_hint_of(engine: Any) -> str:
+    """What a build of this engine must look like, in words (D211) — said alike by the file's
+    refusals and the console: its own hint; else a hub repository where it builds from the hub and
+    states no rule of its own; else any build its rule takes."""
+    hint = getattr(engine, "build_tag_hint", None)
+    if hint:
+        return hint
+    if getattr(engine, "build_tag", None) is not None:
+        return "a build its own rule takes"
+    return "a hub repository, owner/name" if getattr(engine, "builds_on_hub", False) else "a build it fetches"
 
 
 def _profile_mapping(models: "dict[str, str] | list[str]") -> dict[str, str]:
