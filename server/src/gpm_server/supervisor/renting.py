@@ -1669,6 +1669,13 @@ class Fleet:
         model at a time (D94)? Then which it is bought for, and which may be let go, matter."""
         return bool(self.rented.rent_profiles) or self.one_model_per_host
 
+    @property
+    def one_at_a_time_per_profile(self) -> bool:
+        """Does the shared lease's one-at-a-time rule hold per profile (D213)? Where it rents to its
+        count one machine at a time (not by measured load, D66) as several profiles."""
+        return (self.rented.scale.one_at_a_time and self.rented.allocation != "dynamic"
+                and len(self.rented.profiles_rented()) > 1)
+
     def profile_for_new_host(self, lease_id: Optional[str] = None, holds: bool = True) -> Optional[str]:
         """Which profile the next machine is bought as (D111) — D95's rule, over profiles.
 
@@ -1679,6 +1686,14 @@ class Fleet:
         3. **Otherwise the profile whose models' requests are waiting most.**
         4. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
 
+        Where the shared lease rents one machine at a time, that is one at a time per profile
+        (D213): a profile with a machine on its way is passed over while another has none, since a
+        machine of one profile never stands in for another's models — except where requests wait
+        only for profiles with a machine on their way: a machine nobody asks for is not bought
+        instead, and the choice is the profile waited for, whose machine the pass then waits for.
+        With every profile's machine on its way, the choice is made over all of them, and nothing is
+        rented until one lands.
+
         With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
         shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
         offer the operator named. Choosing never uses a hold up: the search that follows it does.
@@ -1686,9 +1701,12 @@ class Fleet:
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
-        names = list(profiles)
-        held = self._holds(lease_id, profiles) if holds else []
+        names = every = list(profiles)
         live = self.hosts_of(None)
+        if self.one_at_a_time_per_profile:
+            coming = {host.profile for host in live if host.state in ("scheduling", "preparing")}
+            names = [name for name in names if name not in coming] or names
+        held = [name for name in self._holds(lease_id, profiles) if name in names] if holds else []
         serving: dict[str, int] = {}
         for host in live:
             for model in self.models_of(host):
@@ -1696,14 +1714,19 @@ class Fleet:
         for model in self.rented_models:
             if not serving.get(model):
                 holding = [name for name in names if model in profiles[name]]
-                return next((name for name in held if name in holding), holding[0])
+                if holding:
+                    return next((name for name in held if name in holding), holding[0])
         if held:
             return held[0]
 
         waiting = getattr(self, "_waiting_by_model", {})
-        demand = {name: sum(waiting.get(model, 0) for model in profiles[name]) for name in names}
-        if any(demand.values()):
+        demand = {name: sum(waiting.get(model, 0) for model in profiles[name]) for name in every}
+        if any(demand[name] for name in names):
             return max(names, key=lambda name: (demand[name], -names.index(name)))
+        if any(demand.values()):
+            # Requests wait only for profiles with a machine on its way (D213): that machine may
+            # meet them, and one of another profile would be bought for nobody.
+            return max(every, key=lambda name: (demand[name], -every.index(name)))
 
         count = {name: sum(1 for host in live if host.profile == name) for name in names}
         return min(names, key=lambda name: (count[name], names.index(name)))
@@ -2407,13 +2430,9 @@ class Fleet:
             )
 
         lease = self.lease_of(open_leases, None)
-        rented_workers = sum(h.workers for h in self.hosts_of(None) if h.state == "ready")
-        demand = Demand(
-            wanted_workers=lease.workers if lease else 0,
-            ready_workers_higher_tiers=ready_workers_higher_tiers,
-            rented_workers=rented_workers,
-            overflow_age_s=(time.time() - self.unit(None).overflow_since) if self.unit(None).overflow_since else 0.0,
-            hosts_pending=sum(1 for h in self.hosts_of(None) if h.state in ("scheduling", "preparing")),
+        demand = self.shared_demand(
+            lease, ready_workers_higher_tiers,
+            (time.time() - self.unit(None).overflow_since) if self.unit(None).overflow_since else 0.0,
         )
         decision = decide_rent(
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
@@ -3999,9 +4018,7 @@ class Fleet:
                 back = await self.restart_idle_parked(lease, workload)
                 if back is not None:
                     return
-        mine = self.hosts_of(workload)
-        rented_workers = sum(h.workers for h in mine if h.state == "ready")
-        pending = sum(1 for h in mine if h.state in ("scheduling", "preparing"))
+        rented_workers = sum(h.workers for h in self.hosts_of(workload) if h.state == "ready")
         wanted = lease.workers if lease else 0
         overflow = max(0, wanted - ready_workers_higher_tiers - rented_workers)
 
@@ -4011,35 +4028,56 @@ class Fleet:
         elif overflow <= 0:
             unit.overflow_since = None
 
-        demand = Demand(
-            wanted_workers=wanted,
+        # One machine a pass — or, held per profile (D213), up to one of each profile: each is
+        # decided afresh, with the machines already on their way counted, and re-checked on its own.
+        for _ in range(len(self.rented.profiles_rented()) if self.one_at_a_time_per_profile else 1):
+            demand = self.shared_demand(lease, ready_workers_higher_tiers,
+                                        (now - unit.overflow_since) if unit.overflow_since else 0.0)
+            decision = decide_rent(
+                demand,
+                self._lease_view(lease) if lease else None,
+                self.rented.scale,
+                self.rented.workers,
+            )
+            if not decision.rent:
+                return
+
+            # Every cap is re-checked here, after the strategy has had its say.
+            refusal = self._refuse_for_caps(demand, lease)
+            if refusal is not None:
+                self.events.record(
+                    "rent_refused", refusal, numbers={"reasons": decision.reasons},
+                    lease_id=lease.lease_id if lease else None,
+                )
+                return
+
+            assert lease is not None
+            if await self.rent_one(lease, decision.reasons) is None:
+                return
+
+    def shared_demand(self, lease: Optional[Lease], ready_workers_higher_tiers: int,
+                      overflow_age_s: float) -> Demand:
+        """What the shared lease asks of the pool, as its renting pass weighs it — and as the plan
+        shows it. Held per profile (D213), the hosts on their way that count against one more are
+        those of the profile the next machine would be bought as, and every host on its way counts
+        towards the lease's workers: they come at once, but never beyond what it calls for."""
+        mine = self.hosts_of(None)
+        coming = [h for h in mine if h.state in ("scheduling", "preparing")]
+        profile, pending, on_their_way = None, len(coming), 0
+        if self.one_at_a_time_per_profile:
+            profile = self.profile_for_new_host(lease.lease_id if lease else None)
+            pending = sum(1 for h in coming if h.profile == profile)
+            on_their_way = sum(h.workers for h in coming)
+        return Demand(
+            wanted_workers=lease.workers if lease else 0,
             ready_workers_higher_tiers=ready_workers_higher_tiers,
-            rented_workers=rented_workers,
-            overflow_age_s=(now - unit.overflow_since) if unit.overflow_since else 0.0,
+            rented_workers=sum(h.workers for h in mine if h.state == "ready"),
+            overflow_age_s=overflow_age_s,
             hosts_pending=pending,
             rented_hosts=len([h for h in self.hosts.values() if not h.released]),
+            pending_profile=profile,
+            workers_on_their_way=on_their_way,
         )
-
-        decision = decide_rent(
-            demand,
-            self._lease_view(lease) if lease else None,
-            self.rented.scale,
-            self.rented.workers,
-        )
-        if not decision.rent:
-            return
-
-        # Every cap is re-checked here, after the strategy has had its say.
-        refusal = self._refuse_for_caps(demand, lease)
-        if refusal is not None:
-            self.events.record(
-                "rent_refused", refusal, numbers={"reasons": decision.reasons},
-                lease_id=lease.lease_id if lease else None,
-            )
-            return
-
-        assert lease is not None
-        await self.rent_one(lease, decision.reasons)
 
     async def _acquire_dynamically(
         self, lease: Lease, ready_workers_higher_tiers: int, load: Optional[Load],

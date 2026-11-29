@@ -297,7 +297,22 @@ A host is rented when all of these hold:
 | Overflow has persisted | 120 s | A short burst is not worth a multi-gigabyte model download |
 | The lease outlasts the start-up | ≥ 1 useful hour left after the estimated time to ready | A host ready as the run ends is pure cost |
 | Caps allow it | hosts, hourly burn, lease dollars ≥ start-up cost + one hour of burn | §4 |
-| Nothing is already on its way | no host `scheduling` or `preparing` | **One at a time** — a bad market yields one failed bid, not five |
+| Nothing is already on its way | no host `scheduling` or `preparing` — of the profile the next machine would be bought as, where machines are bought as several (D213) | **One at a time** — a bad market yields one failed bid, not five |
+
+**One at a time, per profile (D213).** Where the shared lease's machines are bought as several
+model profiles (hosts-routing-capacity.md §3.1), `scale.one_at_a_time` holds per profile: while a
+machine of a profile is on its way no second one of it is rented, but a machine of another profile
+may be, in the same pass — a machine of one profile never serves another's models, so waiting for
+it gains nothing. Each machine's profile is chosen in turn by §3.1's order, with the machines on
+their way counted, and a profile with one on its way passed over while another has none — unless
+requests wait only for profiles with a machine on its way: then the next is the profile waited
+for, and the pass waits for its machine rather than buy one nobody asks for. That choice is the
+next machine wherever one is shown or bought: the plan, the offers preview, an operator's named
+offer. The machines on their way count towards the lease: `overflow` then also subtracts the
+workers they will bring, so ready and coming together never pass its `workers`, and every check
+above and every cap is re-checked for each machine on its own. At most one machine of each profile
+is rented in a pass. A pool renting without profiles, or as one, is unchanged; so is dynamic
+allocation (§5.1), whose ramp decides how many at once.
 
 ### 5.1 Dynamic allocation (D66)
 

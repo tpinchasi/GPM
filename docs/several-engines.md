@@ -194,10 +194,12 @@ a program with a provisioning key (section 5): `profile="images"`.
 models.
 
 It rents up to a number of workers. Its `workers` is how many workers the pool
-should have ready in all. While it is open and may rent, the supervisor rents one machine at a
-time until the ready workers of every host the pool has reach that number. That includes your own
-machines and hosted APIs, as well as the rented machines. Each machine it rents is bought as a
-profile, chosen in this order:
+should have ready in all. While it is open and may rent, the supervisor rents machines until the
+workers of every host the pool has — ready, or a rented machine still coming up — reach that
+number. That includes your own machines and hosted APIs, as well as the rented machines. Machines
+of different profiles are rented together, in the same pass; a second machine of a profile waits
+until the first one is ready (D213, with `rented.scale.one_at_a_time` on, the default). Each
+machine it rents is bought as a profile, chosen in this order:
 
 1. a profile holding a model no host serves (the first such model, in the order profiles are
    listed);

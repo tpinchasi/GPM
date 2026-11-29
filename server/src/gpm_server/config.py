@@ -1093,7 +1093,8 @@ class ScaleConfig(BaseModel):
     scale_up_after_s: float = 120.0
     scale_down_after_s: float = 600.0
     min_useful_hours: float = 1.0
-    #: A bad market yields one failed bid, not five.
+    #: A bad market yields one failed bid, not five. Held per profile where machines are bought
+    #: as several (D213): one of each may be on its way at once.
     one_at_a_time: bool = True
 
 

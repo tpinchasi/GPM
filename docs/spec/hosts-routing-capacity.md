@@ -386,7 +386,10 @@ rented:
   catalog lists first for that model. Which one: a profile holding a model no host serves first
   (the first such model, in the order profiles are listed), then the profile whose models'
   requests are waiting most, then the one with the fewest hosts. The same model may have a
-  different build in different profiles.
+  different build in different profiles. A host on its way counts as serving its models; where the
+  shared lease rents one machine at a time, a profile with a machine on its way is passed over while
+  another has none (unless requests wait only for profiles with one on its way), so machines of
+  different profiles come up side by side (D213, supervisor.md §5).
 - **A profile of one model is a host per model; a profile of several puts them on one machine**,
   each in its own process behind the machine's router where the engine serves one model per
   process (D96) — decided per machine by what it holds, not by a switch for the whole pool.
