@@ -27,7 +27,7 @@ from gpm_server.config import load_config
 from gpm_server.db import Database
 from gpm_server.supervisor import Supervisor
 from gpm_server.supervisor.control import create_control_app
-from test_engine_editor import ADMIN_KEY, BIG, EMBED, POOL_YAML, SMALL
+from test_engine_editor import ADMIN_KEY, BIG, EMBED, OLLAMA_START, POOL_YAML, SMALL
 
 pytestmark = pytest.mark.skipif(a_browser() is None, reason="no browser here")
 
@@ -85,9 +85,6 @@ window.__useHub = (model, variant) => {
 };
 window.__precision = (value) => {
   const s = __editing().querySelector(".filters select"); s.value = value; s.dispatchEvent(new Event("change")); return true;
-};
-window.__engine = (value) => {
-  const s = __editor().querySelector("select"); s.value = value; s.dispatchEvent(new Event("change")); return true;
 };
 window.__split = (cards) => {
   const s = __editing().querySelector('select[aria-label="split each model"]');
@@ -148,9 +145,9 @@ def test_a_profile_is_made_from_model_and_variant_rows_in_one_step(served):
         held = page.js("__held(__editor().querySelector('.profile'))")
         assert held == [[EMBED, EMBED], [SMALL, SMALL], [BIG, BIG]]
 
-        # Under vLLM those are no variant at all, and every row says so.
-        page.js("__engine('vllm')")
-        assert page.js("__cards()")[0]["text"].count("no vllm variant") == 3
+        # A profile runs its variants' engine (D211): these name none, so rented.engine, Ollama.
+        assert "runs ollama" in page.js("__cards()")[0]["text"].replace("\n", " ")
+        assert not page.js("!!__editor().querySelector('.row > select')"), "no single engine for every machine"
         page.js("__click('Remove profile', __editor().querySelector('.profile'))")
         page.js("__click('+ New profile')")
         assert page.js("!!__editing().querySelector('input.finder-search')"), "a new profile opens on the search"
@@ -205,6 +202,10 @@ def test_a_profile_is_made_from_model_and_variant_rows_in_one_step(served):
     written = yaml.safe_load(config_path.read_text())
     new = "gemma-4-26b-a4b-it"
     assert written["rented"]["engine"] == "vllm"
+    # rented.engine follows the profile that is rented (D211); Ollama's setup is kept under its own
+    # name, never left as vLLM's.
+    assert written["rented"]["engine_setup"] == {"ollama": {"image": "vastai/ollama:0.34.2", "engine_start": OLLAMA_START}}
+    assert not written["rented"].get("image")
     assert written["rented"]["model_profiles"] == {"chat": {new: NVFP4}}
     assert written["rented"]["rent_profiles"] == ["chat"]
     assert written["rented"]["split_across_cards"] == {"chat": 2}

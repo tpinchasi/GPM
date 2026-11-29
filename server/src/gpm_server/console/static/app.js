@@ -2510,19 +2510,35 @@ function enginePanel(engine) {
 // command rents machines that can never serve — and the file refuses every half-way state.
 const engineEdit = { draft: null, message: "" };
 
-// Suggested vLLM builds of the engine, newest first: a machine gets the first its driver runs (D92).
-const VLLM_IMAGE_SUGGESTIONS = [
-  { image: "vastai/vllm:v0.29.0-cuda-13.0", min_driver: "580", note: "newest; needs a recent driver" },
-  { image: "vastai/vllm:v0.29.0-cuda-12.9", min_driver: "550", note: "for older drivers" },
-];
+// How one engine's machines start, as the draft edits it (D211): rented.engine's from the
+// top-level fields, another's from rented.engine_setup.
+function setupDraft(s) {
+  return {
+    images: (s.images || []).length ? s.images.map((i) => ({ ...i })) : null,
+    image: s.image_named || "",
+    engine_start: s.engine_start || "",
+    engine_options: [...(s.engine_options || [])],
+  };
+}
 
 function engineDraft(status) {
   const e = status.engine || {};
   const rented = e.rented || e.name || "ollama";
   const images = (e.images || []).filter((i) => i.min_driver);
   const made = profilesFromStatus(status, rented);
+  const setups = {};
+  for (const [engine, s] of Object.entries(e.setups || {})) if (engine !== rented) setups[engine] = setupDraft(s);
+  setups[rented] = {
+    images: images.length ? images.map((i) => ({ ...i })) : null,
+    image: e.image || "",
+    engine_start: e.engine_start || "",
+    engine_options: [...(e.engine_options || [])],
+  };
   return {
+    // The engine of a build that names none, and of a workload without a profile (rented.engine);
+    // each profile runs its own builds' engine (D211).
     rented,
+    setups,
     profiles: made.profiles,
     migrated: made.migrated,
     // Models and variants found by searching, new to the pool's file: {model: [{tag, engine, size_gb}]}.
@@ -2531,22 +2547,41 @@ function engineDraft(status) {
     describe: {},
     // Which profile's finder is open, by index; one at a time.
     finding: null,
-    images: images.length ? images.map((i) => ({ ...i })) : null,
-    image: e.image || "",
-    engine_start: e.engine_start || "",
-    engine_options: [...(e.engine_options || [])],
     // What each engine's start can do, for the save to know whether a split may be sent.
     offers: e.offers || {},
   };
 }
 
+// The engine a build runs on as the draft knows it (D211): what it names, or null where it names
+// none — such a build goes with whichever engine its profile's other builds run.
+function buildEngine(status, d, model, tag) {
+  const added = (d.adds[model] || []).find((b) => b.tag === tag);
+  if (added) return added.engine || null;
+  const known = (status.engine.pool_variants || []).find((v) => v.model === model && v.tag === tag);
+  return known && known.marked ? known.engine : null;
+}
+
+// The engine a machine rented as this profile runs (D211): the one engine its builds name; a
+// profile none of whose builds names one runs rented.engine; an empty one has none yet. Two named
+// engines are a mistake the file refuses, said on the card.
+function profileEngine(status, d, profile) {
+  const named = [...new Set(profile.models.filter((m) => m.build).map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
+  if (named.length > 1) return { engine: null, mixed: named };
+  return { engine: named[0] || (profile.models.length ? d.rented : null), mixed: null };
+}
+
+// The engines a rented machine can run, what a profile may pick builds of (D211).
+const rentableEngines = (status, d) => status.engine.rentable || [d.rented];
+
 function engineSection(status) {
   if (!status.engine || !status.provider) return [];
   if (!engineEdit.draft) engineEdit.draft = engineDraft(status);
+  engineEdit.status = status;
   const box = el("div", {});
   const draw = () => refill(box, ...profilesTab(status, draw));
   draw();
-  return [imagePanel(status.renting?.images), box];
+  const byEngine = Object.values(status.renting?.images_by_engine || {});
+  return [...(byEngine.length > 1 ? byEngine.map((i) => imagePanel(i)) : [imagePanel(status.renting?.images)]), box];
 }
 
 // Which image new rented machines start from (D177): the engine's newest release, on trial until
@@ -2554,7 +2589,7 @@ function engineSection(status) {
 function imagePanel(images) {
   if (!images) return null;
   if (!images.tracked) {
-    return el("div", { class: "panel image-panel" }, el("strong", {}, "Engine image: "),
+    return el("div", { class: "panel image-panel" }, el("strong", {}, images.engine ? `Engine image — ${images.engine}: ` : "Engine image: "),
       el("span", { class: "mono" }, images.pinned.join(", ")),
       el("p", { class: "muted small-text" }, "Named in the file, so held to it. Remove rented.image (or set it to latest) to keep machines on the engine's newest release."));
   }
@@ -2583,16 +2618,13 @@ function imagePanel(images) {
 
 function profilesTab(status, draw) {
   const d = engineEdit.draft;
-  const available = status.engine.available || ["ollama"];
-  const engineSelect = el("select", { onchange: (ev) => { switchEngine(status, d, ev.target.value); draw(); } },
-    ...available.map((name) => el("option", { value: name, ...(d.rented === name ? { selected: true } : {}) }, name)));
   const note = el("span", { class: "muted" }, engineEdit.message);
   return [
     el("h2", {}, "Profiles — what each rented machine holds"),
     el("div", { class: "panel" },
-      el("div", { class: "row", style: "margin-top:0" },
-        el("span", {}, "Rented machines run"), engineSelect,
-        el("span", { class: "muted" }, "— every variant below is one this engine runs. Its image and start are under Machine setup.")),
+      el("p", { class: "muted", style: "margin-top:0" },
+        "Each machine runs one engine: its profile's, read from the variants it holds. A profile's variants are one engine's; "
+        + "each engine's image and start are under Machine setup."),
       el("p", { class: "muted" },
         "Each machine the pool rents is bought as one ticked profile: one holding a model no host serves yet first, then the one whose requests are waiting most. "
         + "What a profile holds sets the least card and disk the search asks for."),
@@ -2619,35 +2651,21 @@ function profilesTab(status, draw) {
   ];
 }
 
-function switchEngine(status, d, engine) {
-  d.rented = engine;
-  d.migrated = false;
-  // Only the options the chosen engine offers survive the switch; the file refuses the rest.
-  const offered = ((status.engine.offers || {})[engine] || {}).options || {};
-  d.engine_options = d.engine_options.filter((o) => o in offered);
-  if (engine === "vllm") {
-    d.images = d.images || VLLM_IMAGE_SUGGESTIONS.map((i) => ({ ...i }));
-    if (/ollama/i.test(d.engine_start)) d.engine_start = "";
-  }
-  // A variant is one engine's: keep a row only where the pool has a variant of that model for the
-  // new engine, and say which rows need choosing again.
-  for (const profile of d.profiles) {
-    for (const row of profile.models) {
-      const variant = variantsFor(status, d).find((v) => v.model === row.model);
-      Object.assign(row, variant ? { build: variant.tag, size_gb: variant.size_gb, precision: variant.precision } : { build: "", size_gb: null, precision: null });
-    }
-  }
-  finder.results = null;
-}
-
-// Every variant the pool already has that rented machines can run, a model and its variant
-// together — what "in the pool" offers, and what a profile's rows are checked against.
+// Every variant the pool already has that a rented machine can run, of any engine that can be
+// rented (D211), a model and its variant together — what "in the pool" offers. A variant naming no
+// engine is offered too: it goes with its profile's engine.
 function variantsFor(status, d) {
   const caps = new Set(status.engine.rented_capabilities || []);
+  const rentable = rentableEngines(status, d);
   const found = (status.engine.pool_variants || [])
-    .filter((v) => (!v.engine || v.engine === d.rented) && (v.requires || []).every((c) => caps.has(c)));
+    .filter((v) => (!v.marked || rentable.includes(v.engine)) && (v.requires || []).every((c) => caps.has(c)))
+    .map((v) => ({ ...v, engine: v.marked ? v.engine : null }));
   for (const [model, list] of Object.entries(d.adds)) {
-    for (const v of list) if (v.engine === d.rented) found.push({ model, tag: v.tag, size_gb: v.size_gb, precision: v.precision || null, requires: [] });
+    for (const v of list) {
+      if (rentable.includes(v.engine) && !found.some((x) => x.model === model && x.tag === v.tag)) {
+        found.push({ model, tag: v.tag, engine: v.engine, size_gb: v.size_gb, precision: v.precision || null, requires: [] });
+      }
+    }
   }
   return found;
 }
@@ -2689,7 +2707,7 @@ function traitWords(t) {
 
 // What the build does, chosen here, and whether the engine rented hosts run can do it at all —
 // said before saving, as the file's own check would refuse it after.
-function doesCell(status, d, m, draw) {
+function doesCell(status, d, m, draw, engine) {
   if (!m.build) return el("td", {}, "—");
   const t = traitsOf(status, d, m.model, m.build);
   const current = DOES.find((o) => sameList(o.serves, t.serves) && sameList(o.inputs, t.inputs));
@@ -2699,14 +2717,15 @@ function doesCell(status, d, m, draw) {
   } },
   ...(current ? [] : [el("option", { value: "", selected: true }, `as written: ${traitWords(t)}`)]),
   ...DOES.map((o) => el("option", { value: o.key, ...(current && current.key === o.key ? { selected: true } : {}) }, o.label)));
-  const can = ((status.engine.offers || {})[d.rented] || {}).kinds;
+  const can = ((status.engine.offers || {})[engine] || {}).kinds;
   const cannot = can ? (t.serves || ["chat", "embed"]).filter((k) => !can.includes(k)) : [];
   return el("td", {}, select, cannot.length ? el("div", { class: "error" },
-    `${d.rented} cannot serve ${cannot.map((k) => KIND_WORDS[k] || k).join(", ")}${d.rented === "ollama" ? " — rent vLLM for it" : ""}`) : null);
+    `${engine} cannot serve ${cannot.map((k) => KIND_WORDS[k] || k).join(", ")}${engine === "ollama" ? " — choose a vLLM variant for it" : ""}`) : null);
 }
 
 function profileCard(status, d, profile, i, draw) {
   const finding = d.finding === i;
+  const { engine, mixed } = profileEngine(status, d, profile);
   const shape = (several, label) => el("label", { class: "pick" },
     el("input", { type: "radio", name: `shape-${i}`, ...(profile.several === several ? { checked: true } : {}),
       onchange: () => {
@@ -2717,8 +2736,9 @@ function profileCard(status, d, profile, i, draw) {
       } }), el("span", {}, label));
   const rows = profile.models.map((m, at) => el("tr", {},
     el("td", { class: "mono" }, m.model),
-    el("td", { class: "mono" }, m.build || el("span", { class: "error" }, `no ${d.rented} variant — choose one`)),
-    doesCell(status, d, m, draw),
+    el("td", { class: "mono" }, m.build || el("span", { class: "error" }, `no ${engine || d.rented} variant — choose one`)),
+    el("td", { class: "mono" }, (m.build && buildEngine(status, d, m.model, m.build)) || el("span", { class: "muted" }, engine || "—")),
+    doesCell(status, d, m, draw, engine),
     el("td", {}, m.precision || "—"),
     el("td", { class: "num" }, m.size_gb ? `${m.size_gb} GB` : m.build ? el("span", { class: "muted" }, "not measured") : "—"),
     el("td", {}, el("button", { class: "small", title: "remove from this profile",
@@ -2731,6 +2751,8 @@ function profileCard(status, d, profile, i, draw) {
       el("input", { type: "text", class: "profile-name", value: profile.name, maxlength: "40", "aria-label": "profile name",
         oninput: (ev) => { profile.name = ev.target.value; } }),
       el("span", { class: "muted" }, "a machine holds"), shape(false, "one model"), shape(true, "several models"),
+      el("span", { class: "profile-engine" }, mixed ? el("span", { class: "error" }, `holds builds for ${mixed.join(" and ")}: a machine runs one engine — split it into two profiles`)
+        : engine ? el("span", {}, el("span", { class: "muted" }, "runs "), pill(engine)) : el("span", { class: "muted" }, "runs the engine of the first variant added")),
       el("span", { style: "margin-left:auto" }),
       el("button", { class: "small danger", onclick: () => {
         d.migrated = false;
@@ -2739,11 +2761,12 @@ function profileCard(status, d, profile, i, draw) {
         draw();
       } }, "Remove profile")),
     profile.models.length ? el("table", { class: "builds held" },
-      el("thead", {}, el("tr", {}, ...["Model", "Variant", "Does", "Precision", "Size", ""].map((h) => el("th", {}, h)))),
+      el("thead", {}, el("tr", {}, ...["Model", "Variant", "Engine", "Does", "Precision", "Size", ""].map((h) => el("th", {}, h)))),
       el("tbody", {}, ...rows)) : el("p", { class: "muted" }, "Holds nothing yet — add a model below."),
-    splitsAcross(status, d, profile, draw),
+    engine === "container" ? containerLine(status, profile) : null,
+    splitsAcross(status, d, profile, draw, engine),
     el("div", { class: "row" }, needsLine(profile.models, profile.cards || 1),
-      profile.several && d.rented === "vllm" && profile.models.length > 1
+      profile.several && engine === "vllm" && profile.models.length > 1
         ? el("span", { class: "muted" }, "· one vLLM process per model, the card's memory split between them") : null),
     finding
       ? finderView(status, d, profile, draw)
@@ -2754,8 +2777,20 @@ function profileCard(status, d, profile, i, draw) {
 // A model too large for one card, split across a group of them (D114): offered only for an
 // engine whose start can do it. The search then asks for whole groups of cards, each holding
 // that share of every model.
-function splitsAcross(status, d, profile, draw) {
-  if (!(((status.engine.offers || {})[d.rented] || {}).splits_across_cards)) return null;
+// A container profile starts from its build's image, with its start and port, and its weights
+// fetched from the hub where the build names them (D183, D208): no engine setup.
+function containerLine(status, profile) {
+  const m = profile.models.find((x) => x.build);
+  if (!m) return null;
+  const v = (status.engine.pool_variants || []).find((x) => x.model === m.model && x.tag === m.build) || {};
+  const w = v.weights;
+  return el("p", { class: "muted" }, "starts from its own image, ", el("span", { class: "mono" }, m.build),
+    w ? el("span", {}, " · weights from the hub: ", el("span", { class: "mono" }, w.hub),
+      w.include ? ` (${w.include.length} pattern${w.include.length === 1 ? "" : "s"})` : " (the agent's usual choice)") : null);
+}
+
+function splitsAcross(status, d, profile, draw, engine) {
+  if (!(((status.engine.offers || {})[engine] || {}).splits_across_cards)) return null;
   const select = el("select", { "aria-label": "split each model", onchange: (ev) => { profile.cards = Number(ev.target.value); draw(); } },
     ...[1, 2, 4, 8].map((n) => el("option", { value: String(n), ...((profile.cards || 1) === n ? { selected: true } : {}) },
       n === 1 ? "no — a copy on every card" : `across ${n} cards`)));
@@ -2881,18 +2916,37 @@ function measure(repo, redraw) {
   return undefined;
 }
 
+// Where a profile's new variants come from (D211): the model hub for an engine that builds from
+// it, Ollama's library for one that does not; a profile with an engine looks where its engine does,
+// an empty one in both — the variant it takes sets its engine.
+function finderSources(status, d, profile) {
+  const offers = status.engine.offers || {};
+  const rentable = rentableEngines(status, d).filter((e) => e !== "container" && e !== "onnx");
+  const { engine } = profileEngine(status, d, profile);
+  const known = profile.models.some((m) => m.build) ? engine : null;
+  const prefer = (list) => (list.includes(known) ? known : list.includes(d.rented) ? d.rented : list[0]) || null;
+  const hub = prefer(rentable.filter((e) => (offers[e] || {}).builds_on_hub));
+  const library = prefer(rentable.filter((e) => !(offers[e] || {}).builds_on_hub));
+  return {
+    hub: known && known !== hub ? null : hub,
+    library: known && known !== library ? null : library,
+  };
+}
+
 function finderView(status, d, profile, draw) {
   const v = finder;
-  const hubEngine = !!(((status.engine.offers || {})[d.rented] || {}).builds_on_hub);
+  const sources = finderSources(status, d, profile);
+  const hubEngine = !!sources.hub;
   const f = v.filters;
   const results = el("div", {});
-  const redraw = () => refill(results, ...finderResults(status, d, profile, draw, hubEngine, redraw));
+  const redraw = () => refill(results, ...finderResults(status, d, profile, draw, sources, redraw));
   const number = (key, placeholder) => el("input", { type: "number", step: "any", min: "0", style: "width:5rem",
     placeholder, value: f[key], oninput: (ev) => { f[key] = ev.target.value; redraw(); } });
   const select = (key, options) => el("select", { onchange: (ev) => { f[key] = ev.target.value; redraw(); } },
     ...options.map(([value, label]) => el("option", { value, ...(f[key] === value ? { selected: true } : {}) }, label)));
   const search = el("input", { type: "search", class: "finder-search", value: v.query,
-    placeholder: hubEngine ? "search every model: qwen3 30b, gemma 4, embed…" : "search Ollama's library: qwen3, gemma4, embed…",
+    placeholder: hubEngine ? (sources.library ? "search the model hub and Ollama's library: qwen3 30b, gemma 4, embed…" : "search every model: qwen3 30b, gemma 4, embed…")
+      : "search Ollama's library: qwen3, gemma4, embed…",
     oninput: (ev) => { v.query = ev.target.value; redraw(); },
     onkeydown: (ev) => { if (ev.key === "Enter") runSearch(draw); } });
   const view = el("div", { class: "finder" },
@@ -2922,7 +2976,7 @@ function variantRow(cells, onAdd, label) {
   return el("tr", {}, ...cells, el("td", {}, el("button", { class: "small", onclick: onAdd }, label)));
 }
 
-function finderResults(status, d, profile, draw, hubEngine, redraw) {
+function finderResults(status, d, profile, draw, sources, redraw) {
   const v = finder;
   const words = v.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (...texts) => words.every((w) => texts.some((t) => String(t || "").toLowerCase().includes(w)));
@@ -2937,26 +2991,28 @@ function finderResults(status, d, profile, draw, hubEngine, redraw) {
     .filter(passes);
   out.push(el("h4", {}, `In the pool — ${pool.length}`));
   out.push(pool.length ? el("table", { class: "builds" },
-    el("thead", {}, el("tr", {}, ...["Model", "Variant", "Precision", "Size", ""].map((h) => el("th", {}, h)))),
+    el("thead", {}, el("tr", {}, ...["Model", "Variant", "Engine", "Precision", "Size", ""].map((h) => el("th", {}, h)))),
     el("tbody", {}, ...pool.map((x) => variantRow([
       el("td", { class: "mono" }, x.model), el("td", { class: "mono" }, x.tag),
+      el("td", { class: "mono" }, x.engine || el("span", { class: "muted" }, "any")),
       el("td", {}, x.precision || "—"), el("td", { class: "num" }, x.size_gb ? `${x.size_gb} GB` : "—"),
-    ], () => { hold(d, profile, x.model, x.tag, x.size_gb, x.precision, false); draw(); }, action))))
-    : el("p", { class: "muted" }, words.length ? "Nothing in the pool matches." : `The pool has no other ${d.rented} variant.`));
+    ], () => { hold(d, profile, x.model, x.tag, x.size_gb, x.precision, false, undefined, undefined, x.engine, status); draw(); }, action))))
+    : el("p", { class: "muted" }, words.length ? "Nothing in the pool matches." : "The pool has no other variant a rented machine can run."));
 
+  const where = [sources.hub ? "on the model hub" : null, sources.library ? "in Ollama's library" : null].filter(Boolean).join(" and ");
   if (!v.results) {
-    out.push(el("p", { class: "muted" }, `Press Search to look ${hubEngine ? "on the model hub" : "in Ollama's library"} for anything else.`));
+    out.push(el("p", { class: "muted" }, `Press Search to look ${where || "elsewhere"} for anything else.`));
     return out;
   }
-  if (hubEngine) out.push(...hubResults(status, d, profile, draw, action, held, redraw));
-  else out.push(...libraryResults(status, d, profile, draw, action, held));
+  if (sources.hub) out.push(...hubResults(status, d, profile, draw, action, held, redraw, sources.hub));
+  if (sources.library) out.push(...libraryResults(status, d, profile, draw, action, held, sources.library));
   return out;
 }
 
 // At most this many models from a search, and variants of each, are shown — and measured.
 const SHOWN_GROUPS = 8, SHOWN_VARIANTS = 6;
 
-function hubResults(status, d, profile, draw, action, held, redraw) {
+function hubResults(status, d, profile, draw, action, held, redraw, engine) {
   const v = finder;
   const pool = status.engine.pool_variants || [];
   const out = [el("h4", {}, "On the model hub")];
@@ -2981,7 +3037,7 @@ function hubResults(status, d, profile, draw, action, held, redraw) {
         el("td", { class: "muted" }, x.full_speed_on ? `full speed on ${x.full_speed_on}` : (x.runs_on ? `runs on ${x.runs_on}` : "—")),
         el("td", { class: x.why_not ? "error" : "muted" }, x.why_not || (x.options || []).join(", ")),
       ], x.why_not ? () => {} : () => {
-        hold(d, profile, name, x.repo, size || null, x.precision, !pool.some((p) => p.tag === x.repo), x.repo, TASK_DOES[group.task]);
+        hold(d, profile, name, x.repo, size || null, x.precision, !pool.some((p) => p.tag === x.repo), x.repo, TASK_DOES[group.task], engine, status);
         draw();
       }, x.why_not ? "—" : action));
     }
@@ -3007,7 +3063,7 @@ function hubResults(status, d, profile, draw, action, held, redraw) {
   return out;
 }
 
-function libraryResults(status, d, profile, draw, action, held) {
+function libraryResults(status, d, profile, draw, action, held, engine) {
   const v = finder;
   const pool = status.engine.pool_variants || [];
   const out = [el("h4", {}, "In Ollama's library",
@@ -3030,7 +3086,7 @@ function libraryResults(status, d, profile, draw, action, held) {
         el("td", { class: "num" }, t.size_gb ? `${t.size_gb} GB` : "—"),
         el("td", {}, t.context || "—"),
       ], () => {
-        hold(d, profile, t.name, t.name, t.size_gb ?? null, null, !pool.some((p) => p.tag === t.name));
+        hold(d, profile, t.name, t.name, t.size_gb ?? null, null, !pool.some((p) => p.tag === t.name), undefined, undefined, engine, status);
         draw();
       }, action));
     }
@@ -3050,10 +3106,21 @@ function libraryResults(status, d, profile, draw, action, held) {
 
 // Put a model and its variant in a profile: one model per machine replaces, several adds. A
 // variant new to the pool is remembered to be written into the catalog on save.
-function hold(d, profile, model, tag, size, precision, isNew, repo, does) {
+function hold(d, profile, model, tag, size, precision, isNew, repo, does, engine, status) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model || "")) {
     finder.error = `"${model}" cannot be a model's name: letters, digits, '.', '_', ':', '-' and '/'`;
     return;
+  }
+  // A machine runs one engine (D211): a variant of another engine than the ones a profile already
+  // holds is refused here, as the file would refuse it.
+  if (engine && status && profile.several) {
+    const others = [...new Set(profile.models.filter((m) => m.model !== model && m.build)
+      .map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
+    if (others.length && !others.includes(engine)) {
+      finder.error = `"${profile.name}" holds builds for ${others.join(" and ")}, and this one is for ${engine}: `
+        + "a machine runs one engine — split it into two profiles";
+      return;
+    }
   }
   finder.error = null;
   const entry = { model, build: tag, size_gb: size, precision };
@@ -3066,7 +3133,7 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does) {
     const list = d.adds[model] || (d.adds[model] = []);
     // What the hub says the model is for becomes what the build serves; the row can change it.
     const o = DOES.find((x) => x.key === does);
-    if (!list.some((b) => b.tag === tag)) list.push({ tag, engine: d.rented, size_gb: size, precision, ...(o ? { serves: o.serves, inputs: o.inputs } : {}) });
+    if (!list.some((b) => b.tag === tag)) list.push({ tag, engine: engine || d.rented, size_gb: size, precision, ...(o ? { serves: o.serves, inputs: o.inputs } : {}) });
   }
   // A size the search could not tell is read now, and fills in when it arrives.
   if (!size && repo) {
@@ -3080,54 +3147,86 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does) {
 
 // --- machine setup: the engine's image, options and start ---
 
+// The engines whose machine setup is shown (D211): each a ticked profile runs, rented.engine's
+// first; a container profile starts from its build's image, so it has none. A setup saved for an
+// engine no ticked profile runs is kept in the file, not shown.
+function setupEngines(status, d) {
+  const used = d.profiles.filter((p) => p.rented).map((p) => profileEngine(status, d, p).engine)
+    .filter((e) => e && e !== "container");
+  const list = [...new Set(used)];
+  return list.length ? [...list.filter((e) => e === d.rented), ...list.filter((e) => e !== d.rented)] : [d.rented];
+}
+
+// The engine rented.engine becomes on save (D211): kept while a ticked profile runs it (or none
+// says), else the first a ticked profile runs — so a file never names an engine nothing rents.
+function savedRentedEngine(status, d) {
+  const used = d.profiles.filter((p) => p.rented).map((p) => profileEngine(status, d, p).engine).filter(Boolean);
+  if (!used.length || used.includes(d.rented)) return d.rented;
+  return used.find((e) => e !== "container") || used[0];
+}
+
 function machineSetup(status, d, draw) {
-  const vllm = d.rented === "vllm";
-  const offer = (status.engine.offers || {})[d.rented] || { builds_on_hub: false, options: {} };
+  const engines = setupEngines(status, d);
+  const engine = engines.includes(engineEdit.setupTab) ? engineEdit.setupTab : engines[0];
+  const setup = d.setups[engine] || (d.setups[engine] = { images: null, image: "", engine_start: "", engine_options: [] });
+  const vllm = engine === "vllm";
+  const offer = (status.engine.offers || {})[engine] || { builds_on_hub: false, options: {} };
   const rows = [];
   if (vllm) {
-    const list = el("div", {}, ...(d.images || []).map((img, i) => el("div", { class: "row" },
+    const images = setup.images || (setup.images = []);
+    const list = el("div", {}, ...images.map((img, i) => el("div", { class: "row" },
       el("input", { type: "text", style: "width:18rem", value: img.image,
-        oninput: (ev) => { d.images[i].image = ev.target.value; } }),
+        oninput: (ev) => { images[i].image = ev.target.value; } }),
       el("span", { class: "muted" }, "driver ≥"),
       el("input", { type: "text", style: "width:5rem", value: img.min_driver,
-        oninput: (ev) => { d.images[i].min_driver = ev.target.value; } }),
+        oninput: (ev) => { images[i].min_driver = ev.target.value; } }),
       el("label", { class: "pick", title: "the image carries vLLM's audio extra (audio-decoding); speech to text is placed only on such an image" },
         el("input", { type: "checkbox", ...((img.capabilities || []).includes("audio-decoding") ? { checked: true } : {}),
           onchange: (ev) => {
-            const caps = new Set(d.images[i].capabilities || []);
+            const caps = new Set(images[i].capabilities || []);
             if (ev.target.checked) caps.add("audio-decoding"); else caps.delete("audio-decoding");
-            d.images[i].capabilities = [...caps];
+            images[i].capabilities = [...caps];
             draw();
           } }), el("span", {}, "decodes audio")),
-      el("button", { class: "small", onclick: () => { d.images.splice(i, 1); draw(); } }, "Remove"))),
-      el("button", { class: "small", onclick: () => { d.images.push({ image: "", min_driver: "" }); draw(); } }, "Add an image"));
-    const speech = d.profiles.some((p) => p.rented && p.models.some((m) => m.build
+      el("button", { class: "small", onclick: () => { images.splice(i, 1); draw(); } }, "Remove"))),
+      el("button", { class: "small", onclick: () => { images.push({ image: "", min_driver: "" }); draw(); } }, "Add an image"));
+    const speech = d.profiles.some((p) => p.rented && profileEngine(status, d, p).engine === engine && p.models.some((m) => m.build
       && (traitsOf(status, d, m.model, m.build).serves || []).includes("transcribe")));
-    const decodes = (d.images || []).some((img) => (img.capabilities || []).includes("audio-decoding"));
+    const decodes = images.some((img) => (img.capabilities || []).includes("audio-decoding"));
     rows.push(stackedRow("images", "images, newest first", { control: list },
       speech && !decodes ? el("span", { class: "error" }, "a profile holds speech to text: tick “decodes audio” on an image that carries vLLM's audio extra — vLLM's own image does not")
         : "a machine gets the first its driver can run; one that can run none is never bid on"));
   } else {
-    rows.push(stackedRow("image", "image", { control: el("input", { type: "text", style: "width:18rem", value: d.image,
-      oninput: (ev) => { d.image = ev.target.value; } }) }, "pinned, never a floating tag"));
+    rows.push(stackedRow("image", "image", { control: el("input", { type: "text", style: "width:18rem", value: setup.image,
+      oninput: (ev) => { setup.image = ev.target.value; } }) }, "pinned, never a floating tag"));
   }
   const optionNames = Object.keys(offer.options || {});
   if (optionNames.length) {
-    const custom = (d.engine_start || "").trim() !== "";
+    const custom = (setup.engine_start || "").trim() !== "";
     rows.push(stackedRow("engine_options", "engine options",
-      { control: el("div", {}, ...optionNames.map((key) => optionBox(key, offer.options[key], d.engine_options, custom, draw))) },
+      { control: el("div", {}, ...optionNames.map((key) => optionBox(key, offer.options[key], setup.engine_options, custom, draw))) },
       custom ? "these belong to the engine's own start; clear the start command to use them"
         : "each model gets an option only if its family has one — the rest start without it, and the machine says so"));
   }
   rows.push(stackedRow("engine_start", "start command", {
-    control: el("input", { type: "text", style: "width:26rem", value: d.engine_start,
+    control: el("input", { type: "text", style: "width:26rem", value: setup.engine_start,
       placeholder: vllm ? "blank: the agent's own vllm-start (recommended)" : "how the image's engine is started, if it does not start itself",
-      oninput: (ev) => { d.engine_start = ev.target.value; } }),
+      oninput: (ev) => { setup.engine_start = ev.target.value; } }),
   }, vllm ? "blank lets the pool start vLLM on what its agent downloaded" : "runs after the dead-man timer is armed"));
+  const summary = (e) => {
+    const x = d.setups[e] || { images: null, image: "", engine_start: "", engine_options: [] };
+    return `${e}: ${e === "vllm" ? `${(x.images || []).length} image(s)` : x.image || "no image"}, `
+      + `${x.engine_options.length ? x.engine_options.join(", ") : "no options"}, ${x.engine_start ? "own start command" : "the engine's own start"}`;
+  };
+  const tabs = engines.length > 1 ? el("div", { class: "row setup-tabs", role: "tablist" }, ...engines.map((e) => el("button", {
+    class: "small" + (e === engine ? " primary" : ""), role: "tab", "aria-selected": String(e === engine),
+    onclick: () => { engineEdit.setupTab = e; draw(); } }, e))) : null;
   return el("details", { class: "panel machine-setup", ...(engineEdit.setupOpen ? { open: true } : {}),
     ontoggle: (ev) => { engineEdit.setupOpen = ev.target.open; } },
     el("summary", {}, el("strong", {}, "Machine setup"),
-      el("span", { class: "muted" }, ` — ${d.rented}: ${vllm ? `${(d.images || []).length} image(s)` : d.image || "no image"}, ${d.engine_options.length ? d.engine_options.join(", ") : "no options"}, ${d.engine_start ? "own start command" : "the engine's own start"}`)),
+      el("span", { class: "muted" }, ` — ${engines.map(summary).join(" · ")}`)),
+    tabs,
+    engines.length > 1 ? el("p", { class: "muted" }, `How ${engine} machines start.`) : null,
     el("table", {}, el("tbody", {}, ...rows)),
     enginePanel(status.engine));
 }
@@ -3170,16 +3269,37 @@ async function saveEngine(event, note) {
     note.textContent = engineEdit.message;
     return;
   }
+  const mixed = d.profiles.find((p) => profileEngine(engineEdit.status, d, p).mixed);
+  if (mixed) {
+    engineEdit.message = ` not saved: "${mixed.name}" holds builds for ${profileEngine(engineEdit.status, d, mixed).mixed.join(" and ")} — a machine runs one engine; split it into two profiles`;
+    note.textContent = engineEdit.message;
+    return;
+  }
+  const status = engineEdit.status;
+  const rentedEngine = savedRentedEngine(status, d);
+  const top = d.setups[rentedEngine] || { images: null, image: "", engine_start: "", engine_options: [] };
   const used = new Set(d.profiles.flatMap((p) => p.models.map((m) => `${m.model}|${m.build}`)));
+  const imagesOf = (x) => (x.images || []).filter((i) => (i.image || "").trim());
+  // Every other engine's setup, kept whether or not a ticked profile runs it now (D211).
+  const engineSetup = {};
+  for (const [engine, x] of Object.entries(d.setups)) {
+    if (engine === rentedEngine || engine === "container") continue;
+    const sent = {};
+    if (engine === "vllm") { if (imagesOf(x).length) sent.images = imagesOf(x); } else if ((x.image || "").trim()) sent.image = x.image.trim();
+    if ((x.engine_start || "").trim()) sent.engine_start = x.engine_start.trim();
+    else if (x.engine_options.length) sent.engine_options = x.engine_options;
+    if (Object.keys(sent).length) engineSetup[engine] = sent;
+  }
   const body = {
-    rented_engine: d.rented,
-    engine_start: d.engine_start,
-    engine_options: (d.engine_start || "").trim() ? [] : d.engine_options,
+    rented_engine: rentedEngine,
+    engine_start: top.engine_start,
+    engine_options: (top.engine_start || "").trim() ? [] : top.engine_options,
+    engine_setup: engineSetup,
     profiles: Object.fromEntries(d.profiles.map((p) => [p.name.trim(), Object.fromEntries(p.models.map((m) => [m.model, m.build]))])),
     rent: d.profiles.filter((p) => p.rented).map((p) => p.name.trim()),
-    // Only where the engine can split; another engine's profiles are sent unsplit (D114).
+    // Only where the profile's engine can split; another engine's profiles are sent unsplit (D114).
     split: Object.fromEntries(d.profiles.map((p) => [p.name.trim(),
-      (((d.offers || {})[d.rented] || {}).splits_across_cards ? (p.cards || 1) : 1)])),
+      (((d.offers || {})[profileEngine(status, d, p).engine] || {}).splits_across_cards ? (p.cards || 1) : 1)])),
     // Only builds a profile still uses: one found and then dropped is not written to the file.
     add: Object.entries(d.adds).map(([name, builds]) => ({ name, builds: builds.filter((b) => used.has(`${name}|${b.tag}`)) }))
       .filter((item) => item.builds.length),
@@ -3189,8 +3309,8 @@ async function saveEngine(event, note) {
       return { model: key.slice(0, at), tag: key.slice(at + 1), serves: t.serves, inputs: t.inputs };
     }),
   };
-  if (d.rented === "vllm") body.images = (d.images || []).filter((i) => (i.image || "").trim());
-  else { body.images = []; if ((d.image || "").trim()) body.image = d.image.trim(); }
+  if (rentedEngine === "vllm") body.images = imagesOf(top);
+  else { body.images = []; if ((top.image || "").trim()) body.image = top.image.trim(); }
   const button = event.target;
   button.disabled = true;
   try {

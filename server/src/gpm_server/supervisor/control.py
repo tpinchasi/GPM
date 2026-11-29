@@ -27,10 +27,11 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
-from ..config import AUTO_ENGINES, ConfigError, PoolConfig, Variant
+from ..config import AUTO_ENGINES, ConfigError, EngineSetup, PoolConfig, Variant
 from ..configplan import (
     CannotEdit,
     Change,
@@ -290,6 +291,17 @@ def _with_builds(text: str, config: PoolConfig, name: str, builds: dict[str, str
         return set_values(text, ("catalog",), {name: written})
     except CannotEdit:
         return set_values(text, (), {"catalog": {name: written}})
+
+
+def _profile_build(build: str) -> bool:
+    """A build a profile may name: a model's name as the catalog writes it, or a container build's
+    image by digest (D183) — a profile of its own beside other engines' since D211."""
+    if _MODEL_NAME.match(build):
+        return True
+    try:
+        return bool(get_engine("container").build_tag.match(build))
+    except EngineNotFound:
+        return False
 
 
 #: A model profile's name, as an operator would write it.
@@ -559,6 +571,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "needs": needs.as_dict() if needs else None,
                 "cards_per_copy": cards,
                 "proxy": fleet.proxy_for(list(models), supervisor.config.profile_engine(name)) if fleet is not None else None,
+                # The engine a machine rented as it runs (D211): its builds', read from them even
+                # before renting is set up, so the console shows what it will be.
+                "engine": supervisor.config.builds_engine(models),
             })
         return view
 
@@ -583,6 +598,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     # A build that names no engine is shown as the one it has been serving: the
                     # rented hosts' in a pool that only rents (D147), the pool's own otherwise.
                     "engine": variant.engine or _engine_of_unmarked(config),
+                    # Whether the build names its engine: one that names none goes with whichever
+                    # engine its profile's other builds run (D211).
+                    "marked": variant.engine is not None,
                     "requires": list(variant.requires),
                     "size_gb": size,
                     "precision": (hub.get(variant.tag) or {}).get("precision"),
@@ -590,6 +608,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     # it says nothing (D143).
                     "serves": list(variant.serves) if variant.serves is not None else None,
                     "inputs": list(variant.inputs) if variant.inputs is not None else None,
+                    # A container build's weights from the hub (D208), shown on its profile.
+                    "weights": (variant.weights.model_dump(exclude_none=True) if variant.weights is not None else None),
                 })
         return found
 
@@ -830,7 +850,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # A provider account can be in before renting is set up; until it is, nothing is
                 # rented (D172). None where the pool has no rented section at all.
                 "renting": ({"set_up": supervisor.config.rented.set_up, "missing": supervisor.config.rented.setup_missing(),
-                             "images": rented_images()}
+                             "images": rented_images(),
+                             # Every rented engine's (D211), rented.engine's first.
+                             "images_by_engine": {e: rented_images(e) for e in _setup_engines()}}
                             if supervisor.config.rented else None),
                 "provider": (
                     {
@@ -909,21 +931,68 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     )
                     if supervisor.config.rented is not None
                     else [],
+                    # The engines a rented machine can run, what a profile may pick builds of (D211).
+                    "rentable": _rentable_engines(),
+                    # How each engine's machines start (D211): rented.engine's from the top-level
+                    # fields (the ones above, kept for older consoles), another's from
+                    # rented.engine_setup — for every engine a profile runs or the file sets up.
+                    "setups": _engine_setups(),
                 },
             }
 
-    def rented_images() -> dict[str, Any]:
-        """Which image rented hosts start from now (D177): the engine's newest releases, each on
-        trial or proven, where the pool names none; else the one it names."""
-        rented = supervisor.config.rented
-        if not rented.tracks_latest:
-            return {"tracked": False, "pinned": [i.image for i in rented.images] or [supervisor.config.rented_image()]}
+    def rented_images(engine: Optional[str] = None) -> dict[str, Any]:
+        """Which image rented hosts of this engine (rented.engine's by default) start from now
+        (D177): the engine's newest releases, each on trial or proven, where the pool names none;
+        else the one it names."""
+        config = supervisor.config
+        engine = engine or config.rented_engine()
+        setup = config.rented_setup(engine)
+        if not setup.tracks_latest:
+            return {"tracked": False, "engine": engine,
+                    "pinned": [i.image for i in setup.images] or [config.rented_image(engine)]}
         fleet = supervisor.fleet
-        engine = supervisor.config.rented_engine()
         if fleet is None:
-            return {"tracked": True, "engine": engine, "lines": [], "shipped": supervisor.config.rented_image()}
+            return {"tracked": True, "engine": engine, "lines": [], "shipped": config.rented_image(engine)}
         return {"tracked": True, "engine": engine, "lines": fleet.image_tracker.view(engine),
-                "shipped": supervisor.config.rented_image(), "problem": fleet.image_tracker.problem}
+                "shipped": config.rented_image(engine), "problem": fleet.image_tracker.problem}
+
+    def _rentable_engines() -> list[str]:
+        """Every installed engine a rented machine can run (D211): not a hosted API, not `auto`,
+        not one whose server a machine's own agent starts (D148)."""
+        config = supervisor.config
+        return [name for name in sorted(available_engines()) if name != "auto" and config._why_not_rented(name) is None]
+
+    def _setup_engines() -> list[str]:
+        """The engines whose machine setup the console shows (D211): rented.engine, every engine a
+        profile runs, and every engine the file sets up — a container build carries its own."""
+        config = supervisor.config
+        rented = config.rented
+        if rented is None:
+            return []
+        found = [config.rented_engine()]
+        found += [config.builds_engine(models) for models in rented.model_profiles.values()]
+        found += list(rented.engine_setup)
+        return [e for e in dict.fromkeys(found) if e != "container"]
+
+    def _engine_setups() -> dict[str, Any]:
+        config = supervisor.config
+        if config.rented is None:
+            return {}
+        setups: dict[str, Any] = {}
+        for engine in _setup_engines():
+            setup = config.rented_setup(engine)
+            setups[engine] = {
+                "default": engine == config.rented_engine(),
+                "image": config.rented_image(engine),
+                "image_named": setup.image,
+                "images": [{"image": i.image, "min_driver": i.min_driver, "note": i.note,
+                            "capabilities": list(i.capabilities)} for i in setup.images],
+                "engine_start": setup.engine_start,
+                "engine_options": list(setup.engine_options),
+                "port": config.engine_port(engine),
+                "tracked": rented_images(engine),
+            }
+        return setups
 
     @app.get("/pool/status")
     async def status() -> JSONResponse:
@@ -1387,12 +1456,27 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                      if k in ("image", "min_driver", "note", "capabilities") and v not in (None, "", [])}
                     for item in body.get("images") or []
                 ]
+            # How each other engine's machines start (D211). Sent, `engine_setup` is the whole of
+            # it: {engine: {image, images, engine_start, engine_options, engine_port}}. Unsent, it is
+            # kept — and where rented.engine switches to an engine it sets up, that setup becomes the
+            # top-level fields and the old engine's goes under engine_setup in its place, in this one
+            # write (the file refuses an engine said in both places).
+            setups, moved, refused = _engine_setups_written(config, rented_engine, body)
+            if refused is not None:
+                return refused
+            if moved is not None:
+                for key, empty in (("image", None), ("images", []), ("engine_start", None), ("engine_port", None)):
+                    if key not in body or (key == "image" and not body.get("image")):
+                        rented[key] = moved.get(key, empty)
+            if setups != {e: s.model_dump(mode="json", exclude_defaults=True) for e, s in config.rented.engine_setup.items()}:
+                rented["engine_setup"] = setups
             # Named options of the engine's own start (D100). Unsent, the ones the new engine
             # also offers are kept, so switching engine never leaves a name it would refuse.
             offered = get_engine(rented_engine).options
             options = body.get("engine_options")
             if options is None:
-                options = [o for o in config.rented.engine_options if o in offered]
+                kept = moved.get("engine_options", []) if moved is not None else config.rented.engine_options
+                options = [o for o in kept if o in offered]
             if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
                 return _error(400, "bad_options", "engine_options is a list of option names")
             if list(options) != list(config.rented.engine_options):
@@ -1422,6 +1506,63 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return _error(409, "cannot_edit", str(exc))
         return _validate_plan_apply(text, version, body)
 
+    def _engine_setups_written(
+        config: PoolConfig, rented_engine: str, body: dict
+    ) -> tuple[dict[str, Any], Optional[dict[str, Any]], Optional[JSONResponse]]:
+        """What `rented.engine_setup` becomes (D211), the setup moved to the top-level fields where
+        rented.engine switches to an engine the file sets up (else None), or why it cannot be."""
+        existing = {e: s.model_dump(mode="json", exclude_defaults=True) for e, s in config.rented.engine_setup.items()}
+        old = config.rented_engine()
+        switched = rented_engine != old
+        sent = body.get("engine_setup")
+        if sent is None:
+            setups = dict(existing)
+            if not switched:
+                return setups, None, None
+            # The new engine starts as the file set it up (or from its own defaults), and the old
+            # engine's top-level setup is kept under its name — never left as the new one's.
+            moved = setups.pop(rented_engine, {})
+            before = config.rented_setup(old).model_dump(mode="json", exclude_defaults=True)
+            if before and old != "container":
+                setups[old] = before
+            return setups, moved, None
+        if not isinstance(sent, dict):
+            return {}, None, _error(400, "bad_setup", "engine_setup is {engine: {image, images, engine_start, engine_options, engine_port}}")
+        installed = set(available_engines())
+        setups = {}
+        for engine, setup in sent.items():
+            if engine not in installed:
+                return {}, None, _error(400, "bad_engine", f"engine_setup names {engine!r}; installed: {sorted(installed)}")
+            if engine == rented_engine:
+                return {}, None, _error(400, "bad_setup", f"{engine} is rented.engine: send its setup as the top-level fields, not under engine_setup")
+            if not isinstance(setup, dict):
+                return {}, None, _error(400, "bad_setup", f"engine_setup.{engine} is a mapping")
+            cleaned = {k: v for k, v in setup.items()
+                       if k in ("image", "images", "engine_start", "engine_options", "engine_port") and v not in (None, "", [])}
+            if isinstance(cleaned.get("engine_start"), str):
+                cleaned["engine_start"] = cleaned["engine_start"].strip()
+            if "images" in cleaned and isinstance(cleaned["images"], list):
+                cleaned["images"] = [
+                    {k: v for k, v in item.items() if k in ("image", "min_driver", "note", "capabilities") and v not in (None, "", [])}
+                    for item in cleaned["images"] if isinstance(item, dict) and str(item.get("image") or "").strip()
+                ] or None
+                if cleaned["images"] is None:
+                    del cleaned["images"]
+            try:
+                checked = EngineSetup.model_validate(cleaned)
+            except ValidationError as exc:
+                return {}, None, _error(400, "bad_setup", f"engine_setup.{engine}: {exc.errors()[0].get('msg')}")
+            offered = get_engine(engine).options
+            wrong = [o for o in checked.engine_options if o not in offered]
+            if wrong:
+                return {}, None, _error(400, "bad_options", f"{engine} offers no option {wrong[0]!r}")
+            dumped = checked.model_dump(mode="json", exclude_defaults=True)
+            if dumped:
+                setups[str(engine)] = dumped
+        # Sent whole, the old engine's setup is among it where the operator kept it; the top-level
+        # fields the body leaves out are the new engine's defaults.
+        return setups, ({} if switched else None), None
+
     def _write_profiles(text: str, body: dict) -> tuple[str, Optional[JSONResponse]]:
         """`text` with the model profiles in `body` written in, or why they cannot be (D111).
 
@@ -1448,7 +1589,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             if not isinstance(models, dict) or not models:
                 return text, _error(400, "bad_profile", f"profile {name!r} holds no model")
             for model, build in models.items():
-                if not _MODEL_NAME.match(str(model)) or not _MODEL_NAME.match(str(build or "")):
+                if not _MODEL_NAME.match(str(model)) or not _profile_build(str(build or "")):
                     return text, _error(400, "bad_profile", f"profile {name!r}: not a model and build: {model!r} → {build!r}")
         unknown = [name for name in rent if name not in profiles]
         if unknown:
