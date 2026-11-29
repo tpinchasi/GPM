@@ -80,6 +80,29 @@ def test_no_overflow_rents_nothing():
     assert not decide_rent(demand, lease(), SCALE, 2).rent
 
 
+def test_held_per_profile_a_machine_of_another_profile_on_its_way_does_not_wait_the_next():
+    # D213: the caller counts only the next machine's profile as pending, and every machine on its
+    # way as workers to come.
+    demand = Demand(wanted_workers=4, ready_workers_higher_tiers=0, rented_workers=0, overflow_age_s=200,
+                    hosts_pending=0, pending_profile="images", workers_on_their_way=2)
+    decision = decide_rent(demand, lease(), SCALE, 2)
+    assert decision.rent and decision.count == 1
+    assert "overflow 2 workers" in decision.reasons[0]
+
+    same = Demand(wanted_workers=4, ready_workers_higher_tiers=0, rented_workers=0, overflow_age_s=200,
+                  hosts_pending=1, pending_profile="images", workers_on_their_way=2)
+    decision = decide_rent(same, lease(), SCALE, 2)
+    assert not decision.rent and "profile images already on its way" in decision.reasons[0]
+
+
+def test_workers_on_their_way_count_against_the_overflow():
+    demand = Demand(wanted_workers=4, ready_workers_higher_tiers=2, rented_workers=0, overflow_age_s=200,
+                    pending_profile="chat", workers_on_their_way=2)
+    decision = decide_rent(demand, lease(), SCALE, 2)
+    assert not decision.rent
+    assert "2 already available and 2 on their way" in decision.reasons[0]
+
+
 # --- which offers are acceptable ---
 
 

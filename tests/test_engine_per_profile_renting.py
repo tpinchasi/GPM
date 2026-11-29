@@ -112,6 +112,8 @@ async def test_a_replacement_is_bought_as_the_host_it_replaces(make_fleet):
     fleet = make_fleet(config())
     lease = open_lease(fleet)
     hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    for host in hosts:
+        host.state = "ready"  # serving: none is passed over as a profile with a machine on its way (D213)
     ollama = next(h for h in hosts if h.profile == "chat")
     fleet._waiting_by_model = {PAINTER_MODEL: 5}  # left to itself, the next machine would be an images one
     assert fleet.profile_for_new_host() == "images"
@@ -249,6 +251,106 @@ async def test_a_lost_re_bid_holds_the_profile_for_its_replacement(make_fleet):
     await fleet.handle_evictions()
     assert any(e["kind"] == "rebid_lost" for e in fleet.events.recent(20))
     assert fleet.profile_for_new_host(lease.lease_id) == "chat"
+
+
+# --- one at a time, per profile (D213) ---
+
+
+def shared_fleet(make_fleet, rent=("chat", "images"), hosts=5, **overrides):
+    fleet = make_fleet(config(rent=rent, **overrides))
+    fleet.config.limits.max_rented_hosts = hosts
+    return fleet
+
+
+async def one_pass(fleet, waiting=None):
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={}, waiting_by_model=waiting)
+
+
+def coming(fleet):
+    return sorted(h.profile for h in fleet.hosts.values() if not h.released)
+
+
+async def test_two_profiles_on_different_engines_rent_in_the_same_pass(make_fleet):
+    """Seen live: the images machine waited twelve minutes for the chat machine to become ready,
+    though a chat machine can never serve the images model."""
+    fleet = shared_fleet(make_fleet)
+    fleet.leases.open(workers=4, max_hours=4, max_spend=10.0, allow_rent=True,
+                      pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    await one_pass(fleet)
+    assert coming(fleet) == ["chat", "images"]
+    assert {h.state for h in fleet.hosts.values()} <= {"scheduling", "preparing"}, "neither waited for the other"
+    assert {h.engine for h in fleet.hosts.values()} == {"ollama", "container"}
+
+
+async def test_a_second_machine_of_a_profile_waits_for_the_first(make_fleet):
+    fleet = shared_fleet(make_fleet)
+    open_lease(fleet)  # six workers: more than the two machines' four
+    await one_pass(fleet)
+    await one_pass(fleet)
+    assert coming(fleet) == ["chat", "images"], "one of each, and no second while each is on its way"
+    step = next(s for s in await fleet.plan(0) if s["step"] == "acquire")
+    assert not step["would_rent"] and "one at a time per profile" in step["reasons"][0], "the plan shows the pass"
+
+    next(h for h in fleet.hosts.values() if h.profile == "chat").state = "ready"
+    step = next(s for s in await fleet.plan(0) if s["step"] == "acquire")
+    assert step["would_rent"]
+    await one_pass(fleet)
+    assert coming(fleet) == ["chat", "chat", "images"], "the images machine still on its way: a chat one"
+    await one_pass(fleet)
+    assert len(coming(fleet)) == 3
+
+
+async def test_machines_on_their_way_count_towards_the_leases_workers(make_fleet):
+    fleet = shared_fleet(make_fleet)
+    fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                      pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    await one_pass(fleet)
+    await one_pass(fleet)
+    assert coming(fleet) == ["chat"], "the lease calls for one machine's workers: one, though images has none"
+    step = next(s for s in await fleet.plan(0) if s["step"] == "acquire")
+    assert not step["would_rent"] and "on their way" in step["reasons"][0]
+
+
+async def test_the_pools_host_limit_still_refuses_the_second_profile(make_fleet):
+    fleet = shared_fleet(make_fleet, hosts=1)
+    open_lease(fleet)
+    await one_pass(fleet)
+    assert len(coming(fleet)) == 1
+    refusals = [e for e in fleet.events.recent() if e["kind"] == "rent_refused"]
+    assert refusals and "limit of 1" in refusals[0]["summary"]
+
+
+async def test_no_machine_is_bought_for_nobody_while_the_one_waited_for_is_on_its_way(make_fleet):
+    fleet = shared_fleet(make_fleet)
+    open_lease(fleet)
+    await one_pass(fleet)
+    by_profile = {h.profile: h for h in fleet.hosts.values()}
+    by_profile["images"].state = "ready"
+    await one_pass(fleet, waiting={BIG: 5})
+    assert coming(fleet) == ["chat", "images"], "only chat's requests wait, and its machine is on its way"
+    await one_pass(fleet, waiting={PAINTER_MODEL: 5})
+    assert coming(fleet) == ["chat", "images", "images"], "the images requests are another profile's: not held"
+
+
+async def test_a_hold_for_a_profile_on_its_way_is_kept_for_after_it(make_fleet):
+    fleet = shared_fleet(make_fleet)
+    lease = open_lease(fleet)
+    await one_pass(fleet)
+    by_profile = {h.profile: h for h in fleet.hosts.values()}
+    by_profile["images"].state = "ready"
+    fleet.replace_later(by_profile["chat"])
+    assert fleet.profile_for_new_host(lease.lease_id) == "images", "chat's machine is on its way"
+    assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "passed over, not used up"
+    by_profile["chat"].state = "ready"
+    assert fleet.profile_for_new_host(lease.lease_id) == "chat"
+
+
+async def test_one_at_a_time_switched_off_is_not_held_per_profile(make_fleet):
+    fleet = shared_fleet(make_fleet, scale={"scale_up_after_s": 0, "one_at_a_time": False})
+    assert not fleet.one_at_a_time_per_profile
+    open_lease(fleet)
+    await one_pass(fleet)
+    assert len(coming(fleet)) == 1, "one a pass, as before: nothing about it changes"
 
 
 # --- what a mixed pool says and keeps ---

@@ -32,10 +32,16 @@ class Demand:
     overflow_age_s: float = 0.0
     hosts_pending: int = 0
     rented_hosts: int = 0
+    #: Where one-at-a-time is held per profile (D213): the profile the next machine would be
+    #: bought as, whose hosts on their way `hosts_pending` counts, and the workers every host on
+    #: its way will bring, which the overflow already counts as covered.
+    pending_profile: Optional[str] = None
+    workers_on_their_way: int = 0
 
     @property
     def overflow(self) -> int:
-        return max(0, self.wanted_workers - self.ready_workers_higher_tiers - self.rented_workers)
+        return max(0, self.wanted_workers - self.ready_workers_higher_tiers - self.rented_workers
+                   - self.workers_on_their_way)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -368,7 +374,8 @@ def decide_rent(demand: Demand, lease: Optional[LeaseView], cfg: ScaleConfig, of
             False,
             0,
             [f"no overflow: {demand.wanted_workers} wanted, "
-             f"{demand.ready_workers_higher_tiers + demand.rented_workers} already available"],
+             f"{demand.ready_workers_higher_tiers + demand.rented_workers} already available"
+             + (f" and {demand.workers_on_their_way} on their way" if demand.workers_on_their_way else "")],
         )
     if demand.overflow_age_s < cfg.scale_up_after_s:
         return RentDecision(
@@ -385,6 +392,11 @@ def decide_rent(demand: Demand, lease: Optional[LeaseView], cfg: ScaleConfig, of
              "host needs to be worth starting"],
         )
     if cfg.one_at_a_time and demand.hosts_pending > 0:
+        if demand.pending_profile is not None:
+            return RentDecision(
+                False, 0, [f"{demand.hosts_pending} host of profile {demand.pending_profile} already on "
+                           "its way; one at a time per profile"]
+            )
         return RentDecision(
             False, 0, [f"{demand.hosts_pending} host already on its way; one at a time"]
         )
