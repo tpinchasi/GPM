@@ -177,12 +177,13 @@ class RouterState:
         rented = config.rented
         self._rented_pairs: Optional[frozenset[tuple[str, str]]] = None
         if rented is not None and rented.rent_profiles and rented.set_up:
-            from .catalog import variants_for_host
+            from .catalog import workload_build
 
             pairs = {(model, build) for models in rented.model_profiles.values() for model, build in models.items()}
-            askable = [*config.pool.model_set, *(n for n, e in config.catalog.items() if e.workloads_only)]
-            first = variants_for_host(askable, config.catalog, frozenset(rented.capabilities), config.rented_engine())
-            pairs |= {(model, group[0].tag) for model, group in first.items() if group}
+            for model in [*config.pool.model_set, *(n for n, e in config.catalog.items() if e.workloads_only)]:
+                chosen = workload_build(config, model)  # the workload's own rule, not a copy of it
+                if chosen is not None:
+                    pairs.add((model, chosen.tag))
             self._rented_pairs = frozenset(pairs)
         self._models_of_tag: dict[str, frozenset[str]] = {}
         for model, entry in config.catalog.items():

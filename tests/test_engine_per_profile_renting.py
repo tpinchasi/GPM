@@ -187,8 +187,27 @@ async def test_a_hold_survives_a_search_that_asked_no_market(make_fleet):
     await fleet._offers(fresh=True)  # the re-bid's search draws the refusal; the back-off starts
     fleet.provider.search_offers = real
     assert await fleet.rent_one(lease, []) is None
-    assert fleet.last_search_asked is False
     assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "no market was asked: the hold stands"
+
+
+async def test_a_hold_is_used_up_by_an_answer_from_a_search_asked_a_moment_ago(make_fleet):
+    """A search answered from the market's own answer of a moment ago (D206) is a search: the hold
+    it follows is used up, though the provider is not asked again."""
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    fleet.replace_later(next(h for h in hosts if h.profile == "chat"))
+    chat = fleet.rented.model_profiles["chat"]
+    kept = await fleet._offers(fleet.policy_for(tuple(chat), dict(chat), cards_per_copy=1))
+    assert kept.asked and kept
+
+    async def not_again(query):
+        raise AssertionError("the market was asked again within the reuse window")
+
+    fleet.provider.search_offers = not_again
+    replacement = await fleet.rent_one(lease, [])
+    assert replacement is not None and replacement.profile == "chat"
+    assert fleet.replacement_profiles == [], "answered from a search asked a moment ago: the hold is used up"
 
 
 async def test_a_hold_is_used_up_when_the_first_rule_itself_picks_it(make_fleet):
@@ -473,3 +492,16 @@ def test_another_engines_profile_needs_an_image_that_carries_what_its_builds_nee
                        "model_profiles": {"chat": {BIG: BIG}, "speech": ["speech"]},
                        "rent_profiles": ["chat", "speech"]},
         })
+
+
+def test_the_router_and_a_workload_choose_the_same_build(tmp_path):
+    """Found by review: the router took the catalog's first build for rented.engine, while a
+    workload skips builds the engine does not serve or whose image is not listed — so the router
+    counted a build no workload would rent."""
+    from gpm_server.catalog import workload_build
+
+    m = {"workloads_only": True, "variants": [{"tag": "m-tr", "serves": ["transcribe"]},
+                                              {"tag": "m-chat", "engine": "ollama", "inputs": ["image"]}]}
+    state = _router(tmp_path, {"vision": VISION, "m": m}, ["vision"], {"see": ["vision"]}, ["see"])
+    assert workload_build(state.config, "m").tag == "m-chat"
+    assert ("m", "m-chat") in state._rented_pairs and ("m", "m-tr") not in state._rented_pairs

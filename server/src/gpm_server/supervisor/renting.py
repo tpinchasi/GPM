@@ -19,7 +19,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from gpm_agent import volume as model_volume
 
@@ -335,6 +335,16 @@ class Unit:
 
 
 @dataclasses.dataclass
+class Found(list):
+    """Offers a search found, saying whether it asked a market for them (D211): it did, or answered
+    from one asked a moment ago (D206) — not where every connection was waiting out a refusal or
+    could not be reached. A list, so every caller that reads offers reads it as before."""
+
+    def __init__(self, offers: Iterable[Any] = (), asked: bool = False):
+        super().__init__(offers)
+        self.asked = asked
+
+
 class SearchState:
     """One connection's searching (D119, D129): asked again only after `retry_at`."""
 
@@ -663,7 +673,6 @@ class Fleet:
         #: Each connection's searching: its back-off after "too many requests", the provider's own
         #: words for it, and why its last search came back empty (D119, D129).
         self.searching: dict[str, SearchState] = {name: SearchState() for name in self.providers}
-        self.last_search_asked = False
         #: How long a search's answer stands for the same question (D206); 0 asks every time.
         self.offer_reuse_s = OFFER_REUSE_S
         #: Connections not rented through while a change to them could not be applied (D174).
@@ -4780,7 +4789,7 @@ class Fleet:
             return None
         offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
                                     connections=affordable if len(affordable) < len(searchable) else None)
-        if spec is None and offer_id is None and self.last_search_asked:
+        if spec is None and offer_id is None and getattr(offers, "asked", False):
             self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
         # A connection with no dead-man timer serves only short leases (spec §7): for a longer
         # one, its offers are not among those this lease may rent (D129).
@@ -5985,7 +5994,7 @@ class Fleet:
         }
 
     async def _offers(self, policy: Optional[OfferPolicy] = None, kinds: Optional[str] = None,
-                      connections: Optional[Sequence[str]] = None, fresh: bool = False) -> list[Offer]:
+                      connections: Optional[Sequence[str]] = None, fresh: bool = False) -> "Found":
         """Ask the market — every enabled connection at once, or the ones named — then filter here.
 
         The same question asked of the same connection within `offer_reuse_s` is answered from
@@ -6019,9 +6028,6 @@ class Fleet:
         self.last_query_filters = describe_query(query)
         searched: list[str] = []
         found = await asyncio.gather(*(self._search_one(name, query, fresh, searched) for name in names))
-        #: Whether this search asked at least one market, or answered from one asked a moment ago —
-        #: not where every connection was waiting out a refusal or could not be reached (D211).
-        self.last_search_asked = bool(searched)
         failed = [n for n in asked if self.searching[n].error]
         if asked and len(failed) == len(asked):
             # Nobody answered: an empty list here is indistinguishable from a market with
@@ -6035,8 +6041,8 @@ class Fleet:
         # the bid compare is what it would be billed (D108).
         disk_gb = (policy or self.rented.policy_in_force).min_disk_gb
         # Judged by the download speed measured, not the one advertised (D208).
-        return [self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
-                for name, offers in zip(names, found, strict=True) for offer in offers]
+        return Found((self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
+                      for name, offers in zip(names, found, strict=True) for offer in offers), asked=bool(searched))
 
     async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False,
                           asked: Optional[list[str]] = None) -> list[Offer]:
