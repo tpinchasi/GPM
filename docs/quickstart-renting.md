@@ -192,7 +192,8 @@ Vast, RunPod and Verda ship with the framework; another provider is a plug-in (s
 [writing-a-plugin.md](writing-a-plugin.md)).
 
 - **RunPod** rents on demand only (it offers no spot), from its Secure and Community clouds
-  (`settings: { clouds: [SECURE] }` for one). It does not report a machine's download speed or
+  (`settings: { clouds: [SECURE] }` for one). Its pods hold none of your account's SSH keys, so it
+  needs `rented.ssh_key` (§2) with the `.pub` beside it; without them, adding it is refused (D210). It does not report a machine's download speed or
   reliability, so its offers carry stated defaults (`assumed_download_mbps`,
   `assumed_reliability`), marked *assumed* wherever they are shown. Its hosts get the dead-man
   timer: a pod's own key, which RunPod puts in every pod, ends that pod and cannot list, create or

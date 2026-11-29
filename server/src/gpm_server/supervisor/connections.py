@@ -27,7 +27,7 @@ from ..providers import (
     presentation,
     takes_credential,
 )
-from .renting import ConnectionNameReused
+from .renting import ConnectionNameReused, pool_key_missing, pool_key_problem
 
 if TYPE_CHECKING:
     from .service import Supervisor
@@ -151,6 +151,44 @@ class ProviderAccounts:
         if name in self.pending:
             said["pending"] = self.pending[name]
         return said
+
+    def refuse(self, candidate: PoolConfig) -> Optional[str]:
+        """Why a file may not be applied, or None — checked however the file arrives: the plan, a
+        raw save, a rollback, an edit the supervisor follows."""
+        return self.refuse_moves(candidate) or self.refuse_unreachable(candidate)
+
+    def refuse_unreachable(self, candidate: PoolConfig) -> Optional[str]:
+        """A change that leaves an enabled connection unreachable (D210) — its provider puts none of
+        the account's SSH keys on its machines, and the file gives the pool no usable key of its own:
+        everything rented there would bill until it was given up as never answering.
+
+        Only a change that *makes* it so — turns such a connection on, or takes the key away — is
+        refused. A pool already in that state (started from such a file, or a `.pub` deleted since)
+        still takes every other edit, tightening ones included; it rents nothing there meanwhile
+        (`Fleet.unreachable`). What the provider declares is read from its running plug-in, or from
+        its class where the framework's own lists it; another package's plug-in not yet loaded is
+        held to it when it rents."""
+        now = set(self.unreachable_in(self.supervisor.config))
+        for name in self.unreachable_in(candidate):
+            if name not in now:
+                return pool_key_missing(candidate.rented.ssh_key, name)
+        return None
+
+    def unreachable_in(self, config: PoolConfig) -> list[str]:
+        """The enabled connections a file leaves unreachable (D210)."""
+        rented = config.rented
+        if rented is None or pool_key_problem(rented.ssh_key) is None:
+            return []
+        return [name for name in rented.enabled_connections
+                if self._needs_pool_key(name, rented.providers[name].type)]
+
+    def _needs_pool_key(self, name: str, type_name: str) -> bool:
+        fleet = self.supervisor.fleet
+        built = self.built.get(name)
+        if fleet is not None and name in fleet.providers and built is not None and built.type == type_name:
+            return bool(getattr(fleet.providers[name].capabilities, "needs_pool_ssh_key", False))
+        declared = (installed_plugins().get(type_name) or {}).get("capabilities") or {}
+        return bool(declared.get("needs_pool_ssh_key"))
 
     def refuse_moves(self, candidate: PoolConfig) -> Optional[str]:
         """Why a file may not be applied, or None: it changes a running connection's address — fixed

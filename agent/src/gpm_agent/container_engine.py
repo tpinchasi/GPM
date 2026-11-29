@@ -5,8 +5,17 @@ A container build is an operator's image, named by digest, that serves the predi
 pulls it and runs it through the **Docker Engine API on the machine's own socket** (an API client,
 never a command line), one build per machine, with its port published on loopback at the agent's
 `engine_url` only, and runs it narrowly: no host network, not privileged, no new privileges, no
-added capability, no directory of the host, the build's memory as its limit, a card only where the
-build needs one.
+added capability, no directory of the host but its own weights (read-only), the build's memory as
+its limit, a card only where the build needs one.
+
+**Weights from the hub** (D208): a build may name its weights — a hub repository and the files of it
+to take — rather than carry them in its image, whose layers a provider's Docker pulls in one
+request each and cannot finish where a signed link expires first (seen live). The agent fetches them
+with its resumable fetch into a directory of its models path named for the build, and the container
+is given that one directory, **read-only**, at `/gpm/weights`, with `GPM_WEIGHTS` saying where.
+On a rented machine that **is** the build's image (`container_in_place`), the agent never runs
+Docker: it fetches the weights, and the pool's start-up script starts the server once they are all
+there.
 
 A container runs its image's own code on this machine. It runs only while the pool's
 `containers.enabled` is on (the pool sends no container build otherwise) and never where this
@@ -17,15 +26,18 @@ login, read from Docker's configuration here (`auths`), never sent by the pool (
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any, AsyncIterator, Collection, Optional
 from urllib.parse import quote, urlsplit
 
 import httpx
 
+from . import modelhub
 from .settings import loopback_engine_url_problem
 
 #: An image by digest: a registry path, then `@sha256:` and 64 hex — the same rule as the pool's.
@@ -37,7 +49,39 @@ DIGEST_REF = re.compile(
 LABEL, TAG_LABEL = "gpm.agent", "gpm.build"
 ANSWER_TIMEOUT_S = 3.0
 STOP_GRACE_S = 10
-_SPEC_KEYS = {"engine", "port", "needs"}
+_SPEC_KEYS = {"engine", "port", "needs", "weights"}
+#: Where a build's weights appear inside its container, read-only, and the variable naming it.
+WEIGHTS_MOUNT = "/gpm/weights"
+WEIGHTS_ENV = "GPM_WEIGHTS"
+#: How many patterns a build's weights may name, and how long each may be.
+MOST_PATTERNS, LONGEST_PATTERN = 64, 512
+
+
+def weights_directory(hub: str, include: Optional[list[str]]) -> str:
+    """The directory, under the models path, a build's weights land in (D208): named for what is
+    fetched, so weights declared differently never read another declaration's files as complete,
+    and a new image declaring the same weights does not fetch them again. The pool computes the same
+    name for the start-up script that waits for them — the two must agree (a test holds them to it)."""
+    said = json.dumps({"hub": hub, "include": sorted(include) if include is not None else None}, sort_keys=True)
+    return f"weights-{hashlib.sha256(said.encode()).hexdigest()[:24]}"
+
+
+def checked_weights(tag: str, weights: Any) -> Optional[dict[str, Any]]:
+    """A build's weights as the pool declared them, or a refusal: a repository id and patterns —
+    data that chooses among the hub's files, never a path or an address of the pool's."""
+    if weights is None:
+        return None
+    if not isinstance(weights, dict) or not set(weights) <= {"hub", "include"} or not isinstance(weights.get("hub"), str):
+        raise ValueError(f"{tag}: weights are a hub repository and the files of it to take")
+    if not modelhub.REPO_ID.match(weights["hub"]):
+        raise ValueError(f"{tag}: weights.hub is a repository id, owner/name")
+    include = weights.get("include")
+    if include is not None and (
+            not isinstance(include, list) or not 1 <= len(include) <= MOST_PATTERNS
+            or not all(isinstance(p, str) and 0 < len(p) <= LONGEST_PATTERN and not any(c in p for c in "\x00\n\r")
+                       for p in include)):
+        raise ValueError(f"{tag}: weights.include is 1 to {MOST_PATTERNS} patterns, each one line of text")
+    return {"hub": weights["hub"], "include": list(include) if include is not None else None}
 
 
 def _refused(why: str) -> Exception:
@@ -91,11 +135,14 @@ class ContainerFacts:
     serves_one_model = True
 
     def __init__(self, settings: Any = None, *, docker_transport: Optional[httpx.AsyncBaseTransport] = None,
-                 docker_config: Optional[Path] = None) -> None:
+                 docker_config: Optional[Path] = None, hub_transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
         self.settings = settings
         self.docker_transport = docker_transport
+        self.hub_transport = hub_transport
         self.docker_config = docker_config
         self.specs: dict[str, dict[str, Any]] = {}
+        #: A rented machine that is the build's image (D208): weights only, never Docker.
+        self.in_place = bool(getattr(settings, "container_in_place", False))
 
     # --- the pool's words ---
 
@@ -115,10 +162,45 @@ class ContainerFacts:
         if not isinstance(needs, dict) or not set(needs) <= {"memory_gb", "card"} or (
                 memory is not None and not (isinstance(memory, (int, float)) and 0 < memory <= 4096)):
             raise ValueError(f"{tag}: needs are memory_gb and card")
-        return {"port": port, "memory_gb": memory, "card": bool(needs.get("card"))}
+        return {"port": port, "memory_gb": memory, "card": bool(needs.get("card")),
+                "weights": checked_weights(tag, said.get("weights"))}
 
     def set_specs(self, specs: dict[str, dict[str, Any]]) -> None:
         self.specs = dict(specs)
+
+    # --- a build's weights (D208) ---
+
+    def _weights_dir(self, tag: str) -> Optional[Path]:
+        """Where this build's weights land, or None for a build that carries its own."""
+        weights = (self.specs.get(tag) or {}).get("weights")
+        if not weights:
+            return None
+        models = getattr(self.settings, "models_path", None) or "~/gpm-container-models"
+        return Path(models).expanduser() / weights_directory(weights["hub"], weights["include"])
+
+    def _weights_size(self, tag: str) -> Optional[int]:
+        """The bytes of its weights where they are all here, 0 for a build with none, None while
+        they are still to come."""
+        directory = self._weights_dir(tag)
+        if directory is None:
+            return 0
+        if not modelhub.is_complete(directory):
+            return None
+        return sum(f.stat().st_size for f in directory.rglob("*") if f.is_file() and not f.name.startswith(".gpm-"))
+
+    async def _fetch_weights(self, tag: str, offset: int = 0, before: int = 0) -> AsyncIterator[tuple[int, int]]:
+        weights = (self.specs.get(tag) or {}).get("weights")
+        directory = self._weights_dir(tag)
+        if not weights or directory is None:
+            return
+        async with httpx.AsyncClient(transport=self.hub_transport, timeout=httpx.Timeout(60.0, read=300.0),
+                                     follow_redirects=True) as hub:
+            try:
+                async for done, total in modelhub.fetch(weights["hub"], directory.parent, client=hub,
+                                                        include=weights["include"], into=directory.name):
+                    yield offset + done, before + total
+            except modelhub.HubRefused as no:
+                raise _refused(f"{tag}'s weights: {no}") from no
 
     # --- Docker ---
 
@@ -163,14 +245,26 @@ class ContainerFacts:
         facts: dict[str, Any] = {"name": self.name, "answers": answers, "version": None, "models_on_disk": [],
                                  "models_loaded": [], "models_failed": {},
                                  "run_containers": getattr(self.settings, "run_containers", "follow")}
+        if self.in_place:
+            # The machine is the image: a build is on disk once its weights are, and loaded once
+            # its server — started by the pool's start-up script — answers.
+            facts["in_place"] = True
+            for tag in self.specs:
+                weights = self._weights_size(tag)
+                if weights is not None:
+                    facts["models_on_disk"].append({"tag": tag, "size_bytes": weights})
+                    if answers:
+                        facts["models_loaded"].append(tag)
+            return facts
         try:
             async with self._docker() as docker:
                 version = await docker.get("/version")
                 facts["version"] = version.json().get("Version") if version.status_code == 200 else None
                 for tag in self.specs:
                     size = await self._image_here(docker, tag)
-                    if size is not None:
-                        facts["models_on_disk"].append({"tag": tag, "size_bytes": size})
+                    weights = self._weights_size(tag)
+                    if size is not None and weights is not None:
+                        facts["models_on_disk"].append({"tag": tag, "size_bytes": size + weights})
                 for container in await self._ours(docker):
                     tag = container["Labels"].get(TAG_LABEL)
                     if container.get("State") == "running":
@@ -191,11 +285,17 @@ class ContainerFacts:
     # --- the things the agent may do to a model ---
 
     async def pull(self, client: httpx.AsyncClient, tag: str) -> AsyncIterator[tuple[int, int]]:
-        """Pull the image by its digest, yielding (bytes done, bytes total) over its layers."""
-        self._refuse_unless_allowed()
+        """Pull the image by its digest, yielding (bytes done, bytes total) over its layers — then
+        fetch its weights, where it names them (D208). On a machine that is the image, the weights
+        alone."""
         found = DIGEST_REF.match(tag) if isinstance(tag, str) else None
         if found is None:
             raise _refused(f"{tag!r} is not an image by digest")
+        if self.in_place:
+            async for moved in self._fetch_weights(tag):
+                yield moved
+            return
+        self._refuse_unless_allowed()
         headers = {}
         login = machine_login(found.group("name"), self.docker_config)
         if login is not None:
@@ -217,10 +317,15 @@ class ContainerFacts:
                     if event.get("id") and isinstance(detail.get("total"), int):
                         layers[event["id"]] = (int(detail.get("current") or 0), detail["total"])
                         yield sum(d for d, _ in layers.values()), sum(t for _, t in layers.values())
-            if await self._image_here(docker, tag) is None:
+            image = await self._image_here(docker, tag)
+            if image is None:
                 raise _refused(f"Docker says it pulled {tag}, and does not have it")
+        async for moved in self._fetch_weights(tag, offset=image, before=image):
+            yield moved
 
     async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
+        if self.in_place:
+            return  # the pool's start-up script starts the server once the weights are here (D208)
         self._refuse_unless_allowed()
         async with self._docker() as docker:
             if not pinned:
@@ -237,6 +342,8 @@ class ContainerFacts:
             if await self._answers(client):
                 raise _refused(f"something else already answers on port {self._host_port()}, where this agent "
                                "publishes the container")
+            if self._weights_size(tag) is None:
+                raise _refused(f"{tag}'s weights are not all here yet")
             await self._run(docker, tag, spec)
 
     async def _run(self, docker: httpx.AsyncClient, tag: str, spec: dict[str, Any]) -> None:
@@ -251,8 +358,15 @@ class ContainerFacts:
             host["Memory"] = int(spec["memory_gb"] * 1024 ** 3)
         if spec.get("card"):
             host["DeviceRequests"] = [{"Driver": "nvidia", "Count": -1, "Capabilities": [["gpu"]]}]
+        env: list[str] = []
+        weights = self._weights_dir(tag)
+        if weights is not None:
+            # Its own weights and nothing else of the host's, read-only (D208): a directory this
+            # agent made under its models path and filled from the hub.
+            host["Mounts"] = [{"Type": "bind", "Source": str(weights), "Target": WEIGHTS_MOUNT, "ReadOnly": True}]
+            env = [f"{WEIGHTS_ENV}={WEIGHTS_MOUNT}", "HF_HUB_OFFLINE=1"]
         body = {"Image": tag, "ExposedPorts": {port: {}}, "HostConfig": host,
-                "Labels": {LABEL: "1", TAG_LABEL: tag}, "Env": []}
+                "Labels": {LABEL: "1", TAG_LABEL: tag}, "Env": env}
         name = "gpm-" + tag.rsplit(":", 1)[-1][:12]
         created = await docker.post("/containers/create", params={"name": name}, json=body)
         if created.status_code not in (200, 201):
@@ -269,11 +383,19 @@ class ContainerFacts:
                 await docker.delete(f"/containers/{cid}", params={"force": "true"})
 
     async def keep_only(self, client: httpx.AsyncClient, tags: Collection[str]) -> None:
+        if self.in_place:
+            return  # nothing runs here but the image itself
         wanted = set(tags)
         async with self._docker() as docker:
             await self._remove(docker, lambda t: t not in wanted)
 
     async def delete(self, client: httpx.AsyncClient, tag: str) -> None:
+        weights = self._weights_dir(tag)
+        shared = any(self._weights_dir(other) == weights for other in self.specs if other != tag)
+        if weights is not None and not shared and weights.name.startswith("weights-") and weights.is_dir():
+            shutil.rmtree(weights)  # never the weights another build it holds still reads
+        if self.in_place:
+            return
         async with self._docker() as docker:
             await self._remove(docker, lambda t: t == tag)
             response = await docker.delete(f"/images/{quote(tag, safe='')}")

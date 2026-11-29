@@ -148,6 +148,9 @@ class RunPodProvider:
         reports_charges=True,
         #: GraphQL's `myself { clientBalance }` — the only balance RunPod's APIs answer (D138, D188).
         reports_balance=True,
+        #: Seen live (live checks 10 and 12): the pods the pool started held none of the
+        #: account's SSH keys, and every one refused the pool until `rented.ssh_key` was set (D210).
+        needs_pool_ssh_key=True,
         price_history=False,
         direct_port_mapping=True,
         #: `GET /v2/pods/{id}/logs`: the container's and the system's output, as server-sent events.

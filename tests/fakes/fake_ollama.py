@@ -53,6 +53,9 @@ class FakeOllama:
         #: Scripted: what a pull reports as its size, and a pause between its progress frames.
         self.pull_bytes = 1_000_000_000
         self.pull_delay_s = 0.0
+        #: Small layers after the large one, as a real pull reports them: each its own `completed`
+        #: of its own `total`, starting again near nothing (template, parameters, licence).
+        self.pull_small_layers: list[int] = []
         #: How long a load takes, so an overlap can be seen.
         self.load_delay_s = 0.0
         #: Whether a download and a load were ever in flight together (D83).
@@ -382,6 +385,10 @@ class FakeOllama:
                         await asyncio.sleep(self.pull_delay_s)
                     finally:
                         self.pulling_now -= 1
+            for small in self.pull_small_layers:
+                for done in (0, small):
+                    frame = {"status": "pulling", "digest": f"sha256:small{small}", "total": small, "completed": done}
+                    yield (json.dumps(frame) + "\n").encode()
             self.available.add(tag)
             yield (json.dumps({"status": "success"}) + "\n").encode()
 

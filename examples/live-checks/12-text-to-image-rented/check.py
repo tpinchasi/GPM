@@ -1,18 +1,24 @@
-"""A text-to-image model baked into a private image, on a rented machine with a card (S16, D183).
+"""A text-to-image model on a rented machine with a card: its image from a registry by digest, its
+weights from the hub through the pool's agent (S16, D183, D208).
 
     python check.py --model flux-schnell --spend-up-to 2
 
+An on-demand machine by default: its image takes many minutes to download, and an interruptible
+one outbid while it downloads starts again from nothing (seen in the live check).
+
 What it checks: the plan prices one machine big enough; the provider pulls the private image with
-the operator's pull-only registry login; the pool runs the build's `start` after the dead-man
-timer is armed; the machine serves once the image's /health answers (its weights on the card);
+the operator's pull-only registry login; the pool installs its agent before the server can answer,
+and the agent fetches the weights from the hub (resuming a cut transfer); the pool's start-up
+script runs the build's `start` once they are all there; the machine serves once the image's
+/health answers (its weights on the card);
 a 1024x1024 picture in 4 steps comes back as a PNG through `/v1/predict` (timed, and saved to
 ./out); two at once are answered one after the other; ending it releases the machine; what it
 spent, against the cap.
 
-Needs, in the pool (see README.md): containers on; the image from bake.py in the catalog by digest
-as a `container` build with its `port` and `start`; the rented section renting it
-(`engine: container`, the model alone in `models`), on a search for a card that holds it; and a
-pull-only login for its registry. Spends one rented machine — its download included — capped at
+Needs, in the pool (see README.md): containers on; the server image in the catalog by digest as a
+`container` build with its `port`, `start` and `weights`; the rented section renting it
+(`engine: container`, the model alone in `models`), on a search for a card that holds it; a
+pull-only login for its registry; and the hub's read-only token, for a gated repository. Spends one rented machine — its download included — capped at
 --spend-up-to by the workload's lease.
 """
 
@@ -38,18 +44,21 @@ def main() -> int:
     parser.add_argument("--model", default="flux-schnell", help="the container build in the pool's rented models")
     parser.add_argument("--name", default=fresh("live-text-to-image"))
     parser.add_argument("--steps", type=int, default=4)
+    parser.add_argument("--kind", choices=("on_demand", "roi", "interruptible"), default="on_demand",
+                        help="the machines it may rent; roi may bid for interruptible ones")
     needs_a_cap(parser)
     args = parser.parse_args()
     c = Checks(f"a text-to-image image on a rented machine ({args.model}, cap ${args.spend_up_to:g})")
     status = ok_json(control("GET", "/pool/status"))
     c.check("containers are on", status.get("containers_enabled"))
     body = {"name": args.name, "hours": 1, "model": args.model, "latency_s": 120, "parallel": 1,
-            "max_spend": args.spend_up_to, "serve": {"until_ready": ["shared"]}}
+            "max_spend": args.spend_up_to, "kind": args.kind, "serve": {"until_ready": ["shared"]}}
     planned = ok_json(control("POST", "/pool/workloads/plan", body))["plan"]
     if planned.get("refused"):
         c.check("the pool can start it", False, planned["refused"])
         return c.done()
-    c.note(f"first host: {planned['first_host']['hardware']} at ${planned['first_host']['hourly']:.3f}/h")
+    c.note(f"first host: {planned['first_host']['hardware']} ({planned['first_host']['kind']}) at "
+           f"${planned['first_host']['hourly']:.3f}/h; the plan says {planned.get('minutes_to_serve')} min to serve")
     created = ok_json(control("POST", "/pool/workloads", body), 201)
     key, lease_id = created["connection"]["api_key"], created["workload"]["lease"]["lease_id"]
     started = time.monotonic()

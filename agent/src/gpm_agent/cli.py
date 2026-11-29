@@ -48,6 +48,7 @@ def _init(args: argparse.Namespace) -> int:
             engine_env_file=args.engine_env_file,
             engine_binary=args.engine_binary,
             install_engines=args.install_engines,
+            container_in_place=args.in_place,
         )
     rotated = path.exists()
     settings.check()
@@ -181,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--install-engines", action="store_true",
                       help="let this agent install the engine, run it, and switch its version when the "
                            "pool asks (only the machine's owner can allow this)")
+    init.add_argument("--in-place", action="store_true",
+                      help="this machine is a container build's image (engine container): fetch the build's "
+                           "weights, never run Docker — set by the pool on a machine it rents (D208)")
     init.add_argument("--rotate", action="store_true", help="mint a new key, keep everything else")
     # D154: set up once, by the machine's owner, at a terminal.
     init.add_argument("--start-at-login", action="store_true",

@@ -16,6 +16,7 @@ this module decides what that means and where it lands.
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from pathlib import Path
@@ -190,11 +191,23 @@ def chosen(listed: list[RemoteFile], repo: str, only: Collection[str]) -> list[R
     return [by_path[path] for path in sorted(set(only))]
 
 
+def matching(listed: list[RemoteFile], repo: str, include: Collection[str]) -> list[RemoteFile]:
+    """The files whose whole path in the repository matches one of `include`'s shell-style
+    patterns (`*` crosses folders, as the hub's own command line reads it) — or a refusal naming
+    a pattern that matches nothing, which is a mistake in the declaration rather than a model.
+    Patterns only choose among what the hub lists: none can name a place on this machine."""
+    for pattern in include:
+        if not any(fnmatch.fnmatchcase(f.path, pattern) for f in listed):
+            raise HubRefused(f"no file in the hub's listing of {repo} matches {pattern!r}")
+    return [f for f in listed if any(fnmatch.fnmatchcase(f.path, p) for p in include)]
+
+
 async def fetch(
     repo: str, models_dir: str | Path, *, client: Optional[httpx.AsyncClient] = None,
     volume_read: Optional[Path] = None, volume_fill: Optional[Path] = None,
     report: Optional[model_volume.Report] = None,
     only: Optional[Collection[str]] = None, into: Optional[str] = None,
+    include: Optional[Collection[str]] = None,
 ) -> AsyncIterator[tuple[int, int]]:
     """Fetch a repository into `models_dir`, yielding (bytes done, bytes total) as it moves.
 
@@ -214,7 +227,13 @@ async def fetch(
     as the hub lists them, in place of the usual choice of weights; one the listing lacks is
     refused. `into` names the directory under `models_dir` they land in, in place of the
     repository's own — one plain segment, so nothing a caller passes lands outside it.
+
+    **Files by pattern** (D208): a container build's weights name `include`, shell-style patterns
+    matched against each listed path, in place of the usual choice; every file they match is
+    fetched, and a pattern matching nothing is refused.
     """
+    if only is not None and include is not None:
+        raise HubRefused("a fetch names its files exactly or by pattern, not both")
     if into is None:
         into_dir = directory_for(models_dir, repo)
     elif _DIRECTORY_NAME.match(into) and ".." not in into:
@@ -222,7 +241,15 @@ async def fetch(
     else:
         raise HubRefused(f"{into!r} is not a directory name under the models directory")
     listed = await listing(repo, client=client)
-    files = wanted(listed) if only is None else chosen(listed, repo, only)
+    if only is not None:
+        files = chosen(listed, repo, only)
+    elif include is not None:
+        files = matching(listed, repo, include)
+    else:
+        files = wanted(listed)
+    # A file named like this agent's own markers is never written over one: a repository holding a
+    # `.gpm-complete` would otherwise mark a fetch complete while it ran.
+    files = [f for f in files if not Path(f.path).name.startswith(".gpm-")]
     if not files:
         raise HubRefused(f"{repo} holds no files this agent would fetch")
     total = sum(f.size for f in files)

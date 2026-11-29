@@ -702,7 +702,7 @@ class Supervisor:
             self._config_mtime = self.config_path.stat().st_mtime
         except OSError:
             pass
-        refused = self.accounts.refuse_moves(new)
+        refused = self.accounts.refuse(new)
         if refused is not None:
             self.events.record("config_refused", f"the configuration file was not applied: {refused}")
             log.error("configuration not applied; keeping the running one: %s", refused)
@@ -1563,8 +1563,7 @@ class Supervisor:
             if not health.ok:
                 # An engine whose server only its agent can start (S15) is brought up the same way
                 # as one that starts only once its models are here (D97): the agent first.
-                engine = self.engine_for(host)
-                if engine.loads_by_restart or getattr(engine, "installed_by_agent", False):
+                if self.fleet.prepared_by_agent(host):
                     await self._bring_up_through_its_agent(host_id, host, client)
                 else:
                     host.mark_preparing()
@@ -1666,6 +1665,13 @@ class Supervisor:
         """
         host.mark_preparing()
         if host.agent is None:
+            if self.fleet.agent_never_coming(host):
+                # Nothing else can prepare it, so it is given up now, saying why — not left to the
+                # start limit, which would blame the machine ("never started") and avoid it (D208).
+                await self.fleet.destroy(
+                    host, f"no agent could be installed ({host.agent_detail or 'agents are off for rented hosts'}), "
+                          "and only an agent can prepare this host")
+                return
             now = time.time()
             if host.agent_tried_at is not None and now - host.agent_tried_at < self.AGENT_SPACING_S:
                 return  # a machine still settling is given time, not every attempt at once
@@ -1711,7 +1717,7 @@ class Supervisor:
             if through_agent:
                 return
             engine = self.engine_for(host)
-            if engine.loads_by_restart:
+            if engine.loads_by_restart or self.fleet.weights_through_agent(host):
                 # Nothing but the agent can fetch for this engine (D90): its own API has no pull.
                 # An agent not answering yet is waited for; one the pool has stopped trying to
                 # install means this host can never serve, and is given up saying why.

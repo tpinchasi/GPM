@@ -114,6 +114,17 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         found: dict[str, Any] = {}
         if build.engine == CONTAINER_ENGINE and not supervisor.config.containers.enabled:
             problems.append("containers are off: turn them on before adding a container build (D180)")
+        if build.engine == CONTAINER_ENGINE and build.weights is not None:
+            # What the agent will fetch, found the way it will find it (D208): a pattern that
+            # matches nothing is said here, not on a machine that is already billing.
+            try:
+                # With the token a rented machine is given — the read-only one, never the write one
+                # (D184). An owned machine's agent reads with its own HF_TOKEN, which the pool never sees.
+                found["weights"] = await hubbuilds.weights_found(
+                    build.weights.hub, build.weights.include, token=supervisor.hub_read_token(),
+                    transport=supervisor._hub_transport)
+            except (hubbuilds.WeightsNotFound, hubbuilds.HubUnavailable) as exc:
+                problems.append(f"the weights: {exc}")
         if build.engine == ONNX_ENGINE:
             source = {"upload": build.tag} if digest_of(build.tag) else {"hub": build.tag}
             try:

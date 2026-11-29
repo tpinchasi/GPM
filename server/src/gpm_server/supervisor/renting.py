@@ -16,7 +16,6 @@ import json
 import logging
 import math
 import re
-import shlex
 import time
 import uuid
 from pathlib import Path
@@ -24,13 +23,14 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from gpm_agent import volume as model_volume
 
-from .. import agentpkg, history
+from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..config import BiddingConfig, OfferPolicy, PoolConfig, RentedConfig, TransportConfig
 from ..deadman import heartbeat_command, onstart_script
 from ..directory import build_memory_gb, record_measurements
 from ..engines import get_engine
 from ..engines.base import PullResult
+from ..engines.trained import container_start_line, weights_directory
 from ..history import adjustment as history_adjustment
 from ..hubbuilds import hub_url as hub_endpoint
 from ..ledger import EventLog, Lease, LeaseRefused, LeaseStore, SpendLedger
@@ -90,6 +90,12 @@ def provider_words(status: InstanceStatus) -> Optional[str]:
     if len(one_line) > PROVIDER_WORDS_MAX:
         one_line = one_line[:PROVIDER_WORDS_MAX - 1] + "…"
     return one_line or None
+
+
+#: Docker's own words for an image download, as a provider relays them (D209): a layer being tried
+#: again, and a layer done. Only these are read; anything else a provider says leaves the clock alone.
+_PULL_RETRYING = re.compile(r"\bRetrying in \d+ seconds?\b")
+_LAYER_DONE = ("Pull complete", "Already exists", "Download complete")
 
 
 class PullTooSlow(Exception):
@@ -240,6 +246,12 @@ class RentedHost:
     #: for the operator watching, not for any decision.
     stage: str = ""
     progress: dict = dataclasses.field(default_factory=dict)
+    #: Since when its provider has reported the image download retrying with no layer finishing
+    #: (D209); None while it moves or has not been seen retrying.
+    pull_retrying_since: Optional[float] = None
+    #: Its download as measured while it runs (D208): what the machine history records of it, and
+    #: what the slow-download floor judges on either way of preparing.
+    download: download_speed.DownloadMeter = dataclasses.field(default_factory=download_speed.DownloadMeter)
     #: How many workers this host runs — fixed at creation, because the engine was launched
     #: with that parallelism. From the matching capacity profile, or the rented default.
     workers: int = 1
@@ -361,6 +373,40 @@ class ConnectionNameReused(ValueError):
     """A connection's name, once one provider's, configured as another's (D133)."""
 
 
+def public_key_beside(ssh_key: Optional[str]) -> Optional[str]:
+    """The public half of a private key, read from the `.pub` beside it, or None — no key named,
+    or no `.pub` there. What the start-up script installs so the pool can reach a host."""
+    if not ssh_key:
+        return None
+    private = Path(ssh_key).expanduser()
+    pub = private.with_suffix(private.suffix + ".pub")
+    try:
+        return pub.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def pool_key_problem(ssh_key: Optional[str]) -> Optional[str]:
+    """What keeps `rented.ssh_key` from reaching a host, or None: not set, its private half not
+    there (the pool could not sign in), or no `.pub` beside it (nothing to put on the machine)."""
+    if not ssh_key:
+        return "rented.ssh_key is not set"
+    private = Path(ssh_key).expanduser()
+    if not private.is_file():
+        return f"{private} is not there to sign in with"
+    if public_key_beside(ssh_key) is None:
+        return f"{private}.pub is not there to put on its machines"
+    return None
+
+
+def pool_key_missing(ssh_key: Optional[str], connection: str) -> str:
+    """Why a connection whose provider puts no account key on its machines cannot be used (D210)."""
+    why = pool_key_problem(ssh_key) or "rented.ssh_key cannot be used"
+    return (f"provider connection {connection!r} puts none of the account's SSH keys on the machines it rents, so the "
+            f"pool reaches them only with its own key, and {why}: set rented.ssh_key to a private key with its .pub "
+            "beside it (D210)")
+
+
 def legacy_connection(db: Any, current: str) -> str:
     """The connection a record that names none belongs to (D129): fixed the first time a pool
     with connections ran, as the one it was configured with then."""
@@ -422,7 +468,7 @@ VOLUME_LISTING_GRACE_S = 600.0
 
 #: Offer fields a host's record keeps beside its offer, not in it: a release from before them
 #: builds the offer from that dict and refuses a field it does not know (D129).
-_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly")
+_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis")
 
 
 def _offer_beside(saved: Any) -> dict:
@@ -435,6 +481,11 @@ def _offer_beside(saved: Any) -> dict:
             out[key] = tuple(str(v) for v in saved[key])
     if isinstance(saved.get("volume_per_gb_hourly"), (int, float)):
         out["volume_per_gb_hourly"] = float(saved["volume_per_gb_hourly"])
+    # D208: the advertised speed beside a measured one, and what the measured one rests on.
+    if isinstance(saved.get("advertised_download_mbps"), (int, float)):
+        out["advertised_download_mbps"] = float(saved["advertised_download_mbps"])
+    if isinstance(saved.get("download_basis"), str):
+        out["download_basis"] = saved["download_basis"]
     return out
 
 
@@ -603,6 +654,8 @@ class Fleet:
         #: The machine history, rebuilt from the logs every few seconds (D69).
         self._history: Optional[dict] = None
         self._history_at = 0.0
+        #: By connection, how far measured downloads fell short of advertised ones (D208).
+        self._download_ratios: dict[str, tuple[float, int]] = {}
         #: Each connection's searching: its back-off after "too many requests", the provider's own
         #: words for it, and why its last search came back empty (D119, D129).
         self.searching: dict[str, SearchState] = {name: SearchState() for name in self.providers}
@@ -1130,8 +1183,9 @@ class Fleet:
         container = self.config.rented_container_build()
         if container is not None and container.start:
             # The build's own start, as an argument list made into one line word by word (D183):
-            # in the background, as every engine is, so the start-up script goes on.
-            return f"nohup {shlex.join(container.start)} >/var/log/gpm-container.log 2>&1 &"
+            # in the background, as every engine is, so the start-up script goes on — waiting
+            # first, where the agent fetches its weights, until they are all there (D208).
+            return container_start_line(container.start, self.rented_weights_dir())
         return self.engine.default_start_command(
             port=self.engine_port,
             models_dir=hostagent.MODELS_DIR,
@@ -1139,6 +1193,33 @@ class Fleet:
             proxy=self.proxy_for(models),
             options=tuple(self.rented.engine_options),
         )
+
+    def rented_weights_dir(self) -> Optional[str]:
+        """Where a rented container host's agent puts its build's weights (D208), on the machine —
+        None where the build carries its own."""
+        container = self.config.rented_container_build()
+        if container is None or container.weights is None:
+            return None
+        name = weights_directory(container.weights.hub, container.weights.include)
+        return f"{hostagent.MODELS_DIR}/{name}"
+
+    def weights_through_agent(self, host: RentedHost) -> bool:
+        """Whether this host's build waits for weights its agent fetches (D208): a rented container
+        host whose build names them. Such a host gets the agent before its server can answer."""
+        return self.engine_of(host).name == "container" and self.rented_weights_dir() is not None
+
+    def agent_never_coming(self, host: RentedHost) -> bool:
+        """Whether the pool has stopped trying to put an agent on this host, or never would."""
+        return host.agent is None and (not self.rented.agent_on_rented_hosts
+                                       or host.agent_attempts >= self.rented.agent_attempts)
+
+    def prepared_by_agent(self, host: RentedHost) -> bool:
+        """Whether nothing answers on this host until its agent has done something: fetched what
+        its engine serves (D97), installed the engine (S15), or fetched its build's weights (D208).
+        Its agent goes on first, and its answering is what proves the machine up."""
+        engine = self.engine_of(host)
+        return bool(engine.loads_by_restart or getattr(engine, "installed_by_agent", False)
+                    or self.weights_through_agent(host))
 
     def proxy_for(self, models: Optional[Sequence[str]]) -> bool:
         """Whether a machine holding these models runs the router in front of one engine
@@ -1151,17 +1232,21 @@ class Fleet:
 
     def pool_public_key(self) -> Optional[str]:
         """The public half of `rented.ssh_key`, read from the `.pub` beside it."""
-        if not self.rented.ssh_key:
-            return None
-        from pathlib import Path
-
-        pub = Path(self.rented.ssh_key).expanduser().with_suffix(
-            Path(self.rented.ssh_key).suffix + ".pub"
-        )
-        if not pub.exists():
+        key = public_key_beside(self.rented.ssh_key)
+        if key is None and self.rented.ssh_key:
             log.warning("no public key beside %s; rented hosts will only accept the account's keys", self.rented.ssh_key)
+        return key
+
+    def unreachable(self, connection: str) -> Optional[str]:
+        """Why nothing may be rented on this connection, or None: its provider puts none of the
+        account's SSH keys on a machine, and the pool has no key of its own to put there (D210) —
+        every machine bought would bill until it was given up as never answering."""
+        provider = self.providers.get(self.resolve(connection) or connection)
+        if provider is None or not getattr(provider.capabilities, "needs_pool_ssh_key", False):
             return None
-        return pub.read_text().strip()
+        if pool_key_problem(self.rented.ssh_key) is None:
+            return None
+        return pool_key_missing(self.rented.ssh_key, connection)
 
     def machine_history(self, refresh_after_s: float = 30.0) -> dict:
         """What each machine has done for this pool (D69), from the logs it already writes.
@@ -1186,8 +1271,59 @@ class Fleet:
             log.warning("could not build the machine history: %s", exc)
             return {}
         self._history = history.build(events, requests)
+        self._download_ratios = download_speed.ratios(events)
         self._history_at = now
         return self._history
+
+    def with_measured_download(self, offer: Offer) -> Offer:
+        """The offer judged by the download speed this pool measured (D208): on that machine where it
+        has rented it, else by how far its provider's figures have fallen short — the advertised
+        figure kept beside it, and in words what the one used rests on."""
+        record = self.machine_history().get(offer.machine_id)
+        # A machine's own figure only where the provider's identifier names one machine: on RunPod
+        # it names a class of cards, and one pod's speed is not every pod's.
+        one_machine = getattr(self.provider_for(offer).capabilities, "machine_ids_are_machines", True)
+        mbps, basis = download_speed.estimate(
+            offer.download_mbps, record.download_mbps if record is not None and one_machine else None,
+            self._download_ratios.get(offer.connection))
+        if not basis:
+            return offer
+        return dataclasses.replace(offer, download_mbps=mbps, advertised_download_mbps=offer.download_mbps,
+                                   download_basis=basis)
+
+    #: Reports further apart than this start a new stretch of downloading rather than counting the
+    #: gap (D208): longer than a pass between two reports through the agent, whatever the grace.
+    DOWNLOAD_GAP_S = 60.0
+
+    def download_window_s(self) -> float:
+        return max(self.rented.teardown.slow_pull_grace_s, 1.0)
+
+    def note_download(self, host: RentedHost, downloading: bool = True) -> None:
+        """Take this host's latest progress, through its agent, into its download meter (D208);
+        `downloading` false while nothing moves — between attempts, or once the bytes are in."""
+        host.download.note(time.monotonic(), host.progress, self.download_window_s(), downloading,
+                           gap_s=self.DOWNLOAD_GAP_S)
+
+    def record_download(self, host: RentedHost, why: str) -> None:
+        """Write what this host's download ran at into the decision log, once a rental (D208) — when
+        it is prepared, given up for being slow, or destroyed — where enough was seen to say."""
+        if host.download.recorded:
+            return
+        measured = host.download.average()
+        if measured is None:
+            return
+        host.download.recorded = True
+        mbps, seconds, moved = measured
+        advertised = host.offer.advertised_download_mbps or host.offer.download_mbps
+        self.events.record(
+            "download_measured",
+            f"{host.host_id} downloaded {moved / 1e9:.1f} GB at {mbps:.0f} Mbps over {seconds / 60:.1f} min ({why}); "
+            f"its offer advertised {advertised:.0f} Mbps",
+            numbers={"machine": host.offer.machine_id, "connection": host.offer.connection, "mbps": round(mbps, 1),
+                     "advertised_mbps": advertised, "gb": round(moved / 1e9, 2), "seconds": round(seconds)},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+        self._history_at = 0.0  # read again: the next offer on this machine is judged by it
 
     #: However many cards a machine has, one engine is not launched past this. The per-card
     #: arithmetic is sound and an eight-card machine would otherwise ask for a number no engine
@@ -1813,9 +1949,11 @@ class Fleet:
             return
         if host.agent_attempts >= self.rented.agent_attempts:
             return
-        if self.engine_of(host).name == "container":
+        in_place = self.weights_through_agent(host)
+        if self.engine_of(host).name == "container" and not in_place:
             # The machine is the image (D183): its server is the build's, started by its `start`,
-            # and an agent there would look for a Docker to run images with. None is put on it.
+            # and an agent there would look for a Docker to run images with. None is put on it —
+            # unless the build's weights come from the hub, which only an agent fetches (D208).
             host.agent_detail = "a rented container host is its image alone; it runs without the pool's agent"
             return
         archive = agentpkg.cached(self.state_dir)
@@ -1832,11 +1970,12 @@ class Fleet:
                 engine=self.engine_of(host).name,
                 # Where the agent fetches to, for an engine that does not fetch for itself —
                 # the same directory its start command reads (D97).
-                models_path=hostagent.MODELS_DIR if self.engine_of(host).loads_by_restart else None,
+                models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place) else None,
                 # An engine its agent installs from the locked set it carries (ONNX Runtime, S15).
                 installs_engine=bool(getattr(self.engine_of(host), "installed_by_agent", False)),
                 hub_token=hub_token,
                 hub_endpoint=hub_endpoint() if hub_token else None,
+                in_place=in_place,
             )
         except hostagent.HostNotReachable as exc:
             # Not an attempt: nothing was learned about the machine, only that it is not up yet.
@@ -1897,7 +2036,11 @@ class Fleet:
         """The hub's read-only token for this machine, where one of its builds is a file on the hub
         its agent fetches (D184) — never for a machine with none, never the write token."""
         token = getattr(self, "hub_read_token", None)
-        if token is None or not getattr(self.engine_of(host), "installed_by_agent", False):
+        if token is None:
+            return None
+        if self.weights_through_agent(host):
+            return token()  # its build's weights are on the hub, and its agent fetches them (D208)
+        if not getattr(self.engine_of(host), "installed_by_agent", False):
             return None
         if not any(not tag.startswith("upload/") for tag in self.tags_for(host)):
             return None
@@ -2549,22 +2692,35 @@ class Fleet:
             host.stage = f"downloading {tag}" + (f" (attempt {attempt} of {attempts})" if attempt > 1 else "")
 
             samples: list[tuple[float, int]] = []
+            # The engine reports each layer of a model on its own (Ollama: `completed` of that layer's
+            # `total`), so a small layer after a large one starts again near nothing. The floor judges
+            # one layer at a time; the meter adds the layers up.
+            layers: dict[int, int] = {}
 
-            def progress(done: int, total: int, tag=tag, attempt=attempt, samples=samples) -> None:
+            def progress(done: int, total: int, tag=tag, attempt=attempt, samples=samples, layers=layers) -> None:
                 now = time.monotonic()
+                if total not in layers:
+                    samples.clear()  # a new layer: its own window, not the last one's bytes
+                layers[total] = max(layers.get(total, 0), done)
                 samples.append((now, done))
                 grace = self.rented.teardown.slow_pull_grace_s
-                while len(samples) > 1 and now - samples[0][0] > max(grace, 1.0):
+                # The oldest kept while the next is inside the window, so a full window is ever seen
+                # (D208's review): dropping every older sample left it just short, and the floor
+                # below, judged over a full window, never fired.
+                while len(samples) > 2 and now - samples[1][0] >= max(grace, 1.0):
                     samples.pop(0)
                 window = now - samples[0][0]
                 mbps = (done - samples[0][1]) * 8 / 1e6 / window if window > 0 else None
                 host.progress[tag] = {"completed": done, "total": total, "attempt": attempt, "mbps": mbps}
+                host.download.note(now, {tag: {"completed": sum(layers.values())}},
+                                   self.download_window_s(), gap_s=self.DOWNLOAD_GAP_S)
                 floor = self.rented.teardown.min_pull_mbps
                 # Judged only over a full window: a download ramps up, and a blip is not a verdict.
                 if floor > 0 and mbps is not None and window >= grace and mbps < floor and done < total:
                     raise PullTooSlow(
                         f"downloading {tag} at {mbps:.0f} Mbps, under the {floor:.0f} Mbps floor for "
-                        f"{window:.0f}s — the offer advertised {host.offer.download_mbps:.0f} Mbps"
+                        f"{window:.0f}s — the offer advertised "
+                        f"{host.offer.advertised_download_mbps or host.offer.download_mbps:.0f} Mbps"
                     )
 
             try:
@@ -2574,9 +2730,10 @@ class Fleet:
                 self.events.record(
                     "host_too_slow", f"{host.host_id}: {slow}",
                     numbers={"tag": tag, "floor_mbps": self.rented.teardown.min_pull_mbps,
-                             "advertised_mbps": host.offer.download_mbps},
+                             "advertised_mbps": host.offer.advertised_download_mbps or host.offer.download_mbps},
                     host_id=host.host_id, lease_id=host.lease_id,
                 )
+                self.record_download(host, "too slow")
                 return PullResult(tag=tag, ok=False, detail=str(slow), retryable=False)
             if result.ok:
                 host.progress[tag] = {"completed": result.bytes_total, "total": result.bytes_total, "attempt": attempt}
@@ -2637,6 +2794,20 @@ class Fleet:
             entry["seen_at"] = now
             progress[tag] = entry
         return progress
+
+    def _too_slow_through_agent(self, host: RentedHost, tags: list[str], held: dict) -> Optional[str]:
+        """Why this host's download, through its agent, is under the slow-download floor — judged over
+        a full window, as over the engine's API, and only while something is still downloading."""
+        floor = self.rented.teardown.min_pull_mbps
+        if floor <= 0 or not any((held.get(tag) or {}).get("pulling") for tag in tags):
+            return None
+        recent = host.download.recent_mbps()
+        grace = self.rented.teardown.slow_pull_grace_s
+        if recent is None or recent[1] < grace or recent[0] >= floor:
+            return None
+        advertised = host.offer.advertised_download_mbps or host.offer.download_mbps
+        return (f"downloading at {recent[0]:.0f} Mbps, under the {floor:.0f} Mbps floor for {recent[1]:.0f}s — "
+                f"the offer advertised {advertised:.0f} Mbps")
 
     #: How long a just-installed agent is given to start answering before the pool prepares
     #: the host without it.
@@ -2700,6 +2871,21 @@ class Fleet:
             )
             return False
         host.progress = self._progress_from_agent(host, tags, held)
+        self.note_download(host, any((held.get(tag) or {}).get("pulling") for tag in tags))
+        slow = self._too_slow_through_agent(host, tags, held)
+        if slow is not None:
+            # The same floor as a download over the engine's own API (D208): the same link on the
+            # same machine will be just as slow, and a large build would take hours on it.
+            self.events.record(
+                "host_too_slow", f"{host.host_id}: {slow}",
+                numbers={"floor_mbps": self.rented.teardown.min_pull_mbps,
+                         "advertised_mbps": host.offer.advertised_download_mbps or host.offer.download_mbps},
+                host_id=host.host_id, lease_id=host.lease_id,
+            )
+            self.record_download(host, "too slow")
+            self.avoid(host.offer.machine_id, "its download was too slow")
+            await self.destroy(host, slow)
+            return False
         if not all(held.get(tag, {}).get("loaded") for tag in tags):
             if report.get("loads_by_restart"):
                 self._restart_when_downloaded(host, tags, held, report)
@@ -2707,6 +2893,7 @@ class Fleet:
         host.download_cost = host.offer.download_per_gb * (
             sum(int(model.get("size_bytes") or 0) for model in held.values()) / 1e9
         )
+        self.record_download(host, "prepared")
         self.events.record(
             "prepared",
             f"{host.host_id} holds the pool's model set, fetched by its own agent",
@@ -2950,6 +3137,7 @@ class Fleet:
         host.stage = ""
         download_cost = host.offer.download_per_gb * (moved / 1e9)
         host.download_cost = download_cost
+        self.record_download(host, "prepared")
         self.events.record(
             "prepared",
             f"{host.host_id} holds the pool's model set; download moved {moved / 1e9:.2f}GB "
@@ -3413,6 +3601,39 @@ class Fleet:
 
     # --- recover what is broken ---
 
+    async def _image_pull_stuck(self, host: RentedHost, status: InstanceStatus) -> bool:
+        """Give up a host whose image download keeps failing (D209), where its provider relays the
+        download's own words. A layer cut and tried again from the start never arrives on a slow
+        enough link — seen live, one 3.8 GB layer retried for an hour — and nothing of the pool's
+        runs on the machine until the image is there. Judged while the host is still starting:
+        retrying with no layer finishing for `max_pull_retrying_minutes`."""
+        limit = self.rented.teardown.max_pull_retrying_minutes
+        if limit <= 0 or host.engine_seen_at is not None or host.agent is not None \
+                or status.state != InstanceState.SCHEDULING:
+            host.pull_retrying_since = None
+            return False
+        words = provider_words(status) or ""
+        if any(done in words for done in _LAYER_DONE):
+            host.pull_retrying_since = None  # a layer finished: it is moving
+            return False
+        if not _PULL_RETRYING.search(words):
+            return False
+        now = time.time()
+        host.pull_retrying_since = host.pull_retrying_since or now
+        minutes = (now - host.pull_retrying_since) / 60
+        if minutes < limit:
+            return False
+        self.avoid(host.offer.machine_id, "its image download kept retrying")
+        self.events.record(
+            "image_pull_stuck",
+            f"{host.host_id}: the provider's download of its image has been retrying for {minutes:.0f} minutes "
+            f"with no layer finishing (limit {limit:g}); giving it up. The provider says: {words}",
+            numbers={"minutes": round(minutes, 1), "machine": host.offer.machine_id},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+        await self.destroy(host, f"its image download kept retrying for {minutes:.0f} minutes")
+        return True
+
     async def handle_evictions(self) -> None:
         for host in list(self.hosts.values()):
             if host.released:
@@ -3454,6 +3675,9 @@ class Fleet:
                     lease_id=host.lease_id,
                 )
                 await self.destroy(host, "came up without its start-up material")
+                continue
+
+            if await self._image_pull_stuck(host, status):
                 continue
 
             if status.state != InstanceState.STOPPED:
@@ -4620,6 +4844,11 @@ class Fleet:
                 self.last_refusal = (f"no provider rented from takes a registry login, and {login.registry} needs one "
                                      f"for {image}")
                 continue
+            blocked = self.unreachable(offer.connection or self.connection)
+            if blocked is not None:
+                # The last guard (D210): an offer from before the key went missing, or one handed in.
+                self.last_refusal = blocked
+                continue
             created = True
             host_id = f"rented-{uuid.uuid4().hex[:6]}"
             workers, workers_why = self.workers_for(offer, workload, tuple(for_this_host) if spec is not None else None)
@@ -5475,6 +5704,7 @@ class Fleet:
         )
 
     async def destroy(self, host: RentedHost, reason: str) -> None:
+        self.record_download(host, "when it was released")  # whatever it was released for
         if host.copy_task is not None and not host.copy_task.done():
             host.copy_task.cancel()  # a copy to a host that is going is work for nobody
         ok = await self._destroy_instance(host.instance, reason, host.connection_name)
@@ -5656,26 +5886,37 @@ class Fleet:
 
         Each connection has its own back-off, quota and errors (D129): one that refuses or fails
         leaves the others' offers standing, and says why in `searching`."""
-        names = [n for n in (connections if connections is not None else self.searchable()) if n in self.providers]
+        asked = [n for n in (connections if connections is not None else self.searchable()) if n in self.providers]
+        names = []
+        for name in asked:
+            blocked = self.unreachable(name)
+            if blocked is None:
+                names.append(name)
+                continue
+            # Not asked: whatever it offers could not be reached (D210). Said where a provider's
+            # error is, and nothing it answered before is handed out once a key is set.
+            state = self.searching.setdefault(name, SearchState())
+            state.error, state.kept = blocked, None
         # The pool's mode decides what it rents *by itself*. One request — a preview, or an
         # operator preparing a particular host — may name its own (D55).
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         query = self.query_for(policy, bids, fixed)
         self.last_query_filters = describe_query(query)
         found = await asyncio.gather(*(self._search_one(name, query, fresh) for name in names))
-        failed = [n for n in names if self.searching[n].error]
-        if names and len(failed) == len(names):
+        failed = [n for n in asked if self.searching[n].error]
+        if asked and len(failed) == len(asked):
             # Nobody answered: an empty list here is indistinguishable from a market with
             # nothing in it, and "0 offers seen" is a very different thing to tell an operator
             # than "the provider would not answer" (D44).
-            self.last_offer_error = (self.searching[names[0]].error if len(names) == 1
+            self.last_offer_error = (self.searching[asked[0]].error if len(asked) == 1
                                      else "; ".join(f"{n}: {self.searching[n].error}" for n in failed))
         else:
             self.last_offer_error = None
         # Priced for the disk the host would be rented with, so the all-in the filters and
         # the bid compare is what it would be billed (D108).
         disk_gb = (policy or self.rented.policy_in_force).min_disk_gb
-        return [dataclasses.replace(offer.priced_for(disk_gb), connection=name)
+        # Judged by the download speed measured, not the one advertised (D208).
+        return [self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
                 for name, offers in zip(names, found, strict=True) for offer in offers]
 
     async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False) -> list[Offer]:

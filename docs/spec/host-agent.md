@@ -60,7 +60,7 @@ without the pool's server package, so it cannot share the pool's adapters.
 | `ollama` | The engine's own pull, watched for progress — through the first server, where one runs per card (§2.4) | Loaded and pinned through the engine — on every server, where one runs per card (§2.4) |
 | `vllm` | **The agent fetches it**, over plain HTTP from a model hub, into one directory per repository under the machine's models path (D90) | Nothing to do: the engine is started with its model and holds it for the life of the process |
 | `onnx` (D179) | From a hub as vLLM's builds — one `.onnx` file, at the repository's root or in its folders up to 8 deep (`owner/repo/onnx/model.onnx`, D205) — or **sent by the pool** (`PUT /model-file`, D182), kept by its sha256 | The agent's own ONNX server, on loopback, holding every ONNX build the machine is told to hold, prepared as each build's declarations say; started again when that set changes. Run by the version the agent installed from a locked set (`tools/onnx-lock`: Linux x86_64 and aarch64 and Windows x86_64, CUDA or processor; Apple-silicon Macs — D185), or by the owner's Python (`engine_binary`) |
-| `container` (D180) | **Pulled by digest** through the Docker Engine API on the machine's socket, with the machine's own registry login (D181) | One build per machine, its port published at the agent's `engine_url` on loopback; no host network, not privileged, no new privileges, no added capability, no host directory, the build's memory as its limit, a card only where it needs one — only where the pool's `containers.enabled` is on and the machine's owner has not set `run_containers: never` (agent settings: `run_containers: follow|never`, `docker_socket`) |
+| `container` (D180) | **Pulled by digest** through the Docker Engine API on the machine's socket, with the machine's own registry login (D181) — then, for a build that names `weights` (D208), its weights **fetched from the hub** as vLLM's are, by pattern, into `weights-<24 hex of the declaration>` under the models path (a new image declaring the same weights reuses them; no `.gpm-*` file is fetched); on disk once both are | One build per machine, its port published at the agent's `engine_url` on loopback; no host network, not privileged, no new privileges, no added capability, no host directory but the build's own weights (read-only, at `/gpm/weights`, with `GPM_WEIGHTS` and `HF_HUB_OFFLINE=1` — D208), the build's memory as its limit, a card only where it needs one — only where the pool's `containers.enabled` is on and the machine's owner has not set `run_containers: never` (agent settings: `run_containers: follow|never`, `docker_socket`) |
 
 For vLLM the agent reports **models on disk and models served as different sets**, because they
 are: weights present with the engine not yet serving them is the state a vLLM host spends its
@@ -765,12 +765,20 @@ agent, with the same closed verbs, and **the pool still dials**.
   start-up script, which a provider stores and can read. The pool reaches the agent through a
   second forward on the SSH connection it already holds (stage 4).
 - **The one secret it may carry: the hub's read-only token** (D184), only where one of the host's
-  builds is a hub file the agent fetches — copied on that SSH connection's input as an owner-only
+  builds is a hub file the agent fetches, or a container build whose weights it fetches (D208) — copied on that SSH connection's input as an owner-only
   file (`/var/run/gpm/hub.env`) and read into the agent's environment as `HF_TOKEN` when it
   starts; never on a command line, in its settings or the start-up script. Its engine's server is
   never given it.
 - **A rented container host gets no agent** (D183): the machine is the build's image, whose server
-  is the build's own; an agent there would look for a Docker to run images with.
+  is the build's own; an agent there would look for a Docker to run images with — **unless its
+  build names `weights`** (D208). Then the agent goes on first, as for ONNX, set up `--in-place`
+  (`container_in_place`): it never runs Docker, fetches the weights into `/opt/gpm/models` with the
+  hub's read-only token, and reports the build on disk once they are complete and loaded once the
+  server answers. The pool's start-up script starts the build's `start` only when the weights'
+  complete marker is there. The server is not given the token, but runs as the same user, so the
+  catalogued image could read the token's file.
+  The agent runs on the image's own `python3`: an image without one cannot fetch its weights, and
+  the host is given up once the agent's attempts are spent, saying so.
 - **Packed once a run, never once a state directory.** The archive is built from the agent
   installed beside the supervisor, and an archive an *earlier* run left on disk is not reused:
   a pool running today's agent would otherwise ship a file packed weeks ago. Seen live — every

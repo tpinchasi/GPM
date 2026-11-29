@@ -232,6 +232,39 @@ class BuildNeeds(BaseModel):
     card: bool = False
 
 
+#: A model hub repository id, `owner/name` — the same rule as the agent's.
+HUB_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+class BuildWeights(BaseModel):
+    """A container build's weights, fetched from the model hub by the host's agent (D208) rather
+    than carried in its image: a repository, and the files of it to take."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The repository, `owner/name`. A gated one needs the hub's read-only token saved in the pool.
+    hub: str
+    #: Shell-style patterns matched against each file's whole path in the repository (`*` crosses
+    #: folders), as the hub's own command line reads `--include`. Unset: the agent's usual choice —
+    #: everything but documentation, and one weight format where the repository ships two.
+    include: Optional[list[str]] = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("hub")
+    @classmethod
+    def _a_repository(cls, value: str) -> str:
+        if not HUB_REPO.match(value):
+            raise ValueError(f"{value!r} is not a hub repository id: expected owner/name")
+        return value
+
+    @field_validator("include")
+    @classmethod
+    def _patterns(cls, value: Optional[list[str]]) -> Optional[list[str]]:
+        for pattern in value or []:
+            if not pattern or len(pattern) > 512 or any(c in pattern for c in "\x00\n\r"):
+                raise ValueError("each of weights.include is one line of text, not empty")
+        return value
+
+
 class Variant(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -272,6 +305,10 @@ class Variant(BaseModel):
     #: machine with its own command rather than the image's. Machines of the operator's own run the
     #: image's own entrypoint and never use it.
     start: Optional[list[str]] = Field(default=None, min_length=1, max_length=64)
+    #: A container build: its weights, from the model hub, where the image does not carry them
+    #: (D208). The host's agent fetches them, resuming a cut transfer, and the server finds them
+    #: where `GPM_WEIGHTS` says, read-only.
+    weights: Optional[BuildWeights] = None
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
@@ -290,7 +327,7 @@ class Variant(BaseModel):
         if not trained:
             if self.serves is not None and "predict" in self.serves:
                 raise ValueError(f"{self.tag!r}: only `engine: onnx` and `engine: container` builds serve `predict` (D178)")
-            given = [k for k in ("spec", "max_batch", "needs", "port", "start") if getattr(self, k) is not None]
+            given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights") if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx` or `container`)")
             return self
@@ -306,6 +343,9 @@ class Variant(BaseModel):
             if self.port is not None or self.start is not None:
                 raise ValueError(f"{self.tag!r}: `port` and `start` are a container build's; an ONNX build is served "
                                  "by the pool's own server")
+            if self.weights is not None:
+                raise ValueError(f"{self.tag!r}: `weights` are a container build's (D208); an ONNX build is its "
+                                 "one file on the hub, named by its tag")
         else:
             if self.port is None:
                 raise ValueError(f"{self.tag!r}: a container build names the port its image answers on, `port` (D180)")
@@ -1096,6 +1136,10 @@ class TeardownConfig(BaseModel):
     #: A host that is still not ready after this is destroyed: something is wrong with it,
     #: and it has been billing the whole time.
     max_preparing_minutes: float = 30.0
+    #: A host still starting whose provider reports its image download retrying, with no layer
+    #: finishing, for this long is given up and its machine avoided (D209): seen live, a machine
+    #: retried one 3.8 GB layer for an hour. 0 turns it off.
+    max_pull_retrying_minutes: float = Field(default=10.0, ge=0)
     #: The longest lease allowed on a provider with no instance-scoped credential, where
     #: nothing on the host can stop it billing.
     max_hours_without_deadman: float = 1.0
@@ -2564,6 +2608,11 @@ class PoolConfig(BaseModel):
                 f"{names[0]!r}'s container build ({build.tag}) says no `start`: a provider starts a rented machine "
                 "with its own command, not the image's, so the build names the command that starts its server (D183)"
             )
+        if build.weights is not None and not self.rented.agent_on_rented_hosts:
+            raise ValueError(
+                f"{names[0]!r}'s container build names `weights`, which the pool's agent fetches on the machine (D208); "
+                "set rented.agent_on_rented_hosts: true, or bake the weights into the image"
+            )
         named = [k for k in ("image", "engine_start", "engine_port") if getattr(self.rented, k) not in (None, "latest")]
         if self.rented.images or self.rented.engine_options or named:
             raise ValueError(
@@ -2629,7 +2678,8 @@ class PoolConfig(BaseModel):
                     continue
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
-                        variant.max_batch or 1, variant.port, needs.card, needs.memory_gb)
+                        variant.max_batch or 1, variant.port, needs.card, needs.memory_gb,
+                        variant.weights.model_dump() if variant.weights else None)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
@@ -2668,6 +2718,8 @@ class PoolConfig(BaseModel):
                     said["port"] = variant.port
                 if variant.needs is not None:
                     said["needs"] = variant.needs.model_dump(exclude_none=True)
+                if variant.weights is not None:
+                    said["weights"] = variant.weights.model_dump()
                 found[variant.tag] = said
         return found
 

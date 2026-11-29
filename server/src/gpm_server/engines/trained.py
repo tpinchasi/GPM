@@ -12,7 +12,10 @@ else. What `inputs` holds is the model's, as its build declares it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import shlex
 from typing import Any, ClassVar, Optional
 
 import httpx
@@ -151,6 +154,39 @@ class OnnxEngine(TrainedModelEngine):
         "`owner/repo/file.onnx` or `owner/repo/folder/file.onnx` — a hub repository and one `.onnx` file in "
         "it — or an upload, `upload/<sha256>` (D179, D182, D205)"
     )
+
+
+#: Where a container build's weights (D208) are, inside its container and as its server is told —
+#: the agent's names, held equal to these by a test.
+WEIGHTS_MOUNT = "/gpm/weights"
+WEIGHTS_ENV = "GPM_WEIGHTS"
+#: The file the agent writes into a fetched directory once every file has landed.
+COMPLETE_MARKER = ".gpm-complete"
+
+
+def weights_directory(hub: str, include: Optional[list[str]]) -> str:
+    """The directory under the agent's models path a build's weights land in (D208) — the agent's
+    own rule (`container_engine.weights_directory`), computed here for the start-up script that
+    waits for them on a rented machine. Named for what is fetched."""
+    said = json.dumps({"hub": hub, "include": sorted(include) if include is not None else None}, sort_keys=True)
+    return f"weights-{hashlib.sha256(said.encode()).hexdigest()[:24]}"
+
+
+def container_start_line(start: list[str], weights_dir: Optional[str] = None) -> str:
+    """The line that starts a container build's server on a rented machine that is its image
+    (D183): its `start`, in the background. With weights from the hub (D208), it waits first for
+    the agent to mark them complete, then starts with `GPM_WEIGHTS` naming them and the hub's
+    libraries told to stay offline — the server never fetches, and is never given the token."""
+    command = start if weights_dir is None else waiting_for_weights(start, weights_dir)
+    return f"nohup {shlex.join(command)} >/var/log/gpm-container.log 2>&1 &"
+
+
+def waiting_for_weights(start: list[str], weights_dir: str, poll_s: float = 5) -> list[str]:
+    """`start`, run once `weights_dir` holds the agent's complete marker (D208): an argument list
+    for a plain POSIX `sh`, the directory and the start passed as arguments, never spliced into it."""
+    wait = (f'until [ -f "$1/{COMPLETE_MARKER}" ]; do sleep {poll_s:g}; done; '
+            f'{WEIGHTS_ENV}="$1"; HF_HUB_OFFLINE=1; export {WEIGHTS_ENV} HF_HUB_OFFLINE; shift; exec "$@"')
+    return ["sh", "-c", wait, "gpm-start", weights_dir, *start]
 
 
 class ContainerEngine(TrainedModelEngine):

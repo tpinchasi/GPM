@@ -23,12 +23,14 @@ _FAILURES = {
     "prepare_failed": "could not hold the model set",
     "host_stuck_starting": "never started",
     "host_without_startup": "came up without its start-up script",
+    "image_pull_stuck": "its image download kept retrying",
 }
 
 #: Every kind of event the machine record is built from, and the renting code reads back — the
 #: hardware a host was rented on, the hosts a burst rented (D165). Kept when the decision log is
 #: pruned (D195): one or a few per rental, and the pool's only memory of a machine.
-MACHINE_EVENT_KINDS = frozenset({"rented", "prepared", "host_ready", "eviction", "released", "host_gone", *_FAILURES})
+MACHINE_EVENT_KINDS = frozenset({"rented", "prepared", "host_ready", "eviction", "released", "host_gone",
+                                 "download_measured", *_FAILURES})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,6 +55,9 @@ class MachineRecord:
     #: Hours it was held, from each rental to its release (or the log's last word, for one still
     #: held) — what an eviction rate is measured over (D115).
     hours_rented: float = 0.0
+    #: The median download speed measured on it, in Mbps (D208) — what preparing on it is judged
+    #: by, in place of the speed its offer advertises.
+    download_mbps: Optional[float] = None
 
     @property
     def evictions_per_hour(self) -> Optional[float]:
@@ -106,6 +111,7 @@ def build(events: Iterable[dict[str, Any]], requests: Iterable[dict[str, Any]]) 
     rented_at: dict[str, float] = {}
     ended_at: dict[str, float] = {}
     ready_minutes: dict[str, list[float]] = {}
+    downloads: dict[str, list[float]] = {}
     counted_ready: set[str] = set()      # host ids whose readiness is counted, once each
     last_seen = 0.0
 
@@ -141,6 +147,8 @@ def build(events: Iterable[dict[str, Any]], requests: Iterable[dict[str, Any]]) 
                 ready_minutes.setdefault(machine, []).append(
                     (float(event.get("ts") or 0.0) - started) / 60
                 )
+        elif kind == "download_measured" and numbers.get("mbps") is not None:
+            downloads.setdefault(machine, []).append(float(numbers["mbps"]))
         elif kind == "eviction":
             evictions[machine] = evictions.get(machine, 0) + 1
         elif kind in ("released", "host_gone"):
@@ -188,6 +196,7 @@ def build(events: Iterable[dict[str, Any]], requests: Iterable[dict[str, Any]]) 
             ),
             last_bid_hourly=bid.get(machine),
             hours_rented=round(held.get(machine, 0.0), 3),
+            download_mbps=round(statistics.median(downloads[machine]), 1) if downloads.get(machine) else None,
         )
     return records
 
