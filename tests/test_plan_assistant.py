@@ -202,3 +202,16 @@ def test_the_routers_own_key_is_never_one_anyone_can_send(pool):
     named = httpx.post(f"{pool.control_url}/pool/apps", headers={"Authorization": f"Bearer {ADMIN}"},
                        json={"app": "console"}, timeout=10)
     assert named.status_code == 400 and "the console's plan chat" in named.text
+
+
+def test_the_chats_instructions_name_every_field_a_plan_has():
+    """Found in the live check: the instructions predated the substitute (stage 9), so the model
+    could not write one. Every field of the plan's schema — the plan's, a rule's when and then —
+    is named in them, so a field added later fails here until it is described."""
+    from gpm_server.plan_assistant import SYSTEM
+    from gpm_server.serving_plan import json_schema
+
+    schema = json_schema()
+    rule = schema["properties"]["rules"]["items"]["properties"]
+    for name in [*schema["properties"], *rule["when"]["properties"], *rule["then"]["properties"]]:
+        assert name in SYSTEM, f"the chat's instructions do not describe {name!r}"

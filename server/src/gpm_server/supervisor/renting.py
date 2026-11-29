@@ -146,6 +146,9 @@ class RentedHost:
     #: The disk it was rented with — the search's minimum, raised to what its models need.
     disk_gb: Optional[float] = None
     ready_at: Optional[float] = None
+    #: Its time to ready is in the event log (`host_ready`), once per rental: not again when a
+    #: restart adopts it ready.
+    ready_recorded: bool = False
     parked_at: Optional[float] = None
     #: Spend settled for its current lease, and from when the rate has run since (see estimate).
     accrued: float = 0.0
@@ -919,8 +922,13 @@ class Fleet:
         the lease was closed."""
         spent, estimate = self.lease_spend(lease)
         limit = lease.max_spend * (1 - self.margin())
+        # A lease that cannot rent and has no cap — a workload served by hosted APIs alone (D165)
+        # or on the operator's reserved workers (D199) — holds hours, not dollars: nothing is
+        # billed to it (its hosted budgets are enforced on their own), so $0 spent is not "the cap
+        # reached". Found live: such a workload ended on the pass after it was created.
+        no_dollars = not lease.allow_rent and lease.max_spend <= 0
 
-        if spent >= limit:
+        if not no_dollars and spent >= limit:
             self.events.record(
                 "lease_capped",
                 f"spend ${spent:.4f} reached ${limit:.4f} — the cap of ${lease.max_spend:.2f} "
@@ -3237,6 +3245,7 @@ class Fleet:
                 # Paused for idleness: load, not the lease, brings it back.
                 self.unit(host.workload, self.group_of_host(host)).idle_gate = True
             was_ready = host.state == "ready"
+            host.ready_recorded = was_ready
             if was_ready:
                 # Readiness is re-verified, never assumed — and the clock on "not ready in
                 # time" starts now, not when the host was created (D50).

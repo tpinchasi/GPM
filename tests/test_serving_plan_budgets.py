@@ -81,8 +81,12 @@ def test_the_sources_in_force_name_the_hosted_apis_a_request_may_use():
                         "when_full": [hosted(2.0, providers=["provider-b"])]})
     starting = route(plan, preparing=True, model_ready=False, created_at=now, now=now, gap_ends_at=None,
                      fresh=True, borrow_share=0.5)
-    assert starting.hosted_roles == ("until_ready", "when_full")
-    assert starting.hosted_ids == {"provider-a", "provider-b"} and starting.hosted_order == ("provider-a", "provider-b")
+    # Starting with nothing of its own ready: until_ready's alone (§14.1, when_full waits for steady).
+    assert starting.hosted_roles == ("until_ready",) and starting.hosted_ids == {"provider-a"}
+    replacing = route(plan, preparing=False, model_ready=True, created_at=now - 3600, now=now, gap_ends_at=now + 60,
+                      fresh=True, borrow_share=0.5)
+    assert replacing.hosted_roles == ("until_ready", "when_full")
+    assert replacing.hosted_ids == {"provider-a", "provider-b"} and replacing.hosted_order == ("provider-a", "provider-b")
     serving = route(plan, preparing=False, model_ready=True, created_at=now, now=now, gap_ends_at=None,
                     fresh=True, borrow_share=0.5)
     assert serving.hosted_roles == ("when_full",) and serving.hosted_ids == {"provider-b"}
@@ -214,7 +218,10 @@ def test_every_sources_wait_is_a_moment_the_request_looks_again():
     plan = parse_serve({"until_ready": [hosted(1.0)], "when_full": [hosted(2.0, after_s=4)]})
     starting = route(plan, preparing=True, model_ready=False, created_at=now, now=now, gap_ends_at=None,
                      fresh=True, borrow_share=0.5)
-    assert starting.hosted_after_s == 0 and starting.hosted_waits == (0.0, 4.0)
+    assert starting.hosted_after_s == 0 and starting.hosted_waits == (0.0,), "when_full's wait once steady serves"
+    replacing = route(plan, preparing=False, model_ready=True, created_at=now - 3600, now=now, gap_ends_at=now + 60,
+                      fresh=True, borrow_share=0.5)
+    assert replacing.hosted_after_s == 0 and replacing.hosted_waits == (0.0, 4.0)
 
 
 def test_a_budget_named_like_anything_is_counted_once():

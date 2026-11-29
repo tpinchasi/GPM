@@ -427,6 +427,16 @@ class Workloads:
                 and serving.max_min < ready["p90"]:
             warnings.append(f"max_min {serving.max_min:g} min is shorter than the 90th-percentile time to ready of its "
                             f"machines ({ready['p90']:g} min, {ready['card']}): the stop-gap may end before they serve")
+        # A switch between rented kinds is make-before-break (D200): the new machines are rented
+        # beside the old, so the pool needs room for both at once. Found live: with room for one,
+        # the switch could never happen, and nothing said so.
+        hosts = int(plan.get("hosts_at_start") or 0)
+        limit = self.config.limits.max_rented_hosts
+        for rule in serving.rules:
+            if serving.steady == "rented" and (rule.switch or "").startswith("rented:") and hosts and 2 * hosts > limit:
+                warnings.append(f"rule '{rule.name}' rents its new machines beside the old before giving those up — "
+                                f"{2 * hosts} rented hosts at once — and this pool allows {limit} "
+                                "(limits.max_rented_hosts): the switch cannot happen")
         said = readback(serving, kind=req.kind)
         if hosted_alone:
             # Every model by hosted APIs alone (D165): nothing is rented, whatever its fields mean.
@@ -1019,11 +1029,14 @@ class Workloads:
         self.supervisor.events.record(
             "workload_created",
             f"workload {req.name}: "
-            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95" for t in req.on_machines]
+            # Every model not served by hosted APIs alone: a workload on reserved workers rents for
+            # none of them, and is still named by them.
+            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95" for t in req.all_targets
+                         if t.model not in req.hosted_alone]
                         + ([f"{', '.join(req.hosted_alone)} by hosted APIs alone"] if req.hosted_alone else []))
             + (f", for {req.hours:g}h — {plan['hosts_at_start']} host(s)"
                + (f" placed {plan['placement']}" if len(req.on_machines) > 1 else f" at {plan['workers_per_host']} each")
-               + f", up to ${budget:.2f}" if req.on_machines else f", for {req.hours:g}h — no machine"),
+               + f", up to ${budget:.2f}" if req.on_machines else f", for {req.hours:g}h — no machine rented"),
             numbers={"workload": req.name, "key_id": key_id, "plan": plan, "provisioner": provisioner},
             lease_id=lease.lease_id,
         )

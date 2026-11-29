@@ -1,0 +1,13 @@
+# The same server on a processor alone (an operator's own machine without a card, or a test).
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.14.1
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY server.py /app/server.py
+# MODEL is a public hub repository or a directory of weights; SIDE the default picture size.
+ARG MODEL=hf-internal-testing/tiny-flux-pipe
+ARG SIDE=256
+ENV PYTHONUNBUFFERED=1 HF_HUB_DISABLE_TELEMETRY=1 MODEL=${MODEL} SIDE=${SIDE}
+EXPOSE 8080
+ENTRYPOINT ["python", "/app/server.py"]
+CMD ["--port", "8080", "--device", "cpu"]

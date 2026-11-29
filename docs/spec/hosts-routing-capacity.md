@@ -594,7 +594,7 @@ containers: { enabled: false }          # D180: off by default; changeable from 
 catalog:
   my-classifier:
     variants:
-      - tag: "owner/my-classifier/model.onnx"     # a hub file — or upload/<sha256> (D182)
+      - tag: "owner/my-classifier/model.onnx"     # a hub file, at the root or in folders (D205) — or upload/<sha256> (D182)
         engine: onnx
         serves: [predict]
         max_batch: 16

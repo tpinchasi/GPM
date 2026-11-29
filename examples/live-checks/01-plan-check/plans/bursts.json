@@ -1,0 +1,25 @@
+{
+  "until_ready": [
+    "shared"
+  ],
+  "when_full": [
+    {
+      "name": "hosted-burst",
+      "hosted": {
+        "after_s": 5,
+        "budget": {
+          "per_day": 20
+        }
+      }
+    },
+    {
+      "rented": {
+        "after_min": 10,
+        "max_hosts": 2,
+        "budget": {
+          "per_day": 40
+        }
+      }
+    }
+  ]
+}

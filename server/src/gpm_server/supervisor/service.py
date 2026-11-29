@@ -1629,6 +1629,18 @@ class Supervisor:
                 if host.state != "ready":
                     host.ready_at = time.time()
                     self.fleet.image_tracker.outcome(host.image, served=True)  # a release on trial is proven (D177)
+                    if not host.ready_recorded:
+                        # Once per rental: its time to ready, for the machine history (D69) the plan's
+                        # timeline reads (S19, D203). Re-verified after a restart, it is not new.
+                        host.ready_recorded = True
+                        created = host.created_at
+                        self.fleet.events.record(
+                            "host_ready",
+                            f"{host.host_id} holds its models and serves"
+                            + (f", {(host.ready_at - created) / 60:.1f} min after it was rented" if created else ""),
+                            numbers={"minutes": round((host.ready_at - created) / 60, 2) if created else None},
+                            host_id=host.host_id, lease_id=host.lease_id,
+                        )
                 host.state = "ready"
                 continue
             host.mark_preparing()

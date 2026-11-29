@@ -33,7 +33,9 @@ def model_bytes(op: str) -> bytes:
     return model.SerializeToString()
 
 
-FILES = {"owner/doubler": {"model.onnx": model_bytes("Add")}, "owner/adder": {"model.onnx": model_bytes("Mul")}}
+FILES = {"owner/doubler": {"model.onnx": model_bytes("Add")}, "owner/adder": {"model.onnx": model_bytes("Mul")},
+         # The layout most hub exports use: the file in a folder (D205).
+         "owner/nested": {"onnx/model.onnx": model_bytes("Add"), "README.md": b"x"}}
 SPEC = {"engine": "onnx", "spec": {"inputs": {"t": {"as": "tensor", "input": "t"}},
                                    "outputs": {"v": {"as": "vector", "output": "v"}}}, "max_batch": 4}
 
@@ -51,7 +53,7 @@ def hub() -> httpx.MockTransport:
             if path == f"/api/models/{repo}/tree/main":
                 return httpx.Response(200, json=[{"type": "file", "path": n, "size": len(b)} for n, b in files.items()])
             if path.startswith(f"/{repo}/resolve/main/"):
-                body = files.get(path.rsplit("/", 1)[-1])
+                body = files.get(path.split("/resolve/main/", 1)[1])
                 return httpx.Response(200, content=body) if body is not None else httpx.Response(404)
         return httpx.Response(404)
 
@@ -237,3 +239,24 @@ def test_a_released_build_is_not_brought_back_by_another_builds_hold(machine):
             assert machine._current()["tags"] == sorted([DOUBLER, ADDER]), "held again when the pool holds it"
 
     asyncio.run(scenario())
+
+
+def test_a_file_in_a_folder_of_its_repository_is_fetched_and_served(machine):
+    """Most ONNX exports on the hub keep the file under `onnx/` (D205)."""
+    tag = "owner/nested/onnx/model.onnx"
+    build = build_of(tag)
+    assert (build.repo, build.file) == ("owner/nested", "onnx/model.onnx")
+
+    async def scenario():
+        await fetched(machine, tag)
+        machine.set_specs({tag: OnnxFacts.checked_spec(tag, SPEC)})
+        async with client(machine) as c:
+            await machine.hold(c, tag, pinned=True)
+            facts = await machine.describe(c)
+        assert facts["models_loaded"] == [tag] and [m["tag"] for m in facts["models_on_disk"]] == [tag]
+        assert (await ask(machine, tag, [1, 2]))["outputs"] == {"v": [2.0, 4.0]}
+
+    asyncio.run(scenario())
+    for refused in ("owner/nested/../x.onnx", "owner/nested/a__b/model.onnx", "owner/r/" + "f/" * 9 + "model.onnx"):
+        with pytest.raises(Exception, match="not an ONNX build"):
+            build_of(refused)

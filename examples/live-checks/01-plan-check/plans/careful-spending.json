@@ -1,0 +1,54 @@
+{
+  "until_ready": [
+    "shared",
+    {
+      "name": "hosted-cover",
+      "hosted": {
+        "budget": {
+          "per_day": 10
+        }
+      }
+    }
+  ],
+  "when_full": [
+    {
+      "name": "hosted-burst",
+      "hosted": {
+        "after_s": 5,
+        "budget": {
+          "per_day": 20,
+          "per_month": 300
+        }
+      }
+    }
+  ],
+  "tz": "America/New_York",
+  "rules": [
+    {
+      "name": "interactive at once",
+      "when": {
+        "priority": "interactive"
+      },
+      "then": {
+        "after_s": {
+          "hosted-burst": 0
+        }
+      }
+    },
+    {
+      "name": "careful spending",
+      "when": {
+        "spent_over": {
+          "budget": "hosted-burst",
+          "period": "month",
+          "share": 0.8
+        }
+      },
+      "then": {
+        "never_use": [
+          "hosted-burst"
+        ]
+      }
+    }
+  ]
+}

@@ -595,7 +595,7 @@ general).
 |---|---|---|
 | `steady` | Always: where the workload runs, sized by `parallel` and `latency_s` (§2, §5). `rented` (the workload's own rented machines) unless the plan says `"local"` or `"fixed"`, which need a reservation (14.2) | When a rule switches it (14.3) |
 | `until_ready` | Only while a machine of the workload is being prepared, `during` any of `start` and `replacement` (an evicted or failed host being replaced) — both by default — and `scale_up` (hosts rented for load above the ready workers) only where the plan lists it. A gap runs from the moment the ready workers fell short, once per shortfall, not per rental attempt; it lasts at most `max_min` (60). An ordered list | Per model, as soon as the router sees the machines it covered for ready, or at `max_min` |
-| `when_full` | Once steady's workers are all busy, or steady has no ready host and no gap is open. An ordered list: a hosted source after its `after_s` (default 5), a rented one after its `after_min` (§13's rules, unchanged) | As §13 |
+| `when_full` | Once steady's workers are all busy, or steady has no ready host and no gap is open. While a start or a replacement leaves the model no ready host of the workload's own, never — until_ready covers, or the request waits; a stale supervisor's start keeps when_full as §13 had it, so the shorthand routes as before (D198). An ordered list: a hosted source after its `after_s` (default 5), a rented one after its `after_min` (§13's rules, unchanged) | As §13 |
 
 | Source type | `steady` | `until_ready` | `when_full` |
 |---|---|---|---|

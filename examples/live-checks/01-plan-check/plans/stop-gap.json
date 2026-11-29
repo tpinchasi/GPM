@@ -1,0 +1,12 @@
+{
+  "until_ready": [
+    "shared",
+    {
+      "hosted": {
+        "budget": {
+          "per_day": 10
+        }
+      }
+    }
+  ]
+}

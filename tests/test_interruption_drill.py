@@ -273,6 +273,10 @@ def test_a_freshly_rented_host_is_prepared_by_the_supervisor_before_it_serves():
         assert host.state == "ready"
         assert MODEL in pool.rentable["market-1"].fake.resident  # pulled and pinned by the pool
         assert "prepared" in event_kinds(pool)
+        # Its time to ready, once (found live: the history had none, so no plan could measure it).
+        settle(pool, passes=2)
+        ready_events = [e for e in pool.supervisor.events.recent(200, kind="host_ready") if e["host_id"] == host.host_id]
+        assert len(ready_events) == 1 and ready_events[0]["numbers"]["minutes"] >= 0
         with pool.client() as client:
             rows = {h["host_id"]: h["state"] for h in client.get("/pool/status").json()["hosts"]}
         assert rows[host.host_id] == "ready"

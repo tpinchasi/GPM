@@ -24,6 +24,9 @@ from ..provisioning_store import KeyReach, ProvisioningStore
 from ..workload_store import KeyGrant, Workload, WorkloadStore
 from .dispatch import Dispatcher
 
+#: How often an unknown key makes the router look at the keys again (`catch_up`).
+CATCH_UP_S = 0.25
+
 log = logging.getLogger("gpm.registry")
 
 
@@ -74,6 +77,9 @@ class HostRegistry:
         self.workloads: dict[str, Workload] = {}
         self.grants: dict[str, KeyGrant] = {}
         self.last_workload_revision: Optional[float] = None
+        # A key not known yet is looked for again at most this often, by one request at a time.
+        self._caught_up_at = 0.0
+        self._catch_up_lock = asyncio.Lock()
         #: Replacement gaps the supervisor marked (S19, D198), and its last heartbeat: a plan's
         #: stop-gap is opened only on a recent one (workloads.md §14.7).
         self.gaps: dict[tuple[str, str], tuple[float, float, frozenset[str], str]] = {}
@@ -169,6 +175,18 @@ class HostRegistry:
         self.last_workload_revision = revision
         await self.dispatcher.wake()
         return True
+
+    async def catch_up(self) -> None:
+        """Look at the keys again now, for a request bearing one this router does not know: a key
+        the control API has just handed out is in the database before its answer is sent, and
+        must work at once — not after the next poll (found live: refused for up to 2 s). At most
+        every CATCH_UP_S, one look at a time, so a stream of keys that reach nothing costs a few
+        reads a second and no more."""
+        async with self._catch_up_lock:
+            if time.monotonic() - self._caught_up_at < CATCH_UP_S:
+                return
+            self._caught_up_at = time.monotonic()
+            await self.refresh_workloads()
 
     async def refresh(self) -> bool:
         await self.refresh_workloads()

@@ -69,6 +69,15 @@ def pool():
             control.stop()
 
 
+def answer_now(pool):
+    """Answer what is pending as the supervisor does: under its pass lock, which its request
+    watcher (polling every 0.05 s here) also takes — or both may answer the same request."""
+    async def answer():
+        async with pool.supervisor.pass_lock:
+            await pool.supervisor.provisioning.answer_pending()
+    pool.loop.run(answer())
+
+
 def admin(pool):
     return httpx.Client(base_url=pool.control_url, headers={"Authorization": f"Bearer {ADMIN}"}, timeout=30)
 
@@ -134,7 +143,7 @@ def test_a_create_sent_twice_is_one_workload(pool):
         first = http.post("/pool/provisioning/requests", json=body).json()
         again = http.post("/pool/provisioning/requests", json=body).json()
     assert first["request_id"] == again["request_id"] and again["new"] is False
-    pool.loop.run(pool.supervisor.provisioning.answer_pending())
+    answer_now(pool)
     made = [w for w in pool.supervisor.workloads.store.all() if w.provisioner == "evals"]
     assert len(made) == 1 and len(pool.supervisor.leases.open_leases()) == 1
 
@@ -474,7 +483,7 @@ def test_certificates_are_refused_where_the_listener_asks_for_none(pool):
     body = {"kind": "create", "key_hash": "ab" * 32, "model": BIG, "csr": "x", **SPEC}
     with httpx.Client(base_url=pool.url, headers={"Authorization": f"Bearer {key}"}) as http:
         request_id = http.post("/pool/provisioning/requests", json=body).json()["request_id"]
-    pool.loop.run(pool.supervisor.provisioning.answer_pending())
+    answer_now(pool)
     answered = pool.supervisor.provisioning.store.get_request(request_id)
     assert answered.state == "refused" and "does not ask for client certificates" in answered.answer["detail"]
     assert pool.supervisor.leases.open_leases() == []

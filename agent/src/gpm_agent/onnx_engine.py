@@ -1,7 +1,7 @@
 """The `onnx` engine, as the host's agent runs it (S15, D179).
 
-The agent puts each ONNX build on disk — a `.onnx` file at the root of a hub repository
-(`owner/repo/file.onnx`), or a file the pool sent it (`upload/<sha256>`, D182) — and runs the pool's
+The agent puts each ONNX build on disk — a `.onnx` file in a hub repository, at its root or in
+its folders (`owner/repo/file.onnx`, `owner/repo/onnx/model.onnx`, D205), or a file the pool sent it (`upload/<sha256>`, D182) — and runs the pool's
 own server (`onnx_server.py`) on loopback with every build it is told to hold, prepared as the pool
 declared (`specs` in `PUT /models`). One server holds them all; it is started again whenever that
 set changes, and a build that will not load is that build's failure, not the server's.
@@ -57,6 +57,8 @@ UPLOADED_FILE = "model.onnx"
 
 _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _UPLOAD = re.compile(r"^upload/([0-9a-f]{64})$")
+#: How many folders deep in its repository a hub file may sit (D205).
+MAX_FOLDERS = 8
 
 
 @dataclass(frozen=True)
@@ -82,18 +84,21 @@ def build_of(tag: Any) -> Build:
         if uploaded:
             return Build(tag=tag, repo=None, file=UPLOADED_FILE)
         parts = tag.split("/")
-        if (len(parts) == 3 and ".." not in tag and parts[2].endswith(".onnx") and len(parts[2]) > len(".onnx")
+        # The file may sit in folders of its repository (D205): `owner/repo/onnx/model.onnx`. Each
+        # part is a plain name with no `__`, so the directory it lands in maps back to the tag.
+        if (3 <= len(parts) <= 2 + MAX_FOLDERS + 1 and ".." not in tag and parts[-1].endswith(".onnx")
+                and len(parts[-1]) > len(".onnx")
                 and all(_PART.match(p) and "__" not in p and not p.endswith("_") for p in parts)):
-            return Build(tag=tag, repo=f"{parts[0]}/{parts[1]}", file=parts[2])
+            return Build(tag=tag, repo=f"{parts[0]}/{parts[1]}", file="/".join(parts[2:]))
     raise _refused(
-        f"{tag!r} is not an ONNX build: expected `owner/repo/file.onnx` — a hub repository and one `.onnx` file "
-        "at its root — or `upload/<sha256>`, a file the pool sent"
+        f"{tag!r} is not an ONNX build: expected `owner/repo/file.onnx` or `owner/repo/folder/file.onnx` — a hub "
+        "repository and one `.onnx` file in it — or `upload/<sha256>`, a file the pool sent"
     )
 
 
 def build_in(directory_name: str) -> Optional[Build]:
     parts = directory_name.split("__")
-    if len(parts) not in (2, 3):
+    if not 2 <= len(parts) <= 2 + MAX_FOLDERS + 1:
         return None
     try:
         return build_of("/".join(parts))

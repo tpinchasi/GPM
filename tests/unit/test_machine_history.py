@@ -197,3 +197,14 @@ def test_a_record_never_admits_an_offer_the_hard_filters_rejected():
     )
 
     assert not accepted and "o-1" in rejected
+
+
+def test_a_host_the_pass_finds_ready_is_counted_once_with_its_time_to_ready():
+    """Found live: a rented host became ready with no `prepared` event, so the history never had
+    a time to ready and every plan's timeline fell back to the estimate. `host_ready` — recorded
+    when the pass first finds its models resident — counts, once per rental, whichever comes first."""
+    events = [rented("h1", "m-1", ts=100.0), event("host_ready", "h1", ts=640.0), event("prepared", "h1", ts=700.0),
+              rented("h2", "m-1", ts=1000.0), event("prepared", "h2", ts=1600.0), event("host_ready", "h2", ts=1620.0)]
+    record = history.build(events, [])["m-1"]
+    assert record.rentals == 2 and record.reached_ready == 2, "each rental once, whichever event says so"
+    assert record.minutes_to_ready == pytest.approx((9.0 + 10.0) / 2)

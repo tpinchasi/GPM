@@ -112,6 +112,9 @@ def test_a_build_on_the_wrong_engines_host_or_a_container_while_they_are_off_is_
     assert wrong_host.status_code == 400 and wrong_host.json()["error"] == "wrong_engine"
     image = {"tag": "registry.example/me/x@sha256:" + "a" * 64, "engine": "container", "port": 8080}
     assert "containers are off" in api.post("/pool/models/test", json={"build": image}).json()["problems"][0]
+    # An image by a tag alone can move (D180): Test refuses it, as the configuration does (found live).
+    moved = api.post("/pool/models/test", json={"build": dict(image, tag="registry.example/me/x:latest")})
+    assert moved.status_code == 400 and "by digest" in moved.json()["detail"], moved.text
     refused = api.post("/pool/models/trained", json={"name": "boxes", "build": image})
     assert refused.status_code == 400 and "containers are off" in refused.text
     assert api.post("/pool/models/test", json={"build": {"tag": "x", "engine": "vllm"}}).status_code == 400
@@ -121,12 +124,14 @@ def test_a_hub_file_is_read_through_the_hub(pool):
     supervisor, api, _ = pool
 
     async def hub(request):
-        if request.url.path == "/owner/colours/resolve/main/model.onnx":
+        if request.url.path in ("/owner/colours/resolve/main/model.onnx", "/owner/colours/resolve/main/onnx/model.onnx"):
             return httpx.Response(200, content=MODEL)
         return httpx.Response(404)
 
     supervisor._hub_transport = httpx.MockTransport(hub)
     seen = api.post("/pool/models/inspect", json={"hub": "owner/colours/model.onnx"})
     assert seen.status_code == 200 and seen.json()["outputs"][0]["name"] == "logits"
+    nested = api.post("/pool/models/inspect", json={"hub": "owner/colours/onnx/model.onnx"})
+    assert nested.status_code == 200 and nested.json()["outputs"][0]["name"] == "logits", "in a folder (D205)"
     assert api.post("/pool/models/inspect", json={"hub": "owner/missing/model.onnx"}).status_code == 404
     assert api.post("/pool/models/inspect", json={"hub": "../etc/passwd.onnx"}).status_code == 400

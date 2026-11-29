@@ -141,13 +141,15 @@ class OnnxEngine(TrainedModelEngine):
     image_words: ClassVar[tuple[str, ...]] = ("python", "onnx")
     #: The host's agent installs what runs this engine — on a rented machine too.
     installed_by_agent: ClassVar[bool] = True
-    #: A `.onnx` file at the root of a hub repository, or a file uploaded to the pool (D182).
+    #: A `.onnx` file in a hub repository — at its root or in its folders, up to 8 deep (D205) —
+    #: or a file uploaded to the pool (D182).
     build_tag: ClassVar[re.Pattern[str]] = re.compile(
-        rf"^(?:(?!.*__)(?!.*\.\.){_NAME}/{_NAME}/[A-Za-z0-9][A-Za-z0-9._-]*\.onnx|upload/[0-9a-f]{{64}})$"
+        rf"^(?:(?!.*__)(?!.*\.\.){_NAME}/{_NAME}/(?:[A-Za-z0-9][A-Za-z0-9._-]*/){{0,8}}[A-Za-z0-9][A-Za-z0-9._-]*\.onnx"
+        rf"|upload/[0-9a-f]{{64}})$"
     )
     build_tag_hint: ClassVar[str] = (
-        "`owner/repo/file.onnx` — a hub repository and one `.onnx` file at its root — or an upload, "
-        "`upload/<sha256>` (D179, D182)"
+        "`owner/repo/file.onnx` or `owner/repo/folder/file.onnx` — a hub repository and one `.onnx` file in "
+        "it — or an upload, `upload/<sha256>` (D179, D182, D205)"
     )
 
 

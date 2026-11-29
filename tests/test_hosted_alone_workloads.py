@@ -97,6 +97,10 @@ def test_a_workload_of_a_closed_model_rents_nothing_and_serves_from_the_start(po
     pool.reprobe()
     assert pool.supervisor.fleet.hosts_of("night") == [], "and no machine was rented for it"
     assert "no machine" in pool.supervisor.events.recent(5, kind="workload_created")[0]["summary"]
+    # Its lease holds hours, not dollars: the supervisor's dollar check leaves it open (found live:
+    # it ended such a workload on the pass after it was created).
+    assert pool.loop.run(pool.supervisor.fleet.enforce_lease_limits(lease)) is False
+    assert pool.supervisor.leases.get(lease.lease_id).is_open
 
 
 @pytest.mark.parametrize("body, words", [
