@@ -7,7 +7,7 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-11-24
+## Current state — 2026-11-29
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
@@ -20,7 +20,8 @@ ONNX Runtime on macOS, Linux and Windows), fixed remote hosts, hosted model APIs
 from budgets, and machines rented on Vast, RunPod or Verda under leases with dollar caps.
 Workloads give an app its own key, latency target and budget; trained models (ONNX files and
 container images) are served on `POST /v1/predict`. The console and the control API manage all of
-it. Stories S1, S2 and S4–S18 are built ([docs/stories/README.md](docs/stories/README.md)).
+it. Stories S1, S2 and S4–S19 are built; `main` is at gpm-server 0.62.0, gpm-client 0.14.0,
+gpm-agent 0.23.0, unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)).
 
 **In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
 
@@ -36,8 +37,10 @@ balance is counted down from (a typed balance can be older than the retention).
 
 **Running on the owner's laptop:**
 - **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), hosts
-  `mac-gemma`, `mac-whisper`, `anthropic` and `ollama-cloud`; restarted 2026-11-23 on gpm-server
-  0.44.0. Started and stopped by its own `start.sh` / `stop.sh`; nothing starts it at login.
+  `mac-gemma`, `mac-whisper`, `mac-onnx`, `mac-container`, `anthropic` and `ollama-cloud`, the
+  two-engine rented config (profiles `chat` on Ollama, `images` in a container; Vast, RunPod and
+  Verda on; no lease open); restarted 2026-11-29 on gpm-server 0.62.0 (main `ae19662`). Started
+  and stopped by its own `start.sh` / `stop.sh`; nothing starts it at login.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   running again since 2026-11-21. It is not this repository's code; its console lacks everything
   since 0.37.4.
@@ -45,67 +48,33 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Next actions, in order
 
 - **D211 is merged (#121, 2026-11-29)** and the laptop's pool at `~/gpm-pool` runs it: profiles `chat` (Gemma on Ollama) and `images` (FLUX in a container), Vast, RunPod and Verda on, no lease open. Not yet rented side by side live: that needs the owner's word and a cap. The guide is [docs/several-engines.md](docs/several-engines.md).
-- **The several-engines gaps are closed (D212, gpm-server 0.62.0, gpm-client 0.14.0; local, branch `docs/several-engines`)**: a workload names its profile from the SDK and the console; the console sets a rented-only model's profile, the pool's SSH key and the hub's tokens, and shows the Profiles plan; the router sends `503 no_lease`. Two owner calls in it: a program may name any defined profile, ticked or not (one-line check to limit it to `rent_profiles`); before `no_lease` the router reads the lease table once more (rate-limited, off the event loop, only on a request headed for that answer), so a lease opened a moment earlier is seen.
+- **D212 is merged (#122, 2026-11-29)** and `~/gpm-pool` runs it (gpm-server 0.62.0, gpm-client 0.14.0): a workload names its profile from the SDK and the console; the console sets a rented-only model's profile, the pool's SSH key and the hub's tokens, and shows the Profiles plan; the router sends `503 no_lease`. Two owner calls in it, built as the first option: a program may name any defined profile, ticked in `rent_profiles` or not (a one-line check would limit it to `rent_profiles`); before `no_lease` the router reads the lease table once more (at most every 0.25 s, off the event loop, only where an open lease could change the answer), so a lease opened a moment earlier is seen.
 - **Known limits, documented in docs/several-engines.md §3–§4, not gaps to close**: a shared lease rents to its `workers` count against every ready host's workers (the operator's own and hosted ones included), not to requests, and which profile each machine is follows D111's order — a workload with a profile is the way to rent for one model; one workload cannot span two engines (it names at most one profile), so an app needing two engines' models on one key is served by a shared lease.
 - **Found while closing them, older, not done**: an untouched console save of a block-style `rent_profiles` rewrites it on one line (comments lost); the registry-login *Pull-only token* field keeps the typed password in the page's state and an HTML attribute on redraw; `credentialDialog` can close a newer dialog when a slow save finishes; a workloads-only model held only by a profile is refused at load in a pool without `rent_profiles`; `profile` is not checked for a workload that rents nothing; `.model-row` is defined twice in console.css (the workload form's model row misaligned); `Keep-On: owned` for a model only rented machines hold gets a retried 503 before any rented host exists, not `no_allowed_source`.
 - **Follow-ups found in D211's review, older than D211, not done there** (the console's file editor, D51):
   - an untouched console save re-quotes `engine:` and `image:`, and writes `model_profiles` / `rent_profiles` back on one line, losing comments inside them;
   - `set_values` leaves a garbage tail when a value contains ` #`;
   - a named `rented.image` cannot be cleared from the console without switching engines.
-- **Pull requests #119 (`fix/live-check-findings`, 0.59.0 / 0.22.0) and #120 (`feature/container-weights`, 0.60.0 / 0.23.0; D208, D209, D210), stacked: merge #119 first.** Pushed 2026-11-29. #120 holds:
-  - a container build's `weights` fetched from the hub by the agent, with the agent going first (`--in-place`) on a rented machine that is the image;
-  - download speeds measured and used instead of advertised ones;
-  - a slow-download floor that now fires (it never had);
-  - a machine whose image download keeps retrying given up (D209);
-  - a provider that puts no account key on its machines (RunPod) refused without `rented.ssh_key` and its `.pub`, in the file and at rental time (D210).
+- **Merged on 2026-11-29: #119 (live-check findings, 0.59.0), #120 (container weights from the hub, D208–D210), #121 (D211) and #122 (D212).** Earlier, #105–#115 (S19), #117 (D206) and #118 (the catalog size lookup) were merged too. Pull request #116 (`status/s19-merged`, an out-of-date STATUS update) was closed; this file supersedes it.
 
-  Full suite 3235 passed before D209; the D209 and README commits passed their targeted tests. Reviewed independently twice. **Live check 12 passed on RunPod** (5/5, $0.097). To do: the owner reviews and merges; restore `~/gpm-pool`'s rented section (below) when the owner says.
-- **`~/gpm-pool` is left set up for check 12**: rented engine `container` for `flux-schnell` on `vastai/pytorch`, Vast and Verda turned off, `rented.ssh_key: ~/.ssh/id_ed25519` (set by the owner). The earlier rented section is in the session's `pool-before-d5.yaml`: Ollama, `gemma4:31b`, $0.60/h, 24 GB.
-
-- **`fix/vast-search-quota`** (gpm-server 0.57.0, D206), built on `main`: Vast listings ask for their best 25 offers by throughput per dollar instead of the first 100, and the supervisor reuses a search for the same question for 30 seconds. Found when the S19 live check spent 18,194 of the day's 20,000 offer rows in one evening. Next: the owner reviews and merges it (it and `fix/live-check-findings`, 0.56.0/D205, touch the same CHANGELOG row and decisions table: whichever merges second rebases); `~/gpm-pool` takes it at its next restart, and the next live rentals show the rows per rental in the Provider panel's count.
-
-1. **S19, a serving plan per workload** — decided (D198–D204), documented in PR #105 (open).
-   **Stage 1 built and reviewed** on `story/s19-stage1-plan`, stacked on that PR, with its own
-   PR (gpm-server 0.46.0, gpm-client 0.10.0): `serve` with until_ready for the start and for a
-   replacement (marked by the supervisor in `serving_gaps`), `max_min`, `when_full`, the
-   shorthand proven to route as today, a program's grant `sources`, the SDK's `serve=` and
-   `set_serve()`. The owner's word (2026-11-25): "each step do code review and then move to next,
-   continue till the end" — each stage is reviewed, committed with its own stacked PR, and the
-   next begun. **Stage 2 built and reviewed** on `story/s19-stage2-options` (gpm-server 0.47.0,
-   gpm-client 0.11.0): `X-GPM-Priority` / `X-GPM-Keep-On` with a plan's `defaults`,
-   `X-GPM-Route`, `no_allowed_source`, stats by priority, keep_on and route. **Stage 3 built and
-   reviewed** on `story/s19-stage3-budgets` (gpm-server 0.48.0): several hosted sources each with
-   its own budget under one hosted total, `providers`, a rented `kind`, covering a scale-up.
-   **Stage 4 built and reviewed** on `story/s19-stage4-reserve` (gpm-server 0.49.0): reserved
-   workers and `steady: local|fixed`. **Stage 5 built and reviewed** on `story/s19-stage5-rules`
-   (gpm-server 0.50.0): rules and `tz`, every condition, the effects `use_only`, `never_use`,
-   `after_s`. A rule's steady switch was split out as stage 5b (it changes what a workload rents).
-   **Stage 5b built and reviewed** on `story/s19-stage5b-switch` (gpm-server 0.51.0): a rule's
-   steady switch, make-before-break, priced with its overlap. **Stage 6 built** on
-   `story/s19-stage6-readback` (gpm-server 0.52.0, gpm-client 0.12.0): the plan check's readback,
-   timeline, conditions, most it can spend and warnings; the JSON Schema; the CLI's `--serve`,
-   `--json`, `--serve-example`; `w.budgets()`; the Now line. **Stage 7 built** on
-   `story/s19-stage7-builder` (gpm-server 0.53.0): the console's plan builder. **Stage 8 built** on
-   `story/s19-stage8-chat` (gpm-server 0.54.0): the plan chat. **Stage 9 built** on
-   `story/s19-stage9-substitute` (gpm-server 0.55.0, gpm-client 0.13.0): the substitute model. S19
-   is built; next, the owner merges the stacked pull requests in order (#105 to the last)
-   ([docs/stories/S19-serving-plan.md](docs/stories/S19-serving-plan.md)).
-2. **Owner, by hand** (the agent's permission check refused it):
-   `git push origin --delete v0.40.0 v0.42.0` and `git tag -d v0.40.0 v0.42.0` — the two tags
-   whose releases were deleted earlier.
-3. **Owner:** commit `docs/gpm-adoption/` in the Aletheia repository (copied there uncommitted on
+1. **S19, a serving plan per workload** — built and merged (#105–#115,
+   [docs/stories/S19-serving-plan.md](docs/stories/S19-serving-plan.md)); its live checks passed.
+   Known small gaps, not done: the Now line does not show each source's busy workers; a request
+   waiting for a substitute is not seen by reservation yielding; `substituted_for` was added
+   before `raw` in the SDK's result dataclasses, which breaks code that builds them by position.
+2. **Owner:** commit `docs/gpm-adoption/` in the Aletheia repository (copied there uncommitted on
    2026-11-24, D189).
-4. **Live checks, when the owner chooses to spend** (each small and capped): the list under
+3. **Live checks, when the owner chooses to spend** (each small and capped): the list under
    "Not yet run on real hardware or a real provider" below.
-5. **The benchmark** that decides whether the vLLM work paid off: one machine, Ollama at 7 workers
+4. **The benchmark** that decides whether the vLLM work paid off: one machine, Ollama at 7 workers
    against vLLM at 7 and at its own maximum, aggregate tokens a second. About $6. Pre-registered
    rule: ≥6× Ollama's figure, build on it; 2–6×, correct [docs/economics.md](docs/economics.md);
    below 2×, the estimate was wrong. **The spend has not been asked for.**
-6. **S3, the advisor model** that picks among offers the rules accept (D70). The machine history
+5. **S3, the advisor model** that picks among offers the rules accept (D70). The machine history
    it reads is built (D69).
-7. **More providers:** Shadeform, then Lambda Cloud (D140, the owner's order). Verda is built,
+6. **More providers:** Shadeform, then Lambda Cloud (D140, the owner's order). Verda is built,
    never rented live.
-8. **Smaller, known:**
+7. **Smaller, known:**
    - A model still loads while the next download waits (D57 half-delivered): the network idles
      during each load. Measuring it needs a couple of rentals.
    - The engines' occupancy figures (`Engine.occupancy()`) are reported, and nothing ranks, scales
@@ -118,9 +87,9 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **Restore `~/gpm-pool`'s rented section to Ollama `gemma4:31b` with Vast and Verda on?** Asked 2026-11-29; the owner asked why it is in the file rather than the console first. A pool's rented machines run one engine, so FLUX (container) and Gemma (Ollama) cannot both be rented today.
+- **When to rent both profiles side by side live** on `~/gpm-pool` (Gemma on Ollama and FLUX in a container, D211/D212): the config is applied, no lease is open; it needs the owner's word and a cap.
 - **One image per provider for a build?** A build names one image for every provider; Vast's own image is likely cached on Vast, RunPod's on RunPod. Not proposed yet; recorded as a finding.
-- **The benchmark's spend** (next action 5).
+- **The benchmark's spend** (next action 4).
 - **Which live checks to pay for, and when** (below).
 - Nothing else is waiting on the owner. Let go on 2026-11-24: a lease counted in workers rather
   than hosts (D186).
@@ -167,7 +136,7 @@ these rest on.
 ## What is decided
 
 Every decision, numbered with why and what was rejected, is in
-[docs/decisions.md](docs/decisions.md) (D1–D197 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
+[docs/decisions.md](docs/decisions.md) (D1–D212 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
 
 ## The adopter-internal files (decided 2026-11-24, D189)
 
@@ -205,6 +174,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-11-29 | **D212 merged (#122) and the laptop's pool restarted on it** (gpm-server 0.62.0). Before the merge, the last commit's fixes were reviewed independently: an open list and a picked file on the Models screen hold the redraw again (the fix had let a status frame close a dropdown and blank a held file), and the spec and D212 say when the router reads the lease table again; the fix re-checked clean. Full suite 3,388 passed, ruff clean, gitleaks clean. Nothing was rented at the restart; all six hosts ready. The four worktrees of the D212 work and their local branches deleted. #116 (an out-of-date STATUS update) closed, its S19 gaps carried over here. This file's stale next actions (#105–#121 merged, the old tags already deleted, the one-engine restore question) brought up to date. |
 | 2026-11-29 | **D212, the several-engines gaps closed** on the owner's word ("do all fixes"), built in three parallel tracks, each with its own green suite and independent review, then combined: a workload's profile from the SDK (`profile=`) and the console's New workload form, with a refusal naming the profile; the console's rented-only model profile (Add a trained model), the pool's SSH key (Providers), the hub's tokens (Models) and a plan before every Profiles save (`plan_only`, `stale_plan`); the router's `503 no_lease`. gpm-server 0.62.0, gpm-client 0.14.0. |
 | 2026-11-29 | **#119, #120 and #121 merged** on a green local suite; the three branches deleted. The laptop's pool restarted on main (0.61.0) with the two-engine config applied through `gpm config apply`. **The plan's generic lines say a setting added or removed in words** (gpm-server 0.61.1): a profile added was planned "changes from {} to None". **[docs/several-engines.md](docs/several-engines.md)**: how a pool rents several engines, from the pool's file, the console and an application; [examples/pool-two-engines.yaml](examples/pool-two-engines.yaml) and [examples/chat_and_picture.py](examples/chat_and_picture.py), both tested; `trained-models.md` no longer says a pool rents one engine. Four gaps found and listed under Next actions. |
 | 2026-11-29 | **D211 stage 3, from review**: a console save keeps every engine's setup round-trip (a port and a vLLM entry's single image were dropped); `rented.engine` is an explicit control, no longer derived from the profiles ticked; the finder holds a build naming no engine to engines that fetch it (rules from the server); a one-model profile sees every source; `engine_setup` written per engine with plan lines. |
