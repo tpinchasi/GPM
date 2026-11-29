@@ -682,14 +682,15 @@ is back only by an operator's hand); no hosted API holds it that the request may
 `bursts.hosted`; no rented machine holds it, nor would one the pool rents for the shared workload
 (its rented profiles' models, or the set's), while a shared lease that may rent is open and within
 its hours. Read from the router's own copy of the host and lease tables, refreshed on its poll —
-and, before it says so, the lease table once more by a read begun after the request arrived (at
-most one every quarter second, off the request's event loop, shared by the requests waiting for
-it), so a lease opened before the request is never answered `no_lease`; a read that fails answers
-as before. A change to the configuration — a host back in service, renting set up, a profile
-added — is seen at the router's next read of the file, as for everything else it serves under. A
-rented machine counts only while such a lease is open: without one it is parked or leaving, and
-nothing restarts it. Every other case is answered as before (`preparing`, `hosts_unreachable`,
-`no_eligible_host`).
+and, before it says so where an open lease could change the answer (the pool rents machines
+that would hold the model, or a rented machine of the shared workload holds it), the lease table
+once more by a read begun after the request arrived (at most one every quarter second, off the
+request's event loop, shared by the requests waiting for it), so a lease opened before the
+request is never answered `no_lease`; a read that fails answers as before. A change to the
+configuration — a host back in service, renting set up, a profile added — is seen at the router's
+next read of the file, as for everything else it serves under. A rented machine counts only
+while such a lease is open: without one it is parked or leaving, and nothing restarts it. Every
+other case is answered as before (`preparing`, `hosts_unreachable`, `no_eligible_host`).
 
 A host whose agent installs its engine (S9) takes `engine_version`: `latest` (the default) or a
 pinned version, which the agent installs and the supervisor switches to when the host is idle

@@ -221,7 +221,6 @@ def test_renting_not_set_up_rents_nothing_whatever_lease_is_open():
         assert answer.json()["reason"] == "no_lease" and "rents no machines" in answer.json()["detail"]
 
 
-
 def test_no_fresh_look_at_the_leases_where_no_lease_could_change_the_answer(monkeypatch):
     """From review: the fresh read is for a lease that could help; where the pool rents no machine
     that would hold the model, `no_lease` is answered from the snapshot without it."""

@@ -6666,13 +6666,14 @@ function operatorIsBusy() {
     || workloadDraft.plan || (workloadDraft.name || "").trim() || programDraft.open);
 }
 
-// Only a field that takes typed text: a ticked box or a chosen option keeps the focus after the
-// click, and the screen must go on updating under it.
-const UNTYPED_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "file", "color", "range"]);
+// A field the operator is still using: typed text, an open list of choices, a picked file (which a
+// redraw would show as empty). A ticked box keeps the focus after the click, and the screen must
+// go on updating under it.
+const UNTYPED_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "color", "range"]);
 function typingOnScreen() {
   const active = document.activeElement;
   if (!active || !document.getElementById("screen").contains(active)) return false;
-  if (active.tagName === "TEXTAREA") return true;
+  if (active.tagName === "TEXTAREA" || active.tagName === "SELECT") return true;
   return active.tagName === "INPUT" && !UNTYPED_INPUTS.has((active.type || "text").toLowerCase());
 }
 
