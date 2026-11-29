@@ -78,7 +78,7 @@ An application calls `POST /v1/predict` and does not know which machine answered
    run several engines, one agent each, which is why answer 3 has memory to share. This engine's
    server on a machine holds several of its builds. Separately, the owner
    expected machines of different profiles to rent at the same time, not one after another; that
-   is fixed on its own (D213, the per-profile `one_at_a_time`, being built).
+   is fixed on its own (D213, the per-profile `one_at_a_time`, merged with this story).
 7. **The engine is named `pytorch`.**
 
 ## Scope
