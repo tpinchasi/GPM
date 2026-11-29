@@ -629,8 +629,8 @@ catalog:
       - { tag: "my-vision-model:7b" }        # Ollama: what it accepts is read from the host
 ```
 
-**Trained models** (D178–D180) are builds that serve `predict`, on the engine `onnx` or
-`container`, and say what they take in and give back. A host kind other than `hosted` may hold
+**Trained models** (D178–D180, D216) are builds that serve `predict`, on the engine `onnx`,
+`container` or `pytorch`, and say what they take in and give back. A host kind other than `hosted` may hold
 them; rented machines hold them as profiles hold any build.
 
 ```yaml
@@ -666,6 +666,81 @@ matched against each file's whole path in it (`*` crosses folders); unset, the a
 usual choice (everything but documentation, one weight format). A pattern matching nothing is
 refused. Large weights belong here rather than in an image: a provider's Docker pulls each layer in
 one request, and a registry's signed link can expire before a large layer arrives (seen live).
+
+**A `pytorch` build** (D216) is a hub model Ollama and vLLM do not serve, run by the agent's own
+PyTorch server for one task from the engine's closed list. Its tag is a name of the operator's
+choosing (`my-model` or `owner/my-model`); what it is comes from its fields:
+
+```yaml
+catalog:
+  my-drawings:
+    variants:
+      - tag: my-drawings-xl
+        engine: pytorch
+        task: text-to-image             # from the engine's list; text-to-image is the only task so far
+        dtype: float16                  # float16, bfloat16 or float32: the precision it loads in
+        variant: fp16                   # optional: fetch the *.fp16.safetensors files only
+        weights:                        # one repository, or a list of them, each named by its role
+          hub: owner/drawing-model
+          revision: 0123456789abcdef0123456789abcdef01234567   # the commit, all 40 hex digits
+          include: ["model_index.json", "unet/*", "vae/*", "text_encoder*/*", "tokenizer*/*", "scheduler/*"]
+```
+
+- **`task`** is one of the engine's tasks, a closed list both packages carry
+  (`pytorch_tasks.json`, the agent's copy the authority, the pool's held equal by a test). Each task
+  fixes its library, the classes it accepts, the files it fetches, the roles of its repositories and
+  its predict shape; a task is added by a decision and a release.
+- **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
+  the repository's full commit, so what was checked is what a machine fetches. `role` names the part
+  a repository is, from the task's roles; unset, `main`. Text to image takes one repository
+  (`main`). `include` narrows the task's files and never widens them: every pattern is intersected
+  with the task's choice below, and a pattern ending in a pickle's or code's suffix (`.bin`, `.pt`,
+  `.pth`, `.ckpt`, `.pkl`, `.py`) is refused at load as a mistake. A container build's `weights` stay
+  one `{hub, include}`, following the hub's `main` (D208); `revision`, `role` and a list are
+  refused there.
+- **`dtype`** is required; **`variant`** is optional and only `fp16`. `port`, `start`, `spec` and
+  `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
+  for a container's.
+- **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
+  and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
+  this release nothing calls it yet: it is what the console's card (D217) will run when a build is
+  added, and a build written in the file is checked only by the machine, before it loads (the
+  agent's server, host-agent §2.1). It reads pipelines' repositories: the task is the one whose
+  list holds `model_index.json`'s `_class_name`, and it must be the build's `task`. Refused, in fixed
+  words:
+  - any `.py` file in the repository;
+  - a component whose weights are pickles only, or in another framework's format only;
+  - an `adapter_config.json` in a component (it names another model to load);
+  - any `auto_map` or `quantization_config`, at any depth of any JSON file chosen; a JSON key named
+    twice; a JSON file over 16 MB or nested deeper than 64 levels;
+  - a class not on the task's list in `_class_name`, the (library, class) pairs of
+    `model_index.json` (`[null, null]` is an optional component left out), `architectures`,
+    `tokenizer_class`, `processor_class`, `image_processor_type` or `feature_extractor_type`; a
+    list-valued `_class_name`.
+
+  The files chosen are those in the folders `model_index.json` names, plus `model_index.json`,
+  whose names match the task's patterns (`*.safetensors`, `*.json` and named tokenizer files — for
+  text to image `merges.txt` and `spiece.model`). Weights and shards' indexes are taken of the
+  build's variant only: with `variant: fp16`, only `*.fp16.safetensors` (and their shards, and
+  `*.safetensors.index.fp16.json`); without, only those of no variant. Then `include` narrows them:
+  a pattern of it matching none is refused, and so is one that leaves out anything but weights, a
+  component with nothing left, a component with weights and none of them left, or a shard a chosen
+  index names. Single-file checkpoints at the root, `.bin`, `.onnx` and `.msgpack` files beside the
+  safetensors, pictures and documentation are never chosen. The build's size is the chosen files'
+  sizes summed. Only a class name matching an identifier's pattern, or a path of plain characters,
+  is ever repeated in a refusal.
+- **Text to image** takes the shape of the container server it replaces, so an application's code
+  does not change: inputs `prompt` (1 to 4,000 characters, required), `negative_prompt` (text),
+  `steps` (1–100), `width` and `height` (64–2048, multiples of 16), `guidance` (0–50) and `seed`
+  (0 to 2⁶³−1); any other input refused. Outputs `image` (a base64 PNG), `seed`, `width`, `height`,
+  `steps` and `seconds`. The router reads a predict request's model field only and passes `inputs`
+  through, as for every trained model: the agent's server checks them, so no slow or per-task work
+  is on the request path.
+- **No machine serves a `pytorch` build in this release.** The agent's server comes in a later
+  release (host-agent §2.1): until then a host whose engine is `pytorch` is refused at load, as is
+  renting for it, and a model whose only build is `pytorch` cannot be in the model set (no host
+  could hold it). The console's **Add model** takes ONNX and container builds; a `pytorch` build is
+  written in the file.
 
 **Refused or waited for.** When no build of the model that any configured host, rented profile or
 rented engine could hold would take the request, the answer is `400 kind_not_served` or `400

@@ -22,7 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .. import hubbuilds, onnxfile
-from ..config import CONTAINER_ENGINE, ONNX_ENGINE, TRAINED_ENGINES, Variant
+from ..config import CONTAINER_ENGINE, ONNX_ENGINE, Variant
 from ..configplan import CannotEdit, set_in_list_item, set_values
 from ..engines import get_engine
 from ..uploads import digest_of
@@ -96,7 +96,8 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         if not isinstance(body, dict) or not isinstance(body.get("build"), dict):
             raise ValueError("send `build`: the catalog build, with its engine (onnx or container)")
         build = Variant.model_validate(body["build"])
-        if build.engine not in TRAINED_ENGINES:
+        # A pytorch build (D216) is catalogued in the file until the console's card for it (D217).
+        if build.engine not in (ONNX_ENGINE, CONTAINER_ENGINE):
             raise ValueError("a trained model's build is `engine: onnx` or `engine: container`")
         # The form the pool's configuration holds every build to (an image by digest, a hub file):
         # Test says so, rather than passing a build Add then refuses (found in the live check).

@@ -1,0 +1,307 @@
+"""The checks a `pytorch` build's repository is held to when the build is added (D216 (3), D217).
+
+Pure: given a repository's file list with sizes and the text of its JSON files — read by the
+caller, never fetched here — it decides the task from the repository's own classes, refuses
+anything that could make a machine run code or load a quantiser, chooses the files a machine
+would fetch, and sums their size. The machine checks the files it fetched again before loading.
+
+What each task accepts is `pytorch_tasks.json`, a copy of the agent's own list (the two packages
+depend on neither; a test holds them equal). A refusal is said in fixed words: nothing read from
+the repository is echoed but a class name or a path that matches a plain pattern.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fnmatch
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+TASKS_FILE = Path(__file__).parent / "pytorch_tasks.json"
+
+#: The fields of a JSON file that name a class (D216 (3)), wherever in the file they are.
+CLASS_FIELDS = ("_class_name", "architectures", "tokenizer_class", "processor_class",
+                "image_processor_type", "feature_extractor_type")
+#: Keys that are refused in any JSON file: code a library would import from the repository, and
+#: a quantiser's settings, which would load a quantiser's own library.
+REFUSED_KEYS = ("auto_map", "quantization_config")
+#: Files that load by unpickling — code — or are code. Never fetched; a repository holding a
+#: `.py` file is refused outright.
+PICKLE_SUFFIXES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle")
+CODE_SUFFIXES = (".py", ".pyc")
+#: Weights in another framework's format: never fetched, and no stand-in for safetensors.
+OTHER_WEIGHTS = (".msgpack", ".onnx", ".onnx_data", ".h5", ".gguf")
+#: The precision variants a build may name (D216 (2)).
+VARIANTS = ("fp16",)
+
+#: A class name shown in a refusal: an identifier, nothing else.
+_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+#: A path shown in a refusal: plain characters only.
+_PLAIN_PATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$")
+#: An include pattern shown in a refusal.
+_PLAIN_PATTERN = re.compile(r"^[A-Za-z0-9_*?][A-Za-z0-9._/*?-]{0,199}$")
+#: A weights file of a variant, as diffusers names them: `name.fp16.safetensors`, or a shard of
+#: one, `name.fp16-00001-of-00002.safetensors`. A file with no variant has no dot in its stem.
+_VARIANT_FILE = re.compile(r"^[^.]+\.(?P<variant>[A-Za-z0-9_]+)(?:-\d{5}-of-\d{5})?\.safetensors$")
+#: A shards' index: `name.safetensors.index.json`, or a variant's, `name.safetensors.index.fp16.json`.
+_INDEX_FILE = re.compile(r"^[^.]+\.safetensors\.index(?:\.(?P<variant>[A-Za-z0-9_]+))?\.json$")
+#: The deepest a JSON file the check reads may nest; the pipelines' own files nest a few levels.
+MAX_DEPTH = 64
+#: The most one JSON file may hold; the largest a known pipeline carries is a tokenizer of ~2.5 MB.
+MAX_JSON_BYTES = 16 * 2**20
+
+
+class Refused(ValueError):
+    """The repository cannot be a `pytorch` build, in fixed words."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Checked:
+    """What a repository's check found: the task and top-level class, the files a machine would
+    fetch, and their size."""
+
+    task: str
+    class_name: str
+    files: tuple[str, ...]
+    size_bytes: int
+
+
+@lru_cache(maxsize=1)
+def tasks() -> dict[str, dict[str, Any]]:
+    """Each task's library, classes, file patterns, roles and predict shape."""
+    return json.loads(TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+
+
+def task_names() -> tuple[str, ...]:
+    return tuple(tasks())
+
+
+def allowed_classes(task: str) -> frozenset[str]:
+    """Every class name the task accepts in any field: its top-level classes and every
+    component's, each library's together."""
+    spec = tasks()[task]
+    found = set(spec["pipelines"]) | set(spec["models"])
+    for names in spec["classes"].values():
+        found |= set(names)
+    return frozenset(found)
+
+
+def shown(text: Any, pattern: re.Pattern[str] = _IDENTIFIER) -> str:
+    """`text` where it matches a plain pattern, else words that say one was not shown."""
+    return text if isinstance(text, str) and pattern.match(text) else "(a name not shown)"
+
+
+def widens(pattern: str) -> bool:
+    """Whether an `include` pattern names files a `pytorch` build never fetches: pickles and
+    code. Such a pattern could only widen the task's files, which nothing may (D216 (3))."""
+    lowered = pattern.lower().rstrip("*")
+    return lowered.endswith(PICKLE_SUFFIXES + CODE_SUFFIXES)
+
+
+def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[str, str | bytes], *,
+                     variant: Optional[str] = None, include: Optional[list[str]] = None) -> Checked:
+    """Hold one repository to the task's rules and choose what a machine fetches.
+
+    `files` maps each file's path in the repository to its size in bytes; `json_texts` the text of
+    JSON files, by path — every JSON file among the chosen ones must be there, as the machine
+    reads every JSON file it fetched. Raises `Refused` saying why."""
+    if task not in tasks():
+        raise Refused("the task is not on the engine's list")
+    if variant is not None and variant not in VARIANTS:
+        raise Refused("the variant is not one the engine takes (fp16)")
+    spec = tasks()[task]
+    _paths_are_plain(files)
+    if any(path.lower().endswith(CODE_SUFFIXES) for path in files):
+        raise Refused("the repository holds Python code (a .py file); a pytorch build runs none")
+    found, class_name = task_of(files, json_texts)
+    if found != task:
+        raise Refused(f"the repository's classes are of the task {found}, not {task}")
+    if "model_index.json" not in files:
+        raise Refused("the check reads a pipeline's repository (model_index.json) only")
+    index = _read(json_texts, "model_index.json")
+    components = _components(index, spec, task)
+
+    # What the task takes: the files of the folders model_index.json names, by the task's
+    # patterns, of the build's variant — then narrowed by `include`, which never adds one.
+    taken: dict[str, int] = {}
+    for path, size in files.items():
+        folder, _, name = path.rpartition("/")
+        top = path.split("/", 1)[0]
+        if path != "model_index.json" and (not folder or top not in components):
+            continue  # a file of no component: a single-file checkpoint, a picture, documentation
+        if not any(fnmatch.fnmatchcase(name, pattern) for pattern in spec["files"]):
+            continue
+        if (name.endswith(".safetensors") or _INDEX_FILE.match(name)) and _variant_of(name) != variant:
+            continue
+        if name == "adapter_config.json":
+            # An adapter's settings name the repository or path of a model to load beneath it.
+            raise Refused(f"the component {shown(top)} holds an adapter's configuration; a pytorch build "
+                          "loads no other repository")
+        taken[path] = int(size)
+    chosen = {path: size for path, size in taken.items()
+              if include is None or any(fnmatch.fnmatchcase(path, p) for p in include)}
+    for pattern in include or []:
+        if not any(fnmatch.fnmatchcase(path, pattern) for path in chosen):
+            raise Refused(f"the include pattern {shown(pattern, _PLAIN_PATTERN)} matches no file the task fetches")
+    if "model_index.json" not in chosen:
+        raise Refused("the files chosen leave out model_index.json")
+    for component in sorted(components):
+        _component_has_its_files(component, files, chosen, variant)
+    for path in sorted(set(taken) - set(chosen)):
+        if not path.endswith(".safetensors"):
+            raise Refused(f"the include leaves out {shown(path, _PLAIN_PATH)}, which its component needs")
+
+    for path in sorted(p for p in chosen if p.endswith(".json")):
+        parsed = _read(json_texts, path)
+        _check_classes(parsed, allowed_classes(task), path)
+        if _INDEX_FILE.match(path.rsplit("/", 1)[-1]):
+            _shards_are_chosen(path, parsed, chosen)
+    return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()))
+
+
+def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> tuple[str, str]:
+    """The task a repository's own classes say, and the class that says it: a pipeline's
+    `_class_name` in model_index.json, else a model's `architectures` in config.json — each
+    looked for on every task's list."""
+    if "model_index.json" in files:
+        index = _read(json_texts, "model_index.json")
+        name = index.get("_class_name") if isinstance(index, dict) else None
+        if not isinstance(name, str):
+            # A list here is how a community pipeline is fetched and imported from the hub.
+            raise Refused("model_index.json's _class_name is not one class name")
+        for task, spec in tasks().items():
+            if name in spec["pipelines"]:
+                return task, name
+        raise Refused(f"the pipeline {shown(name)} is on no task's list")
+    if "config.json" in files:
+        config = _read(json_texts, "config.json")
+        names = config.get("architectures") if isinstance(config, dict) else None
+        for name in names if isinstance(names, list) else []:
+            for task, spec in tasks().items():
+                if isinstance(name, str) and name in spec["models"]:
+                    return task, name
+        raise Refused("config.json names no model class on any task's list")
+    raise Refused("the repository has neither model_index.json nor config.json, so no task can be read from it")
+
+
+def _paths_are_plain(files: Mapping[str, int]) -> None:
+    for path in files:
+        if not isinstance(path, str) or any(part in ("", ".", "..") or "\\" in part or "\0" in part
+                                            for part in path.split("/")):
+            raise Refused("the repository's listing holds a path a machine would not write")
+
+
+def _read(json_texts: Mapping[str, str | bytes], path: str) -> Any:
+    """One JSON file, parsed strictly: a key named twice is refused, since two readers could
+    each take a different one."""
+    text = json_texts.get(path)
+    if text is None:
+        raise Refused(f"{shown(path, _PLAIN_PATH)} was not read; every JSON file a machine fetches is checked")
+    if len(text.encode() if isinstance(text, str) else text) > MAX_JSON_BYTES:
+        raise Refused(f"{shown(path, _PLAIN_PATH)} is larger than a JSON file the check reads")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        keys = [k for k, _ in pairs]
+        if len(set(keys)) != len(keys):
+            raise Refused(f"{shown(path, _PLAIN_PATH)} names a key twice")
+        return dict(pairs)
+
+    try:
+        return json.loads(text, object_pairs_hook=unique)
+    except Refused:
+        raise
+    except (ValueError, RecursionError):
+        raise Refused(f"{shown(path, _PLAIN_PATH)} is not JSON the check can read") from None
+
+
+def _components(index: dict[str, Any], spec: dict[str, Any], task: str) -> set[str]:
+    """The folders model_index.json names as components, each (library, class) on the task's
+    list. An optional component left out is `[null, null]`."""
+    found = set()
+    for key, value in index.items():
+        if key.startswith("_") or not isinstance(value, list) or len(value) != 2:
+            continue
+        library, name = value
+        if library is None and name is None:
+            continue
+        if not isinstance(library, str) or not isinstance(name, str):
+            raise Refused(f"model_index.json names the component {shown(key)} by an incomplete pair")
+        if name not in spec["classes"].get(library, ()):
+            raise Refused(f"the component class {shown(name)} of the library {shown(library)} is not on {task}'s list")
+        if not _IDENTIFIER.match(key):
+            raise Refused("model_index.json names a component folder that is not a plain name")
+        found.add(key)
+    return found
+
+
+def _variant_of(name: str) -> Optional[str]:
+    """The precision variant a weights file, or a shards' index, is of; None for one of no variant
+    and for every other file."""
+    found = _VARIANT_FILE.match(name) or _INDEX_FILE.match(name)
+    return found.group("variant") if found else None
+
+
+def _shards_are_chosen(path: str, index: Any, chosen: Mapping[str, int]) -> None:
+    """Every shard a chosen index names is fetched too, or the weights would load half."""
+    folder = path.rpartition("/")[0]
+    weight_map = index.get("weight_map") if isinstance(index, dict) else None
+    if not isinstance(weight_map, dict):
+        raise Refused(f"{shown(path, _PLAIN_PATH)} is a shards' index with no weight_map")
+    for shard in set(weight_map.values()):
+        if not isinstance(shard, str) or "/" in shard or f"{folder}/{shard}" not in chosen:
+            raise Refused(f"the shards {shown(path, _PLAIN_PATH)} names are not all among the files chosen")
+
+
+def _component_has_its_files(component: str, files: Mapping[str, int], chosen: Mapping[str, int],
+                             variant: Optional[str]) -> None:
+    """A component's folder must keep something, and a folder holding weights must keep weights
+    of the build's variant in safetensors: never a pickle in their place."""
+    prefix = component + "/"
+    here = [p for p in files if p.startswith(prefix)]
+    kept = [p for p in chosen if p.startswith(prefix)]
+    if not kept:
+        raise Refused(f"nothing of the component {component} is fetched")
+    if any(p.endswith(".safetensors") for p in kept):
+        return
+    safetensors = [p for p in here if p.endswith(".safetensors")]
+    if safetensors:
+        if variant is not None and not any(_variant_of(p.rsplit("/", 1)[-1]) == variant for p in safetensors):
+            raise Refused(f"the component {component} has no {variant} safetensors; leave `variant` unset")
+        if variant is None and all(_variant_of(p.rsplit("/", 1)[-1]) is not None for p in safetensors):
+            raise Refused(f"the component {component} has only a variant's safetensors; name the `variant`")
+        raise Refused(f"the files chosen leave out the weights of the component {component}")
+    if any(p.lower().endswith(PICKLE_SUFFIXES) for p in here):
+        raise Refused(f"the component {component} has pickle weights only; a pytorch build loads safetensors")
+    if any(p.lower().endswith(OTHER_WEIGHTS) for p in here):
+        raise Refused(f"the component {component} has no safetensors weights; a pytorch build loads safetensors")
+
+
+def _check_classes(value: Any, allowed: frozenset[str], path: str) -> None:
+    """Every key and class field of one JSON file, at any depth up to `MAX_DEPTH` — walked with a
+    stack of its own, so no file can exhaust the interpreter's."""
+    stack = [(value, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise Refused(f"{shown(path, _PLAIN_PATH)} nests deeper than a JSON file the check reads")
+        if isinstance(value, list):
+            stack.extend((item, depth + 1) for item in value)
+            continue
+        if not isinstance(value, dict):
+            continue
+        for key, item in value.items():
+            if key in REFUSED_KEYS:
+                words = "custom code (auto_map)" if key == "auto_map" else "a quantised build (quantization_config)"
+                raise Refused(f"{shown(path, _PLAIN_PATH)} names {words}; a pytorch build runs neither")
+            if key in CLASS_FIELDS and item is not None:
+                names = item if key == "architectures" and isinstance(item, list) else [item]
+                for name in names:
+                    if not isinstance(name, str):
+                        raise Refused(f"{shown(path, _PLAIN_PATH)}'s {key} is not a class name")
+                    if name not in allowed:
+                        raise Refused(f"{shown(path, _PLAIN_PATH)} names the class {shown(name)}, which is not "
+                                      "on the task's list")
+            stack.append((item, depth + 1))

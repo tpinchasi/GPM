@@ -81,6 +81,19 @@ An application calls `POST /v1/predict` and does not know which machine answered
    is fixed on its own (D213, the per-profile `one_at_a_time`, merged with this story).
 7. **The engine is named `pytorch`.**
 
+**Second round (2026-11-29, after the Mac check below):**
+
+8. **One agent per machine, running several engines** ("B"), so adding an engine to a machine the
+   operator owns is a tick in the console, not a new agent to install, and the memory of the
+   machine is divided inside one process. It reverses host-agent §2.1's one agent, one engine;
+   recorded as its own decision.
+9. **The defaults proposed for the open points:**
+   - the next task is **embeddings** (image and text);
+   - **gated repositories:** on the operator's machine, the machine's own hub login; on a rented
+     machine, the pool's saved read-only hub token (D184);
+   - **one worker per build** until measured;
+   - **several builds per server**, the least recently used unloaded first when memory is needed.
+
 ## Scope
 
 - **Machines**, in order:
@@ -267,19 +280,13 @@ On a Mac they may be faster than PyTorch on MPS and use less memory, through qua
 (unverified). Later, they could become a backend of this engine for the families that have a
 port: the same build and task, with the agent choosing MLX on a Mac where a port exists.
 
-## Still to settle before the build
+## Settled in the second round, written with the decisions
 
-- **The next task's predict shape** (embeddings), and how it relates to D179's `vector`, `scores`
-  and `tensor` outputs; the audio format text to speech returns.
-- **Several repositories in one build:** the shape (for example, `weights` as a list of `{hub,
-  revision, include, role}`), since D208 has one `weights` object.
-- **Gated repositories:** the hub token on the operator's machines, and D184's read-only token on
-  rented ones, said for this engine.
-- **Workers per host:** the server makes one generation at a time per build, and builds on one GPU
-  share it. How many workers a `pytorch` host counts, per build or per GPU, is open until
-  measured.
-- **Several builds in one server** (answer 6): how they are loaded and evicted, and that one crash
-  takes them all down until the agent restarts it.
+- **Gated repositories, workers per host, several builds per server:** answer 9.
+- **Still to be specified with the decisions** (no owner question left): the embeddings task's
+  predict shape and how it relates to D179's `vector` output; several repositories in one build
+  (`weights` as a list of `{hub, revision, include, role}`, since D208 has one object); and that
+  one server's crash takes all its builds down until the agent restarts it.
 
 ## What it gives up
 
@@ -294,9 +301,8 @@ port: the same build and task, with the agent choosing MLX on a Mac where a port
 
 | Assumption | How it would be checked |
 |---|---|
-| PyTorch's MPS backend runs a diffusers text-to-image pipeline at useful speed, without falling back to the processor for most of the work | Run the live-check server natively on the owner's Mac with `--device mps`: SDXL in float16 (about 7 GB), then FLUX.1-schnell in bfloat16 (about 34 GB of weights, gated: a hub token with its licence accepted) |
-| bfloat16 on MPS needs macOS 14 or later | PyTorch's MPS documentation, then the run above |
-| The memory the GPU may use is about three quarters of the Mac's, and FLUX.1-schnell does not fit in 48 GB beside a chat model | The run above, reading memory pressure with Ollama holding its model |
+| bfloat16 on MPS needs macOS 14 or later | PyTorch's MPS documentation |
+| The memory the GPU may use is about three quarters of the Mac's | Read Metal's recommended working set on the machine (the agent's fact for the fit check) |
 | PyTorch, diffusers and transformers can be locked per platform with hashes, as vLLM's set is; the CUDA set's size | Generate the sets as `tools/vllm-lock` does |
 | PyTorch's Windows CUDA builds are on PyTorch's own index only, with hashes that can be locked | That index, for the locked version |
 | `DIFFUSERS_DISABLE_REMOTE_CODE` exists in the version to be locked, and an allow-list of classes covers SDXL and FLUX pipelines | Read that version's source; load both with the list |
@@ -306,6 +312,17 @@ port: the same build and task, with the agent choosing MLX on a Mac where a port
 
 Verified, to move to the decisions file's verified-facts table with sources when the decisions are
 written:
+- **PyTorch on MPS runs a diffusers text-to-image pipeline on a Mac's GPU** (2026-11-29, the
+  owner's M4 Pro, 48 GB, macOS 27; PyTorch 2.15, diffusers 0.43.0; the live-check server
+  unchanged, `--device mps`): SDXL base 1.0 in float16 (6.5 GB of weights) loaded in 4 s and drew
+  a correct 1024×1024 picture at 25 steps in 61.5 s, twice the same.
+- **FLUX.1-schnell in bfloat16 (33.7 GB) does not run safely on a 48 GB Mac** beside the
+  owner's other work (two pools, a container runtime, an editor and a browser). With model offload
+  it was killed after its warm-up step: on shared memory, offload keeps a second copy. Loaded
+  whole on the GPU it drew one 1024×1024 picture at 4 steps in 91 s; swap grew from about 12 GB
+  to 17.5 GB, the process was killed during the second, and the container runtime's virtual
+  machine went down with it. **The fit check must refuse such a load before it starts**; the
+  test server had none.
 - Docker Desktop passes no GPU on macOS (Docker's documentation on GPU support; D180, S15).
 - Podman's libkrun provider (5.2+) and colima's krunkit pass only a Vulkan device (Podman Desktop's
   GPU documentation; Red Hat's article of 2025-06-05; colima's README).
@@ -315,23 +332,31 @@ written:
 
 ## Build stages
 
-1. **The specification and decisions**, then the engine against fakes:
-   - catalog and configuration (`task`, `dtype`, `revision`, bounded defaults);
-   - the checks when a build is added;
-   - the text-to-image predict shape.
+Decided as D214–D217 (2026-11-29), after an architecture and a security review. The order puts the
+protection the Mac check called for first, and needs nothing of one agent per machine until stage 3:
 
-   Tests with no GPU and no hub.
-2. **The agent on macOS:** the locked set, the fetch allow-list and the revision pin, the server
-   (the live-check server moved in and hardened as above, several builds per server), a check with
-   an example prompt.
-3. **Memory shared between agents on one machine** (answer 3).
-4. **Linux with an NVIDIA card, and rented machines:** the CUDA set; each provider's PyTorch image,
-   found and tracked daily (answer 4).
-5. **The console:** *Add a trained model* offers the engine and the task, and reads the
-   repository's `model_index.json` or `config.json`.
-6. **The owner's live checks:** on their Mac; then a rented machine, capped, with the owner's word.
-7. **Windows** (answer 5).
-8. **Further tasks**, one decision each, in the order above.
+1. **The `pytorch` engine against fakes** (D216): the catalog and configuration (`task`, `dtype`,
+   `variant`, `weights` with `revision`), the checks when a build is added, the text-to-image
+   predict shape; the specification written with it. Tests with no GPU and no hub.
+2. **The engine on a Mac, with its own fit check** (D215 (1), (2) and the server's share): the
+   locked set, the fetch patterns and the pin, the server hardened as D216 (3) says, the budget and
+   free memory, the pool's estimate per build. Run as an agent of its own, as today, so the
+   protection is there before anything else changes.
+3. **The agent made per engine inside** (D214 (1), (4), (5)), with D214's specification (host-agent
+   §2.1, §4, §7 and the threat model): still one engine where it has one,
+   protocol 1 kept and 2 offered, the pins file carried over. Tested old pool against new agent
+   and new pool against old agent.
+4. **The pool's side** (D214 (2), (3)): `agents:` by name, several hosts on one agent, facts and a
+   tunnel per agent.
+5. **Memory across engines** (D215 (3), (4)): what yields, the router's check of cold models, the
+   engines' own limits.
+6. **Adding an engine from the console** (D214 (6), (8)): `url: agent`, `engines_allowed`, a view
+   of the machine, `gpm-agent merge`.
+7. **The card** (D217).
+8. **Linux with an NVIDIA card; rented machines** from each provider's image line (D216 (6)).
+9. **The owner's live checks**: on their Mac (SDXL, within its fit); a rented machine, capped,
+   with the owner's word.
+10. **Windows** (answer 5); **embeddings** (answer 9), its shape a decision of its own.
 
 ## What it touches
 
