@@ -117,7 +117,7 @@ async def test_a_replacement_is_bought_as_the_host_it_replaces(make_fleet):
 
     await fleet.give_up_for_value(ollama, "worse value than the market", 0.5)
     assert fleet.profile_for_new_host(lease.lease_id) == "chat", "bought as the host it replaces was"
-    assert fleet.profile_for_new_host() == "images", "a hold is its lease's alone"
+    assert fleet.profile_for_new_host() == "chat", "a preview shows what the next rental would buy"
     other = open_lease(fleet)
     assert fleet.profile_for_new_host(other.lease_id) == "images", "another lease does not use it"
     replacement = await fleet.rent_one(lease, [])
@@ -147,6 +147,25 @@ async def test_a_hold_no_offer_meets_is_used_by_one_search_and_blocks_nothing(ma
     assert fleet.replacement_profiles == [], "used by the search that found nothing"
     fleet._waiting_by_model = {PAINTER_MODEL: 5}
     assert fleet.profile_for_new_host(lease.lease_id) == "images"
+
+
+async def test_a_hold_is_used_only_by_a_search_and_never_by_a_named_offer(make_fleet):
+    """Found by review: a hold was used up where no search ran (no account could pay, D188), and a
+    rental of an offer the operator named bought the held profile."""
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    fleet.replace_later(next(h for h in hosts if h.profile == "chat"))
+    fleet._waiting_by_model = {PAINTER_MODEL: 5}
+
+    fleet.balance_refusal = lambda name, hourly, **_: "no account would cover it"
+    assert await fleet.rent_one(lease, []) is None
+    assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "no search ran: the hold stands"
+    del fleet.balance_refusal
+
+    named = await fleet.rent_one(lease, [], offer_id="o-4")
+    assert named is not None and named.profile == "images", "the operator's machine, bought by the usual choice"
+    assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "and the hold untouched"
 
 
 async def test_a_lost_re_bid_holds_the_profile_for_its_replacement(make_fleet):
@@ -253,6 +272,56 @@ async def test_images_are_refreshed_for_every_engine_the_pool_rents(tmp_path):
         supervisor._refresh_images()
         await supervisor._image_refresh
         assert asked == [["vllm", "ollama"]], "every rented engine with no image named; the container build has none"
+    finally:
+        database.close()
+
+
+async def test_several_container_images_under_a_container_pool_each_rent_their_own(make_fleet):
+    """Found by review: with `rented.engine: container` and two container profiles, a machine got
+    Ollama's default image (the pool-wide container build is none) and no registry login."""
+    second = "registry.example/me/other@sha256:" + "c" * 64
+    cfg = PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": [PAINTER_MODEL, "other"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "containers": {"enabled": True}, "hosts": [],
+        "catalog": {PAINTER_MODEL: CATALOG[PAINTER_MODEL],
+                    "other": {"variants": [{"tag": second, "engine": "container", "port": 8081,
+                                            "start": ["python", "-m", "other", "--port", "8081"]}]}},
+        "rented": {"provider": "fake", "engine": "container", "workers": 1, "bidding": {"premium": 0.02},
+                   "scale": {"scale_up_after_s": 0}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                   "model_profiles": {"a": [PAINTER_MODEL], "b": ["other"]}, "rent_profiles": ["a", "b"]},
+    })
+    fleet = make_fleet(cfg)
+    login = RegistryLogin("registry.example", "me", "not-a-real-password", "k1")
+    fleet.registry_login = lambda image: login
+    lease = open_lease(fleet)
+    a, b = await fleet.rent_one(lease, []), await fleet.rent_one(lease, [])
+    assert (a.profile, a.image, a.engine_port) == ("a", PAINTER, 8080)
+    assert (b.profile, b.image, b.engine_port) == ("b", second, 8081)
+    for host, word in ((a, "server"), (b, "other")):
+        spec = fleet.provider.instances[host.instance.instance_id].spec
+        assert spec.image == host.image and word in spec.onstart
+        assert fleet.provider.registry_logins[host.instance.instance_id] == login
+
+
+def test_the_router_counts_only_what_a_rented_profile_holds(tmp_path):
+    """Found by review: where the pool rents by profile, a model no profile holds was counted as one
+    a rented machine could hold, so a request for it waited for a host never bought."""
+    vision = {"variants": [{"tag": "org/Vision-8B", "engine": "vllm", "inputs": ["image"]}]}
+    loose = {"variants": [{"tag": "org/Loose-8B", "engine": "vllm", "inputs": ["image"]}]}
+    cfg = PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": ["vision", "loose"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": {"vision": vision, "loose": loose},
+        "hosts": [{"id": "box", "kind": "local", "engine": "vllm", "models": ["loose"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
+        "rented": {"provider": "fake", "engine": "vllm", "image": VLLM_IMAGE,
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                   "model_profiles": {"see": ["vision"]}, "rent_profiles": ["see"]},
+    })
+    database = Database(tmp_path / "gpm.sqlite3")
+    try:
+        state = RouterState(cfg, database)
+        assert any(h.host_id is None for h in state._holders["vision"])
+        assert not any(h.host_id is None for h in state._holders["loose"]), "no rented profile holds it"
     finally:
         database.close()
 

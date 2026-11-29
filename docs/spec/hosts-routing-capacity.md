@@ -431,10 +431,15 @@ rented:
   builds, and rents that engine's machines. `rented.engine_proxy` is `rented.engine`'s setting: a
   machine of another engine runs the router in front of one process per model only where it holds
   several models under an engine that serves one per process (D96, D111). Several container
-  images are several profiles, one model each, whatever `rented.engine` is.
-- **A profile whose engine differs from `rented.engine`** takes a build naming no engine only where
-  that engine can fetch it as written — a hub engine, a repository `owner/name` — and is refused
-  otherwise, saying which build; a profile holding a build no rented machine runs (a hosted API's)
+  images are several profiles, one model each, whatever `rented.engine` is: each machine starts
+  from its own profile's build, with its start, port and registry login. Where the pool rents by
+  profile, the router counts a rented machine as a possible holder only of a build some rented
+  profile names (a workload's own models keep the engine's rule).
+- **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
+  2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
+  engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding
+  a build its engine cannot fetch — `gemma4:31b` in a vLLM pool's profile — is refused, naming the
+  profile, the build and what the engine expects; a profile holding a build no rented machine runs (a hosted API's)
   is refused saying so.
 - With `rent_profiles` empty the pool rents as it did before profiles: `rented.models` and
   `pool.models_per_host` decide, and `rented.engine_proxy` puts the router on every machine.

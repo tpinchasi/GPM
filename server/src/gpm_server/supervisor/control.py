@@ -719,9 +719,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                                 variants_for_host(list(host.builds), supervisor.config.catalog,
                                                   frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)
                                 if host.builds else (rented_variants if fleet.engine_of(host).name
-                                                      == supervisor.config.rented_engine() else variants_for_host(
-                                    fleet.rented_models, supervisor.config.catalog,
-                                    frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)),
+                                                      == supervisor.config.rented_engine() else {
+                                    model: group for model, group in variants_for_host(
+                                        list(host.models) or fleet.rented_models, supervisor.config.catalog,
+                                        frozenset(fleet.rented.capabilities), fleet.engine_of(host).name).items()
+                                    if group}),
                                 host.builds),
                             getattr(host, "resident", frozenset()),
                             getattr(host, "resident", frozenset()),

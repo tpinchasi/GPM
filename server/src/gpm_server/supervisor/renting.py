@@ -1659,7 +1659,7 @@ class Fleet:
         model at a time (D94)? Then which it is bought for, and which may be let go, matter."""
         return bool(self.rented.rent_profiles) or self.one_model_per_host
 
-    def profile_for_new_host(self, lease_id: Optional[str] = None, use_hold: bool = False) -> Optional[str]:
+    def profile_for_new_host(self, lease_id: Optional[str] = None, holds: bool = True) -> Optional[str]:
         """Which profile the next machine is bought as (D111) — D95's rule, over profiles.
 
         1. **A profile holding a model no host serves** — the first such model in the order the
@@ -1669,13 +1669,15 @@ class Fleet:
         3. **Otherwise the profile whose models' requests are waiting most.**
         4. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
 
-        `use_hold`: the rental about to search, which uses up the hold it follows, found or not.
+        With a lease, that lease's holds; without one — a preview, the plan — any open lease's, so
+        what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
+        offer the operator named. Choosing never uses a hold up: the search that follows it does.
         """
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
         names = list(profiles)
-        held = self._holds(lease_id, profiles)
+        held = self._holds(lease_id, profiles) if holds else []
         live = self.hosts_of(None)
         serving: dict[str, int] = {}
         for host in live:
@@ -1684,10 +1686,9 @@ class Fleet:
         for model in self.rented_models:
             if not serving.get(model):
                 holding = [name for name in names if model in profiles[name]]
-                chosen = next((name for name in held if name in holding), holding[0])
-                return self._held(chosen, lease_id, use_hold)
+                return next((name for name in held if name in holding), holding[0])
         if held:
-            return self._held(held[0], lease_id, use_hold)
+            return held[0]
 
         waiting = getattr(self, "_waiting_by_model", {})
         demand = {name: sum(waiting.get(model, 0) for model in profiles[name]) for name in names}
@@ -1717,18 +1718,16 @@ class Fleet:
 
         self.replacement_profiles = [(p, lease, at) for p, lease, at in self.replacement_profiles
                                      if p in profiles and now - at < self.REPLACEMENT_HOLD_S and standing(lease)]
-        return [p for p, lease, _ in self.replacement_profiles if lease_id is not None and lease == lease_id]
+        return [p for p, lease, _ in self.replacement_profiles if lease_id is None or lease == lease_id]
 
-    def _held(self, profile: str, lease_id: Optional[str], use: bool) -> str:
-        """`profile`, chosen; where it was this lease's hold and a rental is about to search for it,
-        the hold is used up — one search, whatever it finds, so a hold no offer meets cannot
-        keep the pool from buying anything else."""
-        if use and lease_id is not None:
-            for i, (held, lease, _) in enumerate(self.replacement_profiles):
-                if held == profile and lease == lease_id:
-                    del self.replacement_profiles[i]
-                    break
-        return profile
+    def _use_hold(self, profile: Optional[str], lease_id: str) -> None:
+        """A market search is about to run for this lease's machine of `profile`: its hold, if it has
+        one, is used up — one search, whatever it finds, so a hold no offer meets cannot keep the
+        pool from buying anything else."""
+        for i, (held, lease, _) in enumerate(self.replacement_profiles):
+            if held == profile and lease == lease_id:
+                del self.replacement_profiles[i]
+                return
 
     def _replaced(self, profile: Optional[str]) -> None:
         """Kept for callers that record a rental; a hold is used up by the search that follows it."""
@@ -1815,10 +1814,10 @@ class Fleet:
         needs an image with its audio extra, known before the bid as the driver floor is.
         """
         engine = self.engine_name_for(builds)
-        if engine != self.config.rented_engine():
-            container = self.container_build_for(builds)
-            if container is not None:
-                return container.tag, "the container build's own image (D183)"
+        container = self.container_build_for(builds) if builds else None
+        if container is not None:
+            # A container profile's build is its image (D183), whatever `rented.engine` is (D211).
+            return container.tag, "the container build's own image (D183)"
         # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
         setup = self.config.rented_setup(engine)
         needs = self.config.image_needs(tags, engine)
@@ -4752,7 +4751,8 @@ class Fleet:
         else:
             # Which profile and models this machine is bought for, decided before the search: what
             # it will hold sets the least card and disk worth looking at (D94, D111).
-            profile = self.profile_for_new_host(lease.lease_id, use_hold=True)
+            # An offer the operator named is that machine, not a replacement: holds are left alone.
+            profile = self.profile_for_new_host(lease.lease_id, holds=offer_id is None)
             if profile is not None:
                 for_this_host = tuple(self.rented.model_profiles[profile])
                 builds = dict(self.rented.model_profiles[profile])
@@ -4774,6 +4774,8 @@ class Fleet:
             self.last_refusal = self.balance_refusal(searchable[0], 0.0)
             reasons.append(self.last_refusal)
             return None
+        if spec is None and offer_id is None:
+            self._use_hold(profile, lease.lease_id)  # the search for it runs now (D211)
         offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
                                     connections=affordable if len(affordable) < len(searchable) else None)
         # A connection with no dead-man timer serves only short leases (spec §7): for a longer

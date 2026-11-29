@@ -168,6 +168,14 @@ class RouterState:
         # Every engine the pool rents machines of (D211): a request is held by a rented host where
         # any of them could serve a build of it.
         self._rented_engines = tuple(config.rented_engines()) if config.rented is not None else ()
+        # Where the pool rents by profile, a rented machine holds only a rented profile's builds:
+        # a build no profile names is never bought, whatever engine could serve it. A workload's
+        # own models are rented outside profiles, so they keep the engine's rule.
+        rented = config.rented
+        self._rented_tags: Optional[frozenset[str]] = (
+            frozenset(tag for models in rented.profiles_rented().values() for tag in models.values())
+            if rented is not None and rented.rent_profiles and rented.set_up else None)
+        self._workloads_only = frozenset(name for name, entry in config.catalog.items() if entry.workloads_only)
         # Every name a request can reach a host by — catalogued names, build tags, the model
         # set's own names — judged now. A name learned some other way is judged when asked,
         # from the same learned facts.
@@ -210,10 +218,12 @@ class RouterState:
             if variant.tag in tags
         ]
         if self._rented_engines:
+            by_profile = self._rented_tags is not None and name not in self._workloads_only
             found += [
                 _Holder(None, variant.tag, variant.kinds(), variant.accepts())
                 for variant in self._builds_of(name)
-                if any(self._engine_takes(engine, variant) for engine in self._rented_engines)
+                if (variant.tag in self._rented_tags if by_profile
+                    else any(self._engine_takes(engine, variant) for engine in self._rented_engines))
             ]
         return tuple(found)
 

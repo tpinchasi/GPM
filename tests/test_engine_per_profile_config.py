@@ -247,8 +247,8 @@ def test_unmarked_builds_go_with_the_engine_the_others_name_where_it_can_fetch_t
     """Found by review: a build naming no engine is any machine engine's, so a profile of one
     unmarked build and one vLLM build is a vLLM profile, not a mixed one — but only where vLLM can
     fetch the unmarked build as written. An Ollama tag is not a hub repository (D147)."""
-    with pytest.raises(ValueError, match=r"holds 'chat:7b' as 'chat:7b', which names no engine, and its other builds "
-                                         r"run vllm, which cannot fetch it as written \(a hub repository"):
+    with pytest.raises(ValueError, match=r"holds 'chat:7b' as 'chat:7b', which vllm — the engine its machines run — "
+                                         r"cannot fetch as written \(a hub repository"):
         config({"p": {CHAT: "chat:7b", EMBED: "org/Embed-v1"}})
     repo = {"variants": [{"tag": "org/Chat-7B"}]}  # names no engine, and is a hub repository
     loaded = PoolConfig.model_validate({
@@ -309,3 +309,38 @@ def test_several_container_images_are_several_profiles_under_a_container_pool():
                        "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
                        "model_profiles": {"ab": {IMAGES: PAINTER, "other": second}}, "rent_profiles": ["ab"]},
         })
+
+
+# --- every profile's builds are ones its engine fetches (the owner's tightening, 2026-11-29) ---
+
+
+GEMMA = {"variants": [{"tag": "gemma4:31b"}, {"tag": "google/gemma-4-31b-it", "engine": "vllm"}]}
+
+
+def _vllm_pool(profiles, offer_policy=None):
+    return PoolConfig.model_validate({
+        "pool": {"name": "test", "model_set": ["gemma4"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": {"gemma4": GEMMA},
+        "hosts": [{**LAPTOP, "models": ["gemma4"]}],
+        "rented": {"provider": "fake", "engine": "vllm", "image": "vastai/vllm:v0.29.0-cuda-12.9",
+                   **({"offer_policy": offer_policy} if offer_policy else {}),
+                   "model_profiles": profiles, "rent_profiles": list(profiles)},
+    })
+
+
+def test_a_vllm_pools_profile_of_an_ollama_tag_is_refused():
+    """Loaded before D211: a vLLM machine told to fetch `gemma4:31b` from the hub is never ready,
+    and is replaced until the lease's cap. The owner chose to refuse it."""
+    with pytest.raises(ValueError, match=r"rented.model_profiles.chat holds 'gemma4' as 'gemma4:31b', which vllm — the "
+                                         r"engine its machines run — cannot fetch as written \(a hub repository, "
+                                         r"owner/name\). Name a build of 'gemma4' for vllm"):
+        _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}, {"min_disk_gb": 20, "max_all_in_hourly": 0.6})
+
+
+def test_a_vllm_pools_profile_of_a_hub_repository_loads():
+    loaded = _vllm_pool({"chat": {"gemma4": "google/gemma-4-31b-it"}}, {"min_disk_gb": 20, "max_all_in_hourly": 0.6})
+    assert loaded.profile_engine("chat") == "vllm"
+
+
+def test_a_pool_not_set_up_to_rent_is_not_held_to_it():
+    assert not _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}).rented.set_up

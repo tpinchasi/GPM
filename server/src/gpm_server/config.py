@@ -2452,16 +2452,23 @@ class PoolConfig(BaseModel):
                         f"a rented machine cannot run: {why}. Give it a build a rented machine runs, or take it out"
                     )
             engines = self._profile_build_engines(name)
-            if len(engines) == 1 and engines[0] != self.rented_engine():
-                # A build naming no engine goes with the one the others name only where that engine
-                # can fetch it as written: an Ollama tag is not a hub repository (D147, D211).
+            if len(engines) <= 1:
+                # Every build of a profile is one its machines' engine fetches as written: an Ollama
+                # tag is not a hub repository (D147). A build naming no engine goes with the one the
+                # others name, or `rented.engine` (D211); the owner chose, on 2026-11-29, to hold every
+                # profile to this, `rented.engine`'s included, rather than rent machines that are never
+                # ready and are replaced until the lease's cap.
+                engine = engines[0] if engines else self.rented_engine()
                 for model, build in mapping.items():
+                    entry = self.catalog.get(model)
+                    if model not in self.pool.model_set and not (entry is not None and entry.workloads_only):
+                        continue  # a model outside the set is refused by its own check, in its own words
                     variant = self._profile_variant(model, build)
-                    if variant is not None and variant.engine is None and not self._fetches(engines[0], build):
+                    if variant is not None and not self._fetches(engine, build):
                         raise ValueError(
-                            f"rented.model_profiles.{name} holds {model!r} as {build!r}, which names no engine, and its "
-                            f"other builds run {engines[0]}, which cannot fetch it as written ({self._fetch_hint(engines[0])}). "
-                            f"Name a build of {model!r} for {engines[0]}, or give it a profile of its own"
+                            f"rented.model_profiles.{name} holds {model!r} as {build!r}, which {engine} — the engine its "
+                            f"machines run — cannot fetch as written ({self._fetch_hint(engine)}). Name a build of "
+                            f"{model!r} for {engine}"
                         )
             if len(engines) > 1:
                 raise ValueError(
