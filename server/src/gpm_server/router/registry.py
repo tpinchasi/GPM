@@ -19,6 +19,7 @@ from ..app_keys import AppKeyStore
 from ..catalog import ResolvedVariant
 from ..config import PoolConfig
 from ..db import CounterRow, HostCounters, HostRow, HostTable
+from ..ledger import Lease, LeaseStore
 from ..models import Host, HostState, Worker, WorkerState
 from ..provisioning_store import KeyReach, ProvisioningStore
 from ..workload_store import KeyGrant, Workload, WorkloadStore
@@ -98,6 +99,13 @@ class HostRegistry:
         self.app_key_store = AppKeyStore(table.db)
         self.app_keys: dict[str, str] = {}
         self.last_app_key_revision: Optional[float] = None
+        #: The leases open now, as the supervisor's table says: whether waiting for a rented
+        #: machine can help a request no host holds (app contract `no_lease`). Read on every look.
+        self.lease_store = LeaseStore(table.db)
+        self.open_leases: tuple[Lease, ...] = ()
+        #: When the read behind `open_leases` began: a slower read begun earlier — the poll's, while
+        #: a request looks again — never overwrites a newer one.
+        self._leases_read_at = float("-inf")
 
     def apply_config(self, config: PoolConfig) -> None:
         """A configuration applied while the router runs. The table still says which hosts
@@ -154,10 +162,15 @@ class HostRegistry:
         if app_key_revision != self.last_app_key_revision:
             self.app_keys = await asyncio.to_thread(self.app_key_store.usable_hashes)
             self.last_app_key_revision = app_key_revision
-        # Every look, not only on a change: a gap opens and a heartbeat moves with nothing else new.
-        gaps, self.supervisor_beat, armed, switches = await asyncio.to_thread(
+        # Every look, not only on a change: a gap opens and a heartbeat moves with nothing else new
+        # — nor has the lease table a revision to follow.
+        read_at = time.monotonic()
+        gaps, self.supervisor_beat, armed, switches, leases = await asyncio.to_thread(
             lambda: (self.workload_store.gaps(), self.workload_store.supervisor_heartbeat(self.config.pool.name),
-                     self.workload_store.armed_rules(), self.workload_store.steady_switches()))
+                     self.workload_store.armed_rules(), self.workload_store.steady_switches(),
+                     self.lease_store.open_leases()))
+        if read_at >= self._leases_read_at:
+            self.open_leases, self._leases_read_at = tuple(leases), read_at
         serving = {name: s["serving"] for name, s in switches.items() if (s or {}).get("serving")}
         if gaps != self.gaps or armed != self.armed or serving != self.steady_serving:
             self.steady_serving = serving
@@ -176,14 +189,33 @@ class HostRegistry:
         await self.dispatcher.wake()
         return True
 
-    async def catch_up(self) -> None:
+    def shared_lease_may_rent(self, now: Optional[float] = None) -> bool:
+        """Whether a lease of the shared workload that allows renting is open and within its
+        hours — the lease the supervisor rents for an app key's requests with (`Fleet.lease_of`).
+        From the lease table, not from whether a host exists yet: a lease opened between the
+        supervisor's passes has rented nothing so far, and will."""
+        now = time.time() if now is None else now
+        return any(lease.allow_rent and lease.workload is None and not lease.expired(now)
+                   for lease in self.open_leases)
+
+    async def catch_up(self, fresh: bool = False) -> None:
         """Look at the keys again now, for a request bearing one this router does not know: a key
         the control API has just handed out is in the database before its answer is sent, and
         must work at once — not after the next poll (found live: refused for up to 2 s). At most
         every CATCH_UP_S, one look at a time, so a stream of keys that reach nothing costs a few
-        reads a second and no more."""
+        reads a second and no more.
+
+        `fresh`: a look begun after this call, whatever it waits — for a request about to be told
+        no lease is open, which must see one opened a moment before it asked (the leases are read
+        with the keys). Within CATCH_UP_S of the last look it waits out the rest, rather than
+        return; requests that ask meanwhile share the one look that follows."""
+        asked = time.monotonic()
         async with self._catch_up_lock:
-            if time.monotonic() - self._caught_up_at < CATCH_UP_S:
+            if fresh:
+                if self._caught_up_at >= asked:
+                    return  # begun after this request asked, while it waited for the lock
+                await asyncio.sleep(max(0.0, self._caught_up_at + CATCH_UP_S - time.monotonic()))
+            elif time.monotonic() - self._caught_up_at < CATCH_UP_S:
                 return
             self._caught_up_at = time.monotonic()
             await self.refresh_workloads()

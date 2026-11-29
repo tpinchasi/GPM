@@ -675,6 +675,22 @@ no host the pool could rent would, and no host has failed this request already. 
 input_not_accepted`. A host that is not ready, or one the request failed on, may be the one that
 takes it, so either is a `503`.
 
+**Waited for, or an operator's to act on.** A `503` with an app key is `no_lease` — which the SDK
+does not wait out — when no host the request may be served from holds the model and nothing will
+come to: no configured machine of the pool's lists it (a host out of service does not count: it
+is back only by an operator's hand); no hosted API holds it that the request may reach through
+`bursts.hosted`; no rented machine holds it, nor would one the pool rents for the shared workload
+(its rented profiles' models, or the set's), while a shared lease that may rent is open and within
+its hours. Read from the router's own copy of the host and lease tables, refreshed on its poll —
+and, before it says so, the lease table once more by a read begun after the request arrived (at
+most one every quarter second, off the request's event loop, shared by the requests waiting for
+it), so a lease opened before the request is never answered `no_lease`; a read that fails answers
+as before. A change to the configuration — a host back in service, renting set up, a profile
+added — is seen at the router's next read of the file, as for everything else it serves under. A
+rented machine counts only while such a lease is open: without one it is parked or leaving, and
+nothing restarts it. Every other case is answered as before (`preparing`, `hosts_unreachable`,
+`no_eligible_host`).
+
 A host whose agent installs its engine (S9) takes `engine_version`: `latest` (the default) or a
 pinned version, which the agent installs and the supervisor switches to when the host is idle
 and drained ([supervisor.md](supervisor.md) §3.1). Ignored, and said so in plan, for a host whose

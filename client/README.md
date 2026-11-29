@@ -495,10 +495,16 @@ you know whether re-running the call is correct, so the SDK refuses to guess.
 it: sending it again would run it twice, and work that took too long once takes as long again.
 Allow longer, or send shorter work.
 
-**`no_lease` fails immediately**, unlike every other `503`. A lease is the operator's spending
-authority; without one, the pool is not permitted to rent capacity, so waiting cannot possibly
-help. Waiting anyway would burn your `max_wait_s` for nothing. If you genuinely want to sit
-there until an operator opens one, pass `RetryPolicy(wait_without_lease=True)`.
+**`no_lease` fails immediately**, unlike every other `503`. The pool sends it when nothing
+will come to serve the model until an operator acts: no host it may use holds it, and only a
+machine the pool would rent could — with no lease open that permits renting — or the pool rents
+none that would. A lease is the operator's spending authority; without one, the pool is not
+permitted to rent capacity, so waiting cannot possibly help. Waiting anyway would burn your
+`max_wait_s` for nothing. Anything that may still come is a `503` you wait out as usual: a host
+of the operator's that is unreachable, or a lease that is open but whose machine is still being
+rented. A workload's key is never told `no_lease`. If you genuinely want to sit there until an
+operator opens one, pass `RetryPolicy(wait_without_lease=True)`: the SDK then waits the
+`Retry-After` the pool sends (60 s), within `max_wait_s`.
 
 **Retrying is safe here** because a chat or generate call has no server-side effect to
 duplicate — the whole conversation travels with each request, and your tools run in your

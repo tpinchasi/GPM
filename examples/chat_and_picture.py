@@ -55,8 +55,8 @@ def main() -> int:
             # 2. The picture model draws it. Its inputs are the ones the container build takes.
             made = pool.predict(args.picture_model, {"prompt": prompt, "steps": args.steps})
         except PoolUnavailable as e:
-            # Raised once max_wait_s has passed with no machine ready for the model: nothing rented it
-            # (no lease or workload covers it), or it is still starting.
+            # Raised at once when nothing will rent a machine for the model (`no_lease`: no lease or
+            # workload covers it), or once max_wait_s has passed with one still starting.
             print(f"the pool could not serve this: {e}", file=sys.stderr)
             return 1
 

@@ -255,11 +255,13 @@ print(reply.host, made.host)        # which machine answered each
 - **The chat model** is called as any chat model: `chat()`, OpenAI's chat API, through the pool.
 - **The picture model** is a container build, called with `predict()`. Its inputs and outputs are
   the ones its image takes: here `prompt` and `steps` in, a base64 PNG and its `seed` out.
-- **A request for a model no machine holds yet waits.** The pool answers "not now", and the SDK
-  retries until a machine is ready or `max_wait_s` has passed, then raises `PoolUnavailable`.
-  A machine being rented takes minutes: the search, its start, and the download. Whether one is
-  rented at all is the operator's lease (section 3); with an app key, a workload's machines are
-  not yours to use. `on_wait` lets
+- **A request for a model no machine holds yet waits — while one is coming.** The pool answers
+  "not now", and the SDK retries until a machine is ready or `max_wait_s` has passed, then raises
+  `PoolUnavailable`. A machine being rented takes minutes: the search, its start, and the
+  download. Whether one is rented at all is the operator's lease (section 3): with an app key and
+  no lease open that may rent, the pool answers `no_lease` and the SDK raises `PoolUnavailable` at
+  once rather than wait for a machine nothing will rent (`RetryPolicy(wait_without_lease=True)`
+  waits anyway). With an app key, a workload's machines are not yours to use. `on_wait` lets
   your program say it is waiting rather than sit silent.
 - **What answered**: `reply.served_model`, `reply.host`, `reply.wait_s`, and the same on what
   `predict()` returns.
