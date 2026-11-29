@@ -433,8 +433,9 @@ rented:
   several models under an engine that serves one per process (D96, D111). Several container
   images are several profiles, one model each, whatever `rented.engine` is: each machine starts
   from its own profile's build, with its start, port and registry login. Where the pool rents by
-  profile, the router counts a rented machine as a possible holder only of a build some rented
-  profile names (a workload's own models keep the engine's rule).
+  profile, the router counts a rented machine as a possible holder of a model only as some defined
+  profile names it (a workload may name any), or as a workload without a profile would rent it —
+  `rented.engine`'s first build of a model it may ask for — matched by model and build.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
   2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
   engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding

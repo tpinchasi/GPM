@@ -20,6 +20,7 @@ from gpm_server.supervisor.control import create_control_app
 from gpm_server.supervisor.renting import Fleet
 
 BIG, PAINTER_MODEL = "big:26b", "painter"
+CHAT_MODEL, CHAT_BUILDS = "small:1b", {"variants": [{"tag": "small:1b", "engine": "ollama"}]}
 BIG_FP4 = "org/Big-26B-NVFP4"
 PAINTER = "registry.example/me/painter@sha256:" + "b" * 64
 OLLAMA_IMAGE, VLLM_IMAGE = "ollama/ollama:0.40.15", "vastai/vllm:v0.29.0-cuda-12.9"
@@ -168,6 +169,57 @@ async def test_a_hold_is_used_only_by_a_search_and_never_by_a_named_offer(make_f
     assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "and the hold untouched"
 
 
+async def test_a_hold_survives_a_search_that_asked_no_market(make_fleet):
+    """Found by review: after a re-bid search drew a rate limit, the replacement's search during the
+    back-off asked nothing, and the hold was used up anyway."""
+    from gpm_server.providers import ProviderRateLimited
+
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    fleet.replace_later(next(h for h in hosts if h.profile == "chat"))
+    real = fleet.provider.search_offers
+
+    async def refused(query):
+        raise ProviderRateLimited("429: slow down")
+
+    fleet.provider.search_offers = refused
+    await fleet._offers(fresh=True)  # the re-bid's search draws the refusal; the back-off starts
+    fleet.provider.search_offers = real
+    assert await fleet.rent_one(lease, []) is None
+    assert fleet.last_search_asked is False
+    assert [p for p, _, _ in fleet.replacement_profiles] == ["chat"], "no market was asked: the hold stands"
+
+
+async def test_a_hold_is_used_up_when_the_first_rule_itself_picks_it(make_fleet):
+    fleet = make_fleet(config())
+    lease = open_lease(fleet)
+    hosts = [await fleet.rent_one(lease, []) for _ in range(3)]
+    for host in hosts:
+        if host.profile in ("chat", "chat-vllm"):
+            await fleet.destroy(host, "gone")
+    fleet.replace_later(next(h for h in hosts if h.profile == "chat"))
+    replacement = await fleet.rent_one(lease, [])
+    assert replacement.profile == "chat", "of the profiles holding the uncovered model, the held one"
+    assert fleet.replacement_profiles == []
+
+
+async def test_the_preview_shows_the_hold_of_the_lease_the_pass_rents_under(make_fleet):
+    """Found by review: with two leases the preview showed a hold the pass's lease does not have."""
+    fleet = make_fleet(config())
+    shared = open_lease(fleet)
+    hosts = [await fleet.rent_one(shared, []) for _ in range(3)]
+    prepare = fleet.leases.open(workers=1, max_hours=1, max_spend=1.0, allow_rent=True,
+                                pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    fleet.replacement_profiles.append(("chat-vllm", prepare.lease_id, __import__("time").time()))
+    fleet._waiting_by_model = {PAINTER_MODEL: 5}
+    assert fleet.lease_of(fleet.leases.open_leases(), None).lease_id == shared.lease_id
+    assert fleet.profile_for_new_host() == "images", "the pass rents under the shared lease, which holds nothing"
+    fleet.replace_later(next(h for h in hosts if h.profile == "chat"))
+    assert fleet.profile_for_new_host() == "chat"
+    assert fleet.cards_per_copy_for_new_host == 1
+
+
 async def test_a_lost_re_bid_holds_the_profile_for_its_replacement(make_fleet):
     fleet = make_fleet(config(mode="interruptible"))
     lease = open_lease(fleet)
@@ -303,27 +355,57 @@ async def test_several_container_images_under_a_container_pool_each_rent_their_o
         assert fleet.provider.registry_logins[host.instance.instance_id] == login
 
 
-def test_the_router_counts_only_what_a_rented_profile_holds(tmp_path):
-    """Found by review: where the pool rents by profile, a model no profile holds was counted as one
-    a rented machine could hold, so a request for it waited for a host never bought."""
-    vision = {"variants": [{"tag": "org/Vision-8B", "engine": "vllm", "inputs": ["image"]}]}
-    loose = {"variants": [{"tag": "org/Loose-8B", "engine": "vllm", "inputs": ["image"]}]}
+def _router(tmp_path, catalog, model_set, profiles, rent, hosts=(), engine="ollama"):
     cfg = PoolConfig.model_validate({
-        "pool": {"name": "test", "model_set": ["vision", "loose"], "models_per_host": "declared"},
-        "auth": {"app_keys": ["k"]}, "catalog": {"vision": vision, "loose": loose},
-        "hosts": [{"id": "box", "kind": "local", "engine": "vllm", "models": ["loose"],
-                   "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
-        "rented": {"provider": "fake", "engine": "vllm", "image": VLLM_IMAGE,
+        "pool": {"name": "test", "model_set": model_set, "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]}, "catalog": catalog, "hosts": list(hosts),
+        "rented": {"provider": "fake", "engine": engine,
                    "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
-                   "model_profiles": {"see": ["vision"]}, "rent_profiles": ["see"]},
+                   "model_profiles": profiles, "rent_profiles": rent},
     })
-    database = Database(tmp_path / "gpm.sqlite3")
+    database = Database(tmp_path / f"router-{len(list(tmp_path.iterdir()))}.sqlite3")
     try:
-        state = RouterState(cfg, database)
-        assert any(h.host_id is None for h in state._holders["vision"])
-        assert not any(h.host_id is None for h in state._holders["loose"]), "no rented profile holds it"
+        return RouterState(cfg, database)
     finally:
         database.close()
+
+
+def rented_holds(state, name):
+    return any(h.host_id is None for h in state._holders_of(name))
+
+
+VISION = {"variants": [{"tag": "org/Vision-8B", "engine": "vllm", "inputs": ["image"]}]}
+BOX = {"id": "box", "kind": "local", "engine": "vllm", "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}
+
+
+def test_the_router_counts_only_what_some_profile_or_a_workload_would_rent(tmp_path):
+    """Found by review: where the pool rents by profile, a model nothing would rent was counted as
+    one a rented machine could hold, so a request for it waited for a host never bought."""
+    loose = {"variants": [{"tag": "org/Loose-8B", "engine": "vllm", "inputs": ["image"]}]}
+    state = _router(tmp_path, {"vision": VISION, "loose": loose}, ["vision", "loose"],
+                    {"see": ["vision"]}, ["see"], hosts=[{**BOX, "models": ["loose"]}])
+    assert rented_holds(state, "vision")
+    assert not rented_holds(state, "loose"), "no profile holds it, and rented.engine (ollama) has no build of it"
+
+
+def test_the_router_counts_a_profile_a_workload_may_name_though_the_pool_rents_another(tmp_path):
+    state = _router(tmp_path, {"vision": VISION, CHAT_MODEL: CHAT_BUILDS}, ["vision", CHAT_MODEL],
+                    {"see": ["vision"], "chat": [CHAT_MODEL]}, ["chat"], hosts=[{**BOX, "models": ["vision"]}])
+    assert rented_holds(state, "vision"), "a workload may name the `see` profile, which is not rented"
+
+
+def test_the_router_counts_what_a_workload_without_a_profile_would_rent(tmp_path):
+    only = {"variants": [{"tag": "only:7b", "engine": "ollama"}]}
+    catalog = {"vision": VISION, "only": {**only, "workloads_only": True}}
+    state = _router(tmp_path, catalog, ["vision"], {"see": ["vision"]}, ["see"])
+    assert rented_holds(state, "only"), "a workload of its own rents rented.engine's first build of it"
+
+
+def test_the_router_counts_another_models_shared_tag_by_its_own_model(tmp_path):
+    twin = {"variants": [{"tag": "org/Vision-8B", "engine": "vllm", "inputs": ["image"]}]}
+    state = _router(tmp_path, {"vision": VISION, "twin": twin}, ["vision", "twin"], {"see": ["vision"]}, ["see"],
+                    hosts=[{**BOX, "models": ["twin"]}])
+    assert rented_holds(state, "vision") and not rented_holds(state, "twin")
 
 
 def test_the_router_counts_a_rented_profile_of_another_engine_as_a_holder(tmp_path):

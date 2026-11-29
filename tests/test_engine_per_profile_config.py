@@ -337,10 +337,28 @@ def test_a_vllm_pools_profile_of_an_ollama_tag_is_refused():
         _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}, {"min_disk_gb": 20, "max_all_in_hourly": 0.6})
 
 
-def test_a_vllm_pools_profile_of_a_hub_repository_loads():
-    loaded = _vllm_pool({"chat": {"gemma4": "google/gemma-4-31b-it"}}, {"min_disk_gb": 20, "max_all_in_hourly": 0.6})
+def test_a_vllm_pools_profile_of_a_hub_repository_loads_and_of_its_ollama_tag_does_not():
+    set_up = {"min_disk_gb": 20, "max_all_in_hourly": 0.6}
+    loaded = _vllm_pool({"chat": {"gemma4": "google/gemma-4-31b-it"}}, set_up)
     assert loaded.profile_engine("chat") == "vllm"
+    with pytest.raises(ValueError, match="cannot fetch as written"):
+        _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}, set_up)
 
 
-def test_a_pool_not_set_up_to_rent_is_not_held_to_it():
+def test_a_pool_not_set_up_to_rent_is_not_held_to_it_and_one_set_up_is():
     assert not _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}).rented.set_up
+    with pytest.raises(ValueError, match="cannot fetch as written"):
+        _vllm_pool({"chat": {"gemma4": "gemma4:31b"}}, {"min_disk_gb": 20, "max_all_in_hourly": 0.6})
+
+
+def test_a_model_outside_the_set_is_refused_as_that_not_as_a_build_its_engine_cannot_fetch():
+    with pytest.raises(ValueError, match="not in the pool's set") as refused:
+        PoolConfig.model_validate({
+            "pool": {"name": "test", "model_set": ["gemma4"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["k"]}, "catalog": {"gemma4": GEMMA}, "hosts": [{**LAPTOP, "models": ["gemma4"]}],
+            "rented": {"provider": "fake", "engine": "vllm", "image": "vastai/vllm:v0.29.0-cuda-12.9",
+                       "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.6},
+                       "model_profiles": {"chat": {"gemma4": "google/gemma-4-31b-it", "other:1b": "other:1b"}},
+                       "rent_profiles": ["chat"]},
+        })
+    assert "cannot fetch" not in str(refused.value)

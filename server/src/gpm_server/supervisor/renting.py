@@ -663,6 +663,7 @@ class Fleet:
         #: Each connection's searching: its back-off after "too many requests", the provider's own
         #: words for it, and why its last search came back empty (D119, D129).
         self.searching: dict[str, SearchState] = {name: SearchState() for name in self.providers}
+        self.last_search_asked = False
         #: How long a search's answer stands for the same question (D206); 0 asks every time.
         self.offer_reuse_s = OFFER_REUSE_S
         #: Connections not rented through while a change to them could not be applied (D174).
@@ -1669,8 +1670,8 @@ class Fleet:
         3. **Otherwise the profile whose models' requests are waiting most.**
         4. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
 
-        With a lease, that lease's holds; without one — a preview, the plan — any open lease's, so
-        what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
+        With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
+        shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
         offer the operator named. Choosing never uses a hold up: the search that follows it does.
         """
         profiles = self.rented.profiles_rented()
@@ -1718,7 +1719,10 @@ class Fleet:
 
         self.replacement_profiles = [(p, lease, at) for p, lease, at in self.replacement_profiles
                                      if p in profiles and now - at < self.REPLACEMENT_HOLD_S and standing(lease)]
-        return [p for p, lease, _ in self.replacement_profiles if lease_id is None or lease == lease_id]
+        if lease_id is None:
+            shared = self.lease_of(self.leases.open_leases(), None)
+            lease_id = shared.lease_id if shared is not None else None
+        return [p for p, lease, _ in self.replacement_profiles if lease_id is not None and lease == lease_id]
 
     def _use_hold(self, profile: Optional[str], lease_id: str) -> None:
         """A market search is about to run for this lease's machine of `profile`: its hold, if it has
@@ -4774,10 +4778,10 @@ class Fleet:
             self.last_refusal = self.balance_refusal(searchable[0], 0.0)
             reasons.append(self.last_refusal)
             return None
-        if spec is None and offer_id is None:
-            self._use_hold(profile, lease.lease_id)  # the search for it runs now (D211)
         offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
                                     connections=affordable if len(affordable) < len(searchable) else None)
+        if spec is None and offer_id is None and self.last_search_asked:
+            self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
         # A connection with no dead-man timer serves only short leases (spec §7): for a longer
         # one, its offers are not among those this lease may rent (D129).
         too_long = {(o.connection, o.offer_id) for o in offers
@@ -6013,7 +6017,11 @@ class Fleet:
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         query = self.query_for(policy, bids, fixed)
         self.last_query_filters = describe_query(query)
-        found = await asyncio.gather(*(self._search_one(name, query, fresh) for name in names))
+        searched: list[str] = []
+        found = await asyncio.gather(*(self._search_one(name, query, fresh, searched) for name in names))
+        #: Whether this search asked at least one market, or answered from one asked a moment ago —
+        #: not where every connection was waiting out a refusal or could not be reached (D211).
+        self.last_search_asked = bool(searched)
         failed = [n for n in asked if self.searching[n].error]
         if asked and len(failed) == len(asked):
             # Nobody answered: an empty list here is indistinguishable from a market with
@@ -6030,12 +6038,15 @@ class Fleet:
         return [self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
                 for name, offers in zip(names, found, strict=True) for offer in offers]
 
-    async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False) -> list[Offer]:
+    async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False,
+                          asked: Optional[list[str]] = None) -> list[Offer]:
         state = self.searching.setdefault(name, SearchState())
         now = time.monotonic()
         if not fresh and state.kept is not None:
-            at, asked, answer = state.kept
-            if asked == query and now - at < self.offer_reuse_s:
+            at, question, answer = state.kept
+            if question == query and now - at < self.offer_reuse_s:
+                if asked is not None:
+                    asked.append(name)  # the market's own answer, from a moment ago (D206)
                 return list(answer)
         if now < state.retry_at:
             # The reason is the provider's, said once; only the remaining wait moves. Nesting
@@ -6045,6 +6056,8 @@ class Fleet:
         # Asked again: whatever this search answers — or fails with — replaces what was kept, so a
         # kept answer is never handed out beside the error of a later search.
         state.kept = None
+        if asked is not None:
+            asked.append(name)
         try:
             offers = await self._counted(self.providers[name].search_offers(query), name)
         except ProviderRateLimited as exc:
