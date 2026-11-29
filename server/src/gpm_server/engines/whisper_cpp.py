@@ -46,6 +46,7 @@ class WhisperCppEngine:
         r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9.-])?/"   # the repository, likewise
         r"[A-Za-z0-9][A-Za-z0-9._-]*\.bin$"
     )
+    build_tag_hint: ClassVar[str] = "one .bin file at the root of a hub repository, owner/repo/file.bin"
 
     def default_start_command(
         self, *, port: int, models_dir: str, agent_archive: str, proxy: bool,

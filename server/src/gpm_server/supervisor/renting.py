@@ -19,7 +19,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from gpm_agent import volume as model_volume
 
@@ -335,6 +335,16 @@ class Unit:
 
 
 @dataclasses.dataclass
+class Found(list):
+    """Offers a search found, saying whether it asked a market for them (D211): it did, or answered
+    from one asked a moment ago (D206) — not where every connection was waiting out a refusal or
+    could not be reached. A list, so every caller that reads offers reads it as before."""
+
+    def __init__(self, offers: Iterable[Any] = (), asked: bool = False):
+        super().__init__(offers)
+        self.asked = asked
+
+
 class SearchState:
     """One connection's searching (D119, D129): asked again only after `retry_at`."""
 
@@ -647,6 +657,10 @@ class Fleet:
         #: Images a host's agent found not to carry what they were listed as carrying, by image
         #: (D146): not rented again for those needs while this supervisor runs.
         self.images_lacking: dict[str, set[str]] = {}
+        #: Profiles of machines given up, each with its lease and when (D211): that lease's next
+        #: machine is bought as it, so a replacement holds what the host it replaces held, on the same
+        #: engine, rather than whatever the choice of a profile would say afresh. Used by one search.
+        self.replacement_profiles: list[tuple[str, Optional[str], float]] = []
         #: The engine's newest releases, where the pool names no image (D177).
         from ..engine_images import ImageTracker
 
@@ -1079,6 +1093,7 @@ class Fleet:
                      "ratio": round(ratio, 2) if ratio is not None else None, "hourly": host.bid_hourly,
                      "avoid_until": time.time() + minutes * 60 if machine else None},
             host_id=host.host_id, lease_id=host.lease_id)
+        self.replace_later(host)
         await self.drain(host, f"{BAD_VALUE}: {why}")
 
     async def drain(self, host: RentedHost, reason: str, then: str = "destroy") -> None:
@@ -1153,7 +1168,8 @@ class Fleet:
 
     # --- the dead-man timer ---
 
-    def deadman_onstart(self, models: Optional[Sequence[str]] = None, connection: Optional[str] = None) -> Optional[str]:
+    def deadman_onstart(self, models: Optional[Sequence[str]] = None, connection: Optional[str] = None,
+                        builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
         """The start-up script: the timer armed first, the pool's key, then the engine.
 
         Where the provider has no instance-scoped credential there is no timer: the pool would
@@ -1167,37 +1183,67 @@ class Fleet:
         return onstart_script(
             timer,
             window_s=int(self.rented.teardown.deadman_minutes * 60),
-            engine_port=self.engine_port,
+            engine_port=self.port_for(builds),
             public_key=self.pool_public_key(),
             ssh_user=self.rented.ssh_user,
-            extra=self.engine_start_command(models),
+            extra=self.engine_start_command(models, builds),
         )
 
-    def engine_start_command(self, models: Optional[Sequence[str]] = None) -> Optional[str]:
+    def engine_start_command(self, models: Optional[Sequence[str]] = None,
+                             builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
         """How the engine is started on a host this pool creates: the operator's `engine_start`
         if there is one, and otherwise the engine's own (D97). vLLM has one — the agent's
         launcher — because starting it means reading what the agent fetched, which is not a
-        line an operator should have to get exactly right."""
-        if self.rented.engine_start:
-            return self.rented.engine_start
-        container = self.config.rented_container_build()
+        line an operator should have to get exactly right. For the engine of the builds the
+        machine is bought to fetch, with that engine's setup (D211)."""
+        engine = self.engine_name_for(builds)
+        setup = self.config.rented_setup(engine)
+        if setup.engine_start:
+            return setup.engine_start
+        container = self.container_build_for(builds)
         if container is not None and container.start:
             # The build's own start, as an argument list made into one line word by word (D183):
             # in the background, as every engine is, so the start-up script goes on — waiting
             # first, where the agent fetches its weights, until they are all there (D208).
-            return container_start_line(container.start, self.rented_weights_dir())
-        return self.engine.default_start_command(
-            port=self.engine_port,
+            return container_start_line(container.start, self.rented_weights_dir(builds))
+        return self._engine_named(engine).default_start_command(
+            port=self.port_for(builds),
             models_dir=hostagent.MODELS_DIR,
             agent_archive=hostagent.ARCHIVE,
-            proxy=self.proxy_for(models),
-            options=tuple(self.rented.engine_options),
+            proxy=self.proxy_for(models, engine),
+            options=tuple(setup.engine_options),
         )
 
-    def rented_weights_dir(self) -> Optional[str]:
+    def engine_name_for(self, builds: Optional[Mapping[str, str]] = None) -> str:
+        """The engine a new machine fetching these builds runs (D211): the one they name, or
+        `rented.engine` where they name none — as for a pool renting without profiles."""
+        return self.config.builds_engine(builds) if builds else self.config.rented_engine()
+
+    def container_build_for(self, builds: Optional[Mapping[str, str]] = None) -> Optional[Any]:
+        """The container build a machine fetching these builds starts from (D183, D211), or None."""
+        return self.config.container_build_of(builds) if builds else self.config.rented_container_build()
+
+    def port_for(self, builds: Optional[Mapping[str, str]] = None) -> int:
+        """Where the engine of a machine fetching these builds listens (D92, D211): its setup's
+        stated port, else its container build's, else the engine's own default."""
+        if not builds:
+            return self.engine_port
+        engine = self.engine_name_for(builds)
+        stated = self.config.rented_setup(engine).engine_port
+        if stated is not None:
+            return stated
+        container = self.container_build_for(builds)
+        if container is not None and container.port is not None:
+            return container.port
+        try:
+            return self._engine_named(engine).default_port or 11434
+        except Exception:  # noqa: BLE001 - an engine not installed is refused when the file loads
+            return 11434
+
+    def rented_weights_dir(self, builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
         """Where a rented container host's agent puts its build's weights (D208), on the machine —
         None where the build carries its own."""
-        container = self.config.rented_container_build()
+        container = self.container_build_for(builds)
         if container is None or container.weights is None:
             return None
         name = weights_directory(container.weights.hub, container.weights.include)
@@ -1206,7 +1252,7 @@ class Fleet:
     def weights_through_agent(self, host: RentedHost) -> bool:
         """Whether this host's build waits for weights its agent fetches (D208): a rented container
         host whose build names them. Such a host gets the agent before its server can answer."""
-        return self.engine_of(host).name == "container" and self.rented_weights_dir() is not None
+        return self.engine_of(host).name == "container" and self.rented_weights_dir(host.builds or None) is not None
 
     def agent_never_coming(self, host: RentedHost) -> bool:
         """Whether the pool has stopped trying to put an agent on this host, or never would."""
@@ -1221,14 +1267,16 @@ class Fleet:
         return bool(engine.loads_by_restart or getattr(engine, "installed_by_agent", False)
                     or self.weights_through_agent(host))
 
-    def proxy_for(self, models: Optional[Sequence[str]]) -> bool:
+    def proxy_for(self, models: Optional[Sequence[str]], engine: Optional[str] = None) -> bool:
         """Whether a machine holding these models runs the router in front of one engine
         process per model (D96): where the pool says so, or where it holds several models under
-        an engine that serves one per process (D111) — a profile of two is a router of two."""
-        if self.rented.engine_proxy:
-            return True
+        an engine that serves one per process (D111) — a profile of two is a router of two. For
+        the machine's own engine (D211); `rented.engine` where none is said."""
+        if self.rented.engine_proxy and (engine is None or engine == self.config.rented_engine()):
+            return True  # `rented.engine`'s setting (D96); another engine's machines follow their own rule (D211)
         many = len(models) > 1 if models is not None else False
-        return many and bool(getattr(self.engine, "serves_one_model", False))
+        runs = self._engine_named(engine) if engine else self.engine
+        return many and bool(getattr(runs, "serves_one_model", False))
 
     def pool_public_key(self) -> Optional[str]:
         """The public half of `rented.ssh_key`, read from the `.pub` beside it."""
@@ -1525,14 +1573,16 @@ class Fleet:
             return list(self.config.pool.model_set)
         return list(self.rented.models)
 
-    def builds_of(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, str]:
+    def builds_of(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                  engine: Optional[str] = None) -> dict[str, str]:
         """The build a rented host fetches for each of these models: the profile's, where one
-        names it (D111), and otherwise the catalog's first for the rented engine."""
+        names it (D111), and otherwise the catalog's first for the machine's engine — the one its
+        builds name (D211), or `rented.engine`."""
         from ..catalog import variants_for_host
 
         variants = variants_for_host(
             list(models), self.config.catalog, frozenset(self.rented.capabilities),
-            self.config.rented_engine(),
+            engine or self.engine_name_for(builds),
         )
         chosen = {model: group[0].tag for model, group in variants.items() if group}
         chosen.update({model: tag for model, tag in (builds or {}).items() if model in chosen or model in models})
@@ -1619,18 +1669,25 @@ class Fleet:
         model at a time (D94)? Then which it is bought for, and which may be let go, matter."""
         return bool(self.rented.rent_profiles) or self.one_model_per_host
 
-    def profile_for_new_host(self) -> Optional[str]:
+    def profile_for_new_host(self, lease_id: Optional[str] = None, holds: bool = True) -> Optional[str]:
         """Which profile the next machine is bought as (D111) — D95's rule, over profiles.
 
         1. **A profile holding a model no host serves** — the first such model in the order the
-           operator listed profiles, and the first profile holding it. Availability first.
-        2. **Otherwise the profile whose models' requests are waiting most.**
-        3. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
+           operator listed profiles, and the first profile holding it — or, of those, the one this
+           lease holds for a host it lost (D211). Availability first.
+        2. **Otherwise the profile this lease holds for a host it lost** (D211).
+        3. **Otherwise the profile whose models' requests are waiting most.**
+        4. **Otherwise the profile with the fewest hosts**, ties to the operator's order.
+
+        With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
+        shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
+        offer the operator named. Choosing never uses a hold up: the search that follows it does.
         """
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
         names = list(profiles)
+        held = self._holds(lease_id, profiles) if holds else []
         live = self.hosts_of(None)
         serving: dict[str, int] = {}
         for host in live:
@@ -1638,7 +1695,10 @@ class Fleet:
                 serving[model] = serving.get(model, 0) + 1
         for model in self.rented_models:
             if not serving.get(model):
-                return next(name for name in names if model in profiles[name])
+                holding = [name for name in names if model in profiles[name]]
+                return next((name for name in held if name in holding), holding[0])
+        if held:
+            return held[0]
 
         waiting = getattr(self, "_waiting_by_model", {})
         demand = {name: sum(waiting.get(model, 0) for model in profiles[name]) for name in names}
@@ -1647,6 +1707,43 @@ class Fleet:
 
         count = {name: sum(1 for host in live if host.profile == name) for name in names}
         return min(names, key=lambda name: (count[name], names.index(name)))
+
+    #: How long a given-up host's profile is held for its replacement (D211): long enough for the
+    #: next rounds to rent it, short enough that a lease that stopped wanting it moves on.
+    REPLACEMENT_HOLD_S = 1800.0
+
+    def replace_later(self, host: RentedHost) -> None:
+        """Hold this host's profile for the machine its lease buys to replace it (D211)."""
+        if host.profile and not host.workload and host.lease_id:
+            self.replacement_profiles.append((host.profile, host.lease_id, time.time()))
+
+    def _holds(self, lease_id: Optional[str], profiles: Mapping[str, Any]) -> list[str]:
+        """The profiles this lease holds for hosts it lost, oldest first. A hold whose lease has
+        closed, whose profile is no longer rented, or that is older than the hold, is dropped."""
+        now = time.time()
+
+        def standing(lease: Optional[str]) -> bool:
+            found = self.leases.get(lease) if lease else None
+            return found is not None and found.is_open
+
+        self.replacement_profiles = [(p, lease, at) for p, lease, at in self.replacement_profiles
+                                     if p in profiles and now - at < self.REPLACEMENT_HOLD_S and standing(lease)]
+        if lease_id is None:
+            shared = self.lease_of(self.leases.open_leases(), None)
+            lease_id = shared.lease_id if shared is not None else None
+        return [p for p, lease, _ in self.replacement_profiles if lease_id is not None and lease == lease_id]
+
+    def _use_hold(self, profile: Optional[str], lease_id: str) -> None:
+        """A market search is about to run for this lease's machine of `profile`: its hold, if it has
+        one, is used up — one search, whatever it finds, so a hold no offer meets cannot keep the
+        pool from buying anything else."""
+        for i, (held, lease, _) in enumerate(self.replacement_profiles):
+            if held == profile and lease == lease_id:
+                del self.replacement_profiles[i]
+                return
+
+    def _replaced(self, profile: Optional[str]) -> None:
+        """Kept for callers that record a rental; a hold is used up by the search that follows it."""
 
     def builds_for_new_host(self) -> dict[str, str]:
         """The builds the next machine is bought to fetch, where a profile names them."""
@@ -1717,7 +1814,8 @@ class Fleet:
         before the pool assigned models."""
         return list(host.models) if host.models else self.rented_models
 
-    def image_for(self, offer, tags: Sequence[str] = ()) -> tuple[Optional[str], str]:
+    def image_for(self, offer, tags: Sequence[str] = (),
+                  builds: Optional[Mapping[str, str]] = None) -> tuple[Optional[str], str]:
         """Which build of the engine this machine gets, and why (D92).
 
         With a single `image` the answer never varies, and the driver floor in the offer policy
@@ -1728,15 +1826,22 @@ class Fleet:
         Only images carrying what the host's builds need are candidates (D146): speech on vLLM
         needs an image with its audio extra, known before the bid as the driver floor is.
         """
-        needs = self.config.image_needs(tags)
-        if self.rented.tracks_latest and not needs:
-            return self._tracked_image_for(offer)
-        listed = [i for i in self.rented.images if needs <= set(i.capabilities)]
+        engine = self.engine_name_for(builds)
+        container = self.container_build_for(builds) if builds else None
+        if container is not None:
+            # A container profile's build is its image (D183), whatever `rented.engine` is (D211).
+            return container.tag, "the container build's own image (D183)"
+        # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
+        setup = self.config.rented_setup(engine)
+        needs = self.config.image_needs(tags, engine)
+        if setup.tracks_latest and not needs:
+            return self._tracked_image_for(offer, engine)
+        listed = [i for i in setup.images if needs <= set(i.capabilities)]
         # An image a host's agent found not to carry what it claimed is not rented again for
         # that need: every round would pay for a machine to learn the same thing (D146).
         images = [i for i in listed if not needs & self.images_lacking.get(i.image, set())]
-        if not self.rented.images and not needs:
-            return self.config.rented_image(), "the pool's only image"
+        if not setup.images and not needs:
+            return self.config.rented_image(engine), "the pool's only image"
         if not images:
             if listed:
                 return None, (
@@ -1760,16 +1865,18 @@ class Fleet:
             + (f" — {chosen.note}" if chosen.note else "")
         )
 
-    def instance_env(self, workers: Optional[int] = None, models: Optional[Sequence[str]] = None) -> dict[str, str]:
+    def instance_env(self, workers: Optional[int] = None, models: Optional[Sequence[str]] = None,
+                     builds: Optional[Mapping[str, str]] = None) -> dict[str, str]:
         """What makes the engine run this many workers at this context, holding the models this
-        host is asked for — set at creation on hosts the pool creates (spec §2.2)."""
-        return self.engine.launch_settings(
+        host is asked for — set at creation on hosts the pool creates (spec §2.2). The engine of
+        the builds it fetches (D211)."""
+        return self._engine_named(self.engine_name_for(builds)).launch_settings(
             workers=workers if workers is not None else self.rented.workers,
             context=self.rented.context_length,
             n_models=len(models) if models is not None else len(self.rented_models),
             # The pool reaches this engine through a forward into the machine, never across
             # the network, so it binds loopback and nothing a provider publishes leads to it.
-            listen=f"127.0.0.1:{self.engine_port}",
+            listen=f"127.0.0.1:{self.port_for(builds)}",
         )
 
     def max_lease_hours(self) -> Optional[float]:
@@ -2024,11 +2131,13 @@ class Fleet:
                 lease_id=host.lease_id,
             )
 
-    def registry_login_for(self, image: str) -> Any:
-        """The operator's login for `image`'s registry, for a container build (D183) — None for any
-        other engine's image, or where none is saved."""
+    def registry_login_for(self, image: str, builds: Optional[Mapping[str, str]] = None) -> Any:
+        """The operator's login for `image`'s registry, where it is the image of the container build
+        being rented (D183) — that machine's own builds' (D211) — None for any other engine's image,
+        or where none is saved."""
         found = getattr(self, "registry_login", None)
-        if found is None or self.config.rented_container_build() is None:
+        container = self.container_build_for(builds)
+        if found is None or container is None or container.tag != image:
             return None
         return found(image)
 
@@ -2060,14 +2169,15 @@ class Fleet:
         "cuda",
     )
 
-    def _tracked_image_for(self, offer) -> tuple[Optional[str], str]:
+    def _tracked_image_for(self, offer, engine: Optional[str] = None) -> tuple[Optional[str], str]:
         """The engine's newest release this machine can run (D177): a line with no driver floor
         is taken as it is, the offer policy's floor keeping unusable machines out; lines with one
         are matched to the machine's driver as `rented.images` are (D92)."""
         from ..config import EngineImage
 
-        shipped = [(self.config.rented_image(), None, "the engine's shipped image, until the registry answers")]
-        lines = self.image_tracker.images(self.config.rented_engine(), shipped)
+        engine = engine or self.config.rented_engine()
+        shipped = [(self.config.rented_image(engine), None, "the engine's shipped image, until the registry answers")]
+        lines = self.image_tracker.images(engine, shipped)
         floorless = [line for line in lines if line[1] is None]
         if floorless:
             image, _, note = floorless[0]
@@ -2234,7 +2344,8 @@ class Fleet:
         """Why this host's image cannot serve its builds, when its agent has checked and found
         it lacks what the image was chosen for (D146) — or None, including when the agent has
         not said: an agent that cannot tell is not one that found the image wanting."""
-        needs = self.config.image_needs(list(self.builds_of(self.models_of(host), host.builds).values()))
+        runs = self.engine_of(host).name
+        needs = self.config.image_needs(list(self.builds_of(self.models_of(host), host.builds, engine=runs).values()), runs)
         engine = (host.agent_facts or {}).get("engine")
         carries = engine.get("carries") if isinstance(engine, dict) else None
         if not needs or not isinstance(carries, list):
@@ -2982,7 +3093,8 @@ class Fleet:
         (`per_card_fits`, D191). Asked once."""
         if host.per_card_asked or host.agent is None or not host.agent.manage_models:
             return False
-        if self.engine_of(host).name != "ollama" or self.rented.engine_start or host.state == "ready":
+        if (self.engine_of(host).name != "ollama" or self.config.rented_setup("ollama").engine_start
+                or host.state == "ready"):
             return False
         facts = host.agent_facts or {}
         if (facts.get("engine") or {}).get("layout") is not None:
@@ -3029,7 +3141,7 @@ class Fleet:
         """Ask again, in the background, for the engine of a host whose servers per card are recorded
         and whose router is not running (D190): killed, or the record outlived the processes (a
         machine started again by its provider, D106). Three times at most, two minutes apart."""
-        if host.agent is None or self.engine_of(host).name != "ollama" or self.rented.engine_start:
+        if host.agent is None or self.engine_of(host).name != "ollama" or self.config.rented_setup("ollama").engine_start:
             return
         layout = ((host.agent_facts or {}).get("engine") or {}).get("layout")
         if not isinstance(layout, dict) or not layout.get("servers") or layout.get("running"):
@@ -3170,7 +3282,7 @@ class Fleet:
             self.models_of(host) if host is not None else self.rented_models,
             self.config.catalog,
             frozenset(self.rented.capabilities),
-            self.config.rented_engine(),
+            self.engine_of(host).name if host is not None else self.config.rented_engine(),
         )
         return frozenset(group[0].tag for group in variants.values() if group)
 
@@ -3734,6 +3846,7 @@ class Fleet:
                     host_id=host.host_id,
                     lease_id=host.lease_id,
                 )
+                self.replace_later(host)
                 await self.destroy(host, "outbid, and the re-bid did not win it back")
                 continue
 
@@ -3794,6 +3907,8 @@ class Fleet:
                 # The lease stays open, as standing demand; whether it rents again is the
                 # ordinary acquire path's to decide, not this one's (spec §6.2).
                 outcome = "released; its lease rents a replacement if it still needs the capacity"
+                if decision.action != "rebid":
+                    self.replace_later(host)
             self.events.record(
                 "eviction",
                 f"{host.host_id} was outbid: {outcome}",
@@ -3804,6 +3919,7 @@ class Fleet:
 
             if decision.action == "rebid":
                 if capped is None:
+                    self.replace_later(host)
                     await self.destroy(host, "re-bid would cross a ceiling")
                     continue
                 try:
@@ -4648,9 +4764,13 @@ class Fleet:
         else:
             # Which profile and models this machine is bought for, decided before the search: what
             # it will hold sets the least card and disk worth looking at (D94, D111).
-            profile = self.profile_for_new_host()
-            for_this_host = self.models_for_new_host()
-            builds = self.builds_for_new_host()
+            # An offer the operator named is that machine, not a replacement: holds are left alone.
+            profile = self.profile_for_new_host(lease.lease_id, holds=offer_id is None)
+            if profile is not None:
+                for_this_host = tuple(self.rented.model_profiles[profile])
+                builds = dict(self.rented.model_profiles[profile])
+            else:
+                for_this_host, builds = self.models_for_new_host(), {}
             cards_per_copy = self.rented.cards_per_copy(profile)
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
@@ -4669,6 +4789,8 @@ class Fleet:
             return None
         offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
                                     connections=affordable if len(affordable) < len(searchable) else None)
+        if spec is None and offer_id is None and getattr(offers, "asked", False):
+            self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
         # A connection with no dead-man timer serves only short leases (spec §7): for a longer
         # one, its offers are not among those this lease may rent (D129).
         too_long = {(o.connection, o.offer_id) for o in offers
@@ -4814,7 +4936,7 @@ class Fleet:
                                        numbers={"offer": offer.offer_id, "workload": workload}, lease_id=lease.lease_id)
                     continue
 
-            image, image_why = self.image_for(offer, list(self.builds_of(for_this_host, builds).values()))
+            image, image_why = self.image_for(offer, list(self.builds_of(for_this_host, builds).values()), builds)
             if image is None:
                 # Refused *before* the bid: renting a machine whose driver cannot run any build
                 # of the engine buys a host that can never answer, and pays for it until the
@@ -4826,7 +4948,7 @@ class Fleet:
 
             provider = self.provider_for(offer)
             try:
-                login = self.registry_login_for(image)
+                login = self.registry_login_for(image, builds)
             except Exception as exc:  # noqa: BLE001 — said, and nothing rented this round
                 # The saved logins cannot be read (D183): an image needing one, rented without it,
                 # would bill until it is given up, never having pulled.
@@ -4868,9 +4990,9 @@ class Fleet:
                 image=image,
                 disk_gb=policy.min_disk_gb,
                 # Launched at what it may be asked for, used at what it is given (D68).
-                env=self.instance_env(launch_workers, for_this_host),
+                env=self.instance_env(launch_workers, for_this_host, builds),
                 # Armed before anything else runs, and carrying no account credential.
-                onstart=self.deadman_onstart(for_this_host, offer.connection),
+                onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
@@ -4952,8 +5074,8 @@ class Fleet:
                 workload=workload,
                 burst=burst,
                 disk_gb=policy.min_disk_gb,
-                engine=self.config.rented_engine(),
-                engine_port=self.engine_port,
+                engine=self.engine_name_for(builds),
+                engine_port=self.port_for(builds),
                 image=image,
             )
             if instance.volume_id is not None and spec is not None and instance_spec.volume is not None:
@@ -4963,6 +5085,7 @@ class Fleet:
             host.dial_url = connection.public_url or await self._open_tunnel(host_id, connection, host.engine_port)
             host.mark_preparing()
             self.hosts[host_id] = host
+            self._replaced(profile)
             self.events.record(
                 "rented",
                 (f"bid ${capped:.3f}/h" if offer.interruptible else f"on demand at ${capped:.3f}/h, not outbiddable")
@@ -4999,8 +5122,9 @@ class Fleet:
     def _sources(self) -> list[str]:
         return list(self.config.workloads.model_sources)
 
-    def _models_dir(self) -> str:
-        return getattr(self.engine, "models_dir", "") or ""
+    def _models_dir(self, host: RentedHost) -> str:
+        """Where this host's engine keeps its models: its own engine's, whatever the pool rents now."""
+        return getattr(self.engine_of(host), "models_dir", "") or ""
 
     def _group_volumes(self, spec: Any, builds: dict[str, str]) -> list[Volume]:
         """This group's volumes (D118). One made before groups belongs to the workload's only group."""
@@ -5260,7 +5384,7 @@ class Fleet:
         if host.workload is None or host.models_source == "volume" or host.copy_state in ("done", "failed", "none"):
             return False
         if ("sibling" not in self._sources() or not self.provider_for(host).capabilities.copies
-                or not self._models_dir()):
+                or not self._models_dir(host)):
             host.copy_state = "none"
             return False
         if host.copy_task is None:
@@ -5278,7 +5402,7 @@ class Fleet:
             async def copy(source=sibling.instance, destination=host.instance) -> None:
                 # The provider is asked only once the task runs: one cancelled first asks nothing.
                 await asyncio.wait_for(
-                    self.provider_for(host).copy_between(source, destination, self._models_dir()),
+                    self.provider_for(host).copy_between(source, destination, self._models_dir(host)),
                     timeout=self.config.workloads.copy_timeout_s,
                 )
 
@@ -5870,7 +5994,7 @@ class Fleet:
         }
 
     async def _offers(self, policy: Optional[OfferPolicy] = None, kinds: Optional[str] = None,
-                      connections: Optional[Sequence[str]] = None, fresh: bool = False) -> list[Offer]:
+                      connections: Optional[Sequence[str]] = None, fresh: bool = False) -> "Found":
         """Ask the market — every enabled connection at once, or the ones named — then filter here.
 
         The same question asked of the same connection within `offer_reuse_s` is answered from
@@ -5902,7 +6026,8 @@ class Fleet:
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         query = self.query_for(policy, bids, fixed)
         self.last_query_filters = describe_query(query)
-        found = await asyncio.gather(*(self._search_one(name, query, fresh) for name in names))
+        searched: list[str] = []
+        found = await asyncio.gather(*(self._search_one(name, query, fresh, searched) for name in names))
         failed = [n for n in asked if self.searching[n].error]
         if asked and len(failed) == len(asked):
             # Nobody answered: an empty list here is indistinguishable from a market with
@@ -5916,15 +6041,18 @@ class Fleet:
         # the bid compare is what it would be billed (D108).
         disk_gb = (policy or self.rented.policy_in_force).min_disk_gb
         # Judged by the download speed measured, not the one advertised (D208).
-        return [self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
-                for name, offers in zip(names, found, strict=True) for offer in offers]
+        return Found((self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
+                      for name, offers in zip(names, found, strict=True) for offer in offers), asked=bool(searched))
 
-    async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False) -> list[Offer]:
+    async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False,
+                          asked: Optional[list[str]] = None) -> list[Offer]:
         state = self.searching.setdefault(name, SearchState())
         now = time.monotonic()
         if not fresh and state.kept is not None:
-            at, asked, answer = state.kept
-            if asked == query and now - at < self.offer_reuse_s:
+            at, question, answer = state.kept
+            if question == query and now - at < self.offer_reuse_s:
+                if asked is not None:
+                    asked.append(name)  # the market's own answer, from a moment ago (D206)
                 return list(answer)
         if now < state.retry_at:
             # The reason is the provider's, said once; only the remaining wait moves. Nesting
@@ -5934,6 +6062,8 @@ class Fleet:
         # Asked again: whatever this search answers — or fails with — replaces what was kept, so a
         # kept answer is never handed out beside the error of a later search.
         state.kept = None
+        if asked is not None:
+            asked.append(name)
         try:
             offers = await self._counted(self.providers[name].search_offers(query), name)
         except ProviderRateLimited as exc:

@@ -7,9 +7,12 @@ anything else is passed through exactly as requested, never guessed and never pu
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Sequence
 
 from .config import HOSTED_ENGINE, TRAINED_ENGINES, CatalogEntry, Variant
+
+if TYPE_CHECKING:
+    from .config import PoolConfig
 
 
 @dataclasses.dataclass(frozen=True)
@@ -156,3 +159,24 @@ def select_variant(
     unstated = [v for v in usable if v.enforces_schema is None]
     ranked = known + unstated
     return ranked[0] if ranked else None
+
+
+def workload_build(config: "PoolConfig", model: str) -> Optional[Variant]:
+    """The build a workload without a profile rents for this model (D98's rule): the catalog's first
+    build `rented.engine`'s machines can run that the engine serves (D142), from an image listed as
+    carrying what it needs (D146) — None where there is none. The workload's choice and the router's
+    reading of what a rented machine could hold (D211) are this one rule."""
+    rented = config.rented
+    if rented is None:
+        return None
+    engine = config.rented_engine()
+    variants = variants_for_host([model], config.catalog, frozenset(rented.capabilities), engine)
+    can = config.engine_kinds(engine)
+    traits = config.build_traits()
+    carried = [frozenset(i.capabilities) for i in rented.images]
+    for variant in variants.get(model) or ():
+        needs = config.image_needs([variant.tag])
+        if traits.get(variant.tag, (frozenset({"chat", "embed"}), None))[0] & can and (
+                not needs or any(needs <= c for c in carried)):
+            return variant
+    return None

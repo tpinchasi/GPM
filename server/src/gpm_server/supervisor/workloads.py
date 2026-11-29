@@ -21,7 +21,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from .. import workloads as math_
-from ..catalog import variants_for_host
+from ..catalog import workload_build
 from ..ledger import LeaseRefused
 from ..strategies import rank_offers
 from ..workload_store import Group, ModelTarget, Workload, WorkloadStore, steady_of
@@ -281,27 +281,17 @@ class Workloads:
             if missing:
                 raise WorkloadRefused(f"profile {req.profile!r} does not hold {', '.join(repr(m) for m in missing)}")
             return {m: models[m] for m in req.models}, rented.cards_per_copy(req.profile)
-        variants = variants_for_host(
-            list(req.models), self.config.catalog, frozenset(rented.capabilities), self.config.rented_engine()
-        )
-        engine = self.config.rented_engine()
-        can = self.config.engine_kinds(engine)
-        traits = self.config.build_traits()
-        carried = [frozenset(i.capabilities) for i in rented.images]
         builds = {}
         for model in req.models:
             # Only a build the rented engine serves (D142), from an image that carries what it
             # needs (D146) — else the workload would rent hosts that could never answer it.
-            group = [
-                v for v in variants.get(model) or ()
-                if (traits.get(v.tag, (frozenset({"chat", "embed"}), None))[0] & can)
-                and (not self.config.image_needs([v.tag]) or any(self.config.image_needs([v.tag]) <= c for c in carried))
-            ]
-            if not group:
+            chosen = workload_build(self.config, model)
+            if chosen is None:
                 raise WorkloadRefused(
-                    f"{model!r} has no build rented hosts can serve ({engine}, from the images listed); add one to the catalog"
+                    f"{model!r} has no build rented hosts can serve ({self.config.rented_engine()}, from the images "
+                    "listed); add one to the catalog"
                 )
-            builds[model] = group[0].tag
+            builds[model] = chosen.tag
         return builds, 1
 
     def _check_request(self, req: WorkloadRequest) -> None:

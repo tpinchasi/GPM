@@ -252,7 +252,7 @@ def test_a_rented_machine_gets_its_agent_first_fetches_its_weights_and_serves(mo
         assert answer.status_code == 200, answer.text
         assert answer.headers["X-GPM-Host"] == host.host_id
 
-        monkeypatch.setattr(fleet, "rented_weights_dir", lambda: None)
+        monkeypatch.setattr(fleet, "rented_weights_dir", lambda *_: None)
         assert fleet.hub_token_for(host) is None, "a container build carrying its own weights is given no token"
 
 

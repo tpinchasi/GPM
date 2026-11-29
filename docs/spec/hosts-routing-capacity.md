@@ -399,9 +399,50 @@ rented:
   request, and beside an operator's own `engine_start`. A small model in a split profile is split
   too; give a large model a profile of its own to avoid that.
 - The file refuses: a rented profile that is not defined; a profile holding a model outside the
-  set; a build the catalog does not list for that model, or one rented hosts cannot run; naming
+  set; a build the catalog does not list for that model, or one its profile's engine cannot run; naming
   `rented.models` beside `rent_profiles`; and a model in the set held by no configured host and
   no rented profile.
+- **A profile may list its models alone** (D211): `chat: [gemma4]`, where each model has exactly one
+  build a rented machine can run (a build naming no engine counts; a hosted API's, or one for an
+  engine whose server a machine's own agent starts (D148), does not). The file
+  is read as if each model's build were written. A model with several such builds needs the build
+  said, and listing it alone is refused with the builds to choose from; one with none is refused.
+  Both forms may sit in one file.
+- **A profile's engine is its builds'** (D211): the one engine its builds name. A build naming no
+  engine is any machine engine's and goes with the others; a profile none of whose builds names one
+  runs `rented.engine`. Where renting is set up (D172), a profile whose builds name two engines is
+  refused — a machine runs one engine — as is one whose engine no rented machine runs (a hosted
+  API, `auto`, an engine started by a machine's own agent). While renting is not set up, the file
+  is read as before, by `rented.engine` alone. Machines of an
+  engine other than `rented.engine` start as `rented.engine_setup.<engine>` says (`image`, `images`,
+  `engine_start`, `engine_options`, `engine_port`, each as its top-level namesake), or with that
+  engine's defaults where it has no entry; the top-level fields are `rented.engine`'s setup, so
+  naming `rented.engine` under `engine_setup` too is refused, as are `auto`, a hosted API, `container`
+  (its build carries its image and start) and an engine not installed. Each engine's setup is held
+  to that engine as `rented.engine`'s is: its options, its images' words, its start's words, what its
+  builds need of the image.
+- **Profiles on several engines are rented side by side** (D211). Each machine is searched for,
+  imaged, started and recorded with its profile's engine: the card and disk its builds need, its
+  engine's image (a container profile's build is its image, D183) and least driver, that engine's
+  start, options and port, and the agent and weights its engine needs. What a host runs is kept in
+  its record (`engine`, `engine_port`, D93), so a restarted supervisor, a restart, and the router's
+  host table follow the machine, not what the pool buys now. A workload group's machine runs the
+  engine its builds name the same way; a workload without a profile is given `rented.engine`'s
+  builds, and rents that engine's machines. `rented.engine_proxy` is `rented.engine`'s setting: a
+  machine of another engine runs the router in front of one process per model only where it holds
+  several models under an engine that serves one per process (D96, D111). Several container
+  images are several profiles, one model each, whatever `rented.engine` is: each machine starts
+  from its own profile's build, with its start, port and registry login. Where the pool rents by
+  profile, the router counts a rented machine as a possible holder of a model only as some defined
+  profile names it (a workload may name any), or as a workload without a profile would rent it —
+  the build a workload's own rule chooses (`rented.engine`'s first build of the model that engine
+  serves, from an image listed as carrying what it needs) — matched by model and build.
+- **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
+  2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
+  engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding
+  a build its engine cannot fetch — `gemma4:31b` in a vLLM pool's profile — is refused, naming the
+  profile, the build and what the engine expects; a profile holding a build no rented machine runs (a hosted API's)
+  is refused saying so.
 - With `rent_profiles` empty the pool rents as it did before profiles: `rented.models` and
   `pool.models_per_host` decide, and `rented.engine_proxy` puts the router on every machine.
   `models_per_host` still says what *configured* hosts hold.

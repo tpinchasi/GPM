@@ -90,6 +90,83 @@ def containers_turned_on(current: PoolConfig, candidate: PoolConfig) -> Optional
     )
 
 
+def _engine_setup_changes(current: PoolConfig, candidate: PoolConfig) -> list[Change]:
+    """How each engine's own setup under `rented.engine_setup` changes (D211): one line per engine,
+    saying what is added, changed or removed — image or images, start, options, port. An engine
+    that becomes `rented.engine`, or stops being it, is said as its setup moving."""
+    old = current.rented.engine_setup if current.rented else {}
+    new = candidate.rented.engine_setup if candidate.rented else {}
+    changes: list[Change] = []
+    for engine in sorted(old.keys() | new.keys()):
+        before, after = old.get(engine), new.get(engine)
+        if before == after:
+            continue
+        if after is None:
+            moved = engine == candidate.rented_engine()
+            changes.append(Change("engine_setup", (
+                f"{engine}'s setup moves to rented.engine's own fields, as {engine} becomes rented.engine" if moved
+                else f"{engine}'s own setup is removed: its rented machines start from its newest release and its own start")))
+            continue
+        if before is None:
+            moved = engine == current.rented_engine()
+            said = _setup_words(after)
+            changes.append(Change("engine_setup", (
+                f"{engine} is no longer rented.engine; its setup is kept under rented.engine_setup.{engine}" if moved
+                else f"{engine}'s rented machines get a setup of their own: {said}")))
+            continue
+        parts = []
+        for field, label in (("image", "image"), ("images", "images"), ("engine_start", "start command"),
+                             ("engine_options", "options"), ("engine_port", "port")):
+            a, b = getattr(before, field), getattr(after, field)
+            if a == b:
+                continue
+            if field == "images" and [i.image for i in a] == [i.image for i in b]:
+                # The same images, one of them described otherwise: say which, and what.
+                parts.extend(_image_changes(a, b))
+                continue
+            if field == "images":
+                a, b = [i.image for i in a], [i.image for i in b]
+            if b in (None, []):
+                parts.append(f"its {label} is removed")
+            elif a in (None, []):
+                parts.append(f"its {label} becomes {_said(b)}")
+            else:
+                parts.append(f"its {label} changes from {_said(a)} to {_said(b)}")
+        changes.append(Change("engine_setup", f"{engine}'s rented machines: {'; '.join(parts)}; it applies to hosts rented from now on"))
+    return changes
+
+
+def _image_changes(before: Sequence[Any], after: Sequence[Any]) -> list[str]:
+    """What changed about each image named on both sides: its least driver, note, capabilities."""
+    said = []
+    for old, new in zip(before, after, strict=True):
+        for field, label in (("min_driver", "least driver"), ("note", "note"), ("capabilities", "capabilities")):
+            a, b = getattr(old, field), getattr(new, field)
+            if a != b:
+                said.append(f"image {new.image}'s {label} changes from {_said(a) if a not in (None, []) else 'none'} "
+                            f"to {_said(b) if b not in (None, []) else 'none'}")
+    return said
+
+
+def _said(value: Any) -> str:
+    return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def _setup_words(setup: Any) -> str:
+    said = []
+    if setup.images:
+        said.append(f"images {', '.join(i.image for i in setup.images)}")
+    elif setup.image:
+        said.append(f"image {setup.image}")
+    if setup.engine_start:
+        said.append("its own start command")
+    if setup.engine_options:
+        said.append(f"options {', '.join(setup.engine_options)}")
+    if setup.engine_port:
+        said.append(f"port {setup.engine_port}")
+    return ", ".join(said) or "its defaults"
+
+
 def plan_changes(
     current: PoolConfig,
     candidate: PoolConfig,
@@ -295,7 +372,7 @@ def plan_changes(
 _EXPLAINED = (
     "pool.model_set", "pool.queue_timeout_s", "catalog", "listen",
     "limits.max_rented_hosts", "limits.max_hourly_burn",
-    "rented.image",
+    "rented.image", "rented.engine_setup",
     "rented.teardown.idle_minutes", "rented.teardown.deadman_minutes",
     "rented.offer_policy.max_all_in_hourly", "rented.offer_policy.max_all_in_per_gpu",
     "rented.offer_policy.max_download_per_gb", "rented.offer_policy.min_disk_gb",
@@ -513,6 +590,7 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
 
         if candidate.rented_image() != current.rented_image():
             changes.append(Change("image", f"the engine image changes to {candidate.rented_image()}; it applies to hosts rented from now on"))
+        changes.extend(_engine_setup_changes(current, candidate))
         if new_rented.teardown.idle_minutes != old_rented.teardown.idle_minutes:
             changes.append(Change("idle_minutes", f"idle release changes from {old_rented.teardown.idle_minutes} to {new_rented.teardown.idle_minutes} minutes"))
         if new_rented.teardown.deadman_minutes != old_rented.teardown.deadman_minutes:

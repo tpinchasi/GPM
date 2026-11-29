@@ -382,6 +382,8 @@ def test_the_status_offers_each_engines_options_and_says_which_are_on(pool):
     assert "gemma4" in engine["offers"]["vllm"]["options"]["tool_calling"]["families"]
     assert engine["offers"]["ollama"] == {
         "kinds": ["chat", "embed"], "builds_on_hub": False, "splits_across_cards": False, "options": {},
+        # What a build of it must look like to be fetched as written (D211): Ollama takes any name.
+        "fetch_pattern": None, "fetch_hint": "a build it fetches",
     }
     assert engine["engine_options"] == []
 

@@ -165,7 +165,30 @@ class RouterState:
                 for variant in self._builds_of(name)
                 if any(self._engine_takes(engine, variant) for engine in engines)
             )
-        self._rented_engine = config.rented_engine() if config.rented is not None else None
+        # Every engine the pool rents machines of (D211): a request is held by a rented host where
+        # any of them could serve a build of it.
+        self._rented_engines = tuple(config.rented_engines()) if config.rented is not None else ()
+        # Where the pool rents by profile, a rented machine holds only a rented profile's builds:
+        # a build no profile names is never bought, whatever engine could serve it. A workload's
+        # own models are rented outside profiles, so they keep the engine's rule.
+        # Where the pool rents by profile, a rented machine holds a model only as some profile names
+        # it — any defined one, as a workload may name any — or as a workload without a profile would
+        # rent it: `rented.engine`'s first build of a model it may ask for. Matched by model and build.
+        rented = config.rented
+        self._rented_pairs: Optional[frozenset[tuple[str, str]]] = None
+        if rented is not None and rented.rent_profiles and rented.set_up:
+            from .catalog import workload_build
+
+            pairs = {(model, build) for models in rented.model_profiles.values() for model, build in models.items()}
+            for model in [*config.pool.model_set, *(n for n, e in config.catalog.items() if e.workloads_only)]:
+                chosen = workload_build(config, model)  # the workload's own rule, not a copy of it
+                if chosen is not None:
+                    pairs.add((model, chosen.tag))
+            self._rented_pairs = frozenset(pairs)
+        self._models_of_tag: dict[str, frozenset[str]] = {}
+        for model, entry in config.catalog.items():
+            for variant in entry.variants:
+                self._models_of_tag[variant.tag] = self._models_of_tag.get(variant.tag, frozenset()) | {model}
         # Every name a request can reach a host by — catalogued names, build tags, the model
         # set's own names — judged now. A name learned some other way is judged when asked,
         # from the same learned facts.
@@ -207,13 +230,20 @@ class RouterState:
             for host_id, tags in self._host_tags.items()
             if variant.tag in tags
         ]
-        if self._rented_engine is not None:
+        if self._rented_engines:
             found += [
                 _Holder(None, variant.tag, variant.kinds(), variant.accepts())
                 for variant in self._builds_of(name)
-                if self._engine_takes(self._rented_engine, variant)
+                if (self._rented_holds(name, variant.tag) if self._rented_pairs is not None
+                    else any(self._engine_takes(engine, variant) for engine in self._rented_engines))
             ]
         return tuple(found)
+
+    def _rented_holds(self, name: str, tag: str) -> bool:
+        """Whether a rented machine could hold this build of what a request names (D211): the model
+        is the name where it is catalogued, else whichever models list the tag, else the name."""
+        models = {name} if name in self.config.catalog else (self._models_of_tag.get(tag) or {name})
+        return any((model, tag) in self._rented_pairs for model in models)
 
     def reachable_through(self, model: str, kind: str, engines: frozenset[str]) -> bool:
         """Whether a build of the model that these engines could serve does this kind: whether a
