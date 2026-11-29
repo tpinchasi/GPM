@@ -44,13 +44,14 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **`feature/container-weights`** (gpm-server 0.60.0, gpm-agent 0.23.0; D208, D209), local only, stacked on `fix/live-check-findings` (0.59.0 / 0.22.0, also local). It holds:
+- **Pull requests #119 (`fix/live-check-findings`, 0.59.0 / 0.22.0) and #120 (`feature/container-weights`, 0.60.0 / 0.23.0; D208, D209, D210), stacked: merge #119 first.** Pushed 2026-11-29. #120 holds:
   - a container build's `weights` fetched from the hub by the agent, with the agent going first (`--in-place`) on a rented machine that is the image;
   - download speeds measured and used instead of advertised ones;
   - a slow-download floor that now fires (it never had);
-  - a machine whose image download keeps retrying given up (D209).
+  - a machine whose image download keeps retrying given up (D209);
+  - a provider that puts no account key on its machines (RunPod) refused without `rented.ssh_key` and its `.pub`, in the file and at rental time (D210).
 
-  Full suite 3235 passed before D209; the D209 and README commits passed their targeted tests. Reviewed independently twice. **Live check 12 passed on RunPod** (5/5, $0.097). To do: run the full suite once more, push both branches and open their pull requests (the owner's word), and restore `~/gpm-pool`'s rented section (below).
+  Full suite 3235 passed before D209; the D209 and README commits passed their targeted tests. Reviewed independently twice. **Live check 12 passed on RunPod** (5/5, $0.097). To do: the owner reviews and merges; restore `~/gpm-pool`'s rented section (below) when the owner says.
 - **`~/gpm-pool` is left set up for check 12**: rented engine `container` for `flux-schnell` on `vastai/pytorch`, Vast and Verda turned off, `rented.ssh_key: ~/.ssh/id_ed25519` (set by the owner). The earlier rented section is in the session's `pool-before-d5.yaml`: Ollama, `gemma4:31b`, $0.60/h, 24 GB.
 
 - **`fix/vast-search-quota`** (gpm-server 0.57.0, D206), built on `main`: Vast listings ask for their best 25 offers by throughput per dollar instead of the first 100, and the supervisor reuses a search for the same question for 30 seconds. Found when the S19 live check spent 18,194 of the day's 20,000 offer rows in one evening. Next: the owner reviews and merges it (it and `fix/live-check-findings`, 0.56.0/D205, touch the same CHANGELOG row and decisions table: whichever merges second rebases); `~/gpm-pool` takes it at its next restart, and the next live rentals show the rows per rental in the Provider panel's count.
@@ -109,7 +110,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **Refuse renting from RunPod without `rented.ssh_key`?** RunPod puts no account keys on a pod, so without it every pod is unreachable (checks 10 and 12 failed that way). Proposed: the configuration refuses it, saying why.
+- **Restore `~/gpm-pool`'s rented section to Ollama `gemma4:31b` with Vast and Verda on?** Asked 2026-11-29; the owner asked why it is in the file rather than the console first. A pool's rented machines run one engine, so FLUX (container) and Gemma (Ollama) cannot both be rented today.
 - **One image per provider for a build?** A build names one image for every provider; Vast's own image is likely cached on Vast, RunPod's on RunPod. Not proposed yet; recorded as a finding.
 - **The benchmark's spend** (next action 5).
 - **Which live checks to pay for, and when** (below).
@@ -196,6 +197,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-11-29 | **Both branches pushed; pull requests #119 and #120 opened** (gitleaks clean; #120 stacked on #119). **D210**: a provider plug-in declares `needs_pool_ssh_key` when its machines hold none of the account's SSH keys (RunPod's does); a change that leaves it enabled without a usable `rented.ssh_key` (key and `.pub`) is refused however it arrives (plan, raw save, rollback, followed edit, Providers screen) and every preview shows it; a pool already in that state takes other edits; and at rental time the connection is not searched and no offer of it is created, with the reason shown with the provider's errors. Reviewed independently: it had refused every edit on a pool already in that state, and the Providers screen's preview said such an account would work; both fixed, with tests. Adding RunPod from the console still needs `rented.ssh_key` typed into the file first (no console field for it). Added to #120. Found while answering the owner: the console's Add a trained model form has no field for D208's hub `weights`, so a weights build is file-only for now. |
 | 2026-11-28 | **Live check 12 (FLUX.1-schnell rented) passes, on D208 and D209.** Five failed tries taught it:
 GitHub's registry signs layer links for 5 to 10 minutes and cuts a transfer at expiry, so a multi-GB layer never arrives on a machine that really downloads at 20 Mbps (advertised 561). The weights moved to the hub, through the agent (D208); the image moved to Docker Hub (`vastai/pytorch`, 50-minute links); a stalled Vast machine was given up. RunPod pods refused the pool until `rented.ssh_key` was set (RunPod adds no account keys: check 10's failure too). Two independent reviews found that the slow-download floor had never fired, that once it did it would misread Ollama's per-layer progress, and that the new offer fields would break adopting under an older release; all fixed. Also found: `size_gb` on a container build sizes the card too (38 GB asked for a 51 GB card); `gpm key revoke` looks in the app keys unless `--role admin`, and fails silently. The owner's own prompt rendered on a rented A40 in 4.2 s ($0.12). Check 12 spent about $1.38 across all its tries and tests, the prompt $0.12 more. The temporary console admin keys are revoked. |
 | 2026-11-26 | **The pool's own builds' sizes, looked up and measured (D207; gpm-server 0.58.0, gpm-agent 0.21.0), on `feature/catalog-size-lookup`.** Found live: a two-card rented host kept one Ollama across its cards because "the size of gemma4:31b is not known", on a pool whose directory had never been refreshed (D101 left sizing off along with the crawl). Now the supervisor reads one published page per model in the set that has no stated size (Ollama tags page or hub listing), weekly, `directory.look_up_sizes` to turn it off. The agent reports each build's digest and loaded memory, kept per build and digest in `build_measurements`. A measured figure replaces the estimate; a tag pushed again (new digest) is measured again. Numbers agreed with the parallel sessions: D205/0.56.0 live-check fixes, D206/0.57.0 Vast search quota, D207/0.58.0 this. |

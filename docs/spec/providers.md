@@ -28,6 +28,11 @@ rented:
 - **The old shape still loads.** `rented.provider: vast` with `provider_settings` is read as one
   connection named after its type; naming both shapes is refused. At least one connection must
   be enabled. The console writes the new shape the first time it saves.
+- **A provider that puts no account key on its machines needs the pool's own** (D210). Where a
+  plug-in declares `capabilities.needs_pool_ssh_key` (RunPod's does), enabling its connection
+  requires `rented.ssh_key`, its private file and the `.pub` beside it. A change that leaves such a
+  connection enabled without them is refused, and previews say so; a pool already in that state takes
+  other edits, and the connection is neither searched nor rented from until the key is usable.
 - **Disabled** means no new search and no new rental on that connection. Its hosts stay until
   they are released, and are still monitored, charged, swept and bound by the dead-man timer.
 - **Removing** a provider is refused by the configuration plan while the pool holds a host, a

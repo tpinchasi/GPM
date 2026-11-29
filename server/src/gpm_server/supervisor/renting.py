@@ -373,6 +373,40 @@ class ConnectionNameReused(ValueError):
     """A connection's name, once one provider's, configured as another's (D133)."""
 
 
+def public_key_beside(ssh_key: Optional[str]) -> Optional[str]:
+    """The public half of a private key, read from the `.pub` beside it, or None — no key named,
+    or no `.pub` there. What the start-up script installs so the pool can reach a host."""
+    if not ssh_key:
+        return None
+    private = Path(ssh_key).expanduser()
+    pub = private.with_suffix(private.suffix + ".pub")
+    try:
+        return pub.read_text().strip() or None
+    except OSError:
+        return None
+
+
+def pool_key_problem(ssh_key: Optional[str]) -> Optional[str]:
+    """What keeps `rented.ssh_key` from reaching a host, or None: not set, its private half not
+    there (the pool could not sign in), or no `.pub` beside it (nothing to put on the machine)."""
+    if not ssh_key:
+        return "rented.ssh_key is not set"
+    private = Path(ssh_key).expanduser()
+    if not private.is_file():
+        return f"{private} is not there to sign in with"
+    if public_key_beside(ssh_key) is None:
+        return f"{private}.pub is not there to put on its machines"
+    return None
+
+
+def pool_key_missing(ssh_key: Optional[str], connection: str) -> str:
+    """Why a connection whose provider puts no account key on its machines cannot be used (D210)."""
+    why = pool_key_problem(ssh_key) or "rented.ssh_key cannot be used"
+    return (f"provider connection {connection!r} puts none of the account's SSH keys on the machines it rents, so the "
+            f"pool reaches them only with its own key, and {why}: set rented.ssh_key to a private key with its .pub "
+            "beside it (D210)")
+
+
 def legacy_connection(db: Any, current: str) -> str:
     """The connection a record that names none belongs to (D129): fixed the first time a pool
     with connections ran, as the one it was configured with then."""
@@ -1198,17 +1232,21 @@ class Fleet:
 
     def pool_public_key(self) -> Optional[str]:
         """The public half of `rented.ssh_key`, read from the `.pub` beside it."""
-        if not self.rented.ssh_key:
-            return None
-        from pathlib import Path
-
-        pub = Path(self.rented.ssh_key).expanduser().with_suffix(
-            Path(self.rented.ssh_key).suffix + ".pub"
-        )
-        if not pub.exists():
+        key = public_key_beside(self.rented.ssh_key)
+        if key is None and self.rented.ssh_key:
             log.warning("no public key beside %s; rented hosts will only accept the account's keys", self.rented.ssh_key)
+        return key
+
+    def unreachable(self, connection: str) -> Optional[str]:
+        """Why nothing may be rented on this connection, or None: its provider puts none of the
+        account's SSH keys on a machine, and the pool has no key of its own to put there (D210) —
+        every machine bought would bill until it was given up as never answering."""
+        provider = self.providers.get(self.resolve(connection) or connection)
+        if provider is None or not getattr(provider.capabilities, "needs_pool_ssh_key", False):
             return None
-        return pub.read_text().strip()
+        if pool_key_problem(self.rented.ssh_key) is None:
+            return None
+        return pool_key_missing(self.rented.ssh_key, connection)
 
     def machine_history(self, refresh_after_s: float = 30.0) -> dict:
         """What each machine has done for this pool (D69), from the logs it already writes.
@@ -4806,6 +4844,11 @@ class Fleet:
                 self.last_refusal = (f"no provider rented from takes a registry login, and {login.registry} needs one "
                                      f"for {image}")
                 continue
+            blocked = self.unreachable(offer.connection or self.connection)
+            if blocked is not None:
+                # The last guard (D210): an offer from before the key went missing, or one handed in.
+                self.last_refusal = blocked
+                continue
             created = True
             host_id = f"rented-{uuid.uuid4().hex[:6]}"
             workers, workers_why = self.workers_for(offer, workload, tuple(for_this_host) if spec is not None else None)
@@ -5843,19 +5886,29 @@ class Fleet:
 
         Each connection has its own back-off, quota and errors (D129): one that refuses or fails
         leaves the others' offers standing, and says why in `searching`."""
-        names = [n for n in (connections if connections is not None else self.searchable()) if n in self.providers]
+        asked = [n for n in (connections if connections is not None else self.searchable()) if n in self.providers]
+        names = []
+        for name in asked:
+            blocked = self.unreachable(name)
+            if blocked is None:
+                names.append(name)
+                continue
+            # Not asked: whatever it offers could not be reached (D210). Said where a provider's
+            # error is, and nothing it answered before is handed out once a key is set.
+            state = self.searching.setdefault(name, SearchState())
+            state.error, state.kept = blocked, None
         # The pool's mode decides what it rents *by itself*. One request — a preview, or an
         # operator preparing a particular host — may name its own (D55).
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         query = self.query_for(policy, bids, fixed)
         self.last_query_filters = describe_query(query)
         found = await asyncio.gather(*(self._search_one(name, query, fresh) for name in names))
-        failed = [n for n in names if self.searching[n].error]
-        if names and len(failed) == len(names):
+        failed = [n for n in asked if self.searching[n].error]
+        if asked and len(failed) == len(asked):
             # Nobody answered: an empty list here is indistinguishable from a market with
             # nothing in it, and "0 offers seen" is a very different thing to tell an operator
             # than "the provider would not answer" (D44).
-            self.last_offer_error = (self.searching[names[0]].error if len(names) == 1
+            self.last_offer_error = (self.searching[asked[0]].error if len(asked) == 1
                                      else "; ".join(f"{n}: {self.searching[n].error}" for n in failed))
         else:
             self.last_offer_error = None

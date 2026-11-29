@@ -159,6 +159,10 @@ class ProviderCapabilities:
     #: The provider warns before it takes an instance away, and `status` says so (`interrupting`).
     #: With it, the pool drains the host at once (D132).
     interruption_notice: bool = False
+    #: The provider puts none of the account's SSH keys on an instance, so the pool reaches one
+    #: only with its own key — `rented.ssh_key`, whose public half the start-up script installs
+    #: (D210). With it, the connection is refused, and never searched, while the pool has none.
+    needs_pool_ssh_key: bool = False
 
 
 @dataclasses.dataclass(frozen=True)

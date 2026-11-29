@@ -702,7 +702,7 @@ class Supervisor:
             self._config_mtime = self.config_path.stat().st_mtime
         except OSError:
             pass
-        refused = self.accounts.refuse_moves(new)
+        refused = self.accounts.refuse(new)
         if refused is not None:
             self.events.record("config_refused", f"the configuration file was not applied: {refused}")
             log.error("configuration not applied; keeping the running one: %s", refused)

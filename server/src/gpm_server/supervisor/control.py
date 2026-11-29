@@ -33,6 +33,7 @@ from ..catalog import variants_for_host
 from ..config import AUTO_ENGINES, ConfigError, PoolConfig, Variant
 from ..configplan import (
     CannotEdit,
+    Change,
     ConfigStore,
     MachineNow,
     RentedNow,
@@ -1075,8 +1076,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         errors = store().validate(text)
         if errors:
             return JSONResponse({"errors": errors, "changes": []})
-        candidate = store().parse(text)
-        changes = plan_changes(supervisor.config, candidate, rented_now(), machines_now(), known_connections())
+        changes = planned(store().parse(text))
         return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes]})
 
     @app.put("/pool/config")
@@ -1790,7 +1790,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if errors:
             return _error(400, "invalid_config", "; ".join(errors))
         if str(body.get("confirm")) != host_id:
-            changes = plan_changes(supervisor.config, store().parse(text), rented_now(), machines_now(), known_connections())
+            changes = planned(store().parse(text))
             listed = [c.as_dict() for c in changes]
             for change in listed:
                 if change["kind"] == "host_removed":
@@ -1802,6 +1802,15 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             })
         return _validate_plan_apply(text, version, body)
 
+    def planned(candidate: PoolConfig) -> list[Change]:
+        """What a file would cause, with what the running plug-ins refuse among it (D136, D175,
+        D210) — so a preview never says a change will work that saving it would refuse."""
+        changes = plan_changes(supervisor.config, candidate, rented_now(), machines_now(), known_connections())
+        refused = supervisor.accounts.refuse(candidate)
+        if refused is not None and refused not in {c.refused for c in changes}:
+            changes.append(Change("providers", refused, refused=refused))
+        return changes
+
     def _validate_plan_apply(text: str, version: str, body: dict) -> JSONResponse:
         """The path every edit takes: validated, planned, and applied only if nothing that
         loosens a limit is unconfirmed."""
@@ -1809,13 +1818,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if errors:
             return _error(400, "invalid_config", "; ".join(errors))
         candidate = store().parse(text)
-        changes = plan_changes(supervisor.config, candidate, rented_now(), machines_now(), known_connections())
-        refused = [c.refused for c in changes if c.refused]
         # What the running plug-ins refuse — an account's address changed (D175), a holding one
-        # moved (D136) — is refused here, before the file is written, never after it.
-        moved = supervisor.accounts.refuse_moves(candidate)
-        if moved is not None and moved not in refused:
-            refused.append(moved)
+        # moved (D136), one the pool could not reach (D210) — is among the plan's refusals, refused
+        # here, before the file is written, never after it.
+        changes = planned(candidate)
+        refused = [c.refused for c in changes if c.refused]
         if refused:
             return _error(409, "change_refused", "; ".join(refused))
         loosening = [c for c in changes if c.requires_retype]
@@ -1840,8 +1847,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
     register_providers(
         app, supervisor, error=_error, validate_plan_apply=_validate_plan_apply,
-        plan_of=lambda text: plan_changes(supervisor.config, store().parse(text), rented_now(), machines_now(),
-                                          known_connections()),
+        plan_of=lambda text: planned(store().parse(text)),
     )
 
     # --- setting up renting, once an account is in (S14, D172) ---
@@ -1849,8 +1855,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
     register_renting_setup(
         app, supervisor, error=_error, validate_plan_apply=_validate_plan_apply,
-        plan_of=lambda text: plan_changes(supervisor.config, store().parse(text), rented_now(), machines_now(),
-                                          known_connections()),
+        plan_of=lambda text: planned(store().parse(text)),
     )
 
     # --- trained models: Add model (S15, D178–D182) ---
@@ -1863,8 +1868,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
     register_hosted(
         app, supervisor, error=_error, validate_plan_apply=_validate_plan_apply,
-        plan_of=lambda text: plan_changes(supervisor.config, store().parse(text), rented_now(), machines_now(),
-                                          known_connections()),
+        plan_of=lambda text: planned(store().parse(text)),
     )
 
     # --- what is left in each provider account (D188) ---
@@ -1879,11 +1883,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         return bool(_re.search(rf"^\s+{_re.escape(name)}\s*:", text, _re.M))
 
     def _moves_holding(text: str) -> Optional[str]:
-        """The one check a raw save or a rollback cannot skip: a holding connection pointed
-        elsewhere (D136). Anything else the file gets wrong, its own load refuses."""
+        """The checks a raw save or a rollback cannot skip: a holding connection pointed elsewhere
+        (D136), a connection the pool could not reach without its own SSH key (D210). Anything else
+        the file gets wrong, its own load refuses."""
         if store().validate(text):
             return None
-        return supervisor.accounts.refuse_moves(store().parse(text))
+        return supervisor.accounts.refuse(store().parse(text))
 
     @app.get("/pool/config/history")
     async def config_history() -> JSONResponse:
