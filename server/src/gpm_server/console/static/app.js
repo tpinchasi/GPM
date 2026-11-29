@@ -4460,6 +4460,9 @@ const leaseRows = (leases) => el("table", {},
 const workloadDraft = {
   // One row per model, each with its own target (D118).
   name: "", rows: [{ model: "", latency: "30", parallel: "8" }], placement: "auto", hours: "4", budget: "", kind: "roi",
+  // The model profile its hosts are bought as (D211): null until the operator picks, "" for none
+  // (rented.engine's builds); `profileUsed` is what is sent, the pick or, unpicked, the default.
+  profile: null, profileUsed: "", profileFor: "",
   plan: null, planning: false, error: null, notice: null, shown: null, open: null,
   // Its serving plan (S19, D204): the plan every tab reads and writes, and the tab shown.
   serve: {}, serveTab: "builder", serveText: null, serveError: null, serveAdvanced: false, chatText: "",
@@ -4499,32 +4502,72 @@ function workloadBody() {
     body.placement = d.placement;
   }
   if (d.budget.trim() !== "") body.max_spend = Number(d.budget.replace(/^\$/, ""));
+  if (d.profileUsed) body.profile = d.profileUsed;
   const serve = tidyServe(d.serve);
   if (Object.keys(serve).length) body.serve = serve;
   return body;
 }
 
-// A model rented hosts can run: a catalog build for the rented engine, or one for any engine.
-function rentable(status, model) {
+// A model rented.engine's machines can run: a catalog build for that engine, or one for any engine.
+function byRentedEngine(status, model) {
   const builds = (status.catalog || {})[model];
   if (!builds || !builds.length) return true;
   const engine = (status.engine || {}).rented;
   return builds.some((b) => b.engine == null || b.engine === engine);
 }
 
+// The model profiles a workload may name (D211): each one the pool defines whose engine a rented
+// machine can run, with the models it holds.
+function workloadProfiles(status) {
+  const engine = status.engine || {};
+  const runs = engine.rentable && engine.rentable.length ? engine.rentable : null;
+  return (engine.profiles || []).filter((p) => !runs || runs.includes(p.engine))
+    .map((p) => ({ name: p.name, engine: p.engine, models: (p.models || []).map((m) => m.model) }));
+}
+
+// A model a workload can rent hosts for: rented.engine runs it, or a profile holds it.
+function rentable(status, model) {
+  return byRentedEngine(status, model) || workloadProfiles(status).some((p) => p.models.includes(model));
+}
+
+// The profile choice for the models in the form: the profiles holding every one of them, whether
+// rented.engine runs them all (no profile), and the one sent — the operator's pick while it still
+// holds them, else a profile where rented.engine cannot run them, else none.
+function workloadProfileChoice(status) {
+  const d = workloadDraft;
+  const chosen = d.rows.map((r) => r.model).filter(Boolean);
+  const holding = workloadProfiles(status).filter((p) => chosen.length && chosen.every((m) => p.models.includes(m)));
+  const noneRuns = chosen.filter((m) => !byRentedEngine(status, m));
+  // A pick is for the models it was made for: picking or changing a model makes the choice again.
+  if (d.profile !== null && (d.profileFor !== chosen.join("\n") || (d.profile && !holding.some((p) => p.name === d.profile)))) {
+    d.profile = null;
+  }
+  d.profileUsed = d.profile !== null ? d.profile : (noneRuns.length && holding.length ? holding[0].name : "");
+  return { holding, noneRuns };
+}
+
 function workloadForm(status) {
   const d = workloadDraft;
   const onlyForWorkloads = status.workload_models || [];
   const models = [...new Set([...onlyForWorkloads, ...(status.model_set || [])])];
-  const firstFree = () => models.find((m) => rentable(status, m) && !d.rows.some((r) => r.model === m))
+  // A model added beside the others is one a workload of them all can rent: rented.engine runs every
+  // one, or a profile holds them all (D211) — else any rentable one, else any.
+  const fits = (m) => {
+    const all = [...d.rows.map((r) => r.model).filter(Boolean), m];
+    return all.every((x) => byRentedEngine(status, x)) || workloadProfiles(status).some((p) => all.every((x) => p.models.includes(x)));
+  };
+  const firstFree = () => models.find((m) => fits(m) && !d.rows.some((r) => r.model === m))
+    || models.find((m) => rentable(status, m) && !d.rows.some((r) => r.model === m))
     || models.find((m) => !d.rows.some((r) => r.model === m)) || models[0];
   for (const row of d.rows) if (!row.model && models.length) row.model = firstFree();
+  workloadProfileChoice(status);
   const label = (m) => `${m}${onlyForWorkloads.includes(m) ? " (workloads only)" : ""}${rentable(status, m) ? "" : " (no build for rented hosts)"}`;
-  let planButton, planHolder, errorHolder, nameCheck, dupNote;
+  let planButton, planHolder, errorHolder, nameCheck, dupNote, profileSelect, profileHint;
   const rowSelects = [];
   const mostModels = Math.min(status.workload_max_models || 4, models.length);
   const nameOk = () => NAME_RULE.test(d.name.trim()) && !d.name.trim().startsWith("rented-");
   const twice = () => new Set(d.rows.map((r) => r.model)).size !== d.rows.length;
+  const chosen = () => d.rows.map((r) => r.model);
   const sync = (focusPlan) => {
     // A model another row holds cannot be picked again: duplicates are prevented, not reported.
     rowSelects.forEach((select, i) => {
@@ -4532,6 +4575,19 @@ function workloadForm(status) {
       select.setAttribute("aria-invalid", d.rows.some((r, j) => j !== i && r.model === d.rows[i].model) ? "true" : "false");
     });
     dupNote.textContent = twice() ? "Each model once: pick another for the repeated row." : "";
+    // The profiles offered follow the models picked: those holding every one, and none.
+    const { holding, noneRuns } = workloadProfileChoice(status);
+    const engine = (status.engine || {}).rented || "the default engine";
+    const noneText = `None: ${engine}'s builds` + (noneRuns.length ? ` (cannot run ${noneRuns.join(", ")})` : "");
+    refill(profileSelect, el("option", { value: "" }, noneText),
+      ...holding.map((p) => el("option", { value: p.name }, `${p.name} — runs ${p.engine}`)));
+    profileSelect.value = d.profileUsed;
+    const used = holding.find((p) => p.name === d.profileUsed);
+    profileHint.textContent = used ? `its hosts are bought as ${used.name}: its builds, on ${used.engine}`
+      : noneRuns.length ? (holding.length ? `${engine} cannot run ${noneRuns.join(", ")}: pick a profile that holds it`
+        : `${engine} cannot run ${noneRuns.join(", ")}, and no profile holds ${chosen().length > 1
+          ? `${chosen().join(" and ")} together` : "it"}`)
+        : `the catalog's first build of each model for ${engine}`;
     planButton.disabled = d.planning || !nameOk() || twice() || Boolean(d.serveError);
     planButton.textContent = d.planning ? "Working it out…" : "Plan";
     planButton.title = !nameOk() ? "Name it first" : twice() ? "Each model once" : d.serveError ? "Fix the serving plan's JSON first" : "";
@@ -4580,6 +4636,9 @@ function workloadForm(status) {
   const placementHint = el("small", { class: "muted" }, PLACEMENT_HINTS[d.placement]);
   const placementSelect = select("placement", Object.entries(PLACEMENT_LABELS));
   placementSelect.addEventListener("change", () => { placementHint.textContent = PLACEMENT_HINTS[d.placement]; });
+  profileHint = el("small", { class: "muted", id: "wl-profile-hint" });
+  profileSelect = el("select", { "aria-describedby": "wl-profile-hint",
+    onchange: (e) => { d.profile = e.target.value; d.profileFor = chosen().join("\n"); changed(); } });
   const kindHint = el("small", { class: "muted" }, KIND_HINTS[d.kind]);
   const kindSelect = select("kind", Object.entries(KIND_LABELS));
   kindSelect.addEventListener("change", () => { kindHint.textContent = KIND_HINTS[d.kind]; });
@@ -4606,7 +4665,9 @@ function workloadForm(status) {
       wrap("Hours", input("hours", { type: "number", min: "0.5", step: "0.5" }), "then its hosts are released"),
       wrap("Budget ($)", input("budget", { type: "number", min: "0.01", step: "0.01", placeholder: "propose one for me" }),
         "its dollar cap; left empty, the plan proposes one"),
-      el("label", { class: "field" }, el("span", {}, "Machines"), kindSelect, kindHint)),
+      el("label", { class: "field" }, el("span", {}, "Machines"), kindSelect, kindHint),
+      // Only where the pool defines a profile: elsewhere every workload takes rented.engine's builds.
+      workloadProfiles(status).length ? el("label", { class: "field" }, el("span", {}, "Profile"), profileSelect, profileHint) : null),
     servingPanel(changed, status),
     el("div", { class: "row" }, planButton, errorHolder),
     d.notice ? el("p", { class: "warn-text", role: "status" }, d.notice) : null,
@@ -5023,6 +5084,7 @@ function servingCode() {
     ...(only.length ? [`# A program's key cannot send ${only.join(", ")}: the operator's alone. Create it as an operator.`] : []),
     "provisioner = WorkloadProvisioner()",
     `workload = provisioner.workload(\n    ${models}hours=${body.hours}, machines=${JSON.stringify(body.kind || "roi")},\n`
+      + (body.profile ? `    profile=${JSON.stringify(body.profile)},\n` : "")
       + `    ${spend}\n    serve=${asPython(serve, 4)},\n)`,
   ].join("\n");
   const flags = targets.map((t) => `--model ${t.model} --latency ${t.latency_s} --parallel ${t.parallel}`).join(" ");
@@ -5033,6 +5095,7 @@ function servingCode() {
     `gpm workload create ${name} ${flags} --hours ${body.hours}`
       + (body.max_spend !== undefined ? ` --max-spend ${body.max_spend}` : confirm || "")
       + (several ? ` --placement ${body.placement || "auto"}` : "")
+      + (body.profile ? ` --profile '${body.profile.replace(/'/g, "'\\''")}'` : "")
       + (body.kind && body.kind !== "roi" ? ` --kind ${body.kind}` : "") + " \\",
     "    --serve - <<'EOF'",
     JSON.stringify(serve, null, 2),
@@ -5291,7 +5354,7 @@ async function createWorkload(button) {
     d.shown = { name: body.name, model: targets.map((t) => t.model).join(", "), connection: made.connection, rotated: false,
                 endsAt: made.workload.ends_at, targets };
     Object.assign(d, { name: "", budget: "", plan: null, error: null, notice: null, formOpen: false,
-      rows: [{ model: "", latency: "30", parallel: "8" }], placement: "auto",
+      rows: [{ model: "", latency: "30", parallel: "8" }], placement: "auto", profile: null, profileUsed: "", profileFor: "",
       serve: {}, serveTab: "builder", serveText: null, serveError: null });
   } catch (error) {
     if (plan.budget_derived && /derived one is/.test(error.message)) {

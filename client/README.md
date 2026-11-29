@@ -214,6 +214,21 @@ w = provisioner.workload(
 )
 ```
 
+**A model on another engine: name its profile.** A pool may rent machines of several engines,
+one per *model profile* its operator defines (a chat model on one engine, a picture model in a
+container). Without a profile, a workload is given the build of the pool's default rented engine;
+a model that engine has no build of is refused, and the refusal names the profile that holds it.
+Name that profile, in `workload()` and in `plan_workload()`:
+
+```python
+w = provisioner.workload("flux-schnell", latency_s=60, parallel=1, hours=2, max_spend=3,
+                         profile="images")
+```
+
+The profile must hold every model the workload names (a profile runs one engine). It chooses
+only which build the hosts fetch: the models are still the grant's, and the budget, the grant's
+limits and the pool's caps apply as without one. The operator says which profiles there are.
+
 **Waiting for it.** `workload()` returns as soon as the workload is created. Its own hosts take
 minutes to rent, download the models and start. Meanwhile your requests may be answered on the
 pool's shared hosts, a small share of them, if the grant allows borrowing. The SDK waits and
@@ -244,6 +259,7 @@ nothing can recover it.
 the pool's reason in `detail`, for example:
 - "this key has 1 workload(s), at its limit of 1";
 - "at most $5.00 per workload";
+- "'flux-schnell' has no build rented hosts can serve (…); name a profile that holds it: images";
 - "programs committed $8.00 in the last 24 hours; $5.00 more would pass the pool's $10.00 a day".
 
 For the daily limit, a workload that has ended counts what it actually spent; one still open

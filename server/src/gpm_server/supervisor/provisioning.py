@@ -263,8 +263,14 @@ class Provisioning:
             raise WorkloadRefused(f"an idle cutoff of at most {grant.max_idle_end_minutes:g} minutes")
         policy = parse_policy(body)
         self._sources_refusal(grant, policy, any(t.on_machines for t in targets))
+        # A profile picks which of its models' builds the hosts fetch, and so their engine; the
+        # models are the grant's, checked above, and the money is checked as for any workload:
+        # the plan sizes and prices the profile's builds, `max_spend` caps its lease (D211).
+        profile = body.get("profile")
+        if profile is not None and (not isinstance(profile, str) or not profile.strip() or len(profile) > 64):
+            raise WorkloadRefused("profile is the name of one of the pool's model profiles")
         req = WorkloadRequest.of(name, targets, hours, max_spend=spend, kind=kind, placement=placement,
-                                 policy=policy)
+                                 policy=policy, profile=profile.strip() if profile else None)
         return req, idle, grant.borrows()
 
     @staticmethod

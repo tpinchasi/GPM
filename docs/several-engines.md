@@ -147,8 +147,10 @@ yet; those are marked.
 8. **Watch it.** *Rented capacity → Hosts*: each rented machine's *Serving* cell shows what it was
    bought for and, under it, its engine and profile (`container · profile images`).
 
-The console's *Workloads → New workload* form has no profile field yet. A workload made there
-is given `rented.engine`'s builds, as one made from code is (section 4).
+9. **A workload on one profile.** *Workloads → New workload*: pick the model, and *Profile*
+   lists the profiles that hold every model picked, each with its engine, and *None:
+   `rented.engine`'s builds*. Where `rented.engine` cannot run a model picked (`flux-schnell`
+   here), the profile that holds it is picked for you. *Plan*, then *Create* (section 3).
 
 ## 3. Making it rent
 
@@ -166,8 +168,12 @@ gpm workload create pictures --model flux-schnell --latency 60 --parallel 1 \
 ```
 
 Without `--profile`, a workload is given `rented.engine`'s builds; for `flux-schnell` in this
-pool that is refused with "has no build rented hosts can serve". A workload names one profile, and a
-profile runs one engine, so one workload cannot hold both `gemma4:31b` and `flux-schnell`.
+pool that is refused with "has no build rented hosts can serve (…); name a profile that holds it:
+images". A workload names one profile, and a profile runs one engine, so one workload cannot hold
+both `gemma4:31b` and `flux-schnell`.
+
+The console's *New workload* form names the profile the same way (section 2, step 9), and so can
+a program with a provisioning key (section 5): `profile="images"`.
 
 **A shared lease is what serves an application's app key** — section 5's program, one key for both
 models.
@@ -213,10 +219,6 @@ gpm lease open --allow-rent --workers 2 --max-hours 3 --max-spend 5
   follows the order above. A workload rents for a particular model, but only its own key reaches it.
 - **One workload over two engines.** A workload names at most one profile, and a profile runs one
   engine.
-- **A workload on another engine, from code or the console.** A workload created with a
-  provisioning key, or on the console's *Workloads* screen, cannot name a profile yet. It is
-  given `rented.engine`'s builds, so in this pool it can rent `gemma4:31b` machines but not
-  `flux-schnell` ones. `gpm workload create --profile` and the control API can (section 3).
 
 ## 5. From an application
 
@@ -255,6 +257,21 @@ export GPM_URL=http://127.0.0.1:8080      # the pool's router
 export GPM_API_KEY=gpma_your_app_key      # an app key from the operator, never an admin key
 python examples/chat_and_picture.py "a lighthouse on a cliff at dusk, oil painting"
 ```
+
+**A program's own workload on another engine.** A program given a provisioning key (the client
+README, section 3) names the profile when it creates a workload, as the operator does:
+
+```python
+from gpm_client import WorkloadProvisioner
+
+with WorkloadProvisioner() as provisioner:            # GPM_URL, GPM_PROVISIONING_KEY
+    with provisioner.workload("flux-schnell", latency_s=60, parallel=1, hours=2, max_spend=3,
+                              profile="images") as w:
+        made = w.client.predict("flux-schnell", {"prompt": "a lighthouse at dusk", "steps": 4})
+```
+
+The key's grant still decides the models and the money; the profile only picks which build its
+machines fetch, and so their engine.
 
 **The SDK cannot change the pool.** An app key, or a program's provisioning key, never reaches the
 control API. Profiles, engines, providers and leases are the operator's: the console, `gpm` and
