@@ -221,6 +221,37 @@ def test_renting_not_set_up_rents_nothing_whatever_lease_is_open():
         assert answer.json()["reason"] == "no_lease" and "rents no machines" in answer.json()["detail"]
 
 
+
+def test_no_fresh_look_at_the_leases_where_no_lease_could_change_the_answer(monkeypatch):
+    """From review: the fresh read is for a lease that could help; where the pool rents no machine
+    that would hold the model, `no_lease` is answered from the snapshot without it."""
+    with pool_of(rented=None, model_set=(OWNED, SPARE), extra_hosts=[OUT_OF_SERVICE]) as pool:
+        pool.stop_supervisor()
+        looks = []
+        real = pool.state.registry.catch_up
+
+        async def counted(*args, **kwargs):
+            looks.append(kwargs.get("fresh"))
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(pool.state.registry, "catch_up", counted)
+        assert ask(pool, SPARE).json()["reason"] == "no_lease"
+        assert True not in looks
+
+
+def test_a_fresh_look_is_taken_where_a_lease_could_help(monkeypatch, pool):
+    looks = []
+    real = pool.state.registry.catch_up
+
+    async def counted(*args, **kwargs):
+        looks.append(kwargs.get("fresh"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(pool.state.registry, "catch_up", counted)
+    assert ask(pool, RENTED).json()["reason"] == "no_lease"
+    assert True in looks
+
+
 # --- other sources ---
 
 

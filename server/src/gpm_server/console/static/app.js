@@ -4231,7 +4231,7 @@ async function loadHubTokens() {
 function hubTokensPanel() {
   if (hubView.saved === null && hubView.problem === null) {
     hubView.problem = "";  // asked once; the answer redraws the screen
-    loadHubTokens().then(() => { if (state.screen === "models") render(); });
+    loadHubTokens().then(() => { if (state.screen === "models" && !typingOnScreen()) render(); });
   }
   const saved = hubView.saved;
   const secure = saved ? saved.secure_transport : false;
@@ -6612,6 +6612,7 @@ screens.config = async () => {
 async function render() {
   // `#rented/engine`: the screen, then which of its tabs.
   const [name, ...rest] = (location.hash.replace("#", "") || "overview").split("/");
+  if (name === "models" && state.screen !== "models") { hubView.saved = null; hubView.problem = null; }  // asked again on arrival
   state.screen = name;
   state.sub = rest.join("/") || null;
   for (const link of document.querySelectorAll("#nav a")) {
@@ -6665,9 +6666,14 @@ function operatorIsBusy() {
     || workloadDraft.plan || (workloadDraft.name || "").trim() || programDraft.open);
 }
 
+// Only a field that takes typed text: a ticked box or a chosen option keeps the focus after the
+// click, and the screen must go on updating under it.
+const UNTYPED_INPUTS = new Set(["checkbox", "radio", "button", "submit", "reset", "file", "color", "range"]);
 function typingOnScreen() {
   const active = document.activeElement;
-  return Boolean(active && document.getElementById("screen").contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
+  if (!active || !document.getElementById("screen").contains(active)) return false;
+  if (active.tagName === "TEXTAREA") return true;
+  return active.tagName === "INPUT" && !UNTYPED_INPUTS.has((active.type || "text").toLowerCase());
 }
 
 function checkRelease(status) {

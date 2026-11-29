@@ -100,7 +100,8 @@ their engines once renting is set up.
 ## 2. From the console
 
 The console is at the control address, `/ui` (`http://127.0.0.1:8081/ui` by default), with the
-admin key. Every step below has a screen. **Configuration** is the console's file editor: its
+admin key. These steps build the same pool as section 1's file, from a pool that does not yet
+have it: a profile already written there (`images`) is refused as a name in use. Every step below has a screen. **Configuration** is the console's file editor: its
 *Validate*, *Plan* and *Apply* do what `gpm config validate|plan|apply` do, for anything the
 screens do not cover.
 
@@ -125,19 +126,7 @@ screens do not cover.
    token → Type in*, paste it, *Test and save*. The pool asks the hub who the token is; one that can
    write is refused. The panel then says *saved* and when — never the token. It is offered only
    over HTTPS or on the pool's own machine.
-4. **The container build, when only rented machines will run it.** *Models → Add a trained
-   model*, *Comes as* `container`: the image by digest, its port, *Start on a rented machine*, its
-   *Weights from the hub*, then **Test**: it checks the image is named by digest and lists the hub
-   files, and their size, that your weights patterns fetch. It does not contact the image's
-   registry. Name the model (*Apps ask for it as*: `flux-schnell`), leave *Held by* empty, and tick
-   **Rented machines: as profile** with its name (it starts as the model's; type `images` to
-   match section 1). **Add** shows what the change does and, confirmed, writes in one change the
-   model's catalog entry, its name in `pool.model_set`, `rented.model_profiles.images:
-   [flux-schnell]` and `images` at the end of `rent_profiles`. The option is offered where renting
-   is set up and the pool already rents by profiles (a pool renting without them would have its
-   rented machines hold this model alone: set its profiles up first, step 5); a name already a
-   profile is refused.
-5. **The profiles.** *Rented capacity → Profiles*:
+4. **The profiles.** *Rented capacity → Profiles*:
    - *+ New profile*, name it (`chat`), tick *rent*, then *+ Add a model…*: the finder searches
      the pool's models, Ollama's library and the hub, and one click adds the model with its
      variant; a model new to the pool is added to it in the same save. The finder's **Engine**
@@ -152,6 +141,18 @@ screens do not cover.
      If the file changed after the plan was shown, nothing is written and it says so: look again.
      A change that loosens a limit is confirmed in the same dialog by typing its new value.
      Machines already rented keep what they were bought with.
+5. **The container build, when only rented machines will run it.** *Models → Add a trained
+   model*, *Comes as* `container`: the image by digest, its port, *Start on a rented machine*, its
+   *Weights from the hub*, then **Test**: it checks the image is named by digest and lists the hub
+   files, and their size, that your weights patterns fetch. It does not contact the image's
+   registry. Name the model (*Apps ask for it as*: `flux-schnell`), leave *Held by* empty, and tick
+   **Rented machines: as profile** with its name (it starts as the model's; type `images` to
+   match section 1). **Add** shows what the change does and, confirmed, writes in one change the
+   model's catalog entry, its name in `pool.model_set`, `rented.model_profiles.images:
+   [flux-schnell]` and `images` at the end of `rent_profiles`. The option is offered where renting
+   is set up and the pool already rents by profiles (a pool renting without them would have its
+   rented machines hold this model alone: set its profiles up first, step 4); a name already a
+   profile is refused.
 6. **What to rent.** *Rented capacity → Finding machines*: `min_gpu_memory_gb`, `min_disk_gb`,
    `max_all_in_hourly` and the other filters, *Try these* to see the market (spends nothing), then
    *Save to configuration*. Under it the console says what the next machine is bought as and the
@@ -161,7 +162,6 @@ screens do not cover.
    and hours decide whether anything is rented at all.
 8. **Watch it.** *Rented capacity → Hosts*: each rented machine's *Serving* cell shows what it was
    bought for and, under it, its engine and profile (`container · profile images`).
-
 9. **A workload on one profile.** *Workloads → New workload*: pick the model, and *Profile*
    lists the profiles that hold every model picked, each with its engine, and *None:
    `rented.engine`'s builds*. Where `rented.engine` cannot run a model picked (`flux-schnell`
@@ -291,5 +291,6 @@ The key's grant still decides the models and the money; the profile only picks w
 machines fetch, and so their engine.
 
 **The SDK cannot change the pool.** An app key, or a program's provisioning key, never reaches the
-control API. Profiles, engines, providers and leases are the operator's: the console, `gpm` and
-the control API (sections 1–3).
+control API. Profiles, engines, providers and the shared leases are the operator's: the console,
+`gpm` and the control API (sections 1–3). A provisioning key creates and ends only its own
+workloads, within its grant.

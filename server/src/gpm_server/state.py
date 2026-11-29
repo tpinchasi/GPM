@@ -255,6 +255,21 @@ class RouterState:
         models = {name} if name in self.config.catalog else (self._models_of_tag.get(tag) or {name})
         return any((model, tag) in self._rented_pairs for model in models)
 
+    def a_lease_would_help(self, model: str) -> bool:
+        """Whether an open lease of the shared workload could change `no_lease_for`'s answer for
+        this model: the pool rents machines that would hold it, or a rented machine of the shared
+        workload holds it. Where neither, a fresh look at the lease table cannot help."""
+        if self._rented_for_shared is not None and (
+                model in self._rented_for_shared
+                or any(m in self._rented_for_shared for m in self._models_of_tag.get(model, ()))):
+            return True
+        return any(
+            host.workload is None and host.kind.startswith("rented")
+            and host.state not in (HostState.DISABLED, HostState.DRAINING)
+            and (model in host.variants or model in host.literal_variants)
+            for host in self.hosts
+        )
+
     def no_lease_for(self, model: str, *, may_use_hosted: bool, now: Optional[float] = None) -> Optional[str]:
         """Why only an operator can let the shared workload's request for this model be served —
         the detail of `503 no_lease` — or None where waiting may still help (app contract §2).

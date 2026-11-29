@@ -896,8 +896,11 @@ def create_app(
         if need.workload is not None or "rented" in need.kept_off:
             return None
         may_use_hosted = need.hosted_after is not None
-        if state.no_lease_for(need.model, may_use_hosted=may_use_hosted) is None:
+        answer = state.no_lease_for(need.model, may_use_hosted=may_use_hosted)
+        if answer is None:
             return None
+        if not state.a_lease_would_help(need.model):
+            return answer  # no lease could change it: no fresh look at the lease table
         try:
             await state.registry.catch_up(fresh=True)
         except Exception:  # noqa: BLE001 — a database that cannot be read is no reason to give up

@@ -279,7 +279,9 @@ class Workloads:
                 # Only the profiles holding a model it names: a program learns nothing of the rest.
                 holding = [n for n, held in rented.model_profiles.items() if any(m in held for m in req.models)]
                 raise WorkloadRefused(f"no model profile {req.profile!r}; "
-                                      + (f"profiles holding {', '.join(req.models)}: {', '.join(holding)}"
+                                      + ((f"profiles holding {req.models[0]}" if len(req.models) == 1 else
+                                          f"profiles holding any of {', '.join(req.models)}")
+                                         + f": {', '.join(holding)}"
                                          if holding else f"none holds {', '.join(req.models)}"))
             missing = [m for m in req.models if m not in models]
             if missing:
