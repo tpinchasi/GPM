@@ -111,8 +111,8 @@ CONTAINER_ENGINE = "container"
 PYTORCH_ENGINE = "pytorch"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: Why no machine runs `pytorch` builds in this release.
-PYTORCH_NOT_SERVED_YET = ("the agent's PyTorch server is not in this release; a pytorch build can be catalogued "
-                          "and its repository checked, and no machine serves it yet (D216)")
+PYTORCH_NOT_SERVED_YET = ("the agent's PyTorch server is not in this release; a pytorch build can be catalogued, "
+                          "and no machine serves it yet (D216)")
 
 
 def cloud_tag(tag: str) -> bool:
@@ -3134,11 +3134,22 @@ class PoolConfig(BaseModel):
                 seen.setdefault(variant.tag, (name, said))
 
     def _no_host_runs_pytorch_yet(self) -> None:
-        """A `pytorch` build can be catalogued and checked (D216), but no machine can serve it
-        until the agent carries the engine's server: a host on it is refused, not left waiting."""
+        """A `pytorch` build can be catalogued (D216), but no machine can serve it until the agent
+        carries the engine's server: a host on it, or renting for it, is refused, not left waiting
+        or billing."""
         for host in self.hosts:
             if self.engine_of(host) == PYTORCH_ENGINE:
                 raise ValueError(f"host {host.id!r} runs pytorch: {PYTORCH_NOT_SERVED_YET}")
+        if self.rented is None:
+            return
+        # Every way a rented machine could be on it: the shared lease's engine, an engine's setup,
+        # and any profile — rented by the shared lease or named by a workload (D211, D212).
+        where = {"rented.engine": self.rented_engine(),
+                 **{f"rented.engine_setup.{e}": e for e in self.rented.engine_setup},
+                 **{f"rented.model_profiles.{p}": self.profile_engine(p) for p in self.rented.model_profiles}}
+        for said, engine in where.items():
+            if engine == PYTORCH_ENGINE:
+                raise ValueError(f"{said} rents machines on pytorch: {PYTORCH_NOT_SERVED_YET}")
 
     def _containers_only_where_enabled(self) -> None:
         """A container build runs its image's code on a machine: none is catalogued while

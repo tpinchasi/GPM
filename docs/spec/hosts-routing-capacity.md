@@ -693,32 +693,42 @@ catalog:
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part
   a repository is, from the task's roles; unset, `main`. Text to image takes one repository
-  (`main`). `include` narrows the task's files and never widens them: a pattern naming pickles or
-  code (`.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl`, `.py`) is refused. A container build's `weights` stay
+  (`main`). `include` narrows the task's files and never widens them: every pattern is intersected
+  with the task's choice below, and a pattern ending in a pickle's or code's suffix (`.bin`, `.pt`,
+  `.pth`, `.ckpt`, `.pkl`, `.py`) is refused at load as a mistake. A container build's `weights` stay
   one `{hub, include}`, following the hub's `main` (D208); `revision`, `role` and a list are
   refused there.
 - **`dtype`** is required; **`variant`** is optional and only `fp16`. `port`, `start`, `spec` and
   `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
   for a container's.
-- **The checks when a build is added.** The repository's file list and JSON files are held to the
-  task (`pytorch_builds.check_repository`, no network of its own — its caller reads the hub). The
-  task is read from the repository's classes: `model_index.json`'s `_class_name` (a pipeline) or
-  `config.json`'s `architectures` (a model), each looked for on the tasks' lists, and it must be the
-  build's `task`. Refused, in fixed words: any `.py` file; a component whose weights are pickles only,
-  or in another framework's format only; any `auto_map` or `quantization_config`, at any depth of any
-  JSON file chosen; a JSON key named twice; a class not on the task's list in `_class_name`, the
-  (library, class) pairs of `model_index.json` (`[null, null]` is an optional component left out),
-  `architectures`, `tokenizer_class`, `processor_class`, `image_processor_type` or
-  `feature_extractor_type`; a list-valued `_class_name`. The files chosen are those in the folders
-  `model_index.json` names, plus `model_index.json`, whose names match the task's patterns
-  (`*.safetensors`, `*.json` and named tokenizer files — for text to image `merges.txt` and
-  `spiece.model`), intersected with `include`; a pattern of `include` matching none of them is
-  refused. Safetensors are taken of the build's variant only: with `variant: fp16`, only
-  `*.fp16.safetensors` (and their shards); without, only those with no variant. Every component must
-  keep files, and one with weights must keep weights. Single-file checkpoints at the root, `.bin`,
-  `.onnx` and `.msgpack` files beside the safetensors, pictures and documentation are never chosen.
-  The build's size is the chosen files' sizes summed. Only a class name matching an identifier's
-  pattern, or a path of plain characters, is ever repeated in a refusal.
+- **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
+  and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
+  this release nothing calls it yet: it is what the console's card (D217) will run when a build is
+  added, and a build written in the file is checked only by the machine, before it loads (the
+  agent's server, host-agent §2.1). It reads pipelines' repositories: the task is the one whose
+  list holds `model_index.json`'s `_class_name`, and it must be the build's `task`. Refused, in fixed
+  words:
+  - any `.py` file in the repository;
+  - a component whose weights are pickles only, or in another framework's format only;
+  - an `adapter_config.json` in a component (it names another model to load);
+  - any `auto_map` or `quantization_config`, at any depth of any JSON file chosen; a JSON key named
+    twice; a JSON file over 16 MB or nested deeper than 64 levels;
+  - a class not on the task's list in `_class_name`, the (library, class) pairs of
+    `model_index.json` (`[null, null]` is an optional component left out), `architectures`,
+    `tokenizer_class`, `processor_class`, `image_processor_type` or `feature_extractor_type`; a
+    list-valued `_class_name`.
+
+  The files chosen are those in the folders `model_index.json` names, plus `model_index.json`,
+  whose names match the task's patterns (`*.safetensors`, `*.json` and named tokenizer files — for
+  text to image `merges.txt` and `spiece.model`). Weights and shards' indexes are taken of the
+  build's variant only: with `variant: fp16`, only `*.fp16.safetensors` (and their shards, and
+  `*.safetensors.index.fp16.json`); without, only those of no variant. Then `include` narrows them:
+  a pattern of it matching none is refused, and so is one that leaves out anything but weights, a
+  component with nothing left, a component with weights and none of them left, or a shard a chosen
+  index names. Single-file checkpoints at the root, `.bin`, `.onnx` and `.msgpack` files beside the
+  safetensors, pictures and documentation are never chosen. The build's size is the chosen files'
+  sizes summed. Only a class name matching an identifier's pattern, or a path of plain characters,
+  is ever repeated in a refusal.
 - **Text to image** takes the shape of the container server it replaces, so an application's code
   does not change: inputs `prompt` (1 to 4,000 characters, required), `negative_prompt` (text),
   `steps` (1–100), `width` and `height` (64–2048, multiples of 16), `guidance` (0–50) and `seed`

@@ -213,14 +213,16 @@ class PytorchEngine(TrainedModelEngine):
     list of tasks (D216): text to image first. A build is a name of the operator's choosing; its
     repositories, pinned to commits, are its `weights`.
 
-    The server is not in this release of the agent: builds can be catalogued and their
-    repositories checked (`pytorch_builds`), and no host or rented machine runs the engine yet."""
+    The server is not in this release of the agent: builds can be catalogued, a repository can be
+    checked (`pytorch_builds`), and no host or rented machine runs the engine yet."""
 
     name: ClassVar[str] = "pytorch"
     default_port: ClassVar[int] = 8192
     builds_on_hub: ClassVar[bool] = False
     installed_by_agent: ClassVar[bool] = True
-    image_words: ClassVar[tuple[str, ...]] = ("pytorch",)
+    #: No words to know its rented images by until it has rented images: a PyTorch base image
+    #: is also where another engine's start may install that engine.
+    image_words: ClassVar[tuple[str, ...]] = ()
     build_tag: ClassVar[re.Pattern[str]] = re.compile(rf"^(?!.*\.\.)(?=.{{1,128}}$){_NAME}(?:/{_NAME})?$")
     build_tag_hint: ClassVar[str] = (
         "a name of your choosing, `my-model` or `owner/my-model`; the repositories are the build's `weights` (D216)"

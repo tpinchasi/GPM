@@ -208,7 +208,8 @@ an NVIDIA card, with no container image and none of your code. **This release do
 The agent's server comes in a later release; until then a host or rented machine on `pytorch` is
 refused when the configuration loads.
 
-What this release does: a `pytorch` build can be written in the catalog and is checked there:
+What this release does: a `pytorch` build can be written in the catalog, where its fields are
+checked as the configuration loads:
 
 ```yaml
 catalog:
@@ -225,10 +226,10 @@ catalog:
 - the repository is pinned to a commit — a branch or a short commit is refused;
 - only safetensors, JSON and the task's tokenizer files are ever fetched; an `include` pattern
   naming `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` files is refused;
-- the pool's check of a repository (used by the console's card, D217, when it comes) refuses one
-  with Python files, pickle-only weights, custom code (`auto_map`), a quantised build
-  (`quantization_config`) or a class not on the task's list, and works out the files a machine
-  would fetch and their size.
+- the pool's check of a repository — for the console's card (D217) when it comes; nothing calls
+  it yet — refuses one with Python files, pickle-only weights, custom code (`auto_map`), a
+  quantised build (`quantization_config`) or a class not on the task's list, and works out the
+  files a machine would fetch and their size.
 
 A text-to-image build takes and answers what the [live-check image
 server](../examples/live-checks/text-to-image-server/server.py) does — `prompt`, `negative_prompt`,

@@ -46,6 +46,10 @@ _PLAIN_PATTERN = re.compile(r"^[A-Za-z0-9_*?][A-Za-z0-9._/*?-]{0,199}$")
 #: A weights file of a variant, as diffusers names them: `name.fp16.safetensors`, or a shard of
 #: one, `name.fp16-00001-of-00002.safetensors`. A file with no variant has no dot in its stem.
 _VARIANT_FILE = re.compile(r"^[^.]+\.(?P<variant>[A-Za-z0-9_]+)(?:-\d{5}-of-\d{5})?\.safetensors$")
+#: A shards' index: `name.safetensors.index.json`, or a variant's, `name.safetensors.index.fp16.json`.
+_INDEX_FILE = re.compile(r"^[^.]+\.safetensors\.index(?:\.(?P<variant>[A-Za-z0-9_]+))?\.json$")
+#: The deepest a JSON file the check reads may nest; the pipelines' own files nest a few levels.
+MAX_DEPTH = 64
 #: The most one JSON file may hold; the largest a known pipeline carries is a tokenizer of ~2.5 MB.
 MAX_JSON_BYTES = 16 * 2**20
 
@@ -120,7 +124,9 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     index = _read(json_texts, "model_index.json")
     components = _components(index, spec, task)
 
-    chosen: dict[str, int] = {}
+    # What the task takes: the files of the folders model_index.json names, by the task's
+    # patterns, of the build's variant — then narrowed by `include`, which never adds one.
+    taken: dict[str, int] = {}
     for path, size in files.items():
         folder, _, name = path.rpartition("/")
         top = path.split("/", 1)[0]
@@ -128,11 +134,15 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
             continue  # a file of no component: a single-file checkpoint, a picture, documentation
         if not any(fnmatch.fnmatchcase(name, pattern) for pattern in spec["files"]):
             continue
-        if name.endswith(".safetensors") and _variant_of(name) != variant:
+        if (name.endswith(".safetensors") or _INDEX_FILE.match(name)) and _variant_of(name) != variant:
             continue
-        if include is not None and not any(fnmatch.fnmatchcase(path, p) for p in include):
-            continue
-        chosen[path] = int(size)
+        if name == "adapter_config.json":
+            # An adapter's settings name the repository or path of a model to load beneath it.
+            raise Refused(f"the component {shown(top)} holds an adapter's configuration; a pytorch build "
+                          "loads no other repository")
+        taken[path] = int(size)
+    chosen = {path: size for path, size in taken.items()
+              if include is None or any(fnmatch.fnmatchcase(path, p) for p in include)}
     for pattern in include or []:
         if not any(fnmatch.fnmatchcase(path, pattern) for path in chosen):
             raise Refused(f"the include pattern {shown(pattern, _PLAIN_PATTERN)} matches no file the task fetches")
@@ -140,9 +150,15 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         raise Refused("the files chosen leave out model_index.json")
     for component in sorted(components):
         _component_has_its_files(component, files, chosen, variant)
+    for path in sorted(set(taken) - set(chosen)):
+        if not path.endswith(".safetensors"):
+            raise Refused(f"the include leaves out {shown(path, _PLAIN_PATH)}, which its component needs")
 
     for path in sorted(p for p in chosen if p.endswith(".json")):
-        _check_classes(_read(json_texts, path), allowed_classes(task), path)
+        parsed = _read(json_texts, path)
+        _check_classes(parsed, allowed_classes(task), path)
+        if _INDEX_FILE.match(path.rsplit("/", 1)[-1]):
+            _shards_are_chosen(path, parsed, chosen)
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()))
 
 
@@ -184,7 +200,7 @@ def _read(json_texts: Mapping[str, str | bytes], path: str) -> Any:
     text = json_texts.get(path)
     if text is None:
         raise Refused(f"{shown(path, _PLAIN_PATH)} was not read; every JSON file a machine fetches is checked")
-    if len(text) > MAX_JSON_BYTES:
+    if len(text.encode() if isinstance(text, str) else text) > MAX_JSON_BYTES:
         raise Refused(f"{shown(path, _PLAIN_PATH)} is larger than a JSON file the check reads")
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -222,8 +238,21 @@ def _components(index: dict[str, Any], spec: dict[str, Any], task: str) -> set[s
 
 
 def _variant_of(name: str) -> Optional[str]:
-    found = _VARIANT_FILE.match(name)
+    """The precision variant a weights file, or a shards' index, is of; None for one of no variant
+    and for every other file."""
+    found = _VARIANT_FILE.match(name) or _INDEX_FILE.match(name)
     return found.group("variant") if found else None
+
+
+def _shards_are_chosen(path: str, index: Any, chosen: Mapping[str, int]) -> None:
+    """Every shard a chosen index names is fetched too, or the weights would load half."""
+    folder = path.rpartition("/")[0]
+    weight_map = index.get("weight_map") if isinstance(index, dict) else None
+    if not isinstance(weight_map, dict):
+        raise Refused(f"{shown(path, _PLAIN_PATH)} is a shards' index with no weight_map")
+    for shard in set(weight_map.values()):
+        if not isinstance(shard, str) or "/" in shard or f"{folder}/{shard}" not in chosen:
+            raise Refused(f"the shards {shown(path, _PLAIN_PATH)} names are not all among the files chosen")
 
 
 def _component_has_its_files(component: str, files: Mapping[str, int], chosen: Mapping[str, int],
@@ -251,22 +280,28 @@ def _component_has_its_files(component: str, files: Mapping[str, int], chosen: M
 
 
 def _check_classes(value: Any, allowed: frozenset[str], path: str) -> None:
-    """Every key and class field of one JSON file, at any depth."""
-    if isinstance(value, list):
-        for item in value:
-            _check_classes(item, allowed, path)
-        return
-    if not isinstance(value, dict):
-        return
-    for key, item in value.items():
-        if key in REFUSED_KEYS:
-            words = "custom code (auto_map)" if key == "auto_map" else "a quantised build (quantization_config)"
-            raise Refused(f"{shown(path, _PLAIN_PATH)} names {words}; a pytorch build runs neither")
-        if key in CLASS_FIELDS and item is not None:
-            names = item if key == "architectures" and isinstance(item, list) else [item]
-            for name in names:
-                if not isinstance(name, str):
-                    raise Refused(f"{shown(path, _PLAIN_PATH)}'s {key} is not a class name")
-                if name not in allowed:
-                    raise Refused(f"{shown(path, _PLAIN_PATH)} names the class {shown(name)}, which is not on the task's list")
-        _check_classes(item, allowed, path)
+    """Every key and class field of one JSON file, at any depth up to `MAX_DEPTH` — walked with a
+    stack of its own, so no file can exhaust the interpreter's."""
+    stack = [(value, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            raise Refused(f"{shown(path, _PLAIN_PATH)} nests deeper than a JSON file the check reads")
+        if isinstance(value, list):
+            stack.extend((item, depth + 1) for item in value)
+            continue
+        if not isinstance(value, dict):
+            continue
+        for key, item in value.items():
+            if key in REFUSED_KEYS:
+                words = "custom code (auto_map)" if key == "auto_map" else "a quantised build (quantization_config)"
+                raise Refused(f"{shown(path, _PLAIN_PATH)} names {words}; a pytorch build runs neither")
+            if key in CLASS_FIELDS and item is not None:
+                names = item if key == "architectures" and isinstance(item, list) else [item]
+                for name in names:
+                    if not isinstance(name, str):
+                        raise Refused(f"{shown(path, _PLAIN_PATH)}'s {key} is not a class name")
+                    if name not in allowed:
+                        raise Refused(f"{shown(path, _PLAIN_PATH)} names the class {shown(name)}, which is not "
+                                      "on the task's list")
+            stack.append((item, depth + 1))

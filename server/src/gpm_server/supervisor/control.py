@@ -633,7 +633,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "inputs": list(variant.inputs) if variant.inputs is not None else None,
                     # A container build's weights from the hub (D208), shown on its profile; a
                     # pytorch build's repositories, as a list (D216).
-                    "weights": (variant.weights_said() if isinstance(variant.weights, list)
+                    "weights": (variant.weights_said() if variant.engine == "pytorch"
                                 else variant.weights.model_dump(exclude_none=True) if variant.weights is not None else None),
                 })
         return found

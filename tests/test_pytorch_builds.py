@@ -127,6 +127,55 @@ def test_no_machine_runs_pytorch_in_this_release():
     assert "no machine serves it yet" in config(BUILD)._why_not_rented("pytorch")
 
 
+RENTED = {"provider": "fake", "image": "registry.example/base:1",
+          "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.60}}
+CHAT_BUILDS = {"variants": [{"tag": "chatter:7b"}, {"tag": "owner/chatter", "engine": "vllm"}]}
+
+
+def renting(rented, drawing=None):
+    """A pool renting as `rented` says; `drawing` a catalog entry of its own, if any."""
+    catalog = {"chatter": CHAT_BUILDS, **({"drawing": drawing} if drawing else {})}
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]}, "catalog": catalog,
+        "hosts": [{"id": "mac", "kind": "local", "models": ["chatter"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        "rented": {**RENTED, **rented},
+    })
+
+
+DRAWING = {"variants": [BUILD], "workloads_only": True}
+
+
+@pytest.mark.parametrize(("rented", "drawing", "said"), [
+    ({"engine": "pytorch", "models": ["drawing"]}, DRAWING, "rented.engine rents machines on pytorch"),
+    ({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}, None,
+     "rented.engine_setup.pytorch rents machines on pytorch"),
+    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}}}, DRAWING, "no machine serves it yet"),
+    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}, "chat": {"chatter": "chatter:7b"}},
+      "rent_profiles": ["chat", "draw"]}, DRAWING, "no machine serves it yet"),
+])
+def test_no_machine_is_rented_on_pytorch_in_this_release(rented, drawing, said):
+    """A shared lease or a workload renting for a pytorch build would pay for machines that never serve."""
+    with pytest.raises(ValueError, match=said):
+        renting(rented, drawing)
+
+
+def test_another_engine_may_still_start_from_a_pytorch_base_image():
+    """The engine has no rented images yet, so no image is taken to be built for it."""
+    loaded = renting({"engine": "vllm", "image": "registry.example/pytorch:2.5-cuda",
+                      "engine_start": "pip install vllm && vllm serve $MODEL"})
+    assert loaded.rented_engines() == ["vllm"]
+
+
+def test_an_onnx_build_takes_no_task_dtype_or_variant():
+    onnx = {"tag": "owner/pets/model.onnx", "engine": "onnx",
+            "spec": {"inputs": {"a": {"as": "tensor", "input": "a"}}, "outputs": {"b": {"as": "tensor", "output": "b"}}}}
+    for key, value in (("task", "text-to-image"), ("dtype", "float16"), ("variant", "fp16")):
+        with pytest.raises(ValueError, match="are a pytorch build's"):
+            config({**onnx, key: value})
+
+
 def test_a_pytorch_build_beside_a_container_build_leaves_the_container_serving():
     image = "registry.example/me/drawer@sha256:" + "a" * 64
     loaded = PoolConfig.model_validate({
@@ -218,14 +267,17 @@ def transformer_pipeline():
         "scheduler/scheduler_config.json": json.dumps({"_class_name": "FlowMatchEulerDiscreteScheduler"}),
         "text_encoder/config.json": json.dumps({"architectures": ["CLIPTextModel"]}),
         "text_encoder_2/config.json": json.dumps({"architectures": ["T5EncoderModel"]}),
-        "text_encoder_2/model.safetensors.index.json": json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors"}}),
+        "text_encoder_2/model.safetensors.index.json": json.dumps({"weight_map": {
+            "a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}),
         "tokenizer/vocab.json": json.dumps({"a": 0}),
         "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "CLIPTokenizer"}),
         "tokenizer_2/tokenizer.json": json.dumps({"model": {"type": "Unigram"}}),
         "tokenizer_2/tokenizer_config.json": json.dumps({"tokenizer_class": "T5Tokenizer",
                                                          "added_tokens_decoder": {"0": {"content": "<pad>"}}}),
         "transformer/config.json": json.dumps({"_class_name": "FluxTransformer2DModel", "guidance_embeds": False}),
-        "transformer/diffusion_pytorch_model.safetensors.index.json": json.dumps({"weight_map": {}}),
+        "transformer/diffusion_pytorch_model.safetensors.index.json": json.dumps({"weight_map": {
+            "a": "diffusion_pytorch_model-00001-of-00002.safetensors",
+            "b": "diffusion_pytorch_model-00002-of-00002.safetensors"}}),
         "vae/config.json": json.dumps({"_class_name": "AutoencoderKL"}),
     }
     return files, texts
@@ -311,6 +363,84 @@ def test_a_quantization_config_in_a_component_is_refused():
 def test_a_python_file_anywhere_is_refused():
     files, texts = unet_pipeline()
     refused({**files, "pipeline.py": 1200}, texts, r"Python code \(a \.py file\)")
+    refused({**files, "unet/Modeling.PY": 1200}, texts, r"Python code")
+
+
+def test_an_adapter_configuration_is_refused():
+    files, texts = unet_pipeline()
+    texts["text_encoder/adapter_config.json"] = json.dumps({"base_model_name_or_path": "someone/else"})
+    refused({**files, "text_encoder/adapter_config.json": 300}, texts, "adapter's configuration")
+
+
+def test_deeply_nested_json_is_refused_not_a_crash():
+    files, texts = unet_pipeline()
+    for depth in (100, 1200, 10000):
+        refused(files, {**texts, "unet/config.json": "[" * depth + "]" * depth}, "nests deeper|not JSON")
+
+
+def test_include_may_not_drop_what_a_component_needs():
+    files, texts = unet_pipeline()
+    everything = ["model_index.json", "scheduler/*", "text_encoder*/*", "tokenizer*/*", "unet/*", "vae/*"]
+    without_config = [*everything[:-2], "unet/*.safetensors", "vae/*"]
+    refused(files, texts, "leaves out unet/config.json", include=without_config)
+    refused(files, texts, "leaves out tokenizer/merges.txt",
+            include=[*everything[:3], "tokenizer/*.json", "tokenizer_2/*", "unet/*", "vae/*"])
+    files, texts = transformer_pipeline()
+    refused(files, texts, "shards", include=["model_index.json", "scheduler/*", "text_encoder*/*", "tokenizer*/*",
+                                             "transformer/*.json", "transformer/*-00001-*", "vae/*"])
+
+
+def test_a_shards_index_must_name_shards_that_are_chosen():
+    files, texts = transformer_pipeline()
+    texts["transformer/diffusion_pytorch_model.safetensors.index.json"] = json.dumps(
+        {"weight_map": {"a": "../elsewhere.safetensors"}})
+    refused(files, texts, "shards")
+
+
+def test_only_the_variants_shard_index_is_taken():
+    files, texts = unet_pipeline()
+    for variant_name in ("", ".fp16"):
+        path = f"unet/diffusion_pytorch_model.safetensors.index{variant_name}.json"
+        files[path] = 100
+        shard = "diffusion_pytorch_model.fp16.safetensors" if variant_name else "diffusion_pytorch_model.safetensors"
+        texts[path] = json.dumps({"weight_map": {"a": shard}})
+    plain = check_repository("text-to-image", files, texts)
+    half = check_repository("text-to-image", files, texts, variant="fp16")
+    assert "unet/diffusion_pytorch_model.safetensors.index.json" in plain.files
+    assert "unet/diffusion_pytorch_model.safetensors.index.fp16.json" not in plain.files
+    assert "unet/diffusion_pytorch_model.safetensors.index.fp16.json" in half.files
+    assert "unet/diffusion_pytorch_model.safetensors.index.json" not in half.files
+
+
+def test_a_pipeline_with_a_safety_checker_and_feature_extractor_is_accepted():
+    """A UNet pipeline whose index names a component by a diffusers pipeline module (`stable_diffusion`)."""
+    files = {"model_index.json": 541, "scheduler/scheduler_config.json": 300,
+             "feature_extractor/preprocessor_config.json": 342, "safety_checker/config.json": 4000,
+             "safety_checker/model.safetensors": 1215981830, "safety_checker/pytorch_model.bin": 1216064769,
+             "text_encoder/config.json": 600, "text_encoder/model.safetensors": 492265168,
+             "tokenizer/merges.txt": 524619, "tokenizer/vocab.json": 1059962, "tokenizer/tokenizer_config.json": 800,
+             "unet/config.json": 900, "unet/diffusion_pytorch_model.safetensors": 3438167536,
+             "vae/config.json": 600, "vae/diffusion_pytorch_model.safetensors": 334643268}
+    texts = {
+        "model_index.json": model_index("StableDiffusionPipeline", {
+            "feature_extractor": ["transformers", "CLIPImageProcessor"],
+            "safety_checker": ["stable_diffusion", "StableDiffusionSafetyChecker"],
+            "scheduler": ["diffusers", "PNDMScheduler"], "text_encoder": ["transformers", "CLIPTextModel"],
+            "tokenizer": ["transformers", "CLIPTokenizer"], "unet": ["diffusers", "UNet2DConditionModel"],
+            "vae": ["diffusers", "AutoencoderKL"]}),
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "PNDMScheduler"}),
+        "feature_extractor/preprocessor_config.json": json.dumps({"feature_extractor_type": "CLIPFeatureExtractor"}),
+        "safety_checker/config.json": json.dumps({"architectures": ["StableDiffusionSafetyChecker"],
+                                                  "text_config": {"architectures": None}}),
+        "text_encoder/config.json": json.dumps({"architectures": ["CLIPTextModel"]}),
+        "tokenizer/vocab.json": json.dumps({"a": 0}),
+        "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "CLIPTokenizer"}),
+        "unet/config.json": json.dumps({"_class_name": "UNet2DConditionModel"}),
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderKL"}),
+    }
+    found = check_repository("text-to-image", files, texts)
+    assert found.class_name == "StableDiffusionPipeline"
+    assert "safety_checker/model.safetensors" in found.files and "safety_checker/pytorch_model.bin" not in found.files
 
 
 def test_pickle_only_weights_are_refused():
@@ -387,7 +517,7 @@ def test_a_path_a_machine_would_not_write_is_refused():
     refused({**files, "unet/../../etc/x.json": 1}, texts, "would not write")
 
 
-def test_the_declared_task_must_be_the_repositorys():
+def test_an_unknown_task_or_a_repository_with_no_index_is_refused():
     files, texts = unet_pipeline()
     with pytest.raises(Refused, match="not on the engine's list"):
         check_repository("text-to-video", files, texts)
