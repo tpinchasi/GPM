@@ -717,7 +717,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             # serves those, whether or not the shared set names them.
                             _pinned(
                                 variants_for_host(list(host.builds), supervisor.config.catalog,
-                                                  frozenset(fleet.rented.capabilities), supervisor.config.rented_engine())
+                                                  frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)
                                 if host.builds else rented_variants,
                                 host.builds),
                             getattr(host, "resident", frozenset()),
@@ -731,7 +731,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         # What this machine runs, and what it was bought to serve (D93, D94).
                         # Neither was visible anywhere, so a pool buying the wrong thing looked
                         # exactly like one buying the right thing.
-                        "engine": supervisor.config.rented_engine(),
+                        "engine": fleet.engine_of(host).name,
                         "bought_for": list(host.models),
                         "image": host.instance.spec.image if getattr(host, "instance", None) and getattr(host.instance, "spec", None) else None,
                         "machine": host.offer.machine_id,

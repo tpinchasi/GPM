@@ -114,11 +114,11 @@ def test_a_build_the_catalog_does_not_list_is_refused():
         config(profiles={"chat": {BIG: "someone/Else-26B"}})
 
 
-def test_a_build_rented_hosts_cannot_run_is_refused():
-    # Ollama's build in a pool renting vLLM: a profile of another engine (D211), refused until
-    # renting follows each profile's engine.
-    with pytest.raises(ValueError, match="comes with D211's second stage"):
-        config(profiles={"chat": {BIG: "big:26b"}})
+def test_a_profile_of_another_engines_build_rents_that_engine():
+    # Ollama's build in a pool renting vLLM: once refused as a build rented hosts cannot run; now a
+    # profile whose machines run Ollama (D211).
+    cfg = config(profiles={"chat": {BIG: "big:26b"}})
+    assert cfg.profile_engine("chat") == "ollama" and cfg.rented_engines() == ["ollama"]
 
 
 def test_a_profile_naming_a_model_outside_the_set_is_refused():

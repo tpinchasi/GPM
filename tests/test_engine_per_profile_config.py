@@ -102,11 +102,12 @@ def test_a_profile_mixing_two_engines_is_refused():
         config({"mixed": {EMBED: "embed:v1", IMAGES: PAINTER}}, containers=True)
 
 
-def test_until_the_second_stage_every_profile_runs_rented_engine():
-    with pytest.raises(ValueError, match=r"more than one engine \(ollama, container\).*D211's second stage"):
-        config({"chat": [CHAT], "images": [IMAGES]}, containers=True)
-    with pytest.raises(ValueError, match="D211's second stage"):
-        config({"embed": {EMBED: "org/Embed-v1"}}, rent=["embed"])  # a vLLM build, rented.engine ollama
+def test_profiles_on_several_engines_are_rented_side_by_side():
+    loaded = config({"chat": [CHAT], "images": [IMAGES]}, containers=True)
+    assert loaded.rented_engines() == ["ollama", "container"]
+    assert "container" in loaded.engines_in_use()
+    vllm = config({"embed": {EMBED: "org/Embed-v1"}}, rent=["embed"])  # a vLLM build, rented.engine ollama
+    assert vllm.rented_engines() == ["vllm"]
 
 
 def test_a_pool_without_profiles_rents_rented_engine():
@@ -249,6 +250,4 @@ def test_unmarked_builds_go_with_the_engine_the_others_name():
     loaded = _not_set_up(profiles, {CHAT: CATALOG[CHAT], EMBED: CATALOG[EMBED]}, [CHAT, EMBED],
                          [{**LAPTOP, "models": [CHAT, EMBED]}], engine="ollama")
     assert loaded.profile_engine("p") == "vllm"
-    with pytest.raises(ValueError, match=r"more than one engine \(ollama, vllm\)") as refused:
-        config(profiles)
-    assert "holds builds for" not in str(refused.value), "not refused as mixed"
+    assert config(profiles).profile_engine("p") == "vllm", "where renting is set up too: not refused as mixed"

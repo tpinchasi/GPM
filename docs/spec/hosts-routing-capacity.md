@@ -420,9 +420,14 @@ rented:
   naming `rented.engine` under `engine_setup` too is refused, as are `auto`, a hosted API, `container`
   (its build carries its image and start) and an engine not installed. Each engine's setup is held
   to that engine as `rented.engine`'s is: its options, its images' words, its start's words, what its
-  builds need of the image. **Not yet rented side by side**: until renting follows each profile's
-  engine (D211's second stage), every profile must run `rented.engine`, and a file whose profiles
-  run another is refused, saying so.
+  builds need of the image.
+- **Profiles on several engines are rented side by side** (D211). Each machine is searched for,
+  imaged, started and recorded with its profile's engine: the card and disk its builds need, its
+  engine's image (a container profile's build is its image, D183) and least driver, that engine's
+  start, options and port, and the agent and weights its engine needs. What a host runs is kept in
+  its record (`engine`, `engine_port`, D93), so a restarted supervisor, a restart, and the router's
+  host table follow the machine, not what the pool buys now. A workload group's machine runs the
+  engine its builds name the same way.
 - With `rent_profiles` empty the pool rents as it did before profiles: `rented.models` and
   `pool.models_per_host` decide, and `rented.engine_proxy` puts the router on every machine.
   `models_per_host` still says what *configured* hosts hold.

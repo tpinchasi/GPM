@@ -12,7 +12,7 @@ import ipaddress
 import os
 import re
 from pathlib import Path
-from typing import Any, ClassVar, Iterable, Literal, Optional
+from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional
 from urllib.parse import urlparse
 
 import yaml
@@ -2269,17 +2269,28 @@ class PoolConfig(BaseModel):
         A build naming no engine is any machine engine's (`_for_engine`), so it goes with the
         others; a profile none of whose builds names one runs `rented.engine`, as does no profile,
         or one not defined. A profile whose builds name two engines is refused when the file loads."""
-        engines = self._profile_build_engines(name) if name else []
+        if not name or self.rented is None:
+            return self.rented_engine()
+        return self.builds_engine(_profile_mapping(self.rented.model_profiles.get(name) or {}))
+
+    def builds_engine(self, builds: Mapping[str, str]) -> str:
+        """The engine a machine fetching these builds runs (D211): the one engine they name, a build
+        naming none going with the others; `rented.engine` where none names one (or, refused at
+        load for a profile, where they name two)."""
+        engines = self._build_engines(builds)
         return engines[0] if len(engines) == 1 else self.rented_engine()
 
     def _profile_build_engines(self, name: str) -> list[str]:
-        """Every engine this profile's builds name, in its order. A build naming none is left out —
-        it runs on whichever the others name — as is a build the catalog does not list, which is
-        refused by its own check."""
         if self.rented is None:
             return []
+        return self._build_engines(_profile_mapping(self.rented.model_profiles.get(name) or {}))
+
+    def _build_engines(self, builds: Mapping[str, str]) -> list[str]:
+        """Every engine these builds name, in their order. A build naming none is left out — it runs
+        on whichever the others name — as is a build the catalog does not list, which is refused by
+        its own check."""
         found: list[str] = []
-        for model, build in _profile_mapping(self.rented.model_profiles.get(name) or {}).items():
+        for model, build in builds.items():
             entry = self.catalog.get(model)
             variants = entry.variants if entry else [Variant(tag=model)]
             match = next((v for v in variants if v.tag == build), None)
@@ -2392,8 +2403,8 @@ class PoolConfig(BaseModel):
                 )
 
     def _each_profile_runs_one_engine(self) -> None:
-        """A machine runs one engine, so a profile's builds run on one (D211). And until renting
-        follows each profile's engine (D211's second stage), every profile runs `rented.engine`."""
+        """A machine runs one engine, so a profile's builds run on one, and one a rented machine can
+        run (D211)."""
         if self.rented is None or not self.rented.set_up:
             return
         for name in self.rented.model_profiles:
@@ -2409,13 +2420,6 @@ class PoolConfig(BaseModel):
                     f"rented.model_profiles.{name} holds builds for {self.profile_engine(name)}, which a rented machine "
                     f"cannot run: {why}. Give it builds a rented machine runs"
                 )
-        others = sorted({self.profile_engine(name) for name in self.rented.model_profiles} - {self.rented_engine()})
-        if others:
-            raise ValueError(
-                f"rented profiles run on more than one engine ({', '.join([self.rented_engine(), *others])}); renting "
-                f"them side by side comes with D211's second stage. Until then, give every profile builds for "
-                f"rented.engine ({self.rented_engine()})"
-            )
 
     def engine_kinds(self, name: str) -> frozenset[str]:
         """What the named engine serves (D142); chat and embeddings for one not installed."""
@@ -2797,21 +2801,24 @@ class PoolConfig(BaseModel):
         (D183): the one model they may hold's build for the engine — None otherwise. For a
         profile (D211): its one model's container build, where the profile runs containers."""
         if profile is not None:
-            if self.rented is None or self.profile_engine(profile) != CONTAINER_ENGINE:
+            if self.rented is None:
                 return None
-            mapping = _profile_mapping(self.rented.model_profiles.get(profile) or {})
-            if len(mapping) != 1:
-                return None
-            ((model, build),) = mapping.items()
-            entry = self.catalog.get(model)
-            return next((v for v in (entry.variants if entry else []) if v.tag == build and v.engine == CONTAINER_ENGINE),
-                        None)
+            return self.container_build_of(_profile_mapping(self.rented.model_profiles.get(profile) or {}))
         if self.rented is None or self.rented_engine() != CONTAINER_ENGINE:
             return None
         names = self._models_rented_hosts_may_hold()
         if len(names) != 1 or names[0] not in self.catalog:
             return None
         return next((v for v in self.catalog[names[0]].variants if v.engine == CONTAINER_ENGINE), None)
+
+    def container_build_of(self, builds: Mapping[str, str]) -> Optional[Variant]:
+        """The container build a machine fetching these builds starts from (D183, D211): their one
+        model's, where they run containers — None otherwise."""
+        if len(builds) != 1 or self.builds_engine(builds) != CONTAINER_ENGINE:
+            return None
+        ((model, build),) = builds.items()
+        entry = self.catalog.get(model)
+        return next((v for v in (entry.variants if entry else []) if v.tag == build and v.engine == CONTAINER_ENGINE), None)
 
     def _rented_container_builds_can_start(self) -> None:
         """A rented machine is one image, started by the build's own `start` (D183): one model,

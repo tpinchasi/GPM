@@ -599,11 +599,16 @@ class Supervisor:
         """Ask the registry for the rented engine's newest release when it is due (D177): in the
         background, never on a pass's way, never twice at once; only where the pool names no image."""
         fleet = self.fleet
-        if fleet is None or self.config.rented is None or not self.config.rented.tracks_latest:
+        if fleet is None or self.config.rented is None:
             return
         if self._image_refresh is not None and not self._image_refresh.done():
             return
-        engines = [self.config.rented_engine()]
+        # Every engine the pool rents machines of whose setup names no image (D177, D211); another
+        # engine's container profiles start from their builds' images, which have no releases.
+        engines = [e for e in self.config.rented_engines() if self.config.rented_setup(e).tracks_latest
+                   and (e != "container" or e == self.config.rented_engine())]
+        if not engines:
+            return
         if fleet.image_tracker.due(engines):
             self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines), name="gpm:engine-images")
 
@@ -1783,14 +1788,20 @@ class Supervisor:
             return
         rented = self.config.rented
         capabilities = frozenset(rented.capabilities)
-        variants = variants_for_host(
-            self._rented_models(), self.config.catalog, capabilities, self.config.rented_engine()
-        )
+        by_engine: dict[str, dict] = {}
+
+        def shared(engine: str) -> dict:
+            # What a shared host of this engine may be asked for (D211): each engine's own builds.
+            if engine not in by_engine:
+                by_engine[engine] = variants_for_host(self._rented_models(), self.config.catalog, capabilities, engine)
+            return by_engine[engine]
+
         live = set()
         for host_id, host in self.fleet.hosts.items():
             if host.released or not host.dial_url:
                 continue
             live.add(host_id)
+            engine = self.fleet.engine_of(host).name
             self.table.publish(
                 HostRow(
                     host_id=host_id,
@@ -1803,10 +1814,11 @@ class Supervisor:
                     capabilities=tuple(rented.capabilities),
                     # A workload's host advertises its own model and nothing else; a shared host never
                     # advertises a workload's (D115, the review's finding 7).
-                    variants=self._rented_variants_of(host, variants if not host.workload else variants_for_host(
-                        list(host.builds or {}), self.config.catalog, capabilities, self.config.rented_engine())),
+                    variants=self._rented_variants_of(host, shared(engine) if not host.workload else variants_for_host(
+                        list(host.builds or {}), self.config.catalog, capabilities, engine), engine),
                     resident=getattr(host, "resident", frozenset()),
-                    engine=self.config.rented_engine(),
+                    # The engine this machine was rented to run (D93, D211), whatever the pool buys now.
+                    engine=engine,
                     lease_id=host.lease_id,
                     provider_ref=self.fleet.published_ref(host),
                     hourly_rate=host.bid_hourly,
@@ -1821,7 +1833,7 @@ class Supervisor:
             if row.kind in RENTED_KINDS and row.host_id not in live and row.host_id not in held_back:
                 self.table.remove(row.host_id)
 
-    def _rented_variants_of(self, host: Any, variants: dict) -> dict:
+    def _rented_variants_of(self, host: Any, variants: dict, engine: Optional[str] = None) -> dict:
         """What the router may resolve each model to on this rented host: the build its profile
         named, where it was bought as one (D111) — the same model may be a different build on
         another host — and otherwise every build the catalog offers rented hosts."""
@@ -1835,7 +1847,7 @@ class Supervisor:
                     # A build the profile has since dropped: still what this machine holds.
                     v for v in literal_variants_for_host(
                         [name], self.config.catalog, frozenset(self.config.rented.capabilities),
-                        self.config.rented_engine(),
+                        engine or self.config.rented_engine(),
                     ).values() if v.tag == builds[name]
                 )
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
