@@ -115,8 +115,10 @@ def test_a_build_the_catalog_does_not_list_is_refused():
 
 
 def test_a_build_rented_hosts_cannot_run_is_refused():
-    with pytest.raises(ValueError, match="rented hosts cannot serve"):
-        config(profiles={"chat": {BIG: "big:26b"}})  # Ollama's tag, on a vLLM host
+    # Ollama's build in a pool renting vLLM: a profile of another engine (D211), refused until
+    # renting follows each profile's engine.
+    with pytest.raises(ValueError, match="comes with D211's second stage"):
+        config(profiles={"chat": {BIG: "big:26b"}})
 
 
 def test_a_profile_naming_a_model_outside_the_set_is_refused():

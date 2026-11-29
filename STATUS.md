@@ -44,6 +44,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **D211, an engine per rented profile, built in stages on `feature/engine-per-profile`** (gpm-server 0.61.0, local, stacked on #120). **Stage 1 (configuration) is built**: profiles listing models alone, each profile's engine read from its builds (mixed refused), `rented.engine_setup.<engine>`, and the configuration's helpers taking a profile or an engine (`profile_engine`, `rented_engines`, `rented_setup`, `rented_image(engine, profile)`, `engine_port(engine, profile)`, `rented_container_build(profile)`, `image_needs(tags, engine)`). Until stage 2 a profile of another engine than `rented.engine` is refused. Next: **stage 2**, renting follows each host's profile and engine (start script, readiness, sizing, image, replacements, the published host rows), and the refusal lifted; then **stage 3**, the console.
 - **Pull requests #119 (`fix/live-check-findings`, 0.59.0 / 0.22.0) and #120 (`feature/container-weights`, 0.60.0 / 0.23.0; D208, D209, D210), stacked: merge #119 first.** Pushed 2026-11-29. #120 holds:
   - a container build's `weights` fetched from the hub by the agent, with the agent going first (`--in-place`) on a rented machine that is the image;
   - download speeds measured and used instead of advertised ones;
@@ -110,7 +111,6 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **D211, an engine per rented profile (proposed, not built)**: a rented machine runs its profile's engine, read from its builds, so one pool rents Ollama and container machines side by side; machine setup by engine; a profile may name its models alone where each has one build. Written on `docs/engine-per-profile` for the owner's review before any code.
 - **Restore `~/gpm-pool`'s rented section to Ollama `gemma4:31b` with Vast and Verda on?** Asked 2026-11-29; the owner asked why it is in the file rather than the console first. A pool's rented machines run one engine, so FLUX (container) and Gemma (Ollama) cannot both be rented today.
 - **One image per provider for a build?** A build names one image for every provider; Vast's own image is likely cached on Vast, RunPod's on RunPod. Not proposed yet; recorded as a finding.
 - **The benchmark's spend** (next action 5).
@@ -198,6 +198,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-11-29 | **D211 stage 1 (configuration) built** on the owner's word ("build it in stages"): profile shorthand, a profile's engine from its builds, `rented.engine_setup`, engine- and profile-aware configuration helpers and checks; a file whose profiles run another engine than `rented.engine` is refused until stage 2. |
 | 2026-11-29 | **#120 takes D210 and the console's hub weights** (pushed on the owner's word; full suite 3,252 passed). **D211 proposed**: one engine per rented machine, its profile's, so one pool rents several engines; a profile may list models alone where each has one build. Written for review, not built. |
 | 2026-11-29 | **Both branches pushed; pull requests #119 and #120 opened** (gitleaks clean; #120 stacked on #119). **D210**: a provider plug-in declares `needs_pool_ssh_key` when its machines hold none of the account's SSH keys (RunPod's does); a change that leaves it enabled without a usable `rented.ssh_key` (key and `.pub`) is refused however it arrives (plan, raw save, rollback, followed edit, Providers screen) and every preview shows it; a pool already in that state takes other edits; and at rental time the connection is not searched and no offer of it is created, with the reason shown with the provider's errors. Reviewed independently: it had refused every edit on a pool already in that state, and the Providers screen's preview said such an account would work; both fixed, with tests. Adding RunPod from the console still needs `rented.ssh_key` typed into the file first (no console field for it). Added to #120. **Console**: Add a trained model now takes D208's hub `weights` (repository and file patterns), and Test lists the repository as the agent will (files and size, or the pattern that matches nothing), on the owner's word. |
 | 2026-11-28 | **Live check 12 (FLUX.1-schnell rented) passes, on D208 and D209.** Five failed tries taught it:

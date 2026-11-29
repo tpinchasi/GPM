@@ -399,9 +399,25 @@ rented:
   request, and beside an operator's own `engine_start`. A small model in a split profile is split
   too; give a large model a profile of its own to avoid that.
 - The file refuses: a rented profile that is not defined; a profile holding a model outside the
-  set; a build the catalog does not list for that model, or one rented hosts cannot run; naming
+  set; a build the catalog does not list for that model, or one its profile's engine cannot run; naming
   `rented.models` beside `rent_profiles`; and a model in the set held by no configured host and
   no rented profile.
+- **A profile may list its models alone** (D211): `chat: [gemma4]`, where each model has exactly one
+  build a rented machine can run (a build naming no engine counts; a hosted API's does not). The file
+  is read as if each model's build were written. A model with several such builds needs the build
+  said, and listing it alone is refused with the builds to choose from; one with none is refused.
+  Both forms may sit in one file.
+- **A profile's engine is its builds'** (D211): a build naming no engine takes `rented.engine`. A
+  profile whose builds run on two engines is refused — a machine runs one engine. Machines of an
+  engine other than `rented.engine` start as `rented.engine_setup.<engine>` says (`image`, `images`,
+  `engine_start`, `engine_options`, `engine_port`, each as its top-level namesake), or with that
+  engine's defaults where it has no entry; the top-level fields are `rented.engine`'s setup, so
+  naming `rented.engine` under `engine_setup` too is refused, as are `auto`, a hosted API, `container`
+  (its build carries its image and start) and an engine not installed. Each engine's setup is held
+  to that engine as `rented.engine`'s is: its options, its images' words, its start's words, what its
+  builds need of the image. **Not yet rented side by side**: until renting follows each profile's
+  engine (D211's second stage), every profile must run `rented.engine`, and a file whose profiles
+  run another is refused, saying so.
 - With `rent_profiles` empty the pool rents as it did before profiles: `rented.models` and
   `pool.models_per_host` decide, and `rented.engine_proxy` puts the router on every machine.
   `models_per_host` still says what *configured* hosts hold.
