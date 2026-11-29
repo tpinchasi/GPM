@@ -2518,6 +2518,8 @@ function setupDraft(s) {
     image: s.image_named || "",
     engine_start: s.engine_start || "",
     engine_options: [...(s.engine_options || [])],
+    // Not edited here, and sent back as the file says it: a save never drops what it does not show.
+    engine_port: s.port_named ?? null,
   };
 }
 
@@ -2527,13 +2529,17 @@ function engineDraft(status) {
   const images = (e.images || []).filter((i) => i.min_driver);
   const made = profilesFromStatus(status, rented);
   const setups = {};
-  for (const [engine, s] of Object.entries(e.setups || {})) if (engine !== rented) setups[engine] = setupDraft(s);
-  setups[rented] = {
-    images: images.length ? images.map((i) => ({ ...i })) : null,
-    image: e.image || "",
-    engine_start: e.engine_start || "",
-    engine_options: [...(e.engine_options || [])],
-  };
+  for (const [engine, s] of Object.entries(e.setups || {})) setups[engine] = setupDraft(s);
+  // A supervisor older than D211 says only rented.engine's, in the older fields.
+  if (!setups[rented]) {
+    setups[rented] = {
+      images: images.length ? images.map((i) => ({ ...i })) : null,
+      image: e.image || "",
+      engine_start: e.engine_start || "",
+      engine_options: [...(e.engine_options || [])],
+      engine_port: null,
+    };
+  }
   return {
     // The engine of a build that names none, and of a workload without a profile (rented.engine);
     // each profile runs its own builds' engine (D211).
@@ -2568,6 +2574,14 @@ function profileEngine(status, d, profile) {
   const named = [...new Set(profile.models.filter((m) => m.build).map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
   if (named.length > 1) return { engine: null, mixed: named };
   return { engine: named[0] || (profile.models.length ? d.rented : null), mixed: null };
+}
+
+// Whether this engine fetches a build named so as written (D211): its own rule, as the server
+// publishes it, or any name where it states none.
+function fetchable(status, engine, tag) {
+  const offer = (status.engine.offers || {})[engine] || {};
+  if (!offer.fetch_pattern) return true;
+  try { return new RegExp(offer.fetch_pattern).test(tag); } catch (error) { return true; }
 }
 
 // The engines a rented machine can run, what a profile may pick builds of (D211).
@@ -2625,6 +2639,11 @@ function profilesTab(status, draw) {
       el("p", { class: "muted", style: "margin-top:0" },
         "Each machine runs one engine: its profile's, read from the variants it holds. A profile's variants are one engine's; "
         + "each engine's image and start are under Machine setup."),
+      el("div", { class: "row default-engine" },
+        el("span", {}, "Builds that name no engine, and workloads without a profile, run on"),
+        el("select", { "aria-label": "rented.engine", onchange: (ev) => { d.rented = ev.target.value; d.migrated = false; draw(); } },
+          ...[...new Set([d.rented, ...rentableEngines(status, d)])].map((name) =>
+            el("option", { value: name, ...(d.rented === name ? { selected: true } : {}) }, name)))),
       el("p", { class: "muted" },
         "Each machine the pool rents is bought as one ticked profile: one holding a model no host serves yet first, then the one whose requests are waiting most. "
         + "What a profile holds sets the least card and disk the search asks for."),
@@ -2923,7 +2942,9 @@ function finderSources(status, d, profile) {
   const offers = status.engine.offers || {};
   const rentable = rentableEngines(status, d).filter((e) => e !== "container" && e !== "onnx");
   const { engine } = profileEngine(status, d, profile);
-  const known = profile.models.some((m) => m.build) ? engine : null;
+  // A profile of one model takes its engine from the variant chosen, which replaces the one held:
+  // every source is offered. One of several keeps the engine its variants already run.
+  const known = profile.several && profile.models.some((m) => m.build) ? engine : null;
   const prefer = (list) => (list.includes(known) ? known : list.includes(d.rented) ? d.rented : list[0]) || null;
   const hub = prefer(rentable.filter((e) => (offers[e] || {}).builds_on_hub));
   const library = prefer(rentable.filter((e) => !(offers[e] || {}).builds_on_hub));
@@ -3112,13 +3133,24 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does, engine
     return;
   }
   // A machine runs one engine (D211): a variant of another engine than the ones a profile already
-  // holds is refused here, as the file would refuse it.
-  if (engine && status && profile.several) {
-    const others = [...new Set(profile.models.filter((m) => m.model !== model && m.build)
-      .map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
-    if (others.length && !others.includes(engine)) {
+  // holds is refused here, as the file would refuse it; and a build naming no engine goes with the
+  // profile's engine only where that engine fetches it as written.
+  if (status && profile.several) {
+    const rest = profile.models.filter((m) => m.model !== model && m.build);
+    const others = [...new Set(rest.map((m) => buildEngine(status, d, m.model, m.build)).filter(Boolean))];
+    if (engine && others.length && !others.includes(engine)) {
       finder.error = `"${profile.name}" holds builds for ${others.join(" and ")}, and this one is for ${engine}: `
         + "a machine runs one engine — split it into two profiles";
+      return;
+    }
+    const runs = engine || others[0] || d.rented;
+    const unmarked = rest.filter((m) => !buildEngine(status, d, m.model, m.build)).map((m) => m.build);
+    if (!engine) unmarked.push(tag);
+    const cannot = rest.length ? unmarked.find((t) => !fetchable(status, runs, t)) : null;
+    if (cannot) {
+      const hint = ((status.engine.offers || {})[runs] || {}).fetch_hint || "a build it fetches";
+      finder.error = `"${cannot}" names no engine, and with this one "${profile.name}" runs ${runs}, which cannot fetch it as written `
+        + `(it expects ${hint}): choose a ${runs} variant of it, or put this in a profile of its own`;
       return;
     }
   }
@@ -3149,26 +3181,24 @@ function hold(d, profile, model, tag, size, precision, isNew, repo, does, engine
 
 // The engines whose machine setup is shown (D211): each a ticked profile runs, rented.engine's
 // first; a container profile starts from its build's image, so it has none. A setup saved for an
-// engine no ticked profile runs is kept in the file, not shown.
+// engine no ticked profile runs is kept in the file, not shown. With no profile ticked yet,
+// rented.engine's.
 function setupEngines(status, d) {
-  const used = d.profiles.filter((p) => p.rented).map((p) => profileEngine(status, d, p).engine)
-    .filter((e) => e && e !== "container");
-  const list = [...new Set(used)];
-  return list.length ? [...list.filter((e) => e === d.rented), ...list.filter((e) => e !== d.rented)] : [d.rented];
-}
-
-// The engine rented.engine becomes on save (D211): kept while a ticked profile runs it (or none
-// says), else the first a ticked profile runs — so a file never names an engine nothing rents.
-function savedRentedEngine(status, d) {
-  const used = d.profiles.filter((p) => p.rented).map((p) => profileEngine(status, d, p).engine).filter(Boolean);
-  if (!used.length || used.includes(d.rented)) return d.rented;
-  return used.find((e) => e !== "container") || used[0];
+  const ticked = d.profiles.filter((p) => p.rented);
+  if (!ticked.length) return [d.rented];
+  const list = [...new Set(ticked.map((p) => profileEngine(status, d, p).engine).filter((e) => e && e !== "container"))];
+  return [...list.filter((e) => e === d.rented), ...list.filter((e) => e !== d.rented)];
 }
 
 function machineSetup(status, d, draw) {
   const engines = setupEngines(status, d);
+  if (!engines.length) {
+    return el("details", { class: "panel machine-setup" },
+      el("summary", {}, el("strong", {}, "Machine setup"),
+        el("span", { class: "muted" }, " — none to make: each ticked profile starts from its own build's image and start")));
+  }
   const engine = engines.includes(engineEdit.setupTab) ? engineEdit.setupTab : engines[0];
-  const setup = d.setups[engine] || (d.setups[engine] = { images: null, image: "", engine_start: "", engine_options: [] });
+  const setup = d.setups[engine] || (d.setups[engine] = { images: null, image: "", engine_start: "", engine_options: [], engine_port: null });
   const vllm = engine === "vllm";
   const offer = (status.engine.offers || {})[engine] || { builds_on_hub: false, options: {} };
   const rows = [];
@@ -3276,24 +3306,29 @@ async function saveEngine(event, note) {
     return;
   }
   const status = engineEdit.status;
-  const rentedEngine = savedRentedEngine(status, d);
-  const top = d.setups[rentedEngine] || { images: null, image: "", engine_start: "", engine_options: [] };
+  // rented.engine changes only when the operator chose another (D211).
+  const rentedEngine = d.rented;
+  const top = d.setups[rentedEngine] || { images: null, image: "", engine_start: "", engine_options: [], engine_port: null };
   const used = new Set(d.profiles.flatMap((p) => p.models.map((m) => `${m.model}|${m.build}`)));
   const imagesOf = (x) => (x.images || []).filter((i) => (i.image || "").trim());
-  // Every other engine's setup, kept whether or not a ticked profile runs it now (D211).
+  // Every other engine's setup, whole — each field as edited here or as the file says it — kept
+  // whether or not a ticked profile runs it now (D211).
   const engineSetup = {};
   for (const [engine, x] of Object.entries(d.setups)) {
     if (engine === rentedEngine || engine === "container") continue;
     const sent = {};
-    if (engine === "vllm") { if (imagesOf(x).length) sent.images = imagesOf(x); } else if ((x.image || "").trim()) sent.image = x.image.trim();
+    if ((x.image || "").trim()) sent.image = x.image.trim();
+    if (imagesOf(x).length) sent.images = imagesOf(x);
     if ((x.engine_start || "").trim()) sent.engine_start = x.engine_start.trim();
     else if (x.engine_options.length) sent.engine_options = x.engine_options;
+    if (x.engine_port) sent.engine_port = x.engine_port;
     if (Object.keys(sent).length) engineSetup[engine] = sent;
   }
   const body = {
     rented_engine: rentedEngine,
     engine_start: top.engine_start,
     engine_options: (top.engine_start || "").trim() ? [] : top.engine_options,
+    engine_port: top.engine_port ?? null,
     engine_setup: engineSetup,
     profiles: Object.fromEntries(d.profiles.map((p) => [p.name.trim(), Object.fromEntries(p.models.map((m) => [m.model, m.build]))])),
     rent: d.profiles.filter((p) => p.rented).map((p) => p.name.trim()),
@@ -3309,8 +3344,8 @@ async function saveEngine(event, note) {
       return { model: key.slice(0, at), tag: key.slice(at + 1), serves: t.serves, inputs: t.inputs };
     }),
   };
-  if (rentedEngine === "vllm") body.images = imagesOf(top);
-  else { body.images = []; if ((top.image || "").trim()) body.image = top.image.trim(); }
+  body.images = imagesOf(top);
+  if ((top.image || "").trim()) body.image = top.image.trim();
   const button = event.target;
   button.disabled = true;
   try {

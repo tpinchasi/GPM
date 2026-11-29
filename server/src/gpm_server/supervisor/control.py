@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
-from ..config import AUTO_ENGINES, ConfigError, EngineSetup, PoolConfig, Variant
+from ..config import AUTO_ENGINES, HUB_REPO, ConfigError, EngineSetup, PoolConfig, Variant
 from ..configplan import (
     CannotEdit,
     Change,
@@ -41,6 +41,7 @@ from ..configplan import (
     StaleVersion,
     containers_turned_on,
     plan_changes,
+    remove_key,
     remove_list_item,
     set_in_list_item,
     set_values,
@@ -220,6 +221,15 @@ def _stage_of(detail: dict[str, Any]) -> str:
     return "the model set is loaded; waiting for the next probe to mark it ready"
 
 
+def _fetch_pattern(engine: Any) -> Optional[str]:
+    """The pattern a build must match for this engine to fetch it as written, or None for any —
+    `PoolConfig._fetches`' rule, as text a browser can match with."""
+    pattern = getattr(engine, "build_tag", None)
+    if pattern is not None:
+        return pattern.pattern
+    return HUB_REPO.pattern if getattr(engine, "builds_on_hub", False) else None
+
+
 def engine_offers() -> dict[str, Any]:
     """What each installed engine's own start can switch on, and whether its builds can be
     looked up on a model hub (D100) — the editor's checkboxes, from the engines themselves."""
@@ -235,6 +245,12 @@ def engine_offers() -> dict[str, Any]:
             "builds_on_hub": bool(getattr(engine, "builds_on_hub", False)),
             # Whether a profile may split its models across a group of cards (D114).
             "splits_across_cards": bool(getattr(engine, "splits_across_cards", False)),
+            # What a build of it must look like to be fetched as written (D211): its own tag rule, a
+            # hub repository where it builds from the hub, or anything — so the console holds a
+            # profile's builds to the rule the file does, without naming engines.
+            "fetch_pattern": _fetch_pattern(engine),
+            "fetch_hint": getattr(engine, "build_tag_hint", None) or (
+                "a hub repository, owner/name" if getattr(engine, "builds_on_hub", False) else "a build it fetches"),
             "options": {
                 key: {"label": option.label, "families": list(option.families)}
                 for key, option in (getattr(engine, "options", None) or {}).items()
@@ -600,7 +616,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "engine": variant.engine or _engine_of_unmarked(config),
                     # Whether the build names its engine: one that names none goes with whichever
                     # engine its profile's other builds run (D211).
-                    "marked": variant.engine is not None,
+                    "marked": entry is not None and variant.engine is not None,
                     "requires": list(variant.requires),
                     "size_gb": size,
                     "precision": (hub.get(variant.tag) or {}).get("precision"),
@@ -990,6 +1006,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "engine_start": setup.engine_start,
                 "engine_options": list(setup.engine_options),
                 "port": config.engine_port(engine),
+                # The port the file names, or None for the engine's own — what a save sends back.
+                "port_named": setup.engine_port,
                 "tracked": rented_images(engine),
             }
         return setups
@@ -1445,17 +1463,31 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 text = set_values(text, ("pool",), {"models_per_host": per_host})
                 rented["engine_proxy"] = placement == "all_proxy"
                 rented["models"] = list(body.get("rented_models") or []) if per_host == "declared" else None
+            # Each top-level field is written where it differs from the file, or where the engine
+            # switches — a save that changes nothing leaves the file saying what it said (D211).
+            switching = rented_engine != config.rented_engine()
             if "engine_start" in body:
                 # Blank means "the engine's own start" (D97), which the file says as null.
-                rented["engine_start"] = (body["engine_start"] or "").strip() or None
+                start = (body["engine_start"] or "").strip() or None
+                if switching or start != config.rented.engine_start:
+                    rented["engine_start"] = start
             if body.get("image"):
                 rented["image"] = body["image"]
+            if "engine_port" in body:
+                port = body["engine_port"]
+                if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+                    return _error(400, "bad_port", "engine_port is a port number, or null for the engine's own")
+                if switching or port != config.rented.engine_port:
+                    rented["engine_port"] = port
             if "images" in body:
-                rented["images"] = [
+                images = [
                     {k: v for k, v in item.items()
                      if k in ("image", "min_driver", "note", "capabilities") and v not in (None, "", [])}
                     for item in body.get("images") or []
                 ]
+                now = [i.model_dump(mode="json", exclude_defaults=True) for i in config.rented.images]
+                if switching or images != now:
+                    rented["images"] = images
             # How each other engine's machines start (D211). Sent, `engine_setup` is the whole of
             # it: {engine: {image, images, engine_start, engine_options, engine_port}}. Unsent, it is
             # kept — and where rented.engine switches to an engine it sets up, that setup becomes the
@@ -1468,8 +1500,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 for key, empty in (("image", None), ("images", []), ("engine_start", None), ("engine_port", None)):
                     if key not in body or (key == "image" and not body.get("image")):
                         rented[key] = moved.get(key, empty)
-            if setups != {e: s.model_dump(mode="json", exclude_defaults=True) for e, s in config.rented.engine_setup.items()}:
-                rented["engine_setup"] = setups
+            setups_before = {e: s.model_dump(mode="json", exclude_defaults=True) for e, s in config.rented.engine_setup.items()}
             # Named options of the engine's own start (D100). Unsent, the ones the new engine
             # also offers are kept, so switching engine never leaves a name it would refuse.
             offered = get_engine(rented_engine).options
@@ -1482,6 +1513,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             if list(options) != list(config.rented.engine_options):
                 rented["engine_options"] = list(dict.fromkeys(options))
             text = set_values(text, ("rented",), rented)
+            text = _with_engine_setups(text, setups_before, setups)
 
             builds = body.get("builds") or {}
             for name in config.pool.model_set:
@@ -1505,6 +1537,25 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         except CannotEdit as exc:
             return _error(409, "cannot_edit", str(exc))
         return _validate_plan_apply(text, version, body)
+
+    def _with_engine_setups(text: str, before: dict[str, Any], after: dict[str, Any]) -> str:
+        """`text` with `rented.engine_setup` saying `after` (D211), written engine by engine so what
+        the file says about an engine left alone — comments inside it included — stays as it is."""
+        if after == before:
+            return text
+        whole = set_values(text, ("rented",), {"engine_setup": after})
+        if not before or not after or not (after.keys() & before.keys()):
+            # Nothing there yet to edit within, or nothing of it kept: the whole of it, once.
+            return whole
+        try:
+            edited = text
+            for engine in before.keys() - after.keys():
+                edited = remove_key(edited, ("rented", "engine_setup"), engine)
+            changed = {e: v for e, v in after.items() if before.get(e) != v}
+            return set_values(edited, ("rented", "engine_setup"), changed) if changed else edited
+        except CannotEdit:
+            # Written on one line, say: it has no comments inside to keep.
+            return whole
 
     def _engine_setups_written(
         config: PoolConfig, rented_engine: str, body: dict

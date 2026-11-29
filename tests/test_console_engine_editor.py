@@ -147,7 +147,8 @@ def test_a_profile_is_made_from_model_and_variant_rows_in_one_step(served):
 
         # A profile runs its variants' engine (D211): these name none, so rented.engine, Ollama.
         assert "runs ollama" in page.js("__cards()")[0]["text"].replace("\n", " ")
-        assert not page.js("!!__editor().querySelector('.row > select')"), "no single engine for every machine"
+        assert page.js("__editor().querySelector('.default-engine').textContent").startswith(
+            "Builds that name no engine, and workloads without a profile, run on"), "rented.engine, said as what it is"
         page.js("__click('Remove profile', __editor().querySelector('.profile'))")
         page.js("__click('+ New profile')")
         assert page.js("!!__editing().querySelector('input.finder-search')"), "a new profile opens on the search"
@@ -201,11 +202,12 @@ def test_a_profile_is_made_from_model_and_variant_rows_in_one_step(served):
 
     written = yaml.safe_load(config_path.read_text())
     new = "gemma-4-26b-a4b-it"
-    assert written["rented"]["engine"] == "vllm"
-    # rented.engine follows the profile that is rented (D211); Ollama's setup is kept under its own
-    # name, never left as vLLM's.
-    assert written["rented"]["engine_setup"] == {"ollama": {"image": "vastai/ollama:0.34.2", "engine_start": OLLAMA_START}}
-    assert not written["rented"].get("image")
+    # The profile runs vLLM, its variant's engine (D211); rented.engine — what builds naming no
+    # engine run on — changes only when the operator switches it, so it and its setup stay as written.
+    assert written["rented"]["engine"] == "ollama"
+    assert written["rented"]["image"] == "vastai/ollama:0.34.2" and written["rented"]["engine_start"] == OLLAMA_START
+    assert not written["rented"].get("engine_setup")
+    assert supervisor.config.profile_engine("chat") == "vllm"
     assert written["rented"]["model_profiles"] == {"chat": {new: NVFP4}}
     assert written["rented"]["rent_profiles"] == ["chat"]
     assert written["rented"]["split_across_cards"] == {"chat": 2}
