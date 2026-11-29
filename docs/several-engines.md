@@ -100,9 +100,9 @@ their engines once renting is set up.
 ## 2. From the console
 
 The console is at the control address, `/ui` (`http://127.0.0.1:8081/ui` by default), with the
-admin key. **Configuration** is the console's file editor: its *Validate*, *Plan* and *Apply* do
-what `gpm config validate|plan|apply` do. It covers every step that has no screen of its own
-yet; those are marked.
+admin key. Every step below has a screen. **Configuration** is the console's file editor: its
+*Validate*, *Plan* and *Apply* do what `gpm config validate|plan|apply` do, for anything the
+screens do not cover.
 
 1. **Turn containers on** (for the container build). *Models → Add a trained model*, set *Comes
    as* to `container`, then *Turn on…*. It asks for the pool's name to be typed again. Read
@@ -112,18 +112,31 @@ yet; those are marked.
    credential, *Test it*, then *Add provider*. A connection already there is turned on from its
    card (*Turn on*).
    - **RunPod needs the pool's SSH key** (`rented.ssh_key`): RunPod puts no account key on a
-     machine. *No screen yet*: add `ssh_key: ~/.ssh/id_ed25519` under `rented:` in
-     **Configuration**. Without it, turning RunPod on is refused, saying so.
+     machine. Below the provider cards, **The pool's SSH key** shows the path the pool has (*now*),
+     whether it can be used (*usable*: the private key and the `.pub` beside it are there on the
+     pool's machine, or which is missing) and which accounts need it (*needed by*; one turned
+     off is marked *(off)*). Type the path into *Private key on the pool's machine*
+     (`~/.ssh/id_ed25519`), then *Save key path*: it shows what the change does ("Saving it
+     will:") and writes it once you confirm. Only the path is sent; the key never leaves the
+     pool's machine. Without a usable key, turning RunPod on is
+     refused, saying so, and so is *Remove* while RunPod is on.
 3. **The hub's read-only token**, for weights fetched from the hub, and for a gated model such as
-   FLUX.1-schnell after accepting its terms on the hub. *No screen yet*: the control API's
-   `PUT /pool/models/hub-credential` with `{"read_token": "..."}`. A token that can write is refused.
-4. **The container build, when only rented machines will run it.** *No screen yet*. *Models → Add
-   a trained model* adds a container build only for machines of your own (*Held by*); with none
-   ticked, the save is refused, because no profile holds the model yet. Add its catalog entry, its
-   name in `pool.model_set` and its profile in one change in **Configuration** (section 1's
-   `flux-schnell` and `images`). *Add a trained model*'s **Test** still helps first: it checks the
-   image is named by digest and lists the hub files, and their size, that your weights patterns
-   fetch. It does not contact the image's registry.
+   FLUX.1-schnell after accepting its terms on the hub. *Models → Model hub tokens*: *Read-only
+   token → Type in*, paste it, *Test and save*. The pool asks the hub who the token is; one that can
+   write is refused. The panel then says *saved* and when — never the token. It is offered only
+   over HTTPS or on the pool's own machine.
+4. **The container build, when only rented machines will run it.** *Models → Add a trained
+   model*, *Comes as* `container`: the image by digest, its port, *Start on a rented machine*, its
+   *Weights from the hub*, then **Test**: it checks the image is named by digest and lists the hub
+   files, and their size, that your weights patterns fetch. It does not contact the image's
+   registry. Name the model (*Apps ask for it as*: `flux-schnell`), leave *Held by* empty, and tick
+   **Rented machines: as profile** with its name (it starts as the model's; type `images` to
+   match section 1). **Add** shows what the change does and, confirmed, writes in one change the
+   model's catalog entry, its name in `pool.model_set`, `rented.model_profiles.images:
+   [flux-schnell]` and `images` at the end of `rent_profiles`. The option is offered where renting
+   is set up and the pool already rents by profiles (a pool renting without them would have its
+   rented machines hold this model alone: set its profiles up first, step 5); a name already a
+   profile is refused.
 5. **The profiles.** *Rented capacity → Profiles*:
    - *+ New profile*, name it (`chat`), tick *rent*, then *+ Add a model…*: the finder searches
      the pool's models, Ollama's library and the hub, and one click adds the model with its
@@ -134,9 +147,11 @@ yet; those are marked.
    - *Builds that name no engine, and workloads without a profile, run on* sets `rented.engine`.
    - *Machine setup* has a tab per engine a ticked profile runs, `rented.engine` first: each
      engine's image, options and start. A container profile has none: it starts from its own image.
-   - *Save to configuration* writes it as one change, comments kept. Machines already rented keep
-     what they were bought with. It shows no plan first, except to confirm a change that loosens a
-     limit; to see one, use **Configuration → Plan** on the same text.
+   - *Save to configuration* shows the plan first — "Saving it will:" and each change, or why it is
+     refused, with nothing written — and writes it as one change, comments kept, once you confirm.
+     If the file changed after the plan was shown, nothing is written and it says so: look again.
+     A change that loosens a limit is confirmed in the same dialog by typing its new value.
+     Machines already rented keep what they were bought with.
 6. **What to rent.** *Rented capacity → Finding machines*: `min_gpu_memory_gb`, `min_disk_gb`,
    `max_all_in_hourly` and the other filters, *Try these* to see the market (spends nothing), then
    *Save to configuration*. Under it the console says what the next machine is bought as and the

@@ -1232,13 +1232,37 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
         return CredentialStore(supervisor.config.credentials_dir() / "hub")
 
+    @app.get("/pool/models/hub-credential")
+    async def hub_credential_saved(request: Request) -> JSONResponse:
+        """Whether each of the hub's tokens is saved — never a token: when it was saved, whether it
+        was saved for the hub this pool reads now (a token for another address is not used) (D182, D184)."""
+        from .. import hubbuilds
+        from .providers_api import _safe_transport
+
+        said: dict[str, Any] = {}
+        for role in ("write", "read"):
+            try:
+                found = _hub_store().get(role)
+            except Exception as exc:  # noqa: BLE001 — said, never a traceback
+                return _error(500, "credential_store", str(exc))
+            said[role] = {
+                "saved": found is not None,
+                "set_at": found.set_at if found is not None else None,
+                "for_this_hub": found is not None and found.bound_to({"hub": hubbuilds.hub_url()}),
+            }
+        return JSONResponse({**said, "hub": hubbuilds.hub_url(), "secure_transport": _safe_transport(request)})
+
     @app.put("/pool/models/hub-credential")
     async def set_hub_credential(request: Request) -> JSONResponse:
         """The hub's tokens for relayed uploads (D182): a write token, tested with the hub and kept
         by the supervisor alone; and a read-only one a rented machine is given. Never answered back."""
         from .. import hubbuilds
         from ..hubrelay import RelayFailed, whoami
+        from .providers_api import _safe_transport
 
+        if not _safe_transport(request):
+            # As a provider's credential: encrypted on the wire, or not off this machine at all.
+            return _error(403, "insecure_transport", "a token is accepted only over HTTPS, or from this machine")
         body = await request.json()
         if not isinstance(body, dict) or not any(isinstance(body.get(k), str) and body[k] for k in ("write_token", "read_token")):
             return _error(400, "bad_request", "send write_token, read_token, or both")
@@ -1270,7 +1294,13 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
     @app.delete("/pool/models/hub-credential")
     async def remove_hub_credential(request: Request) -> JSONResponse:
-        removed = [role for role in ("write", "read") if _hub_store().remove(role)]
+        """Remove the hub's tokens: both, or the one `?role=read|write` names."""
+        role = request.query_params.get("role")
+        if role not in (None, "read", "write"):
+            return _error(400, "bad_request", "role is read or write; leave it out to remove both")
+        removed = [r for r in ("write", "read") if role in (None, r) and _hub_store().remove(r)]
+        if removed:
+            supervisor.events.record("hub_credential_removed", f"the hub's {', '.join(sorted(removed))} token removed")
         return JSONResponse({"removed": removed})
 
     @app.post("/pool/models/uploads/{digest}/relay")
@@ -1425,9 +1455,37 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 wanted = body.get(section) or {}
                 if wanted and section not in straight:
                     text = set_values(text, ("rented", section), wanted)
+            if "ssh_key" in body:
+                text, refused = _with_ssh_key(text, body["ssh_key"])
+                if refused is not None:
+                    return refused
         except CannotEdit as exc:
             return _error(409, "cannot_edit", str(exc))
+        if body.get("plan_only"):
+            return _plan_only(text, version)
         return _validate_plan_apply(text, version, body)
+
+    def _with_ssh_key(text: str, sent: Any) -> tuple[str, Optional[JSONResponse]]:
+        """`text` with `rented.ssh_key` set to the path sent, or removed for null or "" (D210) — a
+        path on the pool's machine, never the key: the pool reads only whether it and its `.pub`
+        are there. Whether a provider needs it is the plan's to say, as for every other change."""
+        rented = supervisor.config.rented
+        if rented is None:
+            return text, _error(400, "cannot_rent", "this pool has no rented capacity to configure")
+        if sent is not None and not isinstance(sent, str):
+            return text, _error(400, "bad_ssh_key", "ssh_key is a path on the pool's machine, or null to remove it")
+        path = (sent or "").strip()
+        if not path:
+            if not rented.ssh_key:
+                return text, None
+            try:
+                return remove_key(text, ("rented",), "ssh_key"), None
+            except CannotEdit:
+                return set_values(text, ("rented",), {"ssh_key": None}), None
+        # One plain line: the file editor reads a ` #` as the start of a comment.
+        if len(path) > 1024 or not path.isprintable() or " #" in path:
+            return text, _error(400, "bad_ssh_key", "ssh_key is one line, at most 1024 characters, without ' #'")
+        return set_values(text, ("rented",), {"ssh_key": path}), None
 
     @app.patch("/pool/config/engine")
     async def set_engine(request: Request) -> JSONResponse:
@@ -1543,6 +1601,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     return refused
         except CannotEdit as exc:
             return _error(409, "cannot_edit", str(exc))
+        if body.get("plan_only"):
+            # What saving would do, for the console to show before it writes: nothing is written.
+            return _plan_only(text, version)
         return _validate_plan_apply(text, version, body)
 
     def _with_engine_setups(text: str, before: dict[str, Any], after: dict[str, Any]) -> str:
@@ -2015,9 +2076,22 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             changes.append(Change("providers", refused, refused=refused))
         return changes
 
+    def _plan_only(text: str, version: str) -> JSONResponse:
+        """What writing `text` would do, said and not written (`plan_only`): the plan's lines, with
+        what the running plug-ins refuse among them as refused lines rather than as an error, and the
+        file version it was made from — sent back as `plan_version`, the write is refused if the file
+        has changed since, rather than writing a change the operator did not see."""
+        errors = store().validate(text)
+        if errors:
+            return _error(400, "invalid_config", "; ".join(errors))
+        return JSONResponse({"changes": [c.as_dict() for c in planned(store().parse(text))], "version": version})
+
     def _validate_plan_apply(text: str, version: str, body: dict) -> JSONResponse:
         """The path every edit takes: validated, planned, and applied only if nothing that
         loosens a limit is unconfirmed."""
+        based = body.get("plan_version")
+        if based is not None and based != version:
+            return _error(409, "stale_plan", "the configuration changed after its plan was shown: nothing was written — look at the plan again")
         errors = store().validate(text)
         if errors:
             return _error(400, "invalid_config", "; ".join(errors))
@@ -2065,7 +2139,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     # --- trained models: Add model (S15, D178–D182) ---
     from .trained_api import register as register_trained
 
-    register_trained(app, supervisor, error=_error, validate_plan_apply=_validate_plan_apply)
+    register_trained(app, supervisor, error=_error, validate_plan_apply=_validate_plan_apply, plan_only=_plan_only)
 
     # --- hosted model APIs (S13, D171) ---
     from .hosted_api import register as register_hosted

@@ -278,6 +278,7 @@ def test_the_profiles_screen_shows_a_mixed_pool_and_refuses_a_variant_of_another
 
         # Saved untouched, the file keeps every engine's setup and each profile's builds.
         page.js("__click('Close', __editing()); __click('Save to configuration')")
+        page.until("__confirmPlan() || __note().includes('not saved')", within=30, what="the plan")
         page.until("__note().includes(' saved ·') || __note().includes('not saved')", within=30, what="the save")
         assert " saved ·" in page.js("__note()"), page.js("__note()")
     written = yaml.safe_load(path.read_text())["rented"]
@@ -297,6 +298,7 @@ def _open(page, url):
 
 def _saved(page):
     page.js("__click('Save to configuration')")
+    page.until("__confirmPlan() || __note().includes('not saved')", within=30, what="the plan")
     page.until("__note().includes(' saved ·') || __note().includes('not saved')", within=30, what="the save")
     return page.js("__note()")
 

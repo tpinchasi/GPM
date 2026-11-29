@@ -47,12 +47,12 @@ The pool's agent fetches hub files in a way that resumes after a cut. So the ima
 
    - **An image of your own**, built from [../text-to-image-server](../text-to-image-server) and pushed to Docker Hub (or any registry with long-lived links). It carries no weights, so it may be public. If private, give the pool a pull-only login (console: Models → Add a trained model → Container → Private registries, or `PUT /pool/containers/registry-logins`); the pool hands it only to the provider's create call (D183).
 
-2. **Give the pool the hub's read-only token.** FLUX.1-schnell is gated: accept its terms on the hub. Then save a read token (there is no console field for it yet):
-   `PUT /pool/models/hub-credential` with `{"read_token": ...}`.
+2. **Give the pool the hub's read-only token.** FLUX.1-schnell is gated: accept its terms on the hub. Then save a read token: on the console, *Models → Model hub tokens → Read-only token → Type in*, then *Test and save*; or
+   `PUT /pool/models/hub-credential` with `{"read_token": ...}`. A token that can write is refused.
 
    The pool places it only on a machine whose agent fetches from the hub (D184, D208), as an owner-only file for the agent.
 
-3. **The pool's SSH key, for RunPod.** RunPod puts no account keys on a pod: the pool must put its own there, from `rented.ssh_key` (the private key it signs in with; its `.pub` beside it). Without it every pod refuses the pool. Vast adds the account's keys itself.
+3. **The pool's SSH key, for RunPod.** RunPod puts no account keys on a pod: the pool must put its own there, from `rented.ssh_key` (the private key it signs in with; its `.pub` beside it). Without it every pod refuses the pool. Vast adds the account's keys itself. On the console: *Providers → The pool's SSH key*, the path, then *Save key path*.
 
 4. **The pool's file**, through `gpm config apply`. Turn containers on first, with `PATCH /pool/containers`.
 

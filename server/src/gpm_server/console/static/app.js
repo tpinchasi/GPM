@@ -68,6 +68,10 @@ const api = {
   registryLogins: () => call("GET", "/pool/containers/registry-logins"),
   saveRegistryLogin: (body) => call("PUT", "/pool/containers/registry-logins", body),
   removeRegistryLogin: (registry) => call("DELETE", `/pool/containers/registry-logins/${encodeURIComponent(registry)}`),
+  // The model hub's tokens (D182, D184): whether each is saved, never a token; a token goes out once.
+  hubTokens: () => call("GET", "/pool/models/hub-credential"),
+  saveHubToken: (role, token) => call("PUT", "/pool/models/hub-credential", { [`${role}_token`]: token }),
+  removeHubToken: (role) => call("DELETE", `/pool/models/hub-credential?role=${encodeURIComponent(role)}`),
   // A file goes as itself, not as JSON: the pool keeps it by its own hash.
   uploadModel: async (file) => {
     const response = await fetch("/pool/models/uploads", {
@@ -1270,6 +1274,32 @@ async function withRetype(send, title) {
   }
 }
 
+// A plan's lines, as every "Saving it will:" shows them.
+function planList(changes) {
+  return el("div", { class: "plan" }, el("strong", {}, "Saving it will:"),
+    changes.length ? el("ul", {}, changes.map((c) => el("li", { class: c.refused ? "error" : "" }, c.refused || c.detail)))
+      : el("p", { class: "muted" }, "Change nothing the pool does."));
+}
+
+// The plan first, then the write: `send(extra)` is called with { plan_only: true } and its answer's
+// changes shown in a confirmation — with the new value to type again where one loosens a limit —
+// and, confirmed, sent for real with the file version the plan was made from, so a file changed
+// meanwhile is refused rather than written with a change nobody saw. A refused plan is thrown in its
+// own words, and nothing is written. null when the operator cancels.
+async function planThenSave(send, title, okLabel = "Save") {
+  const planned = await send({ plan_only: true });
+  const plan = planned.changes || [];
+  const based = planned.version ? { plan_version: planned.version } : {};
+  const refused = plan.filter((c) => c.refused);
+  if (refused.length) throw new Error(refused.map((c) => c.refused).join("; "));
+  const loosening = plan.find((c) => c.requires_retype);
+  const ok = await confirmAction({ title, okLabel, body: planList(plan),
+    ...(loosening ? { retype: loosening.value, retypeLabel: `This loosens a limit: type ${loosening.value} to confirm` } : {}) });
+  if (!ok) return null;
+  // Asked again only where the pool changed meanwhile and now asks for another value.
+  return withRetype((confirm) => send({ ...based, ...(confirm || loosening ? { confirm: confirm || loosening.value } : {}) }), title);
+}
+
 // Keep models between hosts (D139): offered only where the provider's storage reaches a data
 // center; anywhere else the box is greyed and says why, in the provider's own terms. One short
 // line shows; the whole reason is the tooltip.
@@ -2267,10 +2297,61 @@ screens.providers = async () => {
     count || accounts.length ? el("div", { class: "provider-grid" },
       accounts.map((p) => providerCard(p, rented)), apis.map((h) => hostedCard(h, hosted)))
       : el("div", { class: "panel" }, el("p", {}, "No provider yet: rent GPU machines from a market by the hour, or reach a hosted model API paid per token."), addButton()),
+    rented.error ? null : poolKeyPanel(rented.pool_ssh_key),
     el("p", { class: "muted" }, "Rented accounts: one per provider; every rental takes what is expected to cost least per worker-hour across them, "
       + "within the pool's limits on Rented capacity → Scaling. ", `Hosted APIs: within the hosted budget — ${limit}.`),
   ];
 };
+
+// The pool's own SSH key (D210): a path on the pool's machine, never the key. A provider whose
+// machines hold none of the account's SSH keys is reached with it alone, so turning one on without
+// it is refused; the plan says so before anything is written.
+const poolKeyView = { typed: null, message: "" };
+
+function poolKeyPanel(key) {
+  if (!key) return null;
+  const needed = key.needed_by || [], off = key.needed_by_off || [];
+  const input = el("input", { id: "pool-ssh-key", class: "mono", size: 40, placeholder: "~/.ssh/id_ed25519",
+    value: poolKeyView.typed ?? key.path ?? "", "aria-describedby": "pool-ssh-key-hint",
+    oninput: (e) => { poolKeyView.typed = e.target.value; say(""); } });
+  // Kept in the view, not the page: the screen is drawn again on status updates.
+  const note = el("div", { role: "alert" }, poolKeyView.message ? el("p", { class: "error" }, poolKeyView.message) : null);
+  const say = (text) => { poolKeyView.message = text; refill(note, text ? el("p", { class: "error" }, text) : null); };
+  const save = async (button, path) => {
+    say("");
+    if (!path && !key.path) { say("Type the path of the private key first."); return; }
+    button.disabled = true;
+    try {
+      const done = await planThenSave((extra) => api.setSearch({ ssh_key: path, ...extra }),
+        path ? "Use this key to reach rented machines?" : "Remove the pool's SSH key?", path ? "Save" : "Remove");
+      if (done) { poolKeyView.typed = null; providersView.focusSelector = "#pool-ssh-key"; providersView.focus = "pool-ssh-key"; await refresh(); }
+    } catch (error) {
+      say(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return el("div", { class: "panel pool-key" },
+    el("h2", {}, "The pool's SSH key"),
+    el("p", { class: "muted" }, "Some providers put none of your account's SSH keys on the machines they rent, so the pool reaches those ",
+      "machines with a key of its own: a private key on the pool's machine, with its public half (.pub) beside it, ",
+      "which each machine is given as it starts. Only the path is kept; the key never leaves the pool's machine."),
+    el("div", { class: "kv" },
+      el("div", { class: "k" }, "now"), el("div", { class: "mono" }, key.path || el("span", { class: "muted" }, "not set")),
+      el("div", { class: "k" }, "usable"), key.problem
+        ? el("div", { class: needed.length ? "error" : "muted" }, key.path ? key.problem : "no key is set")
+        : el("div", {}, pill("yes", "ok"), " the key and its .pub are there"),
+      el("div", { class: "k" }, "needed by"), el("div", {}, needed.length || off.length
+        ? [needed.join(", "), off.length ? el("span", { class: "muted" }, `${needed.length ? ", " : ""}${off.map((n) => `${n} (off)`).join(", ")}`) : null]
+        : el("span", { class: "muted" }, "no provider here: theirs put the account's own keys on their machines"))),
+    el("div", { class: "field" }, el("label", { for: "pool-ssh-key" }, "Private key on the pool's machine"),
+      el("div", { class: "row tight" }, input,
+        el("button", { onclick: (e) => save(e.target, input.value.trim() || null) }, "Save key path"),
+        key.path ? el("button", { class: "danger", onclick: (e) => save(e.target, null) }, "Remove") : null),
+      el("small", { id: "pool-ssh-key-hint", class: "muted" }, "Saved as rented.ssh_key. Saving shows what it changes first; ",
+        "removing it while a provider that needs it is on is refused.")),
+    note);
+}
 
 function limitsPanel(status) {
   return el("div", { class: "panel" }, el("h2", {}, "Limits"),
@@ -3366,20 +3447,13 @@ async function saveEngine(event, note) {
   const button = event.target;
   button.disabled = true;
   try {
-    let answer;
-    try {
-      answer = await api.setEngine(body);
-    } catch (error) {
-      const changes = error.changes || [];
-      const retype = changes.find((c) => c.requires_retype);
-      if (!retype) throw error;
-      const ok = await confirmAction({
-        title: "This loosens a limit",
-        body: el("div", {}, ...changes.map((c) => el("p", {}, c.detail))),
-        retype: retype.value,
-      });
-      if (!ok) return;
-      answer = await api.setEngine({ ...body, confirm: retype.value });
+    // What it will do, shown before anything is written; a change that loosens a limit is
+    // confirmed in the same dialog by typing its new value.
+    const answer = await planThenSave((extra) => api.setEngine({ ...body, ...extra }), "Save the profiles to the configuration?");
+    if (!answer) {
+      engineEdit.message = " not saved: cancelled";
+      note.textContent = engineEdit.message;
+      return;
     }
     engineEdit.draft = null;
     engineEdit.message = ` saved · ${(answer.changes || []).length} change(s) applied`;
@@ -4134,9 +4208,108 @@ screens.models = (status) => {
         el("td", {}, row.served ? residentPill(row) : pill("not served", "bad")))))),
     el("p", { class: "muted" }, "Models are added, and the variant each rented machine holds is chosen, under ",
       el("a", { href: "#rented/engine" }, "Rented capacity → Profiles"), "."),
+    hubTokensPanel(),
     trainedPanel(status),
   ];
 };
+
+// --- the model hub's tokens (D182, D184) ---
+//
+// Whether each is saved, as the pool says — never the token. A token is typed into the dialog a
+// provider's credential is typed into, sent once, tested with the hub, and dropped from the page
+// as the dialog closes: the Models screen redraws on every status, so it never holds one.
+const hubView = { saved: null, problem: null };
+const HUB_ROLES = {
+  read: { label: "Read-only token", use: "Given to rented machines that fetch a model's weights, or a gated model, from the hub. One that can write is refused." },
+  write: { label: "Write token", use: "Stays on the pool's machine: puts files uploaded here into your own hub repository. Never given to a machine." },
+};
+
+async function loadHubTokens() {
+  try { hubView.saved = await api.hubTokens(); hubView.problem = null; } catch (error) { hubView.problem = error.message; }
+}
+
+function hubTokensPanel() {
+  if (hubView.saved === null && hubView.problem === null) {
+    hubView.problem = "";  // asked once; the answer redraws the screen
+    loadHubTokens().then(() => { if (state.screen === "models") render(); });
+  }
+  const saved = hubView.saved;
+  const secure = saved ? saved.secure_transport : false;
+  const row = (role) => {
+    const s = saved ? saved[role] : null;
+    const said = !s ? el("span", { class: "muted" }, "—")
+      : !s.saved ? el("span", { class: "muted" }, "not saved")
+      : el("span", {}, s.for_this_hub ? pill("saved", "ok") : pill("saved for another hub", "warn"),
+        ` ${shortWhen(s.set_at)}`,
+        s.for_this_hub ? null : el("div", { class: "warn-text small-text" }, `Saved for another hub address than ${saved.hub}, so it is not used: type it in again.`));
+    return el("tr", { "data-hub-token": role },
+      el("td", {}, el("strong", {}, HUB_ROLES[role].label), el("div", { class: "muted small-text" }, HUB_ROLES[role].use)),
+      el("td", {}, said),
+      el("td", {}, el("div", { class: "row" },
+        el("button", { class: "small", disabled: !secure || undefined, onclick: () => hubTokenDialog(role, s) },
+          s && s.saved ? "Replace" : "Type in"),
+        s && s.saved ? el("button", { class: "small danger", onclick: (e) => removeHubToken(e.target, role) }, "Remove") : null)));
+  };
+  return el("div", { class: "panel" },
+    el("h2", {}, "Model hub tokens"),
+    el("p", { class: "muted" }, "Kept by the pool's supervisor in owner-only files. A token is sent once from here, tested with the hub, ",
+      "and never shown again — not here, not in a log."),
+    hubView.problem ? el("p", { class: "error" }, hubView.problem, " ",
+      el("button", { class: "small", onclick: () => { hubView.saved = null; hubView.problem = null; render(); } }, "Try again")) : null,
+    el("table", {}, el("tbody", {}, row("read"), row("write"))),
+    saved && !secure ? el("p", { class: "warn-text" }, "This page is not on HTTPS or the pool's own machine, so a token cannot be typed in here.") : null);
+}
+
+function hubTokenDialog(role, saved) {
+  const { dialog, opening } = providerDialog();
+  const secret = secretField(HUB_ROLES[role].label, SECRET_HINT);
+  const result = el("div", { role: "alert" });
+  const save = el("button", { class: "primary", type: "submit", disabled: true }, "Test and save");
+  secret.input.addEventListener("input", () => { save.disabled = !secret.input.value.trim(); });
+  const form = el("form", { method: "dialog" });
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const value = secret.input.value.trim();
+    if (!value) return;
+    save.disabled = true;
+    save.textContent = "testing…";
+    try {
+      await api.saveHubToken(role, value);
+      if (providersView.opened === opening) dialog.close();  // never another dialog opened meanwhile
+      await loadHubTokens();
+      await render();
+    } catch (error) {
+      refill(result, el("p", { class: "error" }, error.message));
+      save.disabled = false;
+    } finally {
+      save.textContent = "Test and save";
+    }
+  };
+  fill(form,
+    dialogTitle(`${saved && saved.saved ? "Replace" : "Type in"} the hub's ${role === "read" ? "read-only" : "write"} token`),
+    el("p", { class: "muted" }, HUB_ROLES[role].use),
+    secret.node, result,
+    el("div", { class: "row" }, el("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), save));
+  refill(dialog, form);
+  dialog.showModal();
+  secret.input.focus();
+}
+
+async function removeHubToken(button, role) {
+  const ok = await confirmAction({ title: `Remove the hub's ${role === "read" ? "read-only" : "write"} token?`, okLabel: "Remove",
+    body: role === "read" ? "Rented machines are then given no token: weights of a gated or private repository cannot be fetched."
+      : "Files uploaded here can then not be put into your hub repository." });
+  if (!ok) return;
+  button.disabled = true;
+  try {
+    await api.removeHubToken(role);
+    await loadHubTokens();
+    await render();
+  } catch (error) {
+    alert(error.message);
+    button.disabled = false;
+  }
+}
 
 // --- Add a trained model (S15, D178–D182) ---
 //
@@ -4147,7 +4320,13 @@ screens.models = (status) => {
 const trained = { kind: "onnx", tag: "", file: null, inputs: [], outputs: [], name: "", port: 8080,
   max_batch: 8, memory_gb: "", card: false, hosts: new Set(), problems: null, busy: "", start: "",
   weightsHub: "", weightsInclude: "", weightsFound: null,
+  // Rented machines run it as a profile of its own (D211): its name, until the operator types one.
+  rentAs: false, profileName: "",
   logins: null, login: { registry: "", username: "", password: "" } };
+
+// A profile's name made from a model's, as the Profiles screen makes one; a name must start with a
+// letter or digit.
+const profileNameFor = (model) => profileName((model || "").trim().replace(/^[^A-Za-z0-9]+/, "")).trim();
 
 function trainedBuild() {
   const needs = {};
@@ -4217,6 +4396,37 @@ function bytesWords(bytes) {
   return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
+// Whether Add can give the model a profile of its own that the pool rents (D211), and if not, why:
+// renting set up, a build of an engine a rented machine runs, and a pool that rents by profiles —
+// a pool renting without them would have its rented machines hold this model alone.
+function rentedProfileChoice(status) {
+  const engine = status.engine || {};
+  if (!status.renting) return { offered: false, why: null };
+  if (!status.renting.set_up) return { offered: false, why: "renting is not set up yet (Rented capacity)" };
+  if (!(engine.rentable || []).includes(trained.kind)) return { offered: false, why: `no rented machine runs ${trained.kind}` };
+  if (!(engine.rent_profiles || []).length) {
+    return { offered: false, why: "this pool rents without model profiles; set them up on Rented capacity → Profiles first" };
+  }
+  return { offered: true, taken: (engine.profiles || []).map((p) => p.name) };
+}
+
+function rentedProfileRow(renting) {
+  if (!renting.offered) {
+    return renting.why ? el("div", { class: "muted" }, el("span", { class: "k" }, "Rented machines "), renting.why) : null;
+  }
+  const fallback = profileNameFor(trained.name);
+  const name = el("input", { id: "rent-profile-name", class: "mono", value: trained.profileName, size: 20,
+    placeholder: fallback || "profile name", "aria-label": "profile name",
+    oninput: (e) => { trained.profileName = e.target.value; } });
+  return el("div", { class: "rent-profile" },
+    el("label", {}, el("input", { type: "checkbox", checked: trained.rentAs,
+      onchange: (e) => { trained.rentAs = e.target.checked; } }), " Rented machines: as profile "), name,
+    el("p", { class: "muted" }, "Adds a model profile of this model alone and ticks it for the pool to rent, in the same write: ",
+      "rented machines are bought for it as for any rented profile, under an open lease that may rent. ",
+      "Saving shows what it changes first. ",
+      renting.taken.length ? `Profiles already in the pool: ${renting.taken.join(", ")}.` : ""));
+}
+
 function trainedPanel(status) {
   const redraw = () => render();
   const field = (label, input) => el("label", { class: "field" }, el("span", { class: "k" }, label), input);
@@ -4245,11 +4455,21 @@ function trainedPanel(status) {
     trained.problems = tested.problems;
     trained.weightsFound = tested.weights || null;
   });
+  const renting = rentedProfileChoice(status);
   const add = busy("adding", async () => {
     weightsNamed();
-    await api.addTrained({ name: trained.name.trim(), build: trainedBuild(), hosts: [...trained.hosts] });
+    const body = { name: trained.name.trim(), build: trainedBuild(), hosts: [...trained.hosts] };
+    if (renting.offered && trained.rentAs) {
+      // A profile of its own, rented: the whole pool's renting changes, so its plan is shown first.
+      body.profile = { name: (trained.profileName || profileNameFor(body.name)).trim(), rent: true };
+      const done = await planThenSave((extra) => api.addTrained({ ...body, ...extra }),
+        `Add ${body.name} and rent machines for it as profile ${body.profile.name}?`, "Add");
+      if (!done) return;
+    } else {
+      await api.addTrained(body);
+    }
     Object.assign(trained, { tag: "", file: null, inputs: [], outputs: [], name: "", problems: null, hosts: new Set(),
-      weightsHub: "", weightsInclude: "", weightsFound: null });
+      weightsHub: "", weightsInclude: "", weightsFound: null, rentAs: false, profileName: "" });
     await refresh();
   });
   const containers = async () => {
@@ -4357,13 +4577,20 @@ function trainedPanel(status) {
           : null))))),
       field("Requests run together, up to", text(String(trained.max_batch), (v) => { trained.max_batch = v; }, { type: "number", min: 1, max: 1024 }))) : null,
     trained.tag || trained.inputs.length ? el("div", {},
-      field("Apps ask for it as", text(trained.name, (v) => { trained.name = v; }, { class: "mono", placeholder: "my-classifier" })),
+      field("Apps ask for it as", text(trained.name, (v) => {
+        trained.name = v;
+        // The profile's name follows the model's until the operator types one of their own.
+        const named = document.getElementById("rent-profile-name");
+        if (named && !trained.profileName) named.placeholder = profileNameFor(v) || "profile name";
+      }, { class: "mono", placeholder: "my-classifier" })),
       onnx ? null : field("Memory it may use (GB)", text(trained.memory_gb, (v) => { trained.memory_gb = v; }, { type: "number", min: 0, step: "0.5" })),
       field("Needs a card", el("input", { type: "checkbox", checked: trained.card, onchange: (e) => { trained.card = e.target.checked; } })),
       el("div", {}, el("span", { class: "k" }, "Held by "),
         hosts.length ? hosts.map((h) => el("label", {}, el("input", { type: "checkbox", checked: trained.hosts.has(h.host_id),
           onchange: (e) => { e.target.checked ? trained.hosts.add(h.host_id) : trained.hosts.delete(h.host_id); } }), ` ${h.host_id} `))
-          : el("span", { class: "muted" }, `no host runs ${trained.kind} yet — add one under Hosts, with an agent`)),
+          : el("span", { class: "muted" }, `no host of yours runs ${trained.kind} yet — add one under Hosts, with an agent`,
+            renting.offered ? ", or rent machines for it below" : "")),
+      rentedProfileRow(renting),
       trained.problems === null ? null : trained.problems.length
         ? el("div", { class: "panel" }, el("strong", {}, "Not yet: "), el("ul", {}, trained.problems.map((p) => el("li", {}, p))))
         : el("p", {}, pill("matches its file", "ok"), onnx ? " — each machine also runs one made-up input through it before it serves." : ""),
@@ -6438,6 +6665,11 @@ function operatorIsBusy() {
     || workloadDraft.plan || (workloadDraft.name || "").trim() || programDraft.open);
 }
 
+function typingOnScreen() {
+  const active = document.activeElement;
+  return Boolean(active && document.getElementById("screen").contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
+}
+
 function checkRelease(status) {
   const running = status && status.server_version;
   if (!running) return;
@@ -6506,7 +6738,9 @@ function handleFrame(chunk) {
     state.status = payload;
     checkRelease(payload);
     document.getElementById("pool-name").textContent = payload.pool;
-    if (["overview", "hosts", "models"].includes(state.screen)) render();
+    if (["overview", "hosts"].includes(state.screen)) render();
+    // A form being typed into is not drawn again under the operator: the field would lose its focus.
+    else if (state.screen === "models" && !typingOnScreen()) render();
     else if (state.screen === "providers" && !operatorIsBusy()) render();
   }
 }

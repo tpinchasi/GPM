@@ -33,6 +33,8 @@ rented:
   requires `rented.ssh_key`, its private file and the `.pub` beside it. A change that leaves such a
   connection enabled without them is refused, and previews say so; a pool already in that state takes
   other edits, and the connection is neither searched nor rented from until the key is usable.
+  The console sets the path on the Providers screen (*The pool's SSH key*), through
+  `PATCH /pool/config/rented` `{ssh_key}`, showing the plan or the refusal before it writes.
 - **Disabled** means no new search and no new rental on that connection. Its hosts stay until
   they are released, and are still monitored, charged, swept and bound by the dead-man timer.
 - **Removing** a provider is refused by the configuration plan while the pool holds a host, a
@@ -348,7 +350,7 @@ of the decision log.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /pool/providers` | Every connection: type, enabled, capabilities, icon, credential state (never its value), credit, quota use, hosts and burn; and the installed plug-ins (`fresh=true` asks each account now) |
+| `GET /pool/providers` | Every connection: type, enabled, capabilities, icon, credential state (never its value), credit, quota use, hosts and burn; and the installed plug-ins (`fresh=true` asks each account now). Where the pool has a `rented` section, `pool_ssh_key`: `path` (`rented.ssh_key`), `problem` (what keeps it from reaching a machine, or null) `needed_by` and `needed_by_off` (the enabled and the turned-off connections whose plug-in declares `needs_pool_ssh_key`) — never the key (D210) |
 | `GET /pool/providers/plugins/{type}` | Load the plug-in an operator chose on Add provider, and how it presents itself |
 | `GET /pool/renting` | Whether renting is set up and what it lacks; the current ceilings, engine and models; for each rented engine, which of the pool's models it has a build of and why each other is left out (D172) |
 | `POST /pool/renting/setup` | Set up renting: `min_disk_gb`, `max_all_in_hourly`, `engine` (vllm, ollama), `models` (where hosts declare their models), and optionally `max_download_per_gb` (the console proposes $0.01: unset, a provider's per-GB download charge is paid whatever it is); `plan_only`; typed again (D172) |

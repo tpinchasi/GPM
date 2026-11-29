@@ -6,16 +6,18 @@ against it, and add it to the pool in one validated, planned write.
 - `POST /pool/models/test` — the build as the configuration reads it, and, for an ONNX build, where
   its declarations and its file disagree; spends nothing and runs nothing. The machine's own check —
   one made-up input run as the build loads — comes before the host serves it;
-- `POST /pool/models/trained` — the catalog entry, the model set and the hosts that hold it.
+- `POST /pool/models/trained` — the catalog entry, the model set, the hosts that hold it and, where
+  rented machines are to run it, its own model profile (D211).
 """
 
 from __future__ import annotations
 
 import re
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import httpx
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
@@ -31,7 +33,8 @@ _HUB_FILE = re.compile(r"^(?!.*\.\.)(?!.*__)([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0
 
 
 def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse],
-             validate_plan_apply: Callable[..., JSONResponse]) -> None:
+             validate_plan_apply: Callable[..., JSONResponse],
+             plan_only: Callable[[str, str], JSONResponse]) -> None:
 
     def hub_token() -> str | None:
         from ..credentials import CredentialStore
@@ -135,9 +138,41 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
                 problems += onnxfile.problems(found, build.spec.model_dump(by_alias=True) if build.spec else {})
         return JSONResponse({"ok": not problems, "problems": problems, **found})
 
+    def profile_of(body: dict, build: Variant) -> tuple[Optional[tuple[str, bool]], Optional[JSONResponse]]:
+        """The model profile rented machines are to run the model as (D211) — `profile: {name, rent}`
+        — as (name, rent), None where none is asked for, or why it cannot be."""
+        from .control import _PROFILE_NAME  # the Profiles screen's rule for a name (D111)
+
+        asked = body.get("profile")
+        if asked is None:
+            return None, None
+        config = supervisor.config
+        if not isinstance(asked, dict) or not isinstance(asked.get("rent", False), bool):
+            return None, error(400, "bad_profile", "send `profile`: {name, rent}, rent true or false")
+        name = str(asked.get("name") or "").strip()
+        # Written as a key of the file unquoted: a name YAML reads as a number, true or null is not one.
+        if not _PROFILE_NAME.match(name) or yaml.safe_load(f"{name}: 0") != {name: 0}:
+            return None, error(400, "bad_profile", f"not a profile name: {name!r} — letters, digits, spaces, '.', '_' and '-'")
+        if config.rented is None:
+            return None, error(400, "cannot_rent", "this pool rents no machines: set renting up before giving a model a profile")
+        if name in config.rented.model_profiles:
+            return None, error(409, "profile_exists", f"the pool already has a model profile named {name!r}; choose another name")
+        why = config._why_not_rented(build.engine)
+        if why is not None:
+            return None, error(400, "not_rentable", f"no rented machine runs {build.engine}: {why}")
+        if asked.get("rent") and not config.rented.rent_profiles:
+            # Renting the first profile would make rented machines hold it alone, and stop renting for
+            # everything the pool rents now: a change to the whole pool, made on the Profiles screen.
+            return None, error(409, "rents_without_profiles",
+                               "this pool rents without model profiles, so renting this one would make rented machines "
+                               "hold it alone; set the pool's profiles up on Rented capacity → Profiles first")
+        return (name, bool(asked.get("rent"))), None
+
     @app.post("/pool/models/trained")
     async def add(request: Request) -> JSONResponse:
-        """One write: the model's catalog entry, the model set, and the hosts that hold it."""
+        """One write: the model's catalog entry, the model set, the hosts that hold it, and — sent
+        `profile` — a model profile of it alone (`rented.model_profiles.<name>: [<model>]`), appended
+        to `rent_profiles` where `rent` is true. `plan_only` answers what it would do, writing nothing."""
         if supervisor.store is None:
             return error(400, "no_config_file", "this pool was not started from a file")
         body = await request.json()
@@ -159,6 +194,9 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
                 return error(404, "unknown_host", f"no configured host {host_id!r}")
             if config.engine_of(host) != build.engine:
                 return error(400, "wrong_engine", f"host {host_id!r} runs {config.engine_of(host)}, not {build.engine}")
+        profile, refused = profile_of(body, build)
+        if refused is not None:
+            return refused
         written = build.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
         written["tag"], written["engine"] = build.tag, build.engine
         text, version = supervisor.store.read()
@@ -170,6 +208,24 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
             text = set_values(text, ("pool",), {"model_set": [*config.pool.model_set, name]})
             for host_id in hosts:
                 text = set_in_list_item(text, "hosts", "id", host_id, {"models": [*(known[host_id].models or []), name]})
+            if profile is not None:
+                text = with_profile(text, name, *profile)
         except CannotEdit as exc:
             return error(409, "cannot_edit", str(exc))
+        if body.get("plan_only"):
+            return plan_only(text, version)
         return validate_plan_apply(text, version, body)
+
+    def with_profile(text: str, model: str, profile: str, rent: bool) -> str:
+        """`text` with a profile of the model alone, in the list shorthand (D211), added after the
+        profiles already there — comments kept — and appended to `rent_profiles` where it is rented."""
+        rented = supervisor.config.rented
+        try:
+            text = set_values(text, ("rented", "model_profiles"), {profile: [model]})
+        except CannotEdit:
+            if rented.model_profiles:
+                raise  # never written over whole: the profiles there would go with it
+            text = set_values(text, ("rented",), {"model_profiles": {profile: [model]}})
+        if rent:
+            text = set_values(text, ("rented",), {"rent_profiles": [*rented.rent_profiles, profile]})
+        return text
