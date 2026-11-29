@@ -65,11 +65,18 @@ A host on these engines may hold no model yet: it waits for the first one you ad
    - `vector`: a list of numbers, such as an embedding.
    - `value`: one number, such as a regression.
    - `tensor`: the numbers as computed.
-5. **Name it** — what apps ask for — and choose the hosts that hold it, its memory, whether it
-   needs a card, and how many requests may run together.
+5. **Name it** — what apps ask for — and choose the hosts that hold it (*Held by*), its memory,
+   whether it needs a card, and how many requests may run together. For a build only rented
+   machines will run, tick **Rented machines: as profile** (the profile's name starts as the
+   model's; type another to change it): Add then also writes a model profile of this model alone
+   and ticks it for the pool to rent, in the same change (section 5). It is offered where renting
+   is set up, the pool rents by model profiles, and a rented machine can run the build's engine;
+   in a pool that rents but cannot take it here, a line says why.
 6. **Test**, then **Add**. Test holds what you declared to the file: input names, channels,
    picture size, feature count, label count. It spends nothing. Each machine also runs one
    made-up input through the model as it loads it, and serves it only once that has answered.
+   With *Rented machines* ticked, Add first shows what the change will do ("Saving it will:"),
+   and writes nothing until you confirm.
 
 The same can be written in the pool's file:
 
@@ -100,14 +107,18 @@ machines in one of two ways, your choice per model:
   pool's own connection.
 - **Relayed through the hub:** the pool commits the file to a private repository of yours on the
   model hub (`POST /pool/models/uploads/<sha256>/relay`), with a write token you give it once
-  (`PUT /pool/models/hub-credential`). From then on the model is an ordinary hub file. Your own
+  (*Models → Model hub tokens → Write token → Type in*, or `PUT /pool/models/hub-credential`).
+  From then on the model is an ordinary hub file. Your own
   machines read it with their own `HF_TOKEN`. A rented machine is given the **read-only** token you
-  save beside the write token (`read_token`; one that can write is refused): copied over the SSH
+  save beside the write token (*Read-only token* on the same panel, or `read_token`; one that can
+  write is refused): copied over the SSH
   connection the pool installs the agent on, into an owner-only file the agent reads as
   `HF_TOKEN` (with the hub it was checked against as `HF_ENDPOINT`), only on a machine that holds a
   hub file, and gone with the machine. It is never in the provider's instance settings, a log or an
   event, but the owner of the rented machine could read it while it runs: make it a fine-grained
-  token limited to your model repositories. A fine-grained token that may write is refused.
+  token limited to your model repositories. A fine-grained token that may write is refused. The
+  panel says whether each token is saved, and when — never the token — and is offered only over
+  HTTPS or on the pool's own machine; **Remove** deletes the pool's copy.
 
 ## 4. Containers
 
@@ -147,12 +158,15 @@ sent as base64. A picture is never a link.
 (`python:3.12.16-slim-bookworm` unless `rented.image` names another with Python 3.11 or later), its
 agent installs ONNX Runtime there from the locked set for the card it finds, takes each build from
 the hub or from the pool, and the machine is ready once its server has answered a made-up input
-for every build. Leases, caps and the dead-man timer are as for any rented machine. A pool rents
-one engine, so a pool that rents ONNX machines does not also rent vLLM or Ollama ones.
+for every build. Leases, caps and the dead-man timer are as for any rented machine. A pool can
+rent machines of several engines side by side, one engine per machine: put the ONNX builds in a
+profile of their own ([several-engines.md](several-engines.md)).
 
-**Containers.** With containers on, a pool can rent machines for one container build:
-`rented.engine: container`, its model alone in `rented.models`. The rented machine is the image
-itself. Because Vast and RunPod start a rented machine with their own command rather than the
+**Containers.** With containers on, a pool can rent machines for a container build: a profile
+holding that one model (`rented.model_profiles: {images: [my-model]}`), beside profiles of other
+engines ([several-engines.md](several-engines.md)), or `rented.engine: container` with the model
+alone in `rented.models`. On the console, *Add a trained model → Rented machines: as profile* writes
+that profile, and ticks it to rent, as it adds the model. The rented machine is the image itself. Because Vast and RunPod start a rented machine with their own command rather than the
 image's, the build says how its server starts, as an argument list, one word each:
 
 ```yaml

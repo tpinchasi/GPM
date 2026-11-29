@@ -108,6 +108,9 @@ _RETRY_AFTER_S = {
     "no_eligible_host": 30,
     # A workload whose own hosts are still coming up, and which may not borrow (D115).
     "workload_preparing": 30,
+    # Nothing will serve this until an operator acts: the SDK stops unless told to wait, and then
+    # an operator's lease and a machine's start take minutes, not seconds.
+    "no_lease": 60,
     # The router is holding as many request bytes as it allows (D144): uploads finish quickly.
     "uploads_full": 5,
 }
@@ -878,6 +881,33 @@ def create_app(
             for model in (*h.variants, *h.literal_variants)
         }
 
+    async def _no_lease(need: Need) -> Optional[str]:
+        """Why waiting cannot help this request until an operator acts — `503 no_lease`, which the
+        SDK does not wait out — or None. Only the shared workload's: a workload's key always has
+        its own lease behind it, renting or serving (D115). A request kept off rented machines
+        (D201) is not told a lease is missing: one would not serve it.
+
+        From the router's snapshot of the host and lease tables. Before saying so, the lease table
+        is read once more, as the keys are for a key just handed out (`_who`), by a look begun
+        after this request got here: a lease opened before it must never be answered `no_lease`.
+        At most one look every `CATCH_UP_S`, off the event loop, shared by every request waiting
+        for it, and only on the way to this answer. A look that fails says nothing: the request is
+        answered as it was before `no_lease` was sent."""
+        if need.workload is not None or "rented" in need.kept_off:
+            return None
+        may_use_hosted = need.hosted_after is not None
+        answer = state.no_lease_for(need.model, may_use_hosted=may_use_hosted)
+        if answer is None:
+            return None
+        if not state.a_lease_would_help(need.model):
+            return answer  # no lease could change it: no fresh look at the lease table
+        try:
+            await state.registry.catch_up(fresh=True)
+        except Exception:  # noqa: BLE001 — a database that cannot be read is no reason to give up
+            log.exception("the lease table could not be read again; answering as if a lease may be open")
+            return None
+        return state.no_lease_for(need.model, may_use_hosted=may_use_hosted)
+
     # --- programs asking for their own workloads (D117) ---
     #
     # The router only records what was asked and reads back what the supervisor answered: the
@@ -1614,6 +1644,10 @@ def create_app(
                         f"workload {who.workload!r} has no host ready yet"
                         + ("" if need.may_borrow else ", and it may not borrow the shared hosts"),
                     )
+                no_lease = await _no_lease(need)
+                if no_lease is not None:
+                    await record("rejected", status_code=503, reason="no_lease")
+                    return _no_capacity("no_lease", no_lease)
                 reason = _unready_reason(state)
                 await record("rejected", status_code=503, reason=reason)
                 return _no_capacity(reason, "no host is ready to serve this request")
@@ -1625,6 +1659,10 @@ def create_app(
                         f"no host that holds {requested!r} takes {sorted(need.inputs)}, by the catalog or by what "
                         "its engine reports, and none the pool could add would",
                     )
+                no_lease = await _no_lease(need)
+                if no_lease is not None:
+                    await record("rejected", status_code=503, reason="no_lease")
+                    return _no_capacity("no_lease", no_lease)
                 await record("rejected", status_code=503, reason="no_eligible_host")
                 return _no_capacity(
                     "no_eligible_host",

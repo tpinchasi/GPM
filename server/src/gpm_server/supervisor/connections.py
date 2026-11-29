@@ -180,9 +180,10 @@ class ProviderAccounts:
         if rented is None or pool_key_problem(rented.ssh_key) is None:
             return []
         return [name for name in rented.enabled_connections
-                if self._needs_pool_key(name, rented.providers[name].type)]
+                if self.needs_pool_key(name, rented.providers[name].type)]
 
-    def _needs_pool_key(self, name: str, type_name: str) -> bool:
+    def needs_pool_key(self, name: str, type_name: str) -> bool:
+        """Whether this connection's provider puts none of the account's SSH keys on its machines (D210)."""
         fleet = self.supervisor.fleet
         built = self.built.get(name)
         if fleet is not None and name in fleet.providers and built is not None and built.type == type_name:

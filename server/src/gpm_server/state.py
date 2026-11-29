@@ -189,6 +189,16 @@ class RouterState:
         for model, entry in config.catalog.items():
             for variant in entry.variants:
                 self._models_of_tag[variant.tag] = self._models_of_tag.get(variant.tag, frozenset()) | {model}
+        #: The configured hosts that are hosted APIs: a shared request reaches one only within the
+        #: pool's hosted burst (D165).
+        self._hosted_ids = frozenset(host.id for host in config.hosts if host.kind == "hosted")
+        #: The models a machine rented for the shared workload holds — what an app key's lease
+        #: rents for: its rented profiles', or the set's (`rented.models` where it is spread). None
+        #: while the pool rents nothing at all: renting not set up (D172), or no host allowed.
+        self._rented_for_shared: Optional[frozenset[str]] = (
+            frozenset(config._rented_models())
+            if rented is not None and rented.set_up and config.limits.max_rented_hosts > 0 else None
+        )
         # Every name a request can reach a host by — catalogued names, build tags, the model
         # set's own names — judged now. A name learned some other way is judged when asked,
         # from the same learned facts.
@@ -244,6 +254,67 @@ class RouterState:
         is the name where it is catalogued, else whichever models list the tag, else the name."""
         models = {name} if name in self.config.catalog else (self._models_of_tag.get(tag) or {name})
         return any((model, tag) in self._rented_pairs for model in models)
+
+    def a_lease_would_help(self, model: str) -> bool:
+        """Whether an open lease of the shared workload could change `no_lease_for`'s answer for
+        this model: the pool rents machines that would hold it, or a rented machine of the shared
+        workload holds it. Where neither, a fresh look at the lease table cannot help."""
+        if self._rented_for_shared is not None and (
+                model in self._rented_for_shared
+                or any(m in self._rented_for_shared for m in self._models_of_tag.get(model, ()))):
+            return True
+        return any(
+            host.workload is None and host.kind.startswith("rented")
+            and host.state not in (HostState.DISABLED, HostState.DRAINING)
+            and (model in host.variants or model in host.literal_variants)
+            for host in self.hosts
+        )
+
+    def no_lease_for(self, model: str, *, may_use_hosted: bool, now: Optional[float] = None) -> Optional[str]:
+        """Why only an operator can let the shared workload's request for this model be served —
+        the detail of `503 no_lease` — or None where waiting may still help (app contract §2).
+
+        Waiting may help while any of these holds: a configured machine host of the pool holds the
+        model, in whatever state unless out of service, for one unreachable may come back
+        (`hosts_unreachable`); a hosted
+        API holds it and the request may reach one through the pool's hosted burst; a rented
+        machine holds it, or the pool rents machines that would, and a lease of the shared
+        workload that may rent is open — however new, before its first machine exists. Only the
+        router's own snapshot is read: nothing here touches the database.
+        """
+        holders = self._holders.get(model)
+        if holders is None:
+            holders = self._holders_of(model)
+        for holder in holders:
+            if holder.host_id is not None and (holder.host_id not in self._hosted_ids or may_use_hosted):
+                return None
+        lease_open = self.registry.shared_lease_may_rent(now)
+        for host in self.hosts:
+            if host.workload is not None or host.state in (HostState.DISABLED, HostState.DRAINING):
+                continue
+            if model not in host.variants and model not in host.literal_variants:
+                continue
+            if host.hosted:
+                if may_use_hosted:
+                    return None
+            elif host.kind.startswith("rented"):
+                if lease_open:
+                    return None  # without a lease it is parked or leaving: nothing restarts it
+            else:
+                return None  # the operator's own machine, published as holding it
+        rentable = self._rented_for_shared is not None and (
+            model in self._rented_for_shared
+            or any(m in self._rented_for_shared for m in self._models_of_tag.get(model, ())))
+        if rentable and lease_open:
+            return None
+        held = f"no host that may serve this request holds {model!r}"
+        if rentable:
+            return (f"{held}; only a machine the pool rents could, and no lease that may rent is open. "
+                    "Waiting cannot help until an operator opens one")
+        if self._rented_for_shared is None:
+            return f"{held}, and this pool rents no machines. Waiting cannot help until an operator acts"
+        return (f"{held}, and no machine this pool rents would hold it. Waiting cannot help until an "
+                "operator acts")
 
     def reachable_through(self, model: str, kind: str, engines: frozenset[str]) -> bool:
         """Whether a build of the model that these engines could serve does this kind: whether a

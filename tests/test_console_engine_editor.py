@@ -93,6 +93,12 @@ window.__split = (cards) => {
 };
 window.__note = () => ([...document.querySelectorAll("button")].find((b) => b.textContent === "Save to configuration")
   .parentElement.querySelector(":scope > span.muted") || {}).textContent || "";
+// Saving shows its plan first: the confirmation is answered once it is open.
+window.__plan = () => { const d = document.getElementById("confirm-dialog"); return d.open ? d.querySelector(".plan").innerText : ""; };
+window.__confirmPlan = () => {
+  if (!document.getElementById("confirm-dialog").open) return false;
+  document.getElementById("confirm-ok").click(); return true;
+};
 if (!window.__counting) {
   window.__counting = true; window.__saves = 0;
   const real = window.fetch;
@@ -197,7 +203,11 @@ def test_a_profile_is_made_from_model_and_variant_rows_in_one_step(served):
         page.js("__click('Remove profile', __editor().querySelectorAll('.profile')[1])")
 
         page.js("__click('Save to configuration')")
-        page.until("window.__saves >= 1", within=30, what="the save's answer")
+        page.until("window.__saves >= 1", within=30, what="the plan's answer")
+        page.until("__plan().startsWith('Saving it will:')", within=30, what="the plan before the save")
+        assert "rented.rent_profiles" in page.js("__plan()") and config_path.read_text() == original, "nothing written yet"
+        page.js("__confirmPlan()")
+        page.until("window.__saves >= 2", within=30, what="the save's answer")
         page.until("!!__editor() && __note().includes(' saved ·')", within=30, what="the redraw")
 
     written = yaml.safe_load(config_path.read_text())

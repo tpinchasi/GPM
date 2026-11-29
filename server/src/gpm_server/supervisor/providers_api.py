@@ -146,6 +146,23 @@ def register(
         })
         return view
 
+    def pool_ssh_key() -> Optional[dict[str, Any]]:
+        """The pool's own SSH key (D210), as the Providers screen shows it: the path the file names,
+        what keeps it from reaching a machine, and which connections need it — turned on, and turned
+        off. Never the key: only whether it and its `.pub` are there."""
+        rented = supervisor.config.rented
+        if rented is None:
+            return None
+        from .renting import pool_key_problem
+
+        needing = [name for name, conn in rented.providers.items() if accounts.needs_pool_key(name, conn.type)]
+        return {
+            "path": rented.ssh_key,
+            "problem": pool_key_problem(rented.ssh_key),
+            "needed_by": [name for name in needing if name in rented.enabled_connections],
+            "needed_by_off": [name for name in needing if name not in rented.enabled_connections],
+        }
+
     @app.get("/pool/providers")
     async def list_providers(request: Request) -> JSONResponse:
         """Every connection and every installed plug-in. Never a credential: only where it comes
@@ -156,7 +173,7 @@ def register(
             return JSONResponse({
                 "connections": [], "plugins": accounts.plugins(), "secure_transport": _safe_transport(request),
                 "label_prefix": None, "renting": False, "restart_needed": supervisor.config.rented is not None,
-                "problem": supervisor.renting_problem,
+                "problem": supervisor.renting_problem, "pool_ssh_key": pool_ssh_key(),
             })
         refused = fleet_or_refusal()
         if refused is not None:
@@ -177,6 +194,7 @@ def register(
             "secure_transport": _safe_transport(request),
             "label_prefix": fleet.label_prefix,
             "renting": True, "restart_needed": False,
+            "pool_ssh_key": pool_ssh_key(),
         })
 
     @app.get("/pool/providers/plugins/{type_name}")

@@ -23,7 +23,7 @@ It is always there, and it needs no change to keep working exactly as it did.
 | | |
 |---|---|
 | `name` | Plain, unique in the pool; part of the host labels and the log |
-| `profile` | The model profile its hosts are bought as (hosts-routing-capacity.md §3.1): one build per model for the rented engine, and with several models the profile holds them all. Named by the operator, or made from the catalog's first build of `--model` |
+| `profile` | The model profile its hosts are bought as (hosts-routing-capacity.md §3.1): one build per model, all for the one engine its machines run (D211), and with several models the profile holds them all. Named on the create — by the operator (`--profile`, the console's *Profile*) or by a program (`profile=`, §11) — or made from the catalog's first build of each model for `rented.engine` |
 | `models` | One to four, each with its own `latency_s` and `parallel` (§12, D118). With one, the rows below are that model's |
 | `latency_s` | The whole answer, at p95, measured where the router hands the response to the app — after buffering, for a host that buffers (app-contract.md §5.1). Time to first byte is not a target: buffered delivery already makes it the whole generation |
 | `parallel` | How many answers at once it must serve: the lease's `workers`, the ceiling of its scaling |
@@ -45,8 +45,11 @@ gpm workload create research-run --model gemma4:31b --latency 20 --parallel 16 -
 Also `POST /pool/workloads` with the same fields, admin key only. The command does, and prints,
 these steps — and does nothing until the budget is confirmed:
 
-1. **The profile.** `--profile` names one; otherwise a profile holding `--model` with the catalog's
-   first build for the rented engine. Refused where no build exists (D98's rule). The model is one
+1. **The profile.** `--profile` names one, which must hold every model; otherwise a profile holding
+   `--model` with the catalog's first build for `rented.engine`. Refused where no build exists
+   (D98's rule); where a defined profile holds the model, the refusal names it ("name a profile
+   that holds it: images"), and where profiles hold it but none holds every model of the
+   workload, says so. The model is one
    of the pool's set, or a **workloads-only** catalog entry (`workloads_only: true`): outside the
    set, so the shared hosts never fetch it and an app key is told it is not in the pool (404),
    never that it exists. `POST /pool/config/models` adds one with `workloads_only: true`.
@@ -278,7 +281,9 @@ workloads:
 
 ## 10. What is refused
 
-- A workload without a dollar cap, or whose model has no build for the rented engine.
+- A workload without a dollar cap; one naming no profile whose model has no build for
+  `rented.engine` (the refusal names the profiles that hold it); one naming a profile that is not
+  defined or does not hold every model it names.
 - A workload key on the control API, the console, or another workload's path prefix.
 - A latency target the pool cannot measure is **accepted** and marked unmeasured — a target
   is a wish until there is a log — but a `--parallel` above `limits.max_rented_hosts ×` the
@@ -307,6 +312,17 @@ with WorkloadProvisioner(url, os.environ["GPM_PROVISIONING_KEY"]) as pool:
 - **One request at a time per key**, and at most 20 a minute (`429`): each may cost a market
   search the whole pool waits on. A create is refused before its search when the pool has no room
   for another workload at all.
+- **A profile** (`profile=` on `workload()` and `plan_workload()`, `profile` in the request) is
+  named as the operator names one (§2 step 1): it picks the build of each model, and so the engine
+  its machines run (D211). The grant does not list profiles: a profile chooses only which build of
+  a model the grant already allows is fetched, and the money is bounded as for any workload — the
+  plan sizes and prices the profile's builds (card, disk, cards per copy), the budget is typed and
+  within the grant, the lease caps it, and the pool's caps hold. The operator defines the profiles
+  and their builds, a container build's image by digest included; a program only names one — any
+  defined profile, ticked in `rent_profiles` or not, as the operator may (a profile kept for
+  workloads alone is one the shared hosts never rent as). Anything but a name of up to 64
+  characters is refused before it is looked up, and an unknown name is told only the profiles
+  holding the models the request names.
 - **The workload's key is made in the program**; only its SHA-256 is sent, and it is the create's
   identity: sent twice — its answer lost — it is one workload, and the SDK sends it again until it
   hears. A hash another key already sent is refused (`409 key_hash_taken`).

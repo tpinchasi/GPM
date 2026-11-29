@@ -410,8 +410,34 @@ def _everything_else(current: PoolConfig, candidate: PoolConfig) -> list[Change]
                 continue
             if not prefix and any(path == known or path.startswith(known + ".") for known in _EXPLAINED):
                 continue
-            changes.append(Change("setting", f"{prefix}{path} changes from {old.get(path)!r} to {new.get(path)!r}"))
+            if _said_deeper(path, old, new):
+                continue
+            if old.get(path) in _UNSET and new.get(path) in _UNSET:
+                continue  # an empty section that came or went with its parent, whose own lines say it
+            changes.append(Change("setting", f"{prefix}{path} {_setting_change(path, old, new)}"))
     return changes
+
+
+_UNSET = (None, {}, [])
+
+
+def _said_deeper(path: str, old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """An empty section on one side whose entries the other side lists: those entries' own
+    lines say the change (a section gaining its first entry is not "changed to None")."""
+    for side, other in ((old, new), (new, old)):
+        if path in side and side[path] in ({}, []) and path not in other:
+            if any(key.startswith(path + ".") for key in other):
+                return True
+    return False
+
+
+def _setting_change(path: str, old: dict[str, Any], new: dict[str, Any]) -> str:
+    before, after = old.get(path), new.get(path)
+    if before in _UNSET and after not in _UNSET:
+        return f"is set to {after!r}"
+    if after in _UNSET and before not in _UNSET:
+        return f"is removed (it was {before!r})"
+    return f"changes from {before!r} to {after!r}"
 
 
 def _where(agent: Any) -> str:

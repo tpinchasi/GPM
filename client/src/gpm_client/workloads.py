@@ -231,7 +231,8 @@ class WorkloadProvisioner:
     def _body(model: Optional[str], latency_s: Optional[float], parallel: Optional[int], hours: float,
               max_spend: Optional[float], machines: str, idle_end_minutes: Optional[float],
               models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
-              bursts: Optional[Mapping[str, Any]] = None, serve: Optional[Mapping[str, Any]] = None) -> dict:
+              bursts: Optional[Mapping[str, Any]] = None, serve: Optional[Mapping[str, Any]] = None,
+              profile: Optional[str] = None) -> dict:
         """One model — `model`, `latency_s`, `parallel` — or several, each with its own target:
         `models={"chat": {"latency_s": 20, "parallel": 16}, "embed": {...}}` (D118). `parallel`
         0 is a model served by hosted APIs alone, which needs no `latency_s` (D165)."""
@@ -266,16 +267,19 @@ class WorkloadProvisioner:
             body["bursts"] = dict(bursts)
         if serve is not None:
             body["serve"] = dict(serve)
+        if profile is not None:
+            body["profile"] = profile
         return body
 
     def plan_workload(self, model: Optional[str] = None, *, latency_s: Optional[float] = None,
                       parallel: Optional[int] = None, hours: float, max_spend: Optional[float] = None,
                       models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
                       machines: str = "roi", bursts: Optional[Mapping[str, Any]] = None,
-                      serve: Optional[Mapping[str, Any]] = None, timeout_s: float = 120.0) -> dict:
+                      serve: Optional[Mapping[str, Any]] = None, profile: Optional[str] = None,
+                      timeout_s: float = 120.0) -> dict:
         """What creating it would do — its start, its first host, its price. Spends nothing."""
         body = {"kind": "plan", **self._body(model, latency_s, parallel, hours, max_spend, machines, None,
-                                             models, placement, bursts, serve)}
+                                             models, placement, bursts, serve, profile)}
         return self._ask(body, timeout_s)["plan"]
 
     def workload(self, model: Optional[str] = None, *, latency_s: Optional[float] = None,
@@ -283,7 +287,7 @@ class WorkloadProvisioner:
                  models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
                  machines: str = "roi", idle_end_minutes: Optional[float] = None, certs: bool = False,
                  bursts: Optional[Mapping[str, Any]] = None, serve: Optional[Mapping[str, Any]] = None,
-                 wait_until: str = "created", timeout_s: float = 1800.0) -> Workload:
+                 profile: Optional[str] = None, wait_until: str = "created", timeout_s: float = 1800.0) -> Workload:
         """Create a workload and hand back a `Workload` bound to it — a context manager that ends
         it on leaving. One model, or several with `models=` — each with its own latency target and
         answers at once, placed on the pool's hosts as it prices cheaper (D118). `wait_until` is
@@ -307,13 +311,18 @@ class WorkloadProvisioner:
         `parallel=0` serves a model by hosted APIs alone — no machine is rented or borrowed for
         it, and it needs a hosted burst; a model no machine can run (a closed model) is always
         asked for this way. A workload whose every model is so rents nothing: it takes no
-        `max_spend`, and serves from the start."""
+        `max_spend`, and serves from the start.
+
+        `profile=` names one of the pool's model profiles: its hosts are bought as that profile,
+        fetching its builds and running its engine — how a model the pool's default engine has no
+        build of is rented. The profile must hold every model named; without one, each model takes
+        the build of the pool's default rented engine."""
         if wait_until not in ("created", "serving"):
             raise ValueError("wait_until is 'created' or 'serving'")
         key = "gpmw_" + secrets.token_hex(32)
         body = {"kind": "create", "key_hash": hashlib.sha256(key.encode()).hexdigest(),
                 **self._body(model, latency_s, parallel, hours, max_spend, machines, idle_end_minutes,
-                             models, placement, bursts, serve)}
+                             models, placement, bursts, serve, profile)}
         private_pem = None
         if certs:
             private_pem, body["csr"] = _certificate_request()

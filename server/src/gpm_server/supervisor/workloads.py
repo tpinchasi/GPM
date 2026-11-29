@@ -276,7 +276,13 @@ class Workloads:
         if req.profile:
             models = rented.model_profiles.get(req.profile)
             if models is None:
-                raise WorkloadRefused(f"no model profile {req.profile!r}; known: {sorted(rented.model_profiles)}")
+                # Only the profiles holding a model it names: a program learns nothing of the rest.
+                holding = [n for n, held in rented.model_profiles.items() if any(m in held for m in req.models)]
+                raise WorkloadRefused(f"no model profile {req.profile!r}; "
+                                      + ((f"profiles holding {req.models[0]}" if len(req.models) == 1 else
+                                          f"profiles holding any of {', '.join(req.models)}")
+                                         + f": {', '.join(holding)}"
+                                         if holding else f"none holds {', '.join(req.models)}"))
             missing = [m for m in req.models if m not in models]
             if missing:
                 raise WorkloadRefused(f"profile {req.profile!r} does not hold {', '.join(repr(m) for m in missing)}")
@@ -289,10 +295,26 @@ class Workloads:
             if chosen is None:
                 raise WorkloadRefused(
                     f"{model!r} has no build rented hosts can serve ({self.config.rented_engine()}, from the images "
-                    "listed); add one to the catalog"
+                    f"listed); {self._profile_hint(model, req.models)}"
                 )
             builds[model] = chosen.tag
         return builds, 1
+
+    def _profile_hint(self, model: str, models: Sequence[str]) -> str:
+        """What to do about a model `rented.engine` has no build of (D211): name a profile that
+        holds it — one holding every model of the workload, since a workload names one — or, with
+        none, add a build to the catalog."""
+        rented = self.config.rented
+        profiles = rented.model_profiles if rented is not None else {}
+        holding = [name for name, held in profiles.items() if model in held]
+        if not holding:
+            return "add one to the catalog, or a model profile that holds it"
+        every = [name for name in holding if all(m in profiles[name] for m in models)]
+        if every:
+            return f"name a profile that holds it: {', '.join(every)}"
+        return (f"{'profile' if len(holding) == 1 else 'profiles'} {', '.join(holding)} "
+                f"{'holds' if len(holding) == 1 else 'hold'} it, but none holds every model of this workload, "
+                "and a workload names one profile")
 
     def _check_request(self, req: WorkloadRequest) -> None:
         if req.on_machines and (self.fleet is None or self.config.rented is None):

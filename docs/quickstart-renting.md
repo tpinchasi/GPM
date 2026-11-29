@@ -97,6 +97,8 @@ The models each rented machine holds, and the build of each, can be named as **m
 Engine & models* tab, which searches the model hub and Ollama's library for you). What a
 profile holds sets the least card and disk searched for: the pool works it out from the
 builds' sizes and raises the two minimums above where it has to, never lowering yours.
+Each machine runs its profile's engine, so profiles on different engines — a chat model on
+Ollama, an image model in a container — are rented side by side: [several-engines.md](several-engines.md).
 
 Check it before it takes effect — this is what the console's Apply button does for you:
 
