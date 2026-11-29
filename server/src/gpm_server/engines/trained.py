@@ -1,8 +1,8 @@
-"""Trained models (S15): the engines `onnx` (D179) and `container` (D180).
+"""Trained models (S15): the engines `onnx` (D179), `container` (D180) and `pytorch` (D216).
 
 A trained model — a classifier, a detector, a forecaster — is asked on one path, `POST
 /v1/predict`, with `{"model": ..., "inputs": {...}}`, and answers `{"model": ..., "outputs":
-{...}}` (D178). Both engines are run by the host's agent, which puts the build on the machine and
+{...}}` (D178). The engines are run by the host's agent, which puts the build on the machine and
 starts what serves it on loopback, so — as for whisper.cpp (D148) — the agent says what the
 machine holds, and the server answers `GET /health` once it is up.
 
@@ -205,4 +205,23 @@ class ContainerEngine(TrainedModelEngine):
     )
     build_tag_hint: ClassVar[str] = (
         "an image by digest, `registry.example/owner/image@sha256:<64 hex>` — a tag alone can move (D180)"
+    )
+
+
+class PytorchEngine(TrainedModelEngine):
+    """Hub models Ollama and vLLM do not serve, run by the agent's own PyTorch server from a closed
+    list of tasks (D216): text to image first. A build is a name of the operator's choosing; its
+    repositories, pinned to commits, are its `weights`.
+
+    The server is not in this release of the agent: builds can be catalogued and their
+    repositories checked (`pytorch_builds`), and no host or rented machine runs the engine yet."""
+
+    name: ClassVar[str] = "pytorch"
+    default_port: ClassVar[int] = 8192
+    builds_on_hub: ClassVar[bool] = False
+    installed_by_agent: ClassVar[bool] = True
+    image_words: ClassVar[tuple[str, ...]] = ("pytorch",)
+    build_tag: ClassVar[re.Pattern[str]] = re.compile(rf"^(?!.*\.\.)(?=.{{1,128}}$){_NAME}(?:/{_NAME})?$")
+    build_tag_hint: ClassVar[str] = (
+        "a name of your choosing, `my-model` or `owner/my-model`; the repositories are the build's `weights` (D216)"
     )

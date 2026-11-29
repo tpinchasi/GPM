@@ -200,6 +200,42 @@ is not rented from for an image that needs one.
 > password. Removing a login removes the pool's copy; a credential RunPod saved for it stays in your
 > RunPod account until you delete it there.
 
+## 6. Hub models on PyTorch — not yet runnable
+
+A third way is being built: the engine `pytorch` (D216), for a model on the hub that Ollama and
+vLLM do not serve — text to image first — run by the agent's own PyTorch server on a Mac's GPU or
+an NVIDIA card, with no container image and none of your code. **This release does not run it.**
+The agent's server comes in a later release; until then a host or rented machine on `pytorch` is
+refused when the configuration loads.
+
+What this release does: a `pytorch` build can be written in the catalog and is checked there:
+
+```yaml
+catalog:
+  drawings:
+    variants:
+      - tag: drawings-xl
+        engine: pytorch
+        task: text-to-image
+        dtype: float16
+        variant: fp16
+        weights: { hub: owner/drawing-model, revision: <the repository's commit, 40 hex digits> }
+```
+
+- the repository is pinned to a commit — a branch or a short commit is refused;
+- only safetensors, JSON and the task's tokenizer files are ever fetched; an `include` pattern
+  naming `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` files is refused;
+- the pool's check of a repository (used by the console's card, D217, when it comes) refuses one
+  with Python files, pickle-only weights, custom code (`auto_map`), a quantised build
+  (`quantization_config`) or a class not on the task's list, and works out the files a machine
+  would fetch and their size.
+
+A text-to-image build takes and answers what the [live-check image
+server](../examples/live-checks/text-to-image-server/server.py) does — `prompt`, `negative_prompt`,
+`steps`, `width`, `height`, `guidance`, `seed`; `image`, `seed`, `width`, `height`, `steps`,
+`seconds` — so an app's code does not change when a model moves from a container to `pytorch`.
+The full rules are in [hosts-routing-capacity.md](spec/hosts-routing-capacity.md) §4.4.
+
 ## Known issues
 
 - **CoreML on a Mac can answer wrongly.** On a Mac the ONNX server runs a build through ONNX

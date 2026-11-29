@@ -12,7 +12,7 @@ import ipaddress
 import os
 import re
 from pathlib import Path
-from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional
+from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional, Union
 from urllib.parse import urlparse
 
 import yaml
@@ -103,11 +103,16 @@ HOSTED_ENGINE = "openai-api"
 ANTHROPIC_ENGINE = "anthropic-api"
 #: Every hosted engine: never pulled, loaded or rented; builds named for it carry a price.
 HOSTED_ENGINES = frozenset({HOSTED_ENGINE, ANTHROPIC_ENGINE})
-#: The engines of trained models (S15): an ONNX file (D179) and a container image (D180). They
-#: serve `predict` alone, and take only builds named for them.
+#: The engines of trained models (S15): an ONNX file (D179), a container image (D180) and hub
+#: models run by the agent's own PyTorch server (D216). They serve `predict` alone, and take only
+#: builds named for them.
 ONNX_ENGINE = "onnx"
 CONTAINER_ENGINE = "container"
-TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE})
+PYTORCH_ENGINE = "pytorch"
+TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
+#: Why no machine runs `pytorch` builds in this release.
+PYTORCH_NOT_SERVED_YET = ("the agent's PyTorch server is not in this release; a pytorch build can be catalogued "
+                          "and its repository checked, and no machine serves it yet (D216)")
 
 
 def cloud_tag(tag: str) -> bool:
@@ -265,6 +270,20 @@ class BuildWeights(BaseModel):
         return value
 
 
+#: A repository's commit, in full: what a `pytorch` build is pinned to (D216 (2)).
+HUB_REVISION = re.compile(r"^[0-9a-f]{40}$")
+
+
+class PytorchWeights(BuildWeights):
+    """One repository of a `pytorch` build (D216 (2)): pinned to a commit, and named for the part
+    it is where the task takes several (`role`). A container build's weights stay `BuildWeights`."""
+
+    #: The repository's commit, all 40 hex digits — required, and checked by the build.
+    revision: Optional[str] = None
+    #: Which part of the build this repository is, from the task's list; unset is `main`.
+    role: Optional[str] = None
+
+
 class Variant(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -307,8 +326,15 @@ class Variant(BaseModel):
     start: Optional[list[str]] = Field(default=None, min_length=1, max_length=64)
     #: A container build: its weights, from the model hub, where the image does not carry them
     #: (D208). The host's agent fetches them, resuming a cut transfer, and the server finds them
-    #: where `GPM_WEIGHTS` says, read-only.
-    weights: Optional[BuildWeights] = None
+    #: where `GPM_WEIGHTS` says, read-only. A `pytorch` build: its repositories, one or a list,
+    #: each pinned to a commit (D216 (2)).
+    weights: Optional[Union[BuildWeights, PytorchWeights, list[PytorchWeights]]] = Field(
+        default=None, union_mode="left_to_right")
+    #: A `pytorch` build (D216): its task, from the engine's closed list; the precision it loads
+    #: in; and the precision variant of the files fetched (`fp16`: `*.fp16.safetensors` only).
+    task: Optional[str] = None
+    dtype: Optional[Literal["float16", "bfloat16", "float32"]] = None
+    variant: Optional[Literal["fp16"]] = None
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
@@ -326,15 +352,26 @@ class Variant(BaseModel):
         trained = self.engine in TRAINED_ENGINES
         if not trained:
             if self.serves is not None and "predict" in self.serves:
-                raise ValueError(f"{self.tag!r}: only `engine: onnx` and `engine: container` builds serve `predict` (D178)")
-            given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights") if getattr(self, k) is not None]
+                raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
+                                 "`predict` (D178, D216)")
+            given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant")
+                     if getattr(self, k) is not None]
             if given:
-                raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx` or `container`)")
+                raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
+                                 "`container` or `pytorch`)")
             return self
         if self.serves is not None and set(self.serves) != {"predict"}:
             raise ValueError(f"{self.tag!r}: a {self.engine} build serves `predict` alone (D178)")
         if self.inputs is not None or self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
+        if self.engine == PYTORCH_ENGINE:
+            return self._a_pytorch_build()
+        given = [k for k in ("task", "dtype", "variant") if getattr(self, k) is not None]
+        if given:
+            raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
+        if isinstance(self.weights, (PytorchWeights, list)):
+            raise ValueError(f"{self.tag!r}: a {self.engine} build's weights are one `{{hub, include}}` (D208); "
+                             "`revision`, `role` and a list are a pytorch build's (D216)")
         if self.engine == ONNX_ENGINE:
             if self.needs is not None and self.needs.memory_gb is not None:
                 raise ValueError(f"{self.tag!r}: an ONNX build's `needs` is `card` alone; memory is a container's limit")
@@ -355,6 +392,60 @@ class Variant(BaseModel):
                 if not word or len(word) > 4096 or any(c in word for c in "\x00\n\r"):
                     raise ValueError(f"{self.tag!r}: each word of `start` is one line of text, not empty (D183)")
         return self
+
+    def _a_pytorch_build(self) -> "Variant":
+        """A `pytorch` build (D216 (2)): a task from the engine's list, a precision, and its
+        repositories, each pinned to a full commit, one per role the task takes. The files a
+        machine fetches are the task's patterns, which `include` narrows and never widens."""
+        from . import pytorch_builds
+
+        tasks = pytorch_builds.tasks()
+        if self.task is None or self.task not in tasks:
+            raise ValueError(f"{self.tag!r}: a pytorch build names its `task`, one of {sorted(tasks)} (D216)")
+        if self.dtype is None:
+            raise ValueError(f"{self.tag!r}: a pytorch build names the precision it loads in, `dtype`: float16, "
+                             "bfloat16 or float32 (D216)")
+        given = [k for k in ("spec", "max_batch", "port", "start") if getattr(self, k) is not None]
+        if given:
+            raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
+                             "its inputs from the task (D216)")
+        repositories = self.repositories()
+        if not repositories:
+            raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
+                             "`revision` (D216)")
+        roles = tasks[self.task]["roles"]
+        seen: set[str] = set()
+        for weights in repositories:
+            # One that names neither `revision` nor `role` reads as a container build's weights.
+            revision, role = getattr(weights, "revision", None), getattr(weights, "role", None) or "main"
+            if revision is None or not HUB_REVISION.match(revision):
+                raise ValueError(f"{self.tag!r}: each of a pytorch build's weights names a `revision`: the "
+                                 "repository's commit, all 40 hex digits — a branch or a short commit can move (D216)")
+            if role not in roles:
+                raise ValueError(f"{self.tag!r}: the role {role!r} is not one {self.task} takes: {roles}")
+            if role in seen:
+                raise ValueError(f"{self.tag!r}: two of its weights are the role {role!r}; each role is one repository")
+            seen.add(role)
+            for pattern in weights.include or []:
+                if pytorch_builds.widens(pattern):
+                    raise ValueError(f"{self.tag!r}: the include pattern {pattern!r} names files a pytorch build "
+                                     "never fetches (pickles and code); `include` only narrows the task's files (D216)")
+        return self
+
+    def weights_said(self) -> Any:
+        """The weights as the agent is told them: a container build's one `{hub, include}`
+        unchanged (D208); a `pytorch` build's as a list, each with its revision and role."""
+        if self.weights is None:
+            return None
+        if self.engine == PYTORCH_ENGINE:
+            return [{**w.model_dump(), "role": getattr(w, "role", None) or "main"} for w in self.repositories()]
+        return self.weights.model_dump()
+
+    def repositories(self) -> list["BuildWeights"]:
+        """A build's weights as a list: one repository or several (D216 (2)); none where it names none."""
+        if self.weights is None:
+            return []
+        return list(self.weights) if isinstance(self.weights, list) else [self.weights]
 
     @property
     def hosted(self) -> bool:
@@ -1852,6 +1943,7 @@ class PoolConfig(BaseModel):
         self._copy_fits_the_preparing_window()
         self._builds_serve_what_their_engine_can()
         self._agent_managed_engines_are_well_placed()
+        self._no_host_runs_pytorch_yet()
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
         self._rented_images_carry_what_builds_need()
@@ -2332,6 +2424,8 @@ class PoolConfig(BaseModel):
             return "`auto` is chosen by a configured host's own agent, and a rented machine's engine comes with its image"
         if engine in HOSTED_ENGINES:
             return "it is a hosted API, which no machine runs"
+        if engine == PYTORCH_ENGINE:
+            return PYTORCH_NOT_SERVED_YET
         from .engines import EngineNotFound, get_engine
 
         try:
@@ -3030,14 +3124,21 @@ class PoolConfig(BaseModel):
                     continue
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
-                        variant.max_batch or 1, variant.port, needs.card, needs.memory_gb,
-                        variant.weights.model_dump() if variant.weights else None)
+                        variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
+                        variant.task, variant.dtype, variant.variant)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
                         "differently; a file is served one way — give both the same declarations, or one of them its own file"
                     )
                 seen.setdefault(variant.tag, (name, said))
+
+    def _no_host_runs_pytorch_yet(self) -> None:
+        """A `pytorch` build can be catalogued and checked (D216), but no machine can serve it
+        until the agent carries the engine's server: a host on it is refused, not left waiting."""
+        for host in self.hosts:
+            if self.engine_of(host) == PYTORCH_ENGINE:
+                raise ValueError(f"host {host.id!r} runs pytorch: {PYTORCH_NOT_SERVED_YET}")
 
     def _containers_only_where_enabled(self) -> None:
         """A container build runs its image's code on a machine: none is catalogued while
@@ -3071,7 +3172,10 @@ class PoolConfig(BaseModel):
                 if variant.needs is not None:
                     said["needs"] = variant.needs.model_dump(exclude_none=True)
                 if variant.weights is not None:
-                    said["weights"] = variant.weights.model_dump()
+                    said["weights"] = variant.weights_said()
+                for key in ("task", "dtype", "variant"):  # a pytorch build's (D216)
+                    if getattr(variant, key) is not None:
+                        said[key] = getattr(variant, key)
                 found[variant.tag] = said
         return found
 

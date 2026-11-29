@@ -1,0 +1,76 @@
+{
+  "about": "The tasks of the engine pytorch (D216): for each, its library, the classes it accepts, the files it fetches, the roles of its repositories and its predict shape. Each task is a decision. The agent's package carries the same file, held equal by a test; neither the pool nor the hub can widen it.",
+  "tasks": {
+    "text-to-image": {
+      "library": "diffusers",
+      "roles": ["main"],
+      "pipelines": [
+        "StableDiffusionPipeline",
+        "StableDiffusionXLPipeline",
+        "StableDiffusion3Pipeline",
+        "FluxPipeline"
+      ],
+      "models": [],
+      "classes": {
+        "diffusers": [
+          "AutoencoderKL",
+          "UNet2DConditionModel",
+          "SD3Transformer2DModel",
+          "FluxTransformer2DModel",
+          "DDIMScheduler",
+          "DDPMScheduler",
+          "PNDMScheduler",
+          "EulerDiscreteScheduler",
+          "EulerAncestralDiscreteScheduler",
+          "HeunDiscreteScheduler",
+          "KDPM2DiscreteScheduler",
+          "KDPM2AncestralDiscreteScheduler",
+          "DPMSolverMultistepScheduler",
+          "DPMSolverSinglestepScheduler",
+          "DEISMultistepScheduler",
+          "UniPCMultistepScheduler",
+          "LCMScheduler",
+          "TCDScheduler",
+          "EDMEulerScheduler",
+          "EDMDPMSolverMultistepScheduler",
+          "FlowMatchEulerDiscreteScheduler",
+          "FlowMatchHeunDiscreteScheduler"
+        ],
+        "transformers": [
+          "CLIPTextModel",
+          "CLIPTextModelWithProjection",
+          "T5EncoderModel",
+          "CLIPTokenizer",
+          "CLIPTokenizerFast",
+          "T5Tokenizer",
+          "T5TokenizerFast",
+          "CLIPImageProcessor",
+          "CLIPFeatureExtractor"
+        ],
+        "stable_diffusion": [
+          "StableDiffusionSafetyChecker"
+        ]
+      },
+      "files": ["*.safetensors", "*.json", "merges.txt", "spiece.model"],
+      "predict": {
+        "inputs": {
+          "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 4000},
+          "negative_prompt": {"type": "text"},
+          "steps": {"type": "integer", "min": 1, "max": 100},
+          "width": {"type": "integer", "min": 64, "max": 2048, "multiple_of": 16},
+          "height": {"type": "integer", "min": 64, "max": 2048, "multiple_of": 16},
+          "guidance": {"type": "number", "min": 0, "max": 50},
+          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807}
+        },
+        "outputs": {
+          "image": "base64 png",
+          "seed": "integer",
+          "width": "integer",
+          "height": "integer",
+          "steps": "integer",
+          "seconds": "number"
+        }
+      }
+    }
+  }
+}

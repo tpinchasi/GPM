@@ -243,7 +243,7 @@ def test_a_container_build_names_its_port_and_takes_no_spec():
 
 
 def test_only_trained_engines_serve_predict_and_their_fields_are_theirs():
-    with pytest.raises(ValueError, match="only `engine: onnx` and `engine: container`"):
+    with pytest.raises(ValueError, match="only `engine: onnx`, `container` and `pytorch`"):
         config({CHAT: {"variants": [{"tag": "owner/repo", "engine": "vllm", "serves": ["predict"]}]}},
                hosts=[{"id": "gpu", "kind": "local", "engine": "vllm", "models": [CHAT],
                        "transport": {"type": "http", "base_url": "http://127.0.0.1:8000"}}])
