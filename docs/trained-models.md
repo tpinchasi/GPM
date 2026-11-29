@@ -147,12 +147,14 @@ sent as base64. A picture is never a link.
 (`python:3.12.16-slim-bookworm` unless `rented.image` names another with Python 3.11 or later), its
 agent installs ONNX Runtime there from the locked set for the card it finds, takes each build from
 the hub or from the pool, and the machine is ready once its server has answered a made-up input
-for every build. Leases, caps and the dead-man timer are as for any rented machine. A pool rents
-one engine, so a pool that rents ONNX machines does not also rent vLLM or Ollama ones.
+for every build. Leases, caps and the dead-man timer are as for any rented machine. A pool can
+rent machines of several engines side by side, one engine per machine: put the ONNX builds in a
+profile of their own ([several-engines.md](several-engines.md)).
 
-**Containers.** With containers on, a pool can rent machines for one container build:
-`rented.engine: container`, its model alone in `rented.models`. The rented machine is the image
-itself. Because Vast and RunPod start a rented machine with their own command rather than the
+**Containers.** With containers on, a pool can rent machines for a container build: a profile
+holding that one model (`rented.model_profiles: {images: [my-model]}`), beside profiles of other
+engines ([several-engines.md](several-engines.md)), or `rented.engine: container` with the model
+alone in `rented.models`. The rented machine is the image itself. Because Vast and RunPod start a rented machine with their own command rather than the
 image's, the build says how its server starts, as an argument list, one word each:
 
 ```yaml

@@ -509,6 +509,9 @@ def run_example(name: str, argv: list[str], monkeypatch) -> list[httpx.Request]:
             return ranked(
                 {"index": 0, "relevance_score": 0.1}, {"index": 1, "relevance_score": 0.9}
             )
+        if request.url.path == "/v1/predict":
+            drawn = {"model": "painter", "outputs": {"image": base64.b64encode(PNG).decode(), "seed": 7}}
+            return httpx.Response(200, json=drawn, headers=FACTS)
         chat_answer = {"choices": [{"message": {"content": "42"}}]}
         return httpx.Response(200, json=chat_answer, headers=FACTS)
 
@@ -570,3 +573,25 @@ def test_the_operators_example_loads_once_merged_into_a_pool_of_its_own():
     config = PoolConfig.model_validate(example)
     assert config.pool.models_per_host == "declared"
     assert config.rented_engine() == "vllm"
+
+
+def test_the_chat_and_picture_example_runs(tmp_path, monkeypatch, capsys):
+    """One client, two models on two engines: the chat's answer becomes the picture's prompt."""
+    out = tmp_path / "picture.png"
+    chat, predict = run_example("chat_and_picture.py", ["a red bicycle", "--out", str(out)], monkeypatch)
+    assert chat.url.path == "/v1/chat/completions" and json.loads(chat.content)["model"] == "gemma4:31b"
+    sent = json.loads(predict.content)
+    assert predict.url.path == "/v1/predict"
+    assert sent == {"model": "flux-schnell", "inputs": {"prompt": "42", "steps": 4}}
+    assert out.read_bytes() == PNG
+    printed = capsys.readouterr().out
+    assert "prompt: 42" in printed and "(seed 7)" in printed and "speech-model-ct2 on gpu-1" in printed
+
+
+def test_the_two_engines_pool_example_loads_with_each_profiles_engine():
+    example = yaml.safe_load((EXAMPLES / "pool-two-engines.yaml").read_text())
+    example["auth"] = {"app_keys": ["gpma_example"]}
+    config = PoolConfig.model_validate(example)
+    assert config.rented_engine() == "ollama"
+    assert config.profile_engine("chat") == "ollama" and config.profile_engine("images") == "container"
+    assert sorted(config.rented_engines()) == ["container", "ollama"]

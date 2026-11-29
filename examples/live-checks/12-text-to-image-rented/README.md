@@ -47,9 +47,8 @@ The pool's agent fetches hub files in a way that resumes after a cut. So the ima
 
    - **An image of your own**, built from [../text-to-image-server](../text-to-image-server) and pushed to Docker Hub (or any registry with long-lived links). It carries no weights, so it may be public. If private, give the pool a pull-only login (console: Models → Add a trained model → Container → Private registries, or `PUT /pool/containers/registry-logins`); the pool hands it only to the provider's create call (D183).
 
-2. **Give the pool the hub's read-only token.** FLUX.1-schnell is gated: accept its terms on the hub. Then save a read token, either:
-   - on the console: Models → Add model → the hub's tokens; or
-   - with `PUT /pool/models/hub-credential` and `{"read_token": ...}`.
+2. **Give the pool the hub's read-only token.** FLUX.1-schnell is gated: accept its terms on the hub. Then save a read token (there is no console field for it yet):
+   `PUT /pool/models/hub-credential` with `{"read_token": ...}`.
 
    The pool places it only on a machine whose agent fetches from the hub (D184, D208), as an owner-only file for the agent.
 
@@ -70,11 +69,14 @@ The pool's agent fetches hub files in a way that resumes after a cut. So the ima
              hub: black-forest-labs/FLUX.1-schnell
              include: [model_index.json, "scheduler/*", "text_encoder/*", "text_encoder_2/*",
                        "tokenizer/*", "tokenizer_2/*", "transformer/*", "vae/*"]
-           # No size_gb: the pool reads it as weights to fit on the card (38 GB would ask for a card
-           # of 51 GB); the card is chosen by min_gpu_memory_gb below.
+           # No size_gb: the pool reads it as weights to fit on the card, with a tenth and a cache
+           # reserve, within 90% (33.7 GB, the hub's listing for these patterns, asks for 45 GB;
+           # the last run logged 29.2 GB fetched); here the card is chosen by
+           # min_gpu_memory_gb below, so 40 GB cards qualify. In a pool of several profiles, where
+           # the offer policy is shared, size_gb sizes this profile alone (docs/several-engines.md).
    rented:
      ssh_key: ~/.ssh/id_ed25519    # see 3
-     engine: container             # a pool rents one engine at a time
+     engine: container             # or a profile beside other engines' (docs/several-engines.md)
      models: [flux-schnell]        # a container build alone
      offer_policy: { min_gpu_memory_gb: 40, min_disk_gb: 100, max_all_in_hourly: 0.80 }
    ```

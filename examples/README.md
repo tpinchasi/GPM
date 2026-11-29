@@ -16,16 +16,19 @@ export GPM_API_KEY=gpma_your_app_key  # an app key from the pool's operator — 
 | [`ask_about_a_picture.py`](ask_about_a_picture.py) | A question about a picture, sent inline in a chat message |
 | [`transcribe.py`](transcribe.py) | A recording turned into text — with timestamps if the build gives them |
 | [`rerank.py`](rerank.py) | Documents ranked against a query, best first |
+| [`chat_and_picture.py`](chat_and_picture.py) | A chat answer and a generated picture from two models on two engines, with one key — waiting visibly while the pool rents |
 | [`openai_client.py`](openai_client.py) | The same through the official OpenAI client, with the pool's waiting underneath and the client's own retries off |
 | [`pool-beyond-chat.yaml`](pool-beyond-chat.yaml) | For operators: the catalog and hosts these examples assume |
+| [`pool-two-engines.yaml`](pool-two-engines.yaml) | For operators: a pool that rents Ollama and container machines side by side ([docs/several-engines.md](../docs/several-engines.md)) |
 
 ```sh
 python ask_about_a_picture.py receipt.jpg "What is the total?"
 python transcribe.py voice-note.m4a --language he
 python transcribe.py meeting.mp3 --timestamps
 python rerank.py "How do I reset my password?" faq/*.txt
+python chat_and_picture.py "a lighthouse on a cliff at dusk, oil painting"
 ```
 
-The model names are the ones in `pool-beyond-chat.yaml`; ask your operator for your pool's, or
-pass `--model`. What each model can do, and what happens when it cannot, is in
+The model names are the ones in `pool-beyond-chat.yaml` (and, for `chat_and_picture.py`,
+`pool-two-engines.yaml`); ask your operator for your pool's, or pass `--model`. What each model can do, and what happens when it cannot, is in
 [docs/models-beyond-chat.md](../docs/models-beyond-chat.md).

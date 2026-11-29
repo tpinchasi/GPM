@@ -1,0 +1,68 @@
+# For operators: a pool that rents machines of two engines side by side — a chat model on
+# Ollama and a text-to-image model in a container (D211). See docs/several-engines.md.
+# Merge into your own pool.yaml; keys and other secrets stay out of this file. `auth` comes from
+# your own file: this one does not load without it.
+
+pool:
+  name: two-engines
+  model_set: ["gemma4:31b", "flux-schnell"]
+  models_per_host: declared
+
+containers: { enabled: true }   # container builds run only while this is on — read docs/trained-models.md §4 first
+
+catalog:
+  gemma4:31b:                   # chat: Ollama fetches the tag from its own library
+    variants:
+      - { tag: "gemma4:31b", engine: ollama }
+  flux-schnell:                 # pictures: a container built from examples/live-checks/text-to-image-server
+    variants:
+      - tag: "registry.example/you/text-to-image@sha256:0000000000000000000000000000000000000000000000000000000000000000"  # your image, by digest
+        engine: container
+        port: 8080
+        needs: { card: true }
+        # A provider starts a rented machine with its own command, not the image's: say how the server starts.
+        start: ["python", "/app/server.py", "--port", "8080"]
+        # The weights come from the hub, fetched by the pool's agent onto the machine (D208);
+        # the server finds them in GPM_WEIGHTS. FLUX.1-schnell is gated: accept its terms on the hub.
+        weights:
+          hub: black-forest-labs/FLUX.1-schnell
+          include: [model_index.json, "scheduler/*", "text_encoder/*", "text_encoder_2/*",
+                    "tokenizer/*", "tokenizer_2/*", "transformer/*", "vae/*"]
+        size_gb: 33.7           # the weights above: this profile's machines search for a card of 45 GB or more (a 48 GB card, not a 40 GB one)
+
+hosts: []                       # this example rents everything; your own machines may sit beside
+
+limits:
+  max_rented_hosts: 2
+  max_hourly_burn: 1.60
+
+rented:
+  providers:
+    vast: { type: vast }
+    runpod: { type: runpod }
+  ssh_key: ~/.ssh/id_ed25519    # RunPod puts no account key on a machine: the pool puts this one's public half there
+
+  # Each profile is what one machine holds, and the machine runs that profile's engine.
+  model_profiles:
+    chat: [gemma4:31b]          # a model listed alone: its one machine build is used (Ollama's)
+    images: [flux-schnell]      # its one build is the container image
+  rent_profiles: [chat, images]
+
+  # The engine for a build that names none, and for a workload that names no profile.
+  engine: ollama
+  # How an engine's machines start, other than rented.engine's (whose settings are the top-level
+  # image, engine_start, ...). A container profile's build carries its own, so it needs no entry.
+  # engine_setup:
+  #   vllm: { image: "vllm/vllm-openai:v0.29.0" }
+
+  # One search for every profile: the card and disk are raised per profile to what its builds
+  # need, never lowered; the price ceiling is shared.
+  offer_policy:
+    min_gpu_memory_gb: 24
+    min_disk_gb: 100
+    max_all_in_hourly: 0.80
+    max_download_per_gb: 0.01
+    exclude_hardware: ["CMP"]
+  teardown:
+    max_starting_minutes: 60    # a large image and 34 GB of weights take longer than the default 10 minutes
+    max_preparing_minutes: 60
