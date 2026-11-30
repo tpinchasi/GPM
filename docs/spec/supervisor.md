@@ -39,8 +39,10 @@ Windows keeps them the user's alone, since their permission bits mean nothing th
 agent's own reason, with how often it has tried and when it tries next, until the host is ready,
 when it is cleared — the same in `GET /pool/status`. The decision log says the failure once when it
 begins or what it says changes, again at its 5th, 10th, 20th, 30th and 50th attempt and every 25th
-after (`agent_model_still_failing`), and once when it works again (`agent_model_recovered`). The
-pool asks the agent on every pass; the agent's own backoff decides when an attempt is made.
+after (`agent_model_still_failing`), and once when it works again (`agent_model_recovered`). A
+build the machine's memory cannot take now (D215: the `pytorch` server's `does_not_fit`, with its
+numbers) begins as `agent_model_does_not_fit` rather than `agent_model_failed`. The pool asks the
+agent on every pass; the agent's own backoff decides when an attempt is made.
 
 **A supervisor that stops** on its own is started again by the router that started it (`gpm
 serve`): after 5 seconds, then twice as long after each stop in a row, up to 5 minutes, and back to

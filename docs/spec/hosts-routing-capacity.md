@@ -703,9 +703,10 @@ catalog:
   for a container's.
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
-  this release nothing calls it yet: it is what the console's card (D217) will run when a build is
-  added, and a build written in the file is checked only by the machine, before it loads (the
-  agent's server, host-agent §2.1). It reads pipelines' repositories: the task is the one whose
+  this release the pool does not call it yet: it is what the console's card (D217) will run when a
+  build is added. The agent runs the same code (the file is in both packages, byte for byte) on the
+  repository's JSON files before it fetches any weights, and on the fetched tree before anything
+  loads (host-agent §2.1). It reads pipelines' repositories: the task is the one whose
   list holds `model_index.json`'s `_class_name`, and it must be the build's `task`. Refused, in fixed
   words:
   - any `.py` file in the repository;
@@ -736,11 +737,25 @@ catalog:
   `steps` and `seconds`. The router reads a predict request's model field only and passes `inputs`
   through, as for every trained model: the agent's server checks them, so no slow or per-task work
   is on the request path.
-- **No machine serves a `pytorch` build in this release.** The agent's server comes in a later
-  release (host-agent §2.1): until then a host whose engine is `pytorch` is refused at load, as is
-  renting for it, and a model whose only build is `pytorch` cannot be in the model set (no host
-  could hold it). The console's **Add model** takes ONNX and container builds; a `pytorch` build is
-  written in the file.
+- **Where it runs: a configured host with an agent, on an Apple-silicon Mac** (S20 stage 2). A host
+  whose engine is `pytorch` is held to what every engine whose server the agent starts is held to
+  (D148): it has an `agent` that manages its models, and is reached on loopback or through a
+  `tunnel`. Unlike those, it may be `residency: on_demand` (D219): the agent's server loads a build on its
+  first request, within its own fit check, so such a host is routable once its set is on disk (D39).
+  The agent installs the engine from its locked set on an Apple-silicon Mac only (host-agent §2.3);
+  on any other machine it says why in its facts and the host never becomes ready. **Renting for it
+  is refused at load** — a shared lease, an engine's setup or a model profile on `pytorch` — until
+  rented machines carry it (S20 stage 8). The console's **Add model** takes ONNX and container
+  builds; a `pytorch` build is written in the file.
+- **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
+  number of bytes (`memory_bytes` in the *set models* body): what a host measured that very build —
+  its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
+  from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
+  agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held
+  equal to the agent's by a test). The agent's own measurement of the build counts where it is
+  more than the pool's figure (D219 (4)). A build the machine's memory cannot take now is the host's reason while it waits,
+  in the agent's words with the numbers (`does_not_fit: needs …`), and an event,
+  `agent_model_does_not_fit`.
 
 **Refused or waited for.** When no build of the model that any configured host, rented profile or
 rented engine could hold would take the request, the answer is `400 kind_not_served` or `400

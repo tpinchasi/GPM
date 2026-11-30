@@ -658,6 +658,10 @@ def engine_facts(name: str, settings: Any = None) -> Optional[Any]:
         from .onnx_engine import OnnxFacts
 
         return OnnxFacts(settings)
+    if name == "pytorch":
+        from .pytorch_engine import PytorchFacts
+
+        return PytorchFacts(settings)
     if name == "container":
         from .container_engine import ContainerFacts
 

@@ -61,7 +61,12 @@ without the pool's server package, so it cannot share the pool's adapters.
 | `vllm` | **The agent fetches it**, over plain HTTP from a model hub, into one directory per repository under the machine's models path (D90) | Nothing to do: the engine is started with its model and holds it for the life of the process |
 | `onnx` (D179) | From a hub as vLLM's builds — one `.onnx` file, at the repository's root or in its folders up to 8 deep (`owner/repo/onnx/model.onnx`, D205) — or **sent by the pool** (`PUT /model-file`, D182), kept by its sha256 | The agent's own ONNX server, on loopback, holding every ONNX build the machine is told to hold, prepared as each build's declarations say; started again when that set changes. Run by the version the agent installed from a locked set (`tools/onnx-lock`: Linux x86_64 and aarch64 and Windows x86_64, CUDA or processor; Apple-silicon Macs — D185), or by the owner's Python (`engine_binary`) |
 | `container` (D180) | **Pulled by digest** through the Docker Engine API on the machine's socket, with the machine's own registry login (D181) — then, for a build that names `weights` (D208), its weights **fetched from the hub** as vLLM's are, by pattern, into `weights-<24 hex of the declaration>` under the models path (a new image declaring the same weights reuses them; no `.gpm-*` file is fetched); on disk once both are | One build per machine, its port published at the agent's `engine_url` on loopback; no host network, not privileged, no new privileges, no added capability, no host directory but the build's own weights (read-only, at `/gpm/weights`, with `GPM_WEIGHTS` and `HF_HUB_OFFLINE=1` — D208), the build's memory as its limit, a card only where it needs one — only where the pool's `containers.enabled` is on and the machine's owner has not set `run_containers: never` (agent settings: `run_containers: follow|never`, `docker_socket`) |
-| `pytorch` (D216) | **Not in this release.** Fixed so far, on the pool's side: a build is a task from the engine's closed list (`pytorch_tasks.json`, which the agent's package carries — the authority — and the pool holds an equal copy of), a `dtype`, an optional `variant` (`fp16`) and one or more hub repositories, each pinned to a full commit, with a role. Its files are the task's patterns (`*.safetensors`, `*.json`, named tokenizer files; never `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` or `.py`) in the folders `model_index.json` names, narrowed by `include`, of the build's variant ([hosts-routing-capacity.md](hosts-routing-capacity.md) §4.4: the pool's check of a repository, for the console's card, D217). To come: fetched by those patterns into a directory named with the commit, and checked again on the machine — every JSON file it fetched — before loading | **To come:** the agent's own server, on loopback, one per machine, holding several builds and unloading the least recently used first (D215); installed from a hash-locked set; loading the task's concrete classes only, from the local directory, safetensors only, the hub offline, `trust_remote_code=False` (§4). Until it exists, no host or rented machine runs the engine: the pool refuses it at load |
+| `pytorch` (D216, D218) | **The agent fetches it** from the hub **at the build's commit** (`revision`): the listing and every file are read at that commit, with the machine's own `HF_TOKEN` sent to the hub's own host only — scheme, host and port those of `HF_ENDPOINT` — never on a redirect to another host (the hub hands large files to its storage with a signed address), never from https to plain http, at most 5 redirects. It reads the repository's JSON files first and holds them to the task's rules — the check the pool runs (`pytorch_builds.py`, in both packages byte for byte) — before any weights move; then it fetches only the files that check chooses: the task's patterns (`*.safetensors`, `*.json`, named tokenizer files; never `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` or `.py`) in the folders `model_index.json` names, of the build's variant, narrowed by `include`. A JSON file read for the check and not chosen is removed. They land in `<owner>__<name>.<commit>.<12 hex of the files chosen>` under the models path (`~/gpm-pytorch-models` by default), which the agent marks as its own (`.gpm-pytorch`, written first): a new pin never finds the old files and counts them complete. A directory so marked that no build the pool names any more is removed at the end of the pool's pass — never before the pool has said its set, never one being fetched, never where the owner set `allow_delete: false`. **Before loading, the fetched tree is checked again on the machine** (`check_tree`), and again whenever anything in it changes (a file's name, size or time): every file listed; a link, a `.py` or a pickle refused wherever it is; every JSON file read and held to the rules; nothing beside the files the check chooses but the agent's markers and a `.DS_Store` macOS's Finder writes. A refusal is the build's error; nothing is started for it, and the build is not reported on disk — so an `on_demand` host is never routable for it | **The agent's own server** (`pytorch_server.py`, below), on loopback, holding every build of the set that is whole on disk and passed its check — on an Apple-silicon Mac's GPU (MPS) in this release. Run by the version the agent installed from a locked set (§2.3, D218), or by the owner's Python (`engine_binary`). Pinned builds are loaded at once; under `on_demand` — allowed for this engine — a build loads on its first request. Each load must fit the machine's memory (D215) |
+
+**Every fetch from the hub** (vLLM's, ONNX's, whisper.cpp's, a container build's weights,
+`pytorch`'s) follows its redirects itself (D219 (6)): the machine's `HF_TOKEN`, where its owner set
+one, goes only to the hub's own host — the scheme, host and port of `HF_ENDPOINT` — never on a
+redirect to another host, never from https to plain http, and at most 5 redirects are followed.
 
 For vLLM the agent reports **models on disk and models served as different sets**, because they
 are: weights present with the engine not yet serving them is the state a vLLM host spends its
@@ -231,6 +236,77 @@ absolute positions, its tokenizer's length — so Whisper starts at 448
 beside a chat model at 8192. A model capped is in the facts: `engine.max_model_len_capped`,
 `{model: {asked, applied}}`.
 
+### The `pytorch` server and its fit check (D216, D215)
+
+The agent runs `pytorch_server.py` with the interpreter of the version it installed (or the owner's
+`engine_binary`), isolated (`python -I`), on 127.0.0.1 at the engine URL's port, with one argument
+beside the port: its **plan**, a file in the agent's own state directory beside the models
+directory. The plan names each build to serve — its checked directory, its task, its precision and
+variant, the concrete pipeline class `model_index.json` names (checked), the classes and the input
+shape of its task from the agent's own `pytorch_tasks.json`, the memory it needs, and whether the
+pool holds it pinned — and the owner's reserve. The agent rewrites it as the set changes, and a
+hold rewrites it with an attempt number, so a build that failed is tried again only when the
+agent's backoff says (D163); the server reads it again within half a second, with no restart: a
+build left out is unloaded once no request is in it, a pinned one loaded (one that failed only when
+the attempt number has changed). `GET /v1/models` says
+the digest of the plan it has read, so a hold waits for that plan's outcome (up to 15 minutes):
+loaded, or the server's reason. A server that dies takes its builds with it, said as each build's
+error, until the agent starts it again on its next pass.
+
+**Its environment** is the agent's list (§2.3) and `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`,
+`DIFFUSERS_DISABLE_REMOTE_CODE=1` (diffusers 0.43.0, the locked version, reads it) and the
+libraries' caches in the state directory; the server itself removes `TRUST_REMOTE_CODE`, `HF_TOKEN`
+and diffusers' opt-in quantiser switch from its environment and sets the offline names again before
+either library is imported. It needs no token: it reads nothing from the hub. Run by an owner's own
+Python (`engine_binary`), it looks — without importing anything — for the libraries no set may hold
+(D218: `kernels`, `bitsandbytes`, `peft`, a quantiser's) and, finding one, loads nothing and says why.
+
+**Loading** (D216 (3)): the task's concrete pipeline class only — refused if it is not on the
+task's list or is `DiffusionPipeline`, an `Auto*` class or `pipeline` — from the local directory,
+`use_safetensors=True`, `local_files_only=True`, `trust_remote_code=False`, in the build's
+precision and variant. Each transformers model component `model_index.json` names (the text
+encoders) is loaded first by its own listed class, with the same arguments and
+`attn_implementation="sdpa"` — so a configuration cannot name another attention implementation,
+or a kernel to fetch — and handed to the pipeline; tokenizers and schedulers are the pipeline's to
+load, by the same listed classes. Then the pipeline is moved to the GPU whole: **nothing is ever
+offloaded** to the processor — on shared memory an offload keeps a second copy (the 2026-11-29
+check) — and no device map is asked for. Loaded means answered: one made-up input (one step, 256×256)
+is run before the build is served.
+
+**Its fit check** (D215 (1), (2), the server's share): before a build loads, the memory it needs
+must fit both what is left of the budget — the working set Metal recommends for the process
+(`torch.mps.recommended_max_memory()`, read before every load; until read, three quarters of the
+machine's memory), less the owner's reserve and what this server's builds hold — and what the
+machine has available now (free, inactive and purgeable memory, read from `vm_stat` as the facts
+read it) less the reserve. The reserve is `reserve_memory_gb` in the agent's settings; unset, a
+fifth of the machine's memory and at least 4 GB. What a build needs is the pool's figure from the
+*set models* body (§7), else D207's estimate from its files — weights plus a tenth plus 3 GiB, the
+pool's own rule — or what this machine measured it to hold, where that is more (D219 (4): kept by
+its directory and precision in the state directory, the most it was seen to hold; a measurement
+taken after one small made-up input only ever raises the figure). Where it does not fit, this
+server's builds that may yield are unloaded first, least recently used first: only one the pool did
+not pin, never one serving a request (D215 (3)); memory an unload gave back counts even before the
+system shows it. Nothing is unloaded for a build that would not fit even with every such build
+gone. Then, if it still does not fit, it is refused as
+`does_not_fit`, with the numbers — what it needs, what the budget has left and what is available
+beyond the reserve — as the build's error, never loaded. PyTorch itself is held to the same working
+set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass it), so a load the
+check let through and that grows past it fails rather than swaps. What each build holds is measured
+after its load and warm-up (the growth of the memory Metal's driver has allocated) and reported as
+measured; where it could not be read, the figure it was loaded by stands, not reported as measured.
+
+**Requests**: `POST /v1/predict` with the task's inputs, checked against its shape — a declared
+name, of its type, within its bounds, the required ones there; text with no bound of its own held
+to 4,000 characters; anything else `400` — and the predict contract's answer (D178): text to image
+gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `steps` (the
+pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
+is refused. One worker per build: a second request to a build waits for the first. Each request
+runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a
+load once begun runs to its end — and is stopped
+between steps — the pipeline calls back after each — when the deadline passes or its caller has
+closed the connection (`504`). `404` for a build it does not serve, `503` for one that does not fit
+(`does_not_fit`) or would not load, `413` for a body over 1 MB (the connection then closed).
+
 ## 2.2 The router in front of several engines (D96)
 
 The agent's archive also carries a **router**: one endpoint on the machine in front of several
@@ -316,6 +392,7 @@ build or a check — open no console window: at logon it runs under `pythonw.exe
 | Ollama | `ollama-darwin.tgz`, signed by team `3MU9H2V9Y9` | `ollama-linux-<arch>.tar.zst`, with `-rocm` on AMD | `ollama-windows-<arch>.zip`, with `-rocm` on AMD |
 | whisper.cpp | Built from the tag's source: static, Metal | Built from the tag's source: static, CUDA where `nvcc` is, else CPU | The release's archive: CUDA 12.4 or 11.8 by the driver, else BLAS |
 | vLLM (D157, D158) | — (Ollama under `auto`) | PyPI's wheels from the version's locked set, NVIDIA cards of compute capability 7.5 or higher | — (Ollama under `auto`) |
+| `pytorch` (D216, D218) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | — (a later release) | — (a later release) |
 | ffmpeg | Homebrew, at `init` | apt or dnf, at `init` | winget, at `init` |
 
 Every file is checked against its release's published digest; on macOS, every Mach-O program
@@ -375,6 +452,20 @@ prerequisites`, before anything is fetched. Switching whisper.cpp keeps the mode
 serving and starts the new program with it, with the same arguments and uploads directory
 (§2.1), emptied as the server stops and before it starts; with no file held yet, the check is
 `--help`.
+
+**`pytorch`** (an Apple-silicon Mac, D216, D218) is installed as ONNX Runtime's and vLLM's are: a
+private Python environment per version under `<engines>/pytorch/<port>/<version>/`, a version
+named by its PyTorch version, filled only from that version's locked set for the agent's Python
+(3.11–3.14) — every wheel pinned with its sha256, one wheel to a pin, resolved from PyPI alone
+(`tools/pytorch-lock`, run by GPM's release) — with `pip install --require-hashes --only-binary
+:all: --no-deps --isolated`, from one index (`--index-url`; `GPM_PYPI_INDEX` as for vLLM), and the
+pool's own server copied beside it. A set holds PyTorch, diffusers, transformers, safetensors and
+accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow — with what
+those depend on; **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
+refuses a resolution that pulls one in. A version is kept only if its interpreter imports torch,
+diffusers, transformers, safetensors and Pillow and says the version. It is refused, saying why,
+before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is
+the newest PyTorch the agent has a set for.
 
 **vLLM** (Linux with an NVIDIA card, D157–D159) is a private Python environment per version, made
 with the agent's own interpreter (Python 3.11–3.14, not a free-threaded build: every set's wheels
@@ -627,6 +718,13 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
+For `pytorch` (D215 (5)): `engine.memory` — the budget (`budget_bytes`, and `budget_from`: `metal`
+or `three quarters of memory`), the owner's reserve, what is available, what its builds hold in
+all (`held_bytes`) and the machine's total, as the server counts them; `engine.models_loaded_sizes`
+— what each loaded build holds, measured after its load; and each build's commit as its `digest`
+in `models_on_disk` and there, so the pool keeps the measurement by commit (D207). A build refused
+by the machine's check or by the fit check is in `models_failed` with the reason.
+
 From facts the pool **derives the host's capabilities** (`apple-silicon`, `cuda`, …) instead of
 trusting what someone typed, and the console can say *before* a change is applied that a model
 set does not fit this host's memory or disk, by how much.
@@ -646,7 +744,7 @@ silent override in either direction.
 | **Install an engine, and switch its version** (§2.3) | Only where the machine's owner set `install_engines: true`. An engine name from the agent's own list and a version — never a URL, path or command; only from the engine's official repository, each file checked against its published digest and, where the platform has one, its pinned signature. Switched only when the pool asks, after draining the host; the previous version kept for going back |
 | **Receive a model file** (D182) | Only bytes with their sha256, kept under the models directory by that hash and only if it matches; refused below the disk floor. Never a name, path or URL |
 | **Run a container image** (D180) | Only an image by digest that a catalogued build names, only while the pool's `containers.enabled` is on, never where this machine's owner set `run_containers: never`; run narrowly (§2.1) |
-| **Serve a `pytorch` build** (D216; the server is not in this release — this is what it will hold to) | Only a catalogued build of a task on the list the agent's own release carries, its repositories pinned to commits. It will run no code from the pool or the hub by construction: only safetensors and the task's data files fetched, never a pickle or a `.py`; a directory holding any `.py`, any JSON file naming `auto_map` or `quantization_config`, or a class off the task's list refused before loading; the server loading the task's concrete classes only — never an `Auto*` class or `pipeline()` — from the local directory, safetensors only, the hub offline, `trust_remote_code=False` |
+| **Serve a `pytorch` build** (D216, D215) | Only a catalogued build of a task on the list the agent's own release carries, its repository pinned to a commit. It runs no code from the pool or the hub by construction: only safetensors and the task's data files are fetched, never a pickle or a `.py`; the repository's JSON files are held to the task's rules before any weights move, and the fetched tree again before loading — a `.py`, a pickle or a link anywhere, any `auto_map` or `quantization_config` in any JSON file, a class off the task's list, or a file the task does not fetch refuses it; the server loads the task's concrete classes only — never an `Auto*` class or `pipeline()` — from the local directory, safetensors only, the hub offline, `trust_remote_code=False` passed explicitly and `TRUST_REMOTE_CODE` removed, diffusers' remote code switched off, `attn_implementation="sdpa"`. Only where the build fits the machine's memory (D215), refused with the numbers otherwise; never offloaded |
 
 | May not, ever | |
 |---|---|
@@ -660,11 +758,12 @@ owner has not switched it off — delete models that can be pulled again. It nev
 traffic or reach anything that is not a model. **It lets them execute code only through a
 container image (D180)**: the admin key can turn `containers.enabled` on and catalogue an image of
 their choosing, which then runs on every machine whose owner has not set `run_containers: never`.
-With the switch off — the default — no verb runs code the pool chose. The `pytorch` engine (D216),
-whose server is not in this release, is designed to keep this without the switch: it will load
-weights as data, through classes the agent's release fixes, so that nothing in a build or a
-repository can name code for it to import. Its remaining risk will be a bug in a parser that reads those files — safetensors, tokenizers, sentencepiece, image
-decoding — the same kind of risk ONNX Runtime's carries (threat model T43).
+With the switch off — the default — no verb runs code the pool chose. The `pytorch` engine (D216)
+keeps this without the switch: it loads weights as data, through classes the agent's release
+fixes, so that nothing in a build or a repository can name code for it to import — §2.1 says how,
+as built. Its remaining risk is a bug in a parser that reads those files — safetensors,
+tokenizers, sentencepiece, image decoding — the same kind of risk ONNX Runtime's carries (threat
+model T43).
 
 ## 5. Keys and enrolment
 
@@ -714,7 +813,7 @@ fails until it is edited on purpose to admit another.
 | Verb | Body | Does |
 |---|---|---|
 | `GET /facts` | — | §3 |
-| `PUT /models` | `{tags, residency, specs?}` — `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, and `weights` as a list of `{hub, revision, include, role}`), sent once the agent carries its server — the **whole** desired state | Starts working toward it in the background, one pull at a time, and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error), free disk, the owner's floor, and the surplus. A tag that failed is left alone for a minute, not retried every pass |
+| `PUT /models` | `{tags, residency, specs?}` — `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time, and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error), free disk, the owner's floor, and the surplus. A tag that failed is left alone for a minute, not retried every pass |
 | `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands |
 | `DELETE /models` | `{tag}` | §4's deletion, inside its bounds |
 | `POST /heartbeat` | — | Touches the dead-man timer's file on a host the pool created (D63). No body, and no other bound: it can only *postpone* a shutdown the pool could equally cause by going silent. A machine nobody rented carries no timer, and the verb says so |

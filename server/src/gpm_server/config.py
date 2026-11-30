@@ -110,9 +110,10 @@ ONNX_ENGINE = "onnx"
 CONTAINER_ENGINE = "container"
 PYTORCH_ENGINE = "pytorch"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
-#: Why no machine runs `pytorch` builds in this release.
-PYTORCH_NOT_SERVED_YET = ("the agent's PyTorch server is not in this release; a pytorch build can be catalogued, "
-                          "and no machine serves it yet (D216)")
+#: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a
+#: machine its owner set up, an Apple-silicon Mac so far (D216, S20 stage 2).
+PYTORCH_NOT_RENTED_YET = ("the agent's PyTorch server runs on a machine its owner set up — an Apple-silicon Mac, in "
+                          "this release — and rented machines for it come in a later release (D216)")
 
 
 def cloud_tag(tag: str) -> bool:
@@ -1943,7 +1944,7 @@ class PoolConfig(BaseModel):
         self._copy_fits_the_preparing_window()
         self._builds_serve_what_their_engine_can()
         self._agent_managed_engines_are_well_placed()
-        self._no_host_runs_pytorch_yet()
+        self._no_rented_machine_runs_pytorch_yet()
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
         self._rented_images_carry_what_builds_need()
@@ -2425,7 +2426,7 @@ class PoolConfig(BaseModel):
         if engine in HOSTED_ENGINES:
             return "it is a hosted API, which no machine runs"
         if engine == PYTORCH_ENGINE:
-            return PYTORCH_NOT_SERVED_YET
+            return PYTORCH_NOT_RENTED_YET
         from .engines import EngineNotFound, get_engine
 
         try:
@@ -3133,13 +3134,11 @@ class PoolConfig(BaseModel):
                     )
                 seen.setdefault(variant.tag, (name, said))
 
-    def _no_host_runs_pytorch_yet(self) -> None:
-        """A `pytorch` build can be catalogued (D216), but no machine can serve it until the agent
-        carries the engine's server: a host on it, or renting for it, is refused, not left waiting
-        or billing."""
-        for host in self.hosts:
-            if self.engine_of(host) == PYTORCH_ENGINE:
-                raise ValueError(f"host {host.id!r} runs pytorch: {PYTORCH_NOT_SERVED_YET}")
+    def _no_rented_machine_runs_pytorch_yet(self) -> None:
+        """A configured host runs `pytorch` with its agent (D216: the agent's own server, held to
+        the engine's rules as every agent-run engine is, `_agent_managed_engines_are_well_placed`;
+        an agent on a machine with no set for it says so in its facts). Renting for it is refused,
+        not left waiting or billing, until rented machines carry it."""
         if self.rented is None:
             return
         # Every way a rented machine could be on it: the shared lease's engine, an engine's setup,
@@ -3149,7 +3148,7 @@ class PoolConfig(BaseModel):
                  **{f"rented.model_profiles.{p}": self.profile_engine(p) for p in self.rented.model_profiles}}
         for said, engine in where.items():
             if engine == PYTORCH_ENGINE:
-                raise ValueError(f"{said} rents machines on pytorch: {PYTORCH_NOT_SERVED_YET}")
+                raise ValueError(f"{said} rents machines on pytorch: {PYTORCH_NOT_RENTED_YET}")
 
     def _containers_only_where_enabled(self) -> None:
         """A container build runs its image's code on a machine: none is catalogued while
@@ -3213,7 +3212,7 @@ class PoolConfig(BaseModel):
                     f"host {host.id!r} runs {engine.name}, whose model only its agent fetches and starts; "
                     "remove `manage_models: false` from its agent (D148)"
                 )
-            if host.residency != "pinned":
+            if host.residency != "pinned" and not getattr(engine, "loads_on_request", False):
                 raise ValueError(
                     f"host {host.id!r} runs {engine.name}, which serves the one model it was started with "
                     "and cannot load another on first use; remove `residency: on_demand` (D148)"

@@ -724,8 +724,12 @@ VLLM = LockedRelease(engine="vllm", project="vllm")
 #: server beside them, from a locked set (`onnx_install.OnnxRuntimeSource`).
 ONNX = LockedRelease(engine="onnx", project="onnxruntime")
 
+#: What runs a `pytorch` build (D216, D218): PyTorch, the tasks' libraries and the pool's own
+#: server beside them, from a locked set (`pytorch_install.PytorchSource`).
+PYTORCH = LockedRelease(engine="pytorch", project="torch")
+
 RELEASES: dict[str, ArchiveRelease | BuiltRelease | LockedRelease] = {
-    "ollama": OLLAMA, "whisper-cpp": WHISPER_CPP, "vllm": VLLM, "onnx": ONNX,
+    "ollama": OLLAMA, "whisper-cpp": WHISPER_CPP, "vllm": VLLM, "onnx": ONNX, "pytorch": PYTORCH,
 }
 
 
@@ -865,6 +869,10 @@ def source_for(
         from .onnx_install import OnnxRuntimeSource
 
         return OnnxRuntimeSource(target)
+    if isinstance(table, LockedRelease) and table.engine == "pytorch":
+        from .pytorch_install import PytorchSource
+
+        return PytorchSource(target)
     if isinstance(table, LockedRelease):
         from .vllm_install import VllmSource
 

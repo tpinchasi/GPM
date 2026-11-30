@@ -1,13 +1,16 @@
-"""The checks a `pytorch` build's repository is held to when the build is added (D216 (3), D217).
+"""The checks a `pytorch` build's repository is held to (D216 (3), D217).
 
 Pure: given a repository's file list with sizes and the text of its JSON files — read by the
 caller, never fetched here — it decides the task from the repository's own classes, refuses
 anything that could make a machine run code or load a quantiser, chooses the files a machine
-would fetch, and sums their size. The machine checks the files it fetched again before loading.
+would fetch, and sums their size. The pool runs it when a build is added; the machine runs it
+before it fetches the weights, and `check_tree` on the files it fetched before it loads them.
 
-What each task accepts is `pytorch_tasks.json`, a copy of the agent's own list (the two packages
-depend on neither; a test holds them equal). A refusal is said in fixed words: nothing read from
-the repository is echoed but a class name or a path that matches a plain pattern.
+This file is in both packages, the pool's and the agent's, byte for byte (the two depend on
+neither; a test holds them equal), as is what each task accepts, `pytorch_tasks.json` — read as
+the package's own resource, so it is found inside the archive the agent ships in too. A refusal
+is said in fixed words: nothing read from the repository is echoed but a class name or a path
+that matches a plain pattern.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-TASKS_FILE = Path(__file__).parent / "pytorch_tasks.json"
+TASKS_NAME = "pytorch_tasks.json"
 
 #: The fields of a JSON file that name a class (D216 (3)), wherever in the file they are.
 CLASS_FIELDS = ("_class_name", "architectures", "tokenizer_class", "processor_class",
@@ -72,7 +75,9 @@ class Checked:
 @lru_cache(maxsize=1)
 def tasks() -> dict[str, dict[str, Any]]:
     """Each task's library, classes, file patterns, roles and predict shape."""
-    return json.loads(TASKS_FILE.read_text(encoding="utf-8"))["tasks"]
+    from importlib import resources
+
+    return json.loads(resources.files(__package__).joinpath(TASKS_NAME).read_text(encoding="utf-8"))["tasks"]
 
 
 def task_names() -> tuple[str, ...]:
@@ -160,6 +165,51 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         if _INDEX_FILE.match(path.rsplit("/", 1)[-1]):
             _shards_are_chosen(path, parsed, chosen)
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()))
+
+
+#: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.
+OWN_PREFIX = ".gpm-"
+#: What a system writes into a folder its owner looks at, which no library reads (macOS's Finder).
+OS_LITTER = (".DS_Store",)
+
+
+def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
+               include: Optional[list[str]] = None) -> Checked:
+    """Hold the files fetched to `root` to the task's rules again, on the machine, before they are
+    loaded (D216 (3)): every file is listed — a link, a `.py` or a pickle refused wherever it is —
+    **every** JSON file is read, and the tree must be exactly the files `check_repository` would
+    choose of it, nothing beside them. The agent's own markers (`.gpm-*`) are not the build's, nor
+    the files a system writes into a folder looked at (`OS_LITTER`), which nothing loads."""
+    root = Path(root)
+    files: dict[str, int] = {}
+    texts: dict[str, bytes] = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if (path.name.startswith(OWN_PREFIX) and "/" not in relative) or (path.name in OS_LITTER and path.is_file()
+                                                                          and not path.is_symlink()):
+            continue
+        if path.is_symlink():
+            raise Refused(f"{shown(relative, _PLAIN_PATH)} is a link; a build's files are plain files")
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise Refused(f"{shown(relative, _PLAIN_PATH)} is not a plain file")
+        lowered = relative.lower()
+        if lowered.endswith(CODE_SUFFIXES):
+            raise Refused("the build's files hold Python code (a .py file); a pytorch build runs none")
+        if lowered.endswith(PICKLE_SUFFIXES):
+            raise Refused(f"{shown(relative, _PLAIN_PATH)} loads by unpickling; a pytorch build loads safetensors")
+        size = path.stat().st_size
+        files[relative] = size
+        if lowered.endswith(".json"):
+            if size > MAX_JSON_BYTES:
+                raise Refused(f"{shown(relative, _PLAIN_PATH)} is larger than a JSON file the check reads")
+            texts[relative] = path.read_bytes()
+    checked = check_repository(task, files, texts, variant=variant, include=include)
+    extra = sorted(set(files) - set(checked.files))
+    if extra:
+        raise Refused(f"{shown(extra[0], _PLAIN_PATH)} is not one of the files the task fetches")
+    return checked
 
 
 def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> tuple[str, str]:

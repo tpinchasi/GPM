@@ -153,10 +153,15 @@ def test_the_agent_never_runs_a_shell_or_a_command_it_was_given():
                     # and stop them and to check signatures (D152, D154), and runs a caller's fixed
                     # argument list and waits for it — whisper.cpp's build (D152): checked below.
                     # startup.py runs the owner's own `init` and `startup` commands (D154), from
-                    # the command line only: checked in test_agent_startup.py.
+                    # the command line only: checked in test_agent_startup.py. The pytorch server
+                    # (D215) reads macOS's `vm_stat`, a literal argument list, and nothing else.
                     assert path.name in (
-                        "facts.py", "vllm_launch.py", "platform.py", "startup.py",
+                        "facts.py", "vllm_launch.py", "platform.py", "startup.py", "pytorch_server.py",
                     ), f"{path.name} can start a process"
+                    if path.name == "pytorch_server.py":
+                        text = path.read_text()
+                        assert text.count("subprocess.") == text.count('subprocess.run(["vm_stat"]') + \
+                            text.count("subprocess.SubprocessError") == 2
         text = path.read_text()
         assert "os.system" not in text and "os.popen" not in text and "create_subprocess_shell" not in text
         if "create_subprocess_exec" in text:
@@ -310,9 +315,10 @@ def test_the_agent_never_runs_a_shell_or_a_command_it_was_given():
             continue  # startup.py has a `run_command` of its own, for the owner's commands
         if name == "vllm_server.py":
             continue  # its launcher and stop, above
-        # ONNX Runtime's environment, pip and its check, and the import check of a version (S15, D179).
+        # ONNX Runtime's environment, pip and its check, and the import check of a version (S15, D179);
+        # PyTorch's likewise (D216, D218).
         assert name in ("whisper_build.py", "whisper_cpp.py", "vllm_install.py", "onnx_install.py",
-                        "onnx_engine.py"), f"{name} runs commands"
+                        "onnx_engine.py", "pytorch_install.py", "pytorch_engine.py"), f"{name} runs commands"
         tree = ast.parse(text)
         runs = [
             node for node in ast.walk(tree) if isinstance(node, ast.Call) and (

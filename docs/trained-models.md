@@ -21,8 +21,8 @@ This guide is for the pool's operator. What an app sends is under
 
 ## 1. A host to run it
 
-A trained model runs on a host whose engine is `onnx` or `container`, with an agent the pool
-reaches. One machine can carry both kinds of host beside its others, each with its own agent.
+A trained model runs on a host whose engine is `onnx` or `container` — or `pytorch`, for a hub
+model on a Mac's GPU (§6) — with an agent the pool reaches. One machine can carry both kinds of host beside its others, each with its own agent.
 
 ```yaml
 hosts:
@@ -200,16 +200,42 @@ is not rented from for an image that needs one.
 > password. Removing a login removes the pool's copy; a credential RunPod saved for it stays in your
 > RunPod account until you delete it there.
 
-## 6. Hub models on PyTorch — not yet runnable
+## 6. Hub models on PyTorch, on a Mac's GPU
 
-A third way is being built: the engine `pytorch` (D216), for a model on the hub that Ollama and
-vLLM do not serve — text to image first — run by the agent's own PyTorch server on a Mac's GPU or
-an NVIDIA card, with no container image and none of your code. **This release does not run it.**
-The agent's server comes in a later release; until then a host or rented machine on `pytorch` is
-refused when the configuration loads.
+The engine `pytorch` (D216) runs a model on the hub that Ollama and vLLM do not serve — text to
+image first — with the agent's own PyTorch server, on an Apple-silicon Mac's GPU, with no
+container image and none of your code. In this release it runs on a Mac you set up; Linux with an
+NVIDIA card, rented machines and Windows come later.
 
-What this release does: a `pytorch` build can be written in the catalog, where its fields are
-checked as the configuration loads:
+**1. The agent, on the Mac.** One agent for this engine, beside any other the Mac runs (Ollama's,
+say), on a port of its own:
+
+```bash
+gpm-agent -c ~/.config/gpm-agent/pytorch.json init --engine pytorch --install-engines --port 8097
+# engine_url http://127.0.0.1:8192, models in ~/gpm-pytorch-models — the defaults
+gpm-agent -c ~/.config/gpm-agent/pytorch.json serve
+```
+
+With `install_engines: true` the agent installs PyTorch, diffusers and transformers from the
+locked set it carries — about 220 MB of wheels, each checked against its digest — into an
+environment of its own the first time the pool names a version (`latest` by default). macOS 14 or
+later. To use a Python of your own instead, leave `--install-engines` out and set `engine_binary`
+to a Python with `torch`, `diffusers`, `transformers` and `safetensors`.
+
+Two settings in the agent's own file are yours, and the pool cannot change them:
+
+- `reserve_memory_gb` — memory no model this agent loads may take. Unset: a fifth of the Mac's
+  memory, and at least 4 GB (9.6 GB on a 48 GB Mac).
+- `allow_delete` — whether the agent may remove a build's files once no build names them (a new
+  commit pinned, a build removed). `false` keeps them.
+
+For a gated repository, put a read-only token in the agent's environment as `HF_TOKEN`. The agent
+sends it to the hub's own host only, never on a redirect elsewhere, and never to the server it
+starts or to the pool; as it starts it asks the hub what the token may do and warns in its log if
+it can write.
+
+**2. The build, in the catalog.** Pin the repository to its commit — the hub shows it on the
+repository's *Files* page, or `git ls-remote https://huggingface.co/<owner>/<name> main`:
 
 ```yaml
 catalog:
@@ -219,23 +245,60 @@ catalog:
         engine: pytorch
         task: text-to-image
         dtype: float16
-        variant: fp16
+        variant: fp16                 # the *.fp16.safetensors files only, where the repository has them
         weights: { hub: owner/drawing-model, revision: <the repository's commit, 40 hex digits> }
+        size_gb: 6.9                  # optional: what the files weigh, for the memory estimate below
 ```
 
-- the repository is pinned to a commit — a branch or a short commit is refused;
-- only safetensors, JSON and the task's tokenizer files are ever fetched; an `include` pattern
-  naming `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` files is refused;
-- the pool's check of a repository — for the console's card (D217) when it comes; nothing calls
-  it yet — refuses one with Python files, pickle-only weights, custom code (`auto_map`), a
-  quantised build (`quantization_config`) or a class not on the task's list, and works out the
-  files a machine would fetch and their size.
+**3. The host.** The agent's machine, on loopback or through a tunnel; `on_demand` lets the Mac
+load the model only when it is asked for, and unload it when another needs the room:
 
-A text-to-image build takes and answers what the [live-check image
-server](../examples/live-checks/text-to-image-server/server.py) does — `prompt`, `negative_prompt`,
-`steps`, `width`, `height`, `guidance`, `seed`; `image`, `seed`, `width`, `height`, `steps`,
-`seconds` — so an app's code does not change when a model moves from a container to `pytorch`.
-The full rules are in [hosts-routing-capacity.md](spec/hosts-routing-capacity.md) §4.4.
+```yaml
+hosts:
+  - id: mac-drawings
+    kind: local
+    engine: pytorch
+    residency: on_demand              # or pinned: loaded and held while the host serves
+    models: [drawings]
+    transport: { type: http, base_url: "http://127.0.0.1:8192" }
+    agent: { url: "http://127.0.0.1:8097", bearer_env: MAC_PYTORCH_AGENT_KEY }
+```
+
+**What happens.** The agent reads the repository's JSON files at that commit and checks them
+before any weights move: a repository with Python files, pickle-only weights, custom code
+(`auto_map`), a quantised build (`quantization_config`) or a class not on the task's list is
+refused there, saying why. Then it fetches only the safetensors, JSON and tokenizer files the task
+takes — never `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` — checks the fetched files again, and starts
+its server, which loads the model offline, safetensors only, by the task's own classes.
+
+**Memory.** A model loads only where it fits: within the working set Metal recommends for the GPU
+(about three quarters of the Mac's memory) less your reserve and what the server already holds, and
+within the memory the Mac has free now less your reserve. What a model needs is the pool's estimate
+— its files plus a tenth plus 3 GiB — sent with the build, or what the Mac measured it to hold, if
+more. Where it does not fit, the server unloads its least recently used models that may yield
+(never a pinned host's, never one answering a request) where that would make room, and otherwise
+refuses with the numbers — `does_not_fit: needs 38.0 GB; the budget has 26.4 GB left (36.0 GB, less
+the 9.6 GB reserve and the 0.0 GB this server's builds hold); the machine has 20.4 GB available
+beyond its reserve (30.0 GB available, 9.6 GB reserved)` — as the host's reason in the console and
+an event. Nothing
+is offloaded to the processor: on a Mac that keeps a second copy. A 6.5 GB image model fits a
+48 GB Mac beside other work; a 34 GB one does not, and is refused before it starts.
+
+**What an app sends** is what the [live-check image
+server](../examples/live-checks/text-to-image-server/server.py) takes — `prompt` (required, up to
+4,000 characters), `negative_prompt`, `steps` (1–100), `width` and `height` (64–2048, multiples of
+16), `guidance` (0–50), `seed`; any other input is refused — and it answers `image` (a base64 PNG),
+`seed`, `width`, `height`, `steps` and `seconds`. So an app's code does not change when a model moves
+from a container to `pytorch`:
+
+```
+POST /v1/predict
+{"model": "drawings", "inputs": {"prompt": "a lighthouse at dusk", "steps": 25, "seed": 7}}
+```
+
+A request runs for at most 10 minutes and stops between steps when the app hangs up. The full rules
+are in [hosts-routing-capacity.md](spec/hosts-routing-capacity.md) §4.4 and
+[host-agent.md](spec/host-agent.md) §2.1.
 
 ## Known issues
 

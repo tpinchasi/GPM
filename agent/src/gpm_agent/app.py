@@ -90,6 +90,11 @@ def server_for(
         from .onnx_engine import OnnxFacts
 
         return OnnxServer(engine, engine_client) if isinstance(engine, OnnxFacts) else None
+    if engine_name == "pytorch":
+        from .pytorch_engine import InstalledServer as PytorchServer
+        from .pytorch_engine import PytorchFacts
+
+        return PytorchServer(engine, engine_client) if isinstance(engine, PytorchFacts) else None
     if engine_name == "vllm":
         return VllmServer(
             engine_dir, engine_url=settings.engine_url, models_path=settings.models_path, client=engine_client,
@@ -417,9 +422,16 @@ def create_app(
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         keeper = asyncio.create_task(keep_running(), name="gpm-agent:keeping") if installer is not None else None
+        # What the machine's hub token may do, asked once as the agent starts (D216 (5)).
+        token_check = getattr(engine, "check_hub_token", None)
+        asking = asyncio.create_task(token_check(), name="gpm-agent:hub-token") if token_check is not None else None
         try:
             yield
         finally:
+            if asking is not None and not asking.done():
+                asking.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await asking
             if keeper is not None:
                 keeper.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

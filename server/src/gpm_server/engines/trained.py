@@ -213,10 +213,13 @@ class PytorchEngine(TrainedModelEngine):
     list of tasks (D216): text to image first. A build is a name of the operator's choosing; its
     repositories, pinned to commits, are its `weights`.
 
-    The server is not in this release of the agent: builds can be catalogued, a repository can be
-    checked (`pytorch_builds`), and no host or rented machine runs the engine yet."""
+    The server runs on a configured host's machine — an Apple-silicon Mac in this release — with
+    its own memory fit check (D215); no rented machine runs it yet. It loads a build on its first
+    request where the host is `on_demand` (D39), so such a host may be."""
 
     name: ClassVar[str] = "pytorch"
+    #: Its server loads a build on its first request, within its own fit check (D216).
+    loads_on_request: ClassVar[bool] = True
     default_port: ClassVar[int] = 8192
     builds_on_hub: ClassVar[bool] = False
     installed_by_agent: ClassVar[bool] = True

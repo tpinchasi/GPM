@@ -33,6 +33,15 @@ DISK_OVERHEAD = 1.10
 DISK_HEADROOM_GB = 10.0
 
 
+def memory_estimate_bytes(weights_bytes: float) -> int:
+    """D207's estimate of what one build takes loaded, where nothing has measured it: its weights,
+    a tenth over for loading them, and 3 GiB of working space. What the pool sends an agent for a
+    `pytorch` build (D215 (2)); the agent's own estimate is the same rule
+    (`pytorch_engine.memory_estimate_bytes`), held equal by a test, so an agent never refuses a
+    build the pool sized a machine for."""
+    return int(weights_bytes * WEIGHT_OVERHEAD) + 3 * 2**30
+
+
 @dataclass
 class Needs:
     """The least card memory (per card), cards and disk a machine needs for these models."""

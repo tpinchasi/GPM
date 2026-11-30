@@ -1,0 +1,855 @@
+"""The `pytorch` engine, as the host's agent runs it (D216, D215, D218).
+
+A build is a hub repository pinned to a commit, a task from the engine's closed list
+(`pytorch_tasks.json`, which this package carries) and a precision. The agent:
+
+- **fetches** it at that commit (`modelhub`, the machine's own `HF_TOKEN` sent to the hub's host
+  only), reading the repository's JSON files first and holding them to the task's rules
+  (`pytorch_builds.check_repository`) before any weights move, then only the files that check
+  chooses — the task's patterns, narrowed by the build's `include`, of its variant — into a
+  directory named for the repository, the commit and that choice, which it marks as its own;
+- **checks the fetched tree again** on the machine before anything loads
+  (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
+  beside the files chosen;
+- **runs the pool's own server** (`pytorch_server.py`) on loopback with a plan of the builds to
+  serve — each build's directory, its classes, the memory it needs (its own measurement, else the
+  pool's figure from the *set models* body, else D207's estimate) and whether the pool holds it
+  pinned — rewriting the plan as the set changes, which the server reads again without a restart;
+- **removes a weights directory no build names any more** — only one it made itself, by its
+  marker, and never where the machine's owner set `allow_delete: false`.
+
+What runs the server: the version this agent installed (`pytorch_install`, where its owner set
+`install_engines`), or a Python the owner named (`engine_binary`) with PyTorch, diffusers and
+transformers in it. Never a program from the pool.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import Any, AsyncIterator, Collection, Optional
+from urllib.parse import urlsplit
+
+import httpx
+
+from . import facts as machine_facts
+from . import modelhub, pytorch_builds
+from . import platform as host_platform
+from .pytorch_install import program_in, server_argv, server_in
+from .settings import loopback_engine_url_problem
+from .vllm_state import state_dir_for
+from .whisper_cpp import (
+    _is_our_server,
+    _last_error_line,
+    _own_directory,
+    _refused,
+    _refusing,
+    _server_environment,
+)
+
+log = logging.getLogger("gpm_agent")
+
+DEFAULT_MODELS_PATH = "~/gpm-pytorch-models"
+DEFAULT_ENGINE_URL = "http://127.0.0.1:8192"
+PROGRAM = "the PyTorch server"
+RECORD_FILE = "pytorch-server.json"
+PLAN_FILE = "pytorch-plan.json"
+LOG_FILE = "pytorch-server.log"
+#: What each build was measured to hold once loaded, by its directory and precision: the agent's
+#: own figure, which counts where it is more than the pool's (D215 (2), D219 (4)).
+MEASURED_FILE = "pytorch-measured.json"
+#: Written first into every weights directory this agent makes: only such a directory is ever
+#: removed as one no build names any more.
+OWN_MARKER = ".gpm-pytorch"
+START_TIMEOUT_S = 180.0
+#: How long a hold waits for the server to load a build: a large pipeline reads tens of GB.
+LOAD_TIMEOUT_S = 900.0
+POLL_S = 0.25
+ANSWER_TIMEOUT_S = 3.0
+STOP_GRACE_S = 10.0
+IDENTITY_TRUSTED_S = 2.0
+#: The JSON files read before the weights are chosen: at most this many.
+MOST_JSON_FILES = 256
+
+#: A weights directory's name: `<owner>__<name>.<commit>.<12 hex of the files chosen>`.
+DIRECTORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*__[A-Za-z0-9][A-Za-z0-9._-]*\.[0-9a-f]{40}\.[0-9a-f]{12}$")
+#: How many patterns a build's `include` may name, and how long each may be.
+MOST_PATTERNS = 64
+LONGEST_PATTERN = 200
+#: The largest figure the pool may send for a build's memory: a petabyte is no machine's.
+MOST_MEMORY = 2**50
+PRECISIONS = ("float16", "bfloat16", "float32")
+
+#: D207's estimate of what a build needs loaded, where nothing has measured it: its weights, a
+#: tenth over for loading them, and 3 GiB of working space — the pool's own rule
+#: (`sizing.memory_estimate_bytes`), held equal by a test, so an agent never refuses a build the
+#: pool sized a machine for (D215 (2)).
+WEIGHT_OVERHEAD = 1.10
+WORKING_SPACE = 3 * 2**30
+#: The owner's reserve where `reserve_memory_gb` is unset, on memory shared with the system: a
+#: fifth of the machine's, and at least 4 GB (D215 (1)).
+RESERVE_SHARE = 0.2
+LEAST_RESERVE = 4 * 10**9
+
+
+def memory_estimate_bytes(weights_bytes: int) -> int:
+    return int(weights_bytes * WEIGHT_OVERHEAD) + WORKING_SPACE
+
+
+def default_reserve(total_bytes: Optional[int]) -> int:
+    return max(int((total_bytes or 0) * RESERVE_SHARE), LEAST_RESERVE)
+
+
+_SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_bytes"}
+_WEIGHT_KEYS = {"hub", "revision", "include", "role"}
+
+
+def checked_spec(tag: str, said: Any) -> dict[str, Any]:
+    """One build's declarations, checked as data — a task and precision from closed lists, a
+    repository id, a commit, patterns that only narrow the task's files, a number — never a path,
+    a URL or a command (D216 (2), D215 (2))."""
+    if not isinstance(said, dict) or not set(said) <= _SPEC_KEYS or said.get("engine") != "pytorch":
+        raise ValueError(f"{tag}: not a pytorch build's declarations")
+    tasks = pytorch_builds.tasks()
+    task = said.get("task")
+    if task not in tasks:
+        raise ValueError(f"{tag}: the task is not one this agent's release runs ({', '.join(sorted(tasks))})")
+    if said.get("dtype") not in PRECISIONS:
+        raise ValueError(f"{tag}: dtype is float16, bfloat16 or float32")
+    variant = said.get("variant")
+    if variant is not None and variant not in pytorch_builds.VARIANTS:
+        raise ValueError(f"{tag}: the variant is not one the engine takes")
+    weights = said.get("weights")
+    if not isinstance(weights, list) or not weights:
+        raise ValueError(f"{tag}: weights are a list of pinned hub repositories")
+    if len(weights) > 1:
+        raise ValueError(f"{tag}: a build of several repositories is not served by this release of the agent")
+    repository = weights[0]
+    if not isinstance(repository, dict) or not set(repository) <= _WEIGHT_KEYS:
+        raise ValueError(f"{tag}: each of the weights is a hub repository, its commit, its files and its role")
+    hub, revision = repository.get("hub"), repository.get("revision")
+    if not isinstance(hub, str) or not modelhub.REPO_ID.match(hub):
+        raise ValueError(f"{tag}: weights.hub is a repository id, owner/name")
+    if not isinstance(revision, str) or not modelhub.REVISION.match(revision):
+        raise ValueError(f"{tag}: weights.revision is the repository's commit, all 40 hex digits")
+    if (repository.get("role") or "main") not in tasks[task]["roles"]:
+        raise ValueError(f"{tag}: the role is not one {task} takes")
+    include = repository.get("include")
+    if include is not None and (
+        not isinstance(include, list) or not 1 <= len(include) <= MOST_PATTERNS
+        or not all(isinstance(p, str) and 0 < len(p) <= LONGEST_PATTERN and p.isprintable() for p in include)
+    ):
+        raise ValueError(f"{tag}: weights.include is 1 to {MOST_PATTERNS} patterns, each one line of text")
+    if include is not None and any(pytorch_builds.widens(p) for p in include):
+        raise ValueError(f"{tag}: an include pattern names files a pytorch build never fetches")
+    memory = said.get("memory_bytes")
+    if memory is not None and (isinstance(memory, bool) or not isinstance(memory, int) or not 0 < memory <= MOST_MEMORY):
+        raise ValueError(f"{tag}: memory_bytes is a whole number of bytes")
+    needs = said.get("needs")
+    if needs is not None and (not isinstance(needs, dict) or not set(needs) <= {"card", "memory_gb"}):
+        raise ValueError(f"{tag}: needs are `card` and `memory_gb`")
+    return {"task": task, "dtype": said["dtype"], "variant": variant, "hub": hub, "revision": revision,
+            "include": list(include) if include is not None else None, "memory_bytes": memory}
+
+
+def measurement_key(directory: str, dtype: str) -> str:
+    """What a measurement is kept by: one build's files in one precision."""
+    return f"{directory}:{dtype}"
+
+
+def directory_name(spec: dict[str, Any]) -> str:
+    """Where a build's files land, under the models path: named for its repository, its commit and
+    the files chosen of it (the task, the variant, the include), so a new pin never finds the old
+    files and counts them complete, and builds that choose the same files share them."""
+    chosen = json.dumps({"task": spec["task"], "variant": spec["variant"],
+                         "include": sorted(spec["include"]) if spec["include"] is not None else None}, sort_keys=True)
+    return f"{spec['hub'].replace('/', '__')}.{spec['revision']}.{hashlib.sha256(chosen.encode()).hexdigest()[:12]}"
+
+
+class PytorchFacts:
+    name = "pytorch"
+    #: Builds come from the hub, and the server cannot run until one is here.
+    fetches_without_engine = True
+    loads_by_restart = False
+    splits_across_cards = False
+    #: Its server loads a build on its first request where the host is `on_demand` (D39), within
+    #: its own fit check: kept running with the set on disk under either residency.
+    loads_on_request = True
+
+    def __init__(self, settings: Any = None, *, hub_transport: Optional[httpx.AsyncBaseTransport] = None,
+                 probes: Optional[machine_facts.Probes] = None) -> None:
+        self.settings = settings
+        self.hub_transport = hub_transport
+        self.probes = probes or machine_facts.Probes()
+        #: The pool's declarations for each build it named, as last checked (`PUT /models`).
+        self.specs: dict[str, dict[str, Any]] = {}
+        self.residency = "pinned"
+        #: Whether the pool has said its set since this agent started: nothing is removed before.
+        self._told = False
+        self._wanted: set[str] = set()
+        self._released: set[str] = set()
+        #: Each hold of a build is a new plan, so the server tries a build that failed again.
+        self._attempt = 0
+        self._written: Optional[bytes] = None
+        #: The tree check's outcome per directory and completion marker, and why a build was refused.
+        self._checked: dict[tuple[str, ...], Any] = {}
+        self._refusals: dict[str, str] = {}
+        self._fetching: set[str] = set()
+        self._process: Optional[host_platform.Process] = None
+        self._record: Optional[dict[str, Any]] = None
+        self._record_read = False
+        self._confirmed: Optional[tuple[int, float]] = None
+        self._lock = asyncio.Lock()
+        self.installer: Any = None
+
+    def use_installer(self, installer: Any) -> None:
+        self.installer = installer
+
+    def set_specs(self, specs: dict[str, dict[str, Any]]) -> None:
+        self.specs = dict(specs)
+        self._released &= set(specs)
+        self._told = True
+
+    def set_residency(self, residency: str) -> None:
+        self.residency = residency
+
+    @staticmethod
+    def checked_spec(tag: str, said: Any) -> dict[str, Any]:
+        return checked_spec(tag, said)
+
+    # --- where things are ---
+
+    @property
+    def _models_dir(self) -> Path:
+        return Path(getattr(self.settings, "models_path", None) or DEFAULT_MODELS_PATH).expanduser()
+
+    @property
+    def _state_dir(self) -> Path:
+        return state_dir_for(self._models_dir)
+
+    def _directory(self, tag: str) -> Optional[Path]:
+        spec = self.specs.get(tag)
+        return self._models_dir / directory_name(spec) if spec else None
+
+    def _prepare_state(self) -> Path:
+        state = self._state_dir
+        with _refusing(f"could not prepare this agent's state directory {state}", state):
+            host_platform.private_dir(state, parents=True, exist_ok=True)
+            _own_directory(state, follow=True)
+        return state
+
+    def _port(self) -> int:
+        url = getattr(self.settings, "engine_url", "") or DEFAULT_ENGINE_URL
+        problem = loopback_engine_url_problem(url)
+        if problem:
+            raise _refused(f"engine_url {url!r} {problem}; {PROGRAM} is started on 127.0.0.1")
+        return int(urlsplit(url).port or 0)
+
+    def _program(self) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """The interpreter, the server file it runs, and the version: the installer's, or the owner's Python."""
+        if self.installer is not None:
+            running = self.installer.record.running
+            if running is None:
+                return None, None, None
+            version_dir = self.installer.program(running).parent.parent.parent
+            python = program_in(version_dir)
+            return (str(python) if python.is_file() else None), str(server_in(version_dir)), running
+        named = getattr(self.settings, "engine_binary", None)
+        if named:
+            path = Path(named).expanduser()
+            if path.is_file() and os.access(path, os.X_OK):
+                return str(path), str(Path(__file__).with_name("pytorch_server.py")), None
+        return None, None, None
+
+    def _no_program(self) -> str:
+        if self.installer is not None:
+            return ("PyTorch is not installed here yet: this agent installs it when the pool names a version, "
+                    "and its facts say how that stands (engine.install)")
+        named = getattr(self.settings, "engine_binary", None)
+        if named:
+            return f"engine_binary names {named}, which is not a program here: a Python with torch, diffusers and transformers"
+        return ("nothing here runs pytorch builds: set install_engines in this agent's settings to let it install "
+                "PyTorch, or engine_binary to a Python with torch, diffusers and transformers")
+
+    # --- memory (D215) ---
+
+    def _reserve(self) -> int:
+        said = getattr(self.settings, "reserve_memory_gb", None)
+        if said is not None:
+            return int(float(said) * 1e9)
+        return default_reserve(machine_facts.memory(self.probes).get("total_bytes"))
+
+    def _measured(self) -> dict[str, int]:
+        try:
+            found = json.loads((self._state_dir / MEASURED_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(found, dict):
+            return {}
+        return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, int) and v > 0}
+
+    def _remember_measurements(self, held: dict[str, int]) -> None:
+        """What each loaded build holds, by directory, the most it was seen to hold kept."""
+        known = self._measured()
+        changed = {d: n for d, n in held.items() if n > known.get(d, 0)}
+        if not changed:
+            return
+        try:
+            state = self._prepare_state()
+            draft = state / (MEASURED_FILE + ".new")
+            draft.write_text(json.dumps({**known, **changed}, indent=1, sort_keys=True))
+            draft.replace(state / MEASURED_FILE)
+        except Exception:  # noqa: BLE001 — a measurement not kept is measured again
+            log.warning("what the pytorch builds hold could not be recorded in %s", self._state_dir)
+
+    def _need(self, spec: dict[str, Any], directory: Path, size: int) -> int:
+        """The memory a build needs loaded (D215 (2), D219 (4)): the pool's figure, else D207's
+        estimate from its files — or what this machine measured it to hold, where that is more. A
+        measurement is taken after one small made-up input, so it stands in for no more than that."""
+        stated = spec.get("memory_bytes") or memory_estimate_bytes(size)
+        return max(stated, self._measured().get(measurement_key(directory.name, spec["dtype"]), 0))
+
+    # --- what was started ---
+
+    def _current(self) -> Optional[dict[str, Any]]:
+        if not self._record_read:
+            try:
+                record = json.loads((self._state_dir / RECORD_FILE).read_text())
+            except (FileNotFoundError, ValueError):
+                record = None
+            except OSError:
+                return None
+            self._record_read = True
+            if isinstance(record, dict) and isinstance(record.get("pid"), int):
+                self._record = record
+        return self._record
+
+    def _remember(self, record: dict[str, Any]) -> None:
+        target = self._state_dir / RECORD_FILE
+        draft = target.with_name(target.name + ".new")
+        draft.write_text(json.dumps(record, indent=2))
+        draft.replace(target)
+        self._record, self._record_read = record, True
+
+    def _forget(self) -> None:
+        self._record, self._record_read, self._process, self._confirmed = None, True, None, None
+        with _refusing(f"could not remove {PROGRAM}'s record from {self._state_dir}"):
+            (self._state_dir / RECORD_FILE).unlink(missing_ok=True)
+
+    def _own_process(self, record: dict[str, Any]) -> Optional[host_platform.Process]:
+        if self._process is not None and self._process.pid == record.get("pid"):
+            return self._process
+        return None
+
+    def _alive(self, record: dict[str, Any], *, fresh: bool = False) -> bool:
+        if record.get("stopped"):
+            return False
+        own = self._own_process(record)
+        if own is not None:
+            return own.poll() is None
+        pid = record["pid"]
+        if not host_platform.alive(pid):
+            self._confirmed = None
+            return False
+        confirmed = self._confirmed if self._confirmed is not None and self._confirmed[0] == pid else None
+        if not fresh and confirmed is not None and time.monotonic() - confirmed[1] < IDENTITY_TRUSTED_S:
+            return True
+        said = _is_our_server(pid, record)
+        if said is None:
+            return confirmed is not None
+        self._confirmed = (pid, time.monotonic()) if said else None
+        return said
+
+    def _why_stopped(self, record: dict[str, Any]) -> str:
+        own = self._own_process(record)
+        code = own.returncode if own is not None else None
+        line = _last_error_line(record.get("log"), int(record.get("log_offset") or 0))
+        return f"{PROGRAM} exited{f' with code {code}' if code is not None else ''}" + (f": {line}" if line else "")
+
+    # --- what the agent reports ---
+
+    async def describe(self, client: httpx.AsyncClient) -> dict[str, Any]:
+        python, _, version = self._program()
+        record = self._current()
+        alive = record is not None and self._alive(record)
+        said = await self._served(client) if alive else None
+        loaded, failed, sizes = [], {}, []
+        if said is not None:
+            held: dict[str, int] = {}
+            for row in said["data"]:
+                tag = row["id"]
+                if row.get("loaded") is True:
+                    loaded.append(tag)
+                    amount, spec = row.get("held_bytes"), self.specs.get(tag)
+                    # Only a figure the server measured: one it took from the plan is no measurement.
+                    if row.get("measured") is True and isinstance(amount, int) and amount > 0 and spec is not None:
+                        held[measurement_key(directory_name(spec), spec["dtype"])] = amount
+                        sizes.append({"tag": tag, "digest": spec["revision"], "size_bytes": amount})
+                elif row.get("error"):
+                    failed[tag] = str(row["error"])[:500]
+            self._remember_measurements(held)
+        elif record is not None and not alive and not record.get("stopped"):
+            failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
+        on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
+        failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
+        described: dict[str, Any] = {
+            "name": self.name, "answers": alive and await self._answers(client), "version": version,
+            "binary": python, "models_on_disk": on_disk, "models_loaded": sorted(loaded),
+            "models_failed": failed,
+            # What each loaded build holds, measured after its load (D207, D215 (5)).
+            "models_loaded_sizes": sizes,
+        }
+        if said is not None and isinstance(said.get("memory"), dict):
+            # The budget and what is held and available, as the server counts them (D215 (5)).
+            described["memory"] = {k: v for k, v in said["memory"].items()
+                                   if k in ("budget_bytes", "budget_from", "reserve_bytes", "available_bytes",
+                                            "held_bytes", "total_bytes")}
+        if said is not None and said.get("unavailable"):
+            described["detail"] = str(said["unavailable"])[:300]
+        return described
+
+    def _on_disk(self) -> list[dict[str, Any]]:
+        """Each build whole on disk **and** passed the machine's check: an `on_demand` host is
+        routable on this, and a refused build is served by nothing."""
+        found = []
+        specs = dict(self.specs)
+        for tag in sorted(specs):
+            directory = self._models_dir / directory_name(specs[tag])
+            if not modelhub.is_complete(directory) or self._tree_checked(tag, specs[tag], directory) is None:
+                continue
+            size = sum(f.stat().st_size for f in directory.rglob("*") if f.is_file() and not f.name.startswith("."))
+            # The commit is the build's digest: what the pool keeps a measurement by (D207).
+            found.append({"tag": tag, "size_bytes": size, "digest": specs[tag]["revision"]})
+        return found
+
+    async def _answers(self, client: httpx.AsyncClient) -> bool:
+        try:
+            return (await client.get("/health", timeout=ANSWER_TIMEOUT_S)).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    async def _served(self, client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+        """What the server says: the plan it has read, its builds, and the memory it counts."""
+        try:
+            response = await client.get("/v1/models", timeout=ANSWER_TIMEOUT_S)
+            body = response.json() if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(body, dict):
+            return None
+        rows = [r for r in body.get("data") or [] if isinstance(r, dict) and isinstance(r.get("id"), str)]
+        return {**body, "data": rows}
+
+    # --- fetching (D216 (2), (3), (5)) ---
+
+    def _hub(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=self.hub_transport, timeout=httpx.Timeout(60.0, read=300.0))
+
+    async def pull(self, client: httpx.AsyncClient, tag: str) -> AsyncIterator[tuple[int, int]]:
+        spec = self.specs.get(tag)
+        if spec is None:
+            raise _refused(f"the pool has not said what {tag} is")
+        directory = self._models_dir / directory_name(spec)
+        self._fetching.add(directory.name)
+        try:
+            with _refusing(f"could not prepare {directory}", self._models_dir):
+                host_platform.private_dir(self._models_dir, parents=True, exist_ok=True)
+                directory.mkdir(exist_ok=True)
+                # First, so this directory is known as this agent's own, should it be left half-fetched.
+                (directory / OWN_MARKER).write_text(json.dumps(
+                    {k: spec[k] for k in ("hub", "revision", "task", "variant", "include")}, sort_keys=True))
+            async with self._hub() as hub:
+                try:
+                    async for progress in self._fetch(hub, spec, directory):
+                        yield progress
+                except modelhub.HubRefused as no:
+                    raise _refused(str(no)) from no
+                except pytorch_builds.Refused as no:
+                    raise _refused(f"{spec['hub']} at {spec['revision'][:12]} is not a build this engine runs: {no}") from no
+        finally:
+            self._fetching.discard(directory.name)
+
+    async def _fetch(self, hub: httpx.AsyncClient, spec: dict[str, Any], directory: Path) -> AsyncIterator[tuple[int, int]]:
+        """The repository's JSON files first, held to the task's rules; then only the files that
+        check chooses, at the build's commit."""
+        listed = await modelhub.listing(spec["hub"], client=hub, revision=spec["revision"])
+        sizes = {f.path: f.size for f in listed}
+        if any(path.lower().endswith(pytorch_builds.CODE_SUFFIXES) for path in sizes):
+            raise pytorch_builds.Refused("the repository holds Python code (a .py file); a pytorch build runs none")
+        # model_index.json, and the JSON files of the folders it may name: what the check reads.
+        texts_wanted = sorted(p for p in sizes if p.endswith(".json") and p.count("/") <= 1
+                              and not p.rsplit("/", 1)[-1].startswith(pytorch_builds.OWN_PREFIX))
+        if len(texts_wanted) > MOST_JSON_FILES:
+            raise pytorch_builds.Refused("the repository holds more JSON files than a pipeline's")
+        if any(sizes[p] > pytorch_builds.MAX_JSON_BYTES for p in texts_wanted):
+            raise pytorch_builds.Refused("a JSON file of the repository is larger than the check reads")
+        if texts_wanted:
+            async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=texts_wanted,
+                                                 into=directory.name, revision=spec["revision"], mark_complete=False):
+                yield progress
+        texts = {p: (directory / p).read_bytes() for p in texts_wanted}
+        checked = pytorch_builds.check_repository(spec["task"], sizes, texts, variant=spec["variant"],
+                                                  include=spec["include"])
+        for path in set(texts_wanted) - set(checked.files):
+            (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
+        async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=list(checked.files),
+                                             into=directory.name, revision=spec["revision"]):
+            yield progress
+
+    def _tree_checked(self, tag: str, spec: dict[str, Any], directory: Path) -> Optional[pytorch_builds.Checked]:
+        """The fetched files held to the task's rules again before they are loaded (D216 (3)) — run
+        again whenever anything in the tree changes (a file's name, size or time), else taken from
+        the last run; a refusal is the build's error."""
+        try:
+            listing = sorted((p.relative_to(directory).as_posix(), p.lstat().st_size, p.lstat().st_mtime_ns)
+                             for p in directory.rglob("*"))
+        except OSError as exc:
+            return self._refuse(tag, f"its files on this machine could not be read: {exc}")
+        key = (str(directory), spec["task"], spec["variant"], json.dumps(spec["include"]),
+               hashlib.sha256(json.dumps(listing).encode()).hexdigest())
+        if key not in self._checked:
+            if len(self._checked) > 256:
+                self._checked.clear()
+            try:
+                self._checked[key] = pytorch_builds.check_tree(spec["task"], directory, variant=spec["variant"],
+                                                               include=spec["include"])
+            except pytorch_builds.Refused as no:
+                self._checked[key] = f"its files on this machine were refused before loading: {no}"
+            except OSError as exc:
+                return self._refuse(tag, f"its files on this machine could not be read: {exc}")
+        found = self._checked[key]
+        if isinstance(found, str):
+            return self._refuse(tag, found)
+        self._refusals.pop(tag, None)
+        return found
+
+    def _refuse(self, tag: str, why: str) -> None:
+        self._refusals[tag] = why
+        return None
+
+    # --- holding: the server and its plan ---
+
+    async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
+        async with self._lock:
+            if pinned:
+                self._released.discard(tag)
+                self._wanted |= {tag, *(set(self.specs) - self._released)}
+                self._attempt += 1
+            else:
+                self._released.add(tag)
+            with _refusing(f"{PROGRAM} could not be started with {tag}"):
+                digest = await self._serve(client)
+            if not pinned:
+                return
+            if tag in self._refusals:
+                raise _refused(self._refusals[tag])
+            if digest is None:
+                raise _refused(f"{tag} is not on this machine whole yet")
+            await self._outcome(client, tag, digest)
+
+    async def _outcome(self, client: httpx.AsyncClient, tag: str, digest: str) -> None:
+        """Wait for the server to have read the plan and loaded `tag` or said why not."""
+        deadline = time.monotonic() + LOAD_TIMEOUT_S
+        record = self._current()
+        while record is not None and self._alive(record):
+            said = await self._served(client)
+            if said is not None and said.get("plan") == digest:
+                row = next((r for r in said["data"] if r["id"] == tag), None)
+                if row is not None and row.get("loaded") is True:
+                    return
+                raise _refused(str((row or {}).get("error") or f"{tag} is not loaded by {PROGRAM}")[:500])
+            if time.monotonic() >= deadline:
+                raise _refused(f"{PROGRAM} has not loaded {tag} in {LOAD_TIMEOUT_S:.0f}s")
+            await asyncio.sleep(POLL_S)
+        raise _refused(self._why_stopped(record) if record is not None else f"{PROGRAM} is not running")
+
+    async def keep_only(self, client: httpx.AsyncClient, tags: Collection[str]) -> None:
+        async with self._lock:
+            # Every build of the set said — after an agent restart too, when the pins file has the pool's
+            # builds pinned and no hold comes: a running server keeps them rather than being stopped.
+            self._wanted = set(tags) & set(self.specs)
+            try:
+                with _refusing(f"{PROGRAM} could not be restarted"):
+                    await self._serve(client)
+            finally:
+                await asyncio.to_thread(self._prune)
+
+    def _plan(self) -> dict[str, Any]:
+        """Every wanted build that is whole on disk and passed its check here, as the server reads it.
+        Run in a thread: the pool's declarations are read once, as they stand now."""
+        builds: dict[str, Any] = {}
+        tasks = pytorch_builds.tasks()
+        specs, released, residency = dict(self.specs), set(self._released), self.residency
+        wanted = (self._wanted if residency == "pinned" else self._wanted | set(specs)) & set(specs)
+        for tag in sorted(wanted):
+            spec = specs[tag]
+            directory = self._models_dir / directory_name(spec)
+            if not modelhub.is_complete(directory):
+                continue
+            checked = self._tree_checked(tag, spec, directory)
+            if checked is None:
+                continue
+            task = tasks[spec["task"]]
+            builds[tag] = {
+                "path": str(directory), "task": spec["task"], "dtype": spec["dtype"], "variant": spec["variant"],
+                "pipeline": checked.class_name,
+                "classes": {"pipelines": list(task["pipelines"]), **{k: list(v) for k, v in task["classes"].items()}},
+                "inputs": task["predict"]["inputs"],
+                "memory_bytes": int(self._need(spec, directory, checked.size_bytes)),
+                "pinned": residency == "pinned" and tag not in released,
+            }
+        return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
+
+    def _write_plan(self, plan: dict[str, Any]) -> str:
+        state = self._prepare_state()
+        raw = json.dumps(plan, sort_keys=True).encode()
+        if raw != self._written or not (state / PLAN_FILE).is_file():
+            with _refusing(f"could not write {PROGRAM}'s plan in {state}"):
+                draft = state / (PLAN_FILE + ".new")
+                draft.write_bytes(raw)
+                draft.replace(state / PLAN_FILE)
+            self._written = raw
+        return hashlib.sha256(raw).hexdigest()
+
+    async def _serve(self, client: httpx.AsyncClient) -> Optional[str]:
+        """The server running with the plan of what is wanted and here — started where it is not,
+        stopped where nothing is planned. The plan's digest, or None where nothing is planned."""
+        plan = await asyncio.to_thread(self._plan)
+        record = self._current()
+        if not plan["builds"]:
+            if self.installer is None or not self.installer.starting:
+                await self._stop()
+            return None
+        if record is not None and self._alive(record):
+            if await self._answered_within(client, record, max(15.0, float(record.get("started_at") or 0)
+                                                                + START_TIMEOUT_S - time.time())):
+                return self._write_plan(plan)
+        if self.installer is not None and self.installer.starting:
+            return None
+        await self._stop()
+        python, server, version = self._program()
+        if python is None or server is None:
+            raise _refused(self._no_program())
+        if await self._answers(client):
+            raise _refused(f"something else already answers on port {self._port()}, where this agent starts {PROGRAM}")
+        digest = self._write_plan(plan)
+        record = self._start(python, server, sorted(plan["builds"]), version)
+        if await self._answered_within(client, record, START_TIMEOUT_S):
+            return digest
+        if not self._alive(record):
+            raise _refused(self._why_stopped(record))
+        raise _refused(f"{PROGRAM} has not answered in {START_TIMEOUT_S:.0f}s; it is started afresh on the next attempt")
+
+    async def _answered_within(self, client: httpx.AsyncClient, record: dict[str, Any], seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while self._alive(record):
+            if await self._answers(client) and self._alive(record):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(POLL_S)
+        return False
+
+    def _start(self, python: str, server: str, tags: list[str], version: Optional[str]) -> dict[str, Any]:
+        state = self._prepare_state()
+        with _refusing(f"could not prepare {PROGRAM}'s logs in {state}"):
+            logs = state / "logs"
+            host_platform.private_dir(logs, exist_ok=True)
+        argv = server_argv(python, server, self._port(), state / PLAN_FILE)
+        try:
+            process, offset = host_platform.start(argv, env=server_environment(state), log=logs / LOG_FILE, cwd=state,
+                                                  note=f"starting {PROGRAM} with {len(tags)} build(s)")
+        except OSError as exc:
+            raise _refused(f"could not start {python}: {exc}") from exc
+        self._process = process
+        record = {"pid": process.pid, "tags": tags, "argv": argv, "program": python, "version": version,
+                  "created": host_platform.creation_time(process.pid), "log": str(logs / LOG_FILE),
+                  "log_offset": offset, "started_at": time.time()}
+        try:
+            self._remember(record)
+        except OSError as exc:
+            host_platform.end_now(process)
+            self._process = None
+            raise _refused(f"could not record the {PROGRAM} it started in {state}: {exc}") from exc
+        return record
+
+    async def _stop(self, *, forget: bool = True) -> None:
+        record = self._current()
+        if record is None:
+            return
+        pid = record["pid"]
+        own = self._own_process(record)
+        with _refusing(f"could not stop {PROGRAM} (process {pid})"):
+            if own is not None:
+                await host_platform.stop(pid, process=own, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
+            elif not record.get("stopped") and host_platform.alive(pid):
+                said = _is_our_server(pid, record)
+                if said is None:
+                    raise _refused(f"whether process {pid} is the {PROGRAM} it started could not be read now; it is not stopped")
+                if said:
+                    await host_platform.stop(pid, grace_s=STOP_GRACE_S, poll_s=POLL_S / 2)
+        if forget:
+            self._forget()
+        else:
+            self._process, self._confirmed = None, None
+            with _refusing(f"could not record in {self._state_dir} that {PROGRAM} was stopped"):
+                self._remember({**record, "stopped": True})
+
+    # --- removing what no build names (D216 (2)) ---
+
+    def _prune(self) -> None:
+        """Remove each weights directory this agent made for this engine that no build the pool
+        names any more — never before the pool has said its set, never one being fetched, never
+        where the machine's owner set `allow_delete: false`."""
+        if not self._told or getattr(self.settings, "allow_delete", True) is False or not self._models_dir.is_dir():
+            return
+        named = {directory_name(spec) for spec in self.specs.values()}
+        for entry in self._models_dir.iterdir():
+            if (entry.name in named or entry.name in self._fetching or not DIRECTORY.match(entry.name)
+                    or entry.is_symlink() or not entry.is_dir() or not (entry / OWN_MARKER).is_file()):
+                continue
+            try:
+                shutil.rmtree(entry)
+                log.info("removed %s: no pytorch build names it any more", entry)
+            except OSError as exc:
+                log.warning("could not remove %s, which no pytorch build names any more: %s", entry, exc)
+
+    async def delete(self, client: httpx.AsyncClient, tag: str) -> None:
+        directory = self._directory(tag)
+        async with self._lock:
+            self._wanted.discard(tag)
+            with _refusing(f"{PROGRAM} could not be told to drop {tag}"):
+                await self._serve(client)
+            shared = any(directory_name(spec) == getattr(directory, "name", None)
+                         for other, spec in self.specs.items() if other != tag)
+            if (directory is not None and directory.is_dir() and (directory / OWN_MARKER).is_file() and not shared
+                    and directory.name not in self._fetching):
+                try:
+                    shutil.rmtree(directory)
+                except OSError as exc:
+                    raise _refused(f"could not remove {tag} from disk: {exc}") from exc
+
+    # --- the machine's hub token (D216 (5)) ---
+
+    async def check_hub_token(self) -> Optional[dict[str, Any]]:
+        """What the machine's own `HF_TOKEN` may do, asked of the hub as this agent starts, and a
+        warning where it can write: a read-only token is all a fetch needs. Asked of the hub's own
+        host only, never followed elsewhere; the token is never logged or reported."""
+        if not (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")):
+            return None
+        try:
+            async with self._hub() as hub:
+                response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2")
+                await response.aread()
+            if response.status_code != 200:
+                log.warning("the hub did not say what this machine's HF_TOKEN may do (it answered %s)", response.status_code)
+                return None
+            body = response.json()
+        except (httpx.HTTPError, modelhub.HubRefused, ValueError) as exc:
+            log.warning("the hub could not be asked what this machine's HF_TOKEN may do: %s", exc.__class__.__name__)
+            return None
+        token = ((body.get("auth") or {}).get("accessToken") or {}) if isinstance(body, dict) else {}
+        granted = token.get("fineGrained") or {}
+        where = []
+        if token.get("role") == "write":
+            where.append("every repository its account can write to")
+        for scope in granted.get("scoped") or []:
+            if isinstance(scope, dict) and any(isinstance(p, str) and "write" in p.lower() for p in scope.get("permissions") or []):
+                entity = scope.get("entity") or {}
+                where.append(str(entity.get("name") or entity.get("type") or "a scope")[:100])
+        if any(isinstance(p, str) and "write" in p.lower() for p in granted.get("global") or []):
+            where.append("its account, globally")
+        if where:
+            log.warning("this machine's HF_TOKEN can write (%s): the agent only reads from the hub, and a read-only "
+                        "token is enough", "; ".join(where))
+        return {"can_write": bool(where), "where": where}
+
+    def launch_environment(self, workers: int, models_held: int, context: Optional[int] = None,
+                           cards_per_copy: int = 1) -> dict[str, str]:
+        return {}
+
+    def settings_from_environment(self, environment: Optional[dict[str, str]]) -> Optional[dict[str, Optional[int]]]:
+        return None
+
+
+def server_environment(state: Path) -> dict[str, str]:
+    """What the server is given: the names `platform.program_environment` keeps — never a token
+    the agent holds, nor `TRUST_REMOTE_CODE` — and the hub offline, remote code off, the libraries'
+    caches in the agent's own state directory (D216 (3))."""
+    return host_platform.program_environment({
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DIFFUSERS_DISABLE_REMOTE_CODE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1", "HF_HOME": str(state / "hf-home"),
+    })
+
+
+class InstalledServer:
+    """The PyTorch server as the installer drives it (`installs.Server`): a switch stops it and
+    starts the new version with the same plan; with none planned, a version is checked by importing
+    what the server imports."""
+
+    def __init__(self, engine: PytorchFacts, client: httpx.AsyncClient, *, run: Any = None) -> None:
+        self.engine = engine
+        self.client = client
+        self.run = run or host_platform.run_command
+        self.foreign_reason = (f"something this agent did not start already answers on port {engine._port()}, where it "
+                               f"starts {PROGRAM}: stop it, or give this agent another engine_url")
+        self._checked: set[str] = set()
+
+    def ours(self, *, fresh: bool = False) -> bool:
+        record = self.engine._current()
+        return record is not None and self.engine._alive(record, fresh=fresh)
+
+    def running_version(self) -> Optional[str]:
+        record = self.engine._current()
+        return record.get("version") if record is not None and self.engine._alive(record) else None
+
+    async def foreign(self) -> bool:
+        return not self.ours() and await self.engine._answers(self.client)
+
+    def pool_environment(self) -> Optional[dict[str, str]]:
+        return None
+
+    def set_pool_environment(self, environment: dict[str, str]) -> bool:
+        return False
+
+    async def start(self, program: Path, version: str, timeout_s: float) -> Optional[str]:
+        from .engines import EngineRefused
+
+        engine = self.engine
+        async with engine._lock:
+            plan = await asyncio.to_thread(engine._plan)
+            if not plan["builds"]:
+                if str(program) in self._checked:
+                    return None
+                if not program.is_file():
+                    return f"{program} is not there"
+                checked = await self.run([str(program), "-I", "-c", "import torch, diffusers, transformers, safetensors, PIL"],
+                                         env=_server_environment(), timeout_s=300.0)
+                if checked.code != 0:
+                    return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"
+                self._checked.add(str(program))
+                return None
+            try:
+                await engine._stop()
+                if await engine._answers(self.client):
+                    return self.foreign_reason
+                version_dir = program.parent.parent.parent
+                engine._write_plan(plan)
+                record = engine._start(str(program), str(server_in(version_dir)), sorted(plan["builds"]), version)
+            except EngineRefused as no:
+                return str(no)
+            if await engine._answered_within(self.client, record, timeout_s):
+                return None
+            return engine._why_stopped(record) if not engine._alive(record) else \
+                f"it did not answer within {timeout_s:.0f}s of starting"
+
+    async def stop(self) -> None:
+        async with self.engine._lock:
+            await self.engine._stop(forget=False)

@@ -97,11 +97,11 @@ def is_loopback(host: str) -> bool:
 
 
 #: Engines whose server this agent starts itself (D148), and so binds where it says.
-AGENT_STARTED_ENGINES = frozenset({"whisper-cpp", "onnx", "container"})
+AGENT_STARTED_ENGINES = frozenset({"whisper-cpp", "onnx", "container", "pytorch"})
 
 #: Engines this agent can install and run itself, where the machine's owner allows it (D150,
 #: D157) — those the installer's table names (`installs.RELEASES`).
-INSTALLABLE_ENGINES = frozenset({"ollama", "whisper-cpp", "vllm", "onnx"})
+INSTALLABLE_ENGINES = frozenset({"ollama", "whisper-cpp", "vllm", "onnx", "pytorch"})
 
 #: An engine this agent chooses itself, from the machine, each time it starts (D161): vLLM where
 #: the machine runs the builds catalogs carry for it, Ollama anywhere else. Only where it installs
@@ -188,6 +188,10 @@ class Settings:
     #: the build's own server and never runs Docker; it only fetches the build's weights, which the
     #: pool's start-up script waits for before it starts the server. Set by the pool's install.
     container_in_place: bool = False
+    #: Memory kept for the machine's own use, in GB, that no model loaded by this agent may take
+    #: (D215 (1)). Unset: a fifth of the machine's memory and at least 4 GB where the accelerator
+    #: shares the system's memory. The owner's number; the pool cannot change it.
+    reserve_memory_gb: Optional[float] = None
 
     def check(self) -> None:
         if not is_loopback(self.host) and not (self.tls_certfile and self.tls_keyfile):
@@ -218,6 +222,11 @@ class Settings:
             not isinstance(self.docker_socket, str) or not Path(self.docker_socket).expanduser().is_absolute()
         ):
             raise SettingsError("docker_socket must be the socket's absolute path; leave it unset for the usual place")
+        if self.reserve_memory_gb is not None and (
+            isinstance(self.reserve_memory_gb, bool) or not isinstance(self.reserve_memory_gb, (int, float))
+            or not 0 <= self.reserve_memory_gb <= 1_000_000
+        ):
+            raise SettingsError("reserve_memory_gb must be a number of GB, 0 or more; leave it unset for the default")
         if not isinstance(self.container_in_place, bool):
             raise SettingsError("container_in_place must be true or false")
         if self.container_in_place and (self.engine != "container" or self.install_engines):

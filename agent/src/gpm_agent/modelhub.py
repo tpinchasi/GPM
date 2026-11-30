@@ -16,11 +16,13 @@ this module decides what that means and where it lands.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import os
 import re
 from pathlib import Path
 from typing import AsyncIterator, Collection, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -126,6 +128,58 @@ def _endpoint() -> str:
     return (os.environ.get("HF_ENDPOINT") or DEFAULT_ENDPOINT).rstrip("/")
 
 
+#: What a fetch reads a repository at when the build names no commit: its main branch (D208).
+MAIN = "main"
+#: A commit, in full: what a pinned build names (D216 (2)).
+REVISION = re.compile(r"^[0-9a-f]{40}$")
+#: How many redirects one request follows: the hub sends a large file to its storage once.
+MAX_REDIRECTS = 5
+
+
+def checked_revision(revision: Optional[str]) -> str:
+    """The branch or commit a fetch reads at: `main`, or a full commit — never anything else,
+    since it becomes part of a URL's path."""
+    if revision is None or revision == MAIN:
+        return MAIN
+    if isinstance(revision, str) and REVISION.match(revision):
+        return revision
+    raise HubRefused(f"{revision!r} is not a commit: all 40 hex digits")
+
+
+def _same_host(url: str, endpoint: str) -> bool:
+    try:
+        there, hub = urlsplit(url), urlsplit(endpoint)
+        return (there.scheme, there.hostname, there.port) == (hub.scheme, hub.hostname, hub.port)
+    except ValueError:
+        return False
+
+
+async def _send(client: httpx.AsyncClient, url: str, *, params: Optional[dict] = None,
+                headers: Optional[dict[str, str]] = None, stream: bool = False,
+                timeout: object = httpx.USE_CLIENT_DEFAULT) -> httpx.Response:
+    """GET `url`, following redirects here rather than in the client, so the machine's hub token
+    (`_headers`) goes only to the hub's own host — scheme, host and port the same as
+    `HF_ENDPOINT`'s — and never on a redirect elsewhere: the hub hands large files to its storage
+    on another host, with a signed address that needs no token (D216 (5)). At most
+    `MAX_REDIRECTS`, and never from https to plain http."""
+    endpoint = _endpoint()
+    extra = dict(headers or {})
+    for _ in range(MAX_REDIRECTS + 1):
+        sent = {**extra, **(_headers() if _same_host(url, endpoint) else {})}
+        request = client.build_request("GET", url, params=params, headers=sent, timeout=timeout)
+        response = await client.send(request, stream=stream, follow_redirects=False)
+        if not response.is_redirect:
+            return response
+        location = response.headers.get("location") or ""
+        await response.aclose()
+        following = str(response.url.join(location))
+        if urlsplit(following).scheme not in ("http", "https") or (
+                response.url.scheme == "https" and urlsplit(following).scheme != "https"):
+            raise HubRefused("the hub redirected a request to an address this agent does not follow")
+        url, params = following, None
+    raise HubRefused(f"the hub redirected a request more than {MAX_REDIRECTS} times")
+
+
 def wanted(files: list[RemoteFile]) -> list[RemoteFile]:
     """The files worth fetching: configuration and tokenizer, plus one weight format.
 
@@ -139,18 +193,18 @@ def wanted(files: list[RemoteFile]) -> list[RemoteFile]:
     return keep
 
 
-async def listing(repo: str, *, client: Optional[httpx.AsyncClient] = None) -> list[RemoteFile]:
+async def listing(repo: str, *, client: Optional[httpx.AsyncClient] = None,
+                  revision: Optional[str] = None) -> list[RemoteFile]:
     """Every file in the repository, with its size — so progress has a denominator before the
-    first byte moves, rather than a bar that fills to an unknown end."""
+    first byte moves, rather than a bar that fills to an unknown end. At `revision`, a full
+    commit, where the build is pinned to one (D216); else the main branch."""
     directory_for(models_dir=".", repo=repo)  # validates the id and nothing else
+    at = checked_revision(revision)
     own = client is None
-    client = client or httpx.AsyncClient(timeout=60.0, follow_redirects=True)
+    client = client or httpx.AsyncClient(timeout=60.0)
     try:
-        response = await client.get(
-            f"{_endpoint()}/api/models/{repo}/tree/main",
-            params={"recursive": "true"},
-            headers=_headers(),
-        )
+        response = await _send(client, f"{_endpoint()}/api/models/{repo}/tree/{at}", params={"recursive": "true"})
+        await response.aread()
         if response.status_code == 401 or response.status_code == 403:
             raise HubRefused(
                 f"the hub refused access to {repo} ({response.status_code}); a gated repository "
@@ -208,6 +262,7 @@ async def fetch(
     report: Optional[model_volume.Report] = None,
     only: Optional[Collection[str]] = None, into: Optional[str] = None,
     include: Optional[Collection[str]] = None,
+    revision: Optional[str] = None, mark_complete: bool = True,
 ) -> AsyncIterator[tuple[int, int]]:
     """Fetch a repository into `models_dir`, yielding (bytes done, bytes total) as it moves.
 
@@ -231,6 +286,10 @@ async def fetch(
     **Files by pattern** (D208): a container build's weights name `include`, shell-style patterns
     matched against each listed path, in place of the usual choice; every file they match is
     fetched, and a pattern matching nothing is refused.
+
+    **Pinned** (D216): at `revision`, a full commit, the listing and every file are read at that
+    commit rather than the main branch. `mark_complete=False` fetches without vouching for the
+    directory — a first part of a build, read before the rest is chosen.
     """
     if only is not None and include is not None:
         raise HubRefused("a fetch names its files exactly or by pattern, not both")
@@ -240,7 +299,8 @@ async def fetch(
         into_dir = Path(models_dir).expanduser() / into
     else:
         raise HubRefused(f"{into!r} is not a directory name under the models directory")
-    listed = await listing(repo, client=client)
+    at = checked_revision(revision)
+    listed = await listing(repo, client=client, revision=at)
     if only is not None:
         files = chosen(listed, repo, only)
     elif include is not None:
@@ -261,7 +321,7 @@ async def fetch(
         await model_volume.read_safely(volume_read, into_dir.name, files, into_dir, report)
 
     own = client is None
-    client = client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=300.0), follow_redirects=True)
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(60.0, read=300.0))
     done = 0
     try:
         for entry in files:
@@ -276,7 +336,7 @@ async def fetch(
                 # Longer than the hub says it should be: not a resumable transfer, a wrong file.
                 target.unlink()
                 already = 0
-            async for moved in _one_file(client, repo, entry, target, already):
+            async for moved in _one_file(client, repo, entry, target, already, at):
                 yield done + moved, total
             landed = target.stat().st_size
             if entry.size and landed != entry.size:
@@ -290,6 +350,8 @@ async def fetch(
                 )
             done += entry.size or landed
             yield done, total
+        if not mark_complete:
+            return
         (into_dir / COMPLETE_MARKER).write_text(f"{total}\n")
         if volume_fill is not None:
             # After the fetch, not inside it: the host is ready once its models are on its own
@@ -303,13 +365,14 @@ async def fetch(
 
 
 async def _one_file(
-    client: httpx.AsyncClient, repo: str, entry: RemoteFile, target: Path, already: int
+    client: httpx.AsyncClient, repo: str, entry: RemoteFile, target: Path, already: int, revision: str = MAIN,
 ) -> AsyncIterator[int]:
-    headers = dict(_headers())
+    headers = {}
     if already:
         headers["Range"] = f"bytes={already}-"
-    url = f"{_endpoint()}/{repo}/resolve/main/{entry.path}"
-    async with client.stream("GET", url, headers=headers, timeout=None) as response:
+    url = f"{_endpoint()}/{repo}/resolve/{checked_revision(revision)}/{entry.path}"
+    response = await _send(client, url, headers=headers, stream=True, timeout=None)
+    async with contextlib.aclosing(response):
         if already and response.status_code == 200:
             # The hub ignored the range and is sending the whole file; start it over rather
             # than append the beginning of a file to the middle of it.

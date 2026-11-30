@@ -389,6 +389,25 @@ def build_memory_gb(database: Database, builds: dict[str, str]) -> dict[str, Opt
     return found
 
 
+def build_memory_bytes(database: Database, engine: str, tag: str, digest: Optional[str],
+                       size_gb: Optional[float] = None) -> Optional[int]:
+    """What one build of `engine` needs loaded, in bytes, as the pool says it to the agent
+    (D215 (2)): what a host measured that very build (its digest) to take loaded; else D207's
+    estimate from its files' size — the catalog's `size_gb`, or what a host measured them to be;
+    else None, and the agent estimates from the files it fetched by the same rule."""
+    from .sizing import memory_estimate_bytes
+
+    rows = database.query(
+        "SELECT disk_gb, memory_gb FROM build_measurements WHERE engine = ? AND tag IN (?, ?) AND digest = ? "
+        "ORDER BY measured_at DESC", (engine, _full_tag(tag), tag, digest or ""),
+    ) if digest else []
+    memory = next((r["memory_gb"] for r in rows if r["memory_gb"]), None)
+    if memory:
+        return round(float(memory) * 1e9)
+    size = size_gb or next((r["disk_gb"] for r in rows if r["disk_gb"]), None)
+    return memory_estimate_bytes(float(size) * 1e9) if size else None
+
+
 def _gb(value: Any) -> Optional[float]:
     return round(value / 1e9, 3) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
