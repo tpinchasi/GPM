@@ -285,7 +285,8 @@ where that would make room, and otherwise refuses with the numbers — `does_not
 the budget has 26.4 GB left (36.0 GB, less the 9.6 GB reserve and the 0.0 GB this server's loaded
 builds may use); the machine has 20.4 GB available beyond its reserve (30.0 GB available, 9.6 GB
 reserved)` — as the host's reason in the console and an event. A request the Mac has no room for
-at that moment is answered `503 does_not_fit` rather than run into swap. A model that could never
+waits up to 30 seconds for room — macOS counts memory a load just used as free only some 20 seconds
+later — and is then answered `503 does_not_fit` rather than run into swap. A model that could never
 fit the Mac, not even with nothing else loaded, is refused before it is downloaded, and `gpm config
 plan` says so on its download line. Nothing is offloaded to the processor: on a Mac that keeps a
 second copy. Your reserve (`reserve_memory_gb`, by default a fifth of memory) is the dial: with

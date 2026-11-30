@@ -33,7 +33,9 @@ shared memory an offload keeps a second copy. PyTorch itself is held to the same
 load past it fails rather than swaps.
 
 **A request's memory counts, and is given back** (D220): before it runs, the machine must have
-available beyond the reserve what the build needs beyond what it holds idle, else `does_not_fit`;
+available beyond the reserve what the build needs beyond what it holds idle — read again each
+second for up to 30 s while it does not, since the machine's count lags what was just freed
+(D222) — else `does_not_fit`;
 after it — answered, failed or cancelled — the peak it reached is read (Metal's driver-allocated
 memory, its cache included, before the cache is emptied), raises the build's figure where it is
 more, and the cache is emptied so the memory goes back to the machine.
@@ -73,6 +75,16 @@ MAX_BODY = 1024 * 1024
 MAX_TEXT = 4000
 #: How long one request may run, waiting for its build's worker and its load included.
 DEADLINE_S = 600.0
+#: How long a request that does not fit waits for the machine's figure to settle before it is
+#: refused (D222): macOS ages pages a load or a request just used from active to inactive over
+#: some 20 seconds, and only then counts them available — the 2026-11-30 check read 17.6 GB two
+#: seconds after SDXL's load and 20.4 GB twenty seconds later, with nothing else changed.
+SETTLE_S = 30.0
+SETTLE_POLL_S = 1.0
+#: After a request waited the whole of `SETTLE_S` and was refused, the requests queued behind it on
+#: the same build are checked once and refused at once for this long, rather than each waiting its
+#: own 30 s in turn (D222).
+SETTLED_SHORT_S = 5.0
 #: How often the plan file is looked at.
 PLAN_POLL_S = 0.5
 #: What a build is loaded for when no request asked: one made-up input, the least work there is.
@@ -412,6 +424,9 @@ class Build:
         self.peak = 0
         #: Whether a request is running in its pipeline now (past its worker and its memory check).
         self.running = False
+        #: Until when a request to it is checked once, not waited for: a request just waited the
+        #: whole settling time and was refused (D222).
+        self.short_until = 0.0
         self.error: Optional[str] = fault
         self.busy = 0
         self.last_used = 0.0
@@ -470,11 +485,13 @@ class Server:
     def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_pipeline,
                  available: Callable[[], Optional[int]] = available_memory,
                  total: Callable[[], Optional[int]] = total_memory,
-                 clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S) -> None:
+                 clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S,
+                 sleep: Callable[[float], None] = time.sleep, settle_s: float = SETTLE_S) -> None:
         self.plan_path = plan_path
         self.runtime = runtime
         self.loader = loader
         self.available, self.total, self.clock, self.deadline_s = available, total, clock, deadline_s
+        self.sleep, self.settle_s = sleep, settle_s
         self.builds: dict[str, Build] = {}
         #: Builds the plan no longer names, with a request still in them.
         self._retiring: list[Build] = []
@@ -744,7 +761,7 @@ class Server:
                     if gone():
                         raise Cancelled("the caller went")
 
-                began, before = self._start_request(build), None
+                began, before = self._start_request(build, gone, deadline), None
                 try:
                     before = self._allocated()
                     return RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
@@ -758,24 +775,41 @@ class Server:
                 build.busy -= 1
                 self._drop_retired()
 
-    def _start_request(self, build: Build) -> tuple[bool, int]:
+    def _start_request(self, build: Build, gone: Callable[[], bool] = lambda: False,
+                       deadline: Optional[float] = None) -> tuple[bool, int]:
         """Before a request runs: the machine must have available, beyond the reserve and what
         requests running in other builds may take, what this one needs beyond what its build
         holds idle — else `does_not_fit`, with the numbers, rather than run it into swap (D220). A
         request running in another build is counted at its whole share, what it has taken already
-        included: Metal's figure is the process's, so what each has taken cannot be told apart."""
-        available = self.available()
-        with self._state:
-            need = build.working
-            others = sum(b.working for b in self._loaded() if b is not build and b.running)
-            if need > 0 and available is not None and need > available - self.reserve - others:
+        included: Metal's figure is the process's, so what each has taken cannot be told apart.
+
+        Where it does not fit, the figure is read again each second for up to `settle_s` (D222):
+        the machine's count of available memory lags what a load or a request just gave back. The
+        caller going, or the request's deadline, ends the wait; nothing is unloaded meanwhile."""
+        now = self.clock()
+        # Just refused after a whole wait: the ones queued behind it are not made to wait again.
+        until = now if now < build.short_until else now + self.settle_s
+        if deadline is not None:
+            until = min(until, deadline)
+        while True:
+            available = self.available()
+            with self._state:
+                need = build.working
+                others = sum(b.working for b in self._loaded() if b is not build and b.running)
+                if not (need > 0 and available is not None and need > available - self.reserve - others):
+                    build.running = True
+                    return self._begin()
+            if gone():
+                raise Cancelled("the caller went")
+            if self.clock() >= until:
+                if until > now:
+                    build.short_until = self.clock() + SETTLED_SHORT_S
                 running = f", {gb(others)} kept for requests running in other builds" if others else ""
                 raise DoesNotFit(
                     f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds; the "
                     f"machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
                     f"({gb(available)} available, {gb(self.reserve)} reserved{running})")
-            build.running = True
-            return self._begin()
+            self.sleep(SETTLE_POLL_S)
 
     def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int]) -> None:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's

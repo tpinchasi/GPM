@@ -17,8 +17,8 @@ import pytest
 pytest.importorskip("onnxruntime")
 onnx = pytest.importorskip("onnx")
 
-from gpm_agent.models import ModelWork, Refused  # noqa: E402
 from gpm_agent import onnx_install  # noqa: E402
+from gpm_agent.models import ModelWork, Refused  # noqa: E402
 from gpm_agent.onnx_engine import OnnxFacts, build_of  # noqa: E402
 from gpm_agent.settings import Settings  # noqa: E402
 from onnx import TensorProto, helper  # noqa: E402

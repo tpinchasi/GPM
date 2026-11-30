@@ -320,10 +320,16 @@ pipeline's own default where not given) and `seconds`. An input the build's pipe
 is refused. One worker per build: a second request to a build waits for the first. **Before it
 runs**, the machine must have available beyond the reserve the build's working memory — less again
 the working memory of every other build with a request running, counted whole, since what each has
-taken cannot be told apart — else it is answered `503 does_not_fit` with the numbers rather than run
-into swap; a build with no request seen goes by its load's figure or the plan's (D220). **After
-it** — answered, failed or cancelled — its peak is read and the cache emptied, and emptied again
-once a failure's exception has been handled. Each request
+taken cannot be told apart. Where it has not, the figure is read again each second for up to 30 s
+(D222): macOS counts memory a load or a request just used available only once it has aged those
+pages from active to inactive, some 20 seconds later. Only then, or when the request's deadline
+comes, is it answered `503 does_not_fit` with the numbers rather than run into swap; a caller that
+goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. For 5 seconds after
+a request was refused at the end of a whole wait, the requests queued behind it on the same build
+are checked once and refused at once, not made to wait in turn. A build with no request seen goes
+by its load's figure or the plan's (D220). **After it** — answered, failed or cancelled — its peak
+is read and the cache emptied, and emptied again once a failure's exception has been handled. Each
+request
 runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a
 load once begun runs to its end — and is stopped
 between steps — the pipeline calls back after each — when the deadline passes or its caller has
