@@ -29,6 +29,7 @@ from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_h
 from ..config import (
     AUTO_ENGINE,
     AUTO_ENGINES,
+    PYTORCH_ENGINE,
     AgentConfig,
     ConfigError,
     HostConfig,
@@ -38,7 +39,7 @@ from ..config import (
 )
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
-from ..directory import Directory, record_measurements
+from ..directory import Directory, build_memory_bytes, record_measurements
 from ..engines import Engine, get_engine
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
@@ -1121,7 +1122,7 @@ class Supervisor:
             # After the platform is known, so the machine is asked for the right builds.
             models = await agents.hold(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
-                specs=self.config.trained_build_specs(sorted(host.required_tags)),
+                specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags))),
             )
             host.agent = dataclasses.replace(host.agent, models=models)
             self._deliver_uploads(host, models)
@@ -1130,6 +1131,25 @@ class Supervisor:
         elif host.agent.reachable is False and models_before is not None:
             host.agent = dataclasses.replace(host.agent, models=None)
         await self._say_engine_version(host)
+
+    def with_memory_figures(self, specs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
+        (D215 (2)): measured by its commit where a host has held it, else D207's estimate where its
+        size is known. None known, none sent: the agent estimates from its files by the same rule."""
+        sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
+        for tag, said in specs.items():
+            if said.get("engine") != PYTORCH_ENGINE:
+                continue
+            weights = said.get("weights") or []
+            revision = weights[0].get("revision") if weights and isinstance(weights[0], dict) else None
+            try:
+                figure = build_memory_bytes(self.db, PYTORCH_ENGINE, tag, revision, sizes.get(tag))
+            except Exception:  # noqa: BLE001 — a figure not read is one not sent; the agent estimates
+                log.exception("the memory %s needs could not be read", tag)
+                figure = None
+            if figure:
+                said["memory_bytes"] = figure
+        return specs
 
     # --- files uploaded to the pool, sent to the hosts that hold them (D182) ---
 

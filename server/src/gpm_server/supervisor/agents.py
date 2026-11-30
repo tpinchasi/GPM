@@ -305,8 +305,10 @@ def model_events(before: Optional[dict[str, Any]], after: Optional[dict[str, Any
         if model.get("on_disk") and old and not old.get("on_disk"):
             events.append(("agent_model_on_disk", f"{tag} is on disk", {"size_gb": round((model.get('size_bytes') or 0) / 1e9, 2)}))
         if model.get("error") and model.get("error") != old.get("error"):
-            # Once when a failure begins or what it says changes — never once per attempt.
-            events.append(("agent_model_failed", f"{tag}: {model['error']}", {"attempts": model.get("attempts")}))
+            # Once when a failure begins or what it says changes — never once per attempt. A build
+            # the machine's memory cannot take now is told apart (D215 (4)): its numbers are in it.
+            kind = "agent_model_does_not_fit" if str(model["error"]).startswith("does_not_fit") else "agent_model_failed"
+            events.append((kind, f"{tag}: {model['error']}", {"attempts": model.get("attempts")}))
         elif model.get("error") and _still_failing(model.get("attempts"), old.get("attempts")):
             events.append(("agent_model_still_failing",
                            f"{tag}: still failing after {model['attempts']} attempts{_next_try(model)}: {model['error']}",

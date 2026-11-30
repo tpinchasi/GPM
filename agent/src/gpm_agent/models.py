@@ -157,6 +157,9 @@ class ModelWork:
             except ValueError as exc:
                 raise Refused(400, "bad_specs", str(exc)) from exc
         self.desired = Desired(tuple(sorted(set(tags))), residency)
+        told = getattr(self.engine, "set_residency", None)
+        if told is not None:
+            told(residency)  # an engine whose server loads on request serves under either (D216)
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._work(), name="gpm-agent:models")
         return await self.snapshot()
@@ -322,8 +325,12 @@ class ModelWork:
         # no one, and would otherwise keep running once its model left the set.
         keep_only = getattr(self.engine, "keep_only", None)
         if keep_only is not None:
+            # One whose server loads a model on its first request (`loads_on_request`, D216) keeps
+            # serving the set under `on_demand` too; any other serves nothing it was not told to hold.
+            serves_on_request = bool(getattr(self.engine, "loads_on_request", False))
             try:
-                await keep_only(self.client, self.desired.tags if self.desired.residency == "pinned" else ())
+                await keep_only(self.client, self.desired.tags if self.desired.residency == "pinned" or serves_on_request
+                                else ())
             except (EngineRefused, httpx.HTTPError, OSError):
                 pass  # still running, and listed as surplus and loaded; tried again next pass
 

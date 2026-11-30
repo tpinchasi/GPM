@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Generate the `pytorch` engine's locked sets, for a release of GPM (D216, D218).
+
+The agent installs what runs a `pytorch` build only from a locked set: every wheel pinned, with
+its sha256, for one Python minor version, one system and processor, and one accelerator. GPM's
+release runs this for each PyTorch version it supports and commits what it writes
+(docs/release-checklist.md):
+
+    tools/pytorch-lock 2.9.1
+    tools/pytorch-lock 2.9.1 --python 3.12 --target macos-aarch64-mps
+
+One file per target and Python, `agent/src/gpm_agent/pytorch_sets/pytorch-<version>-py<python>-<target>.json`.
+The targets, so far:
+
+- `macos-aarch64-mps` — PyTorch with its Metal backend (MPS), for an Apple-silicon Mac's GPU, from
+  PyPI. Linux with CUDA, and Windows from PyTorch's own index, come later (S20 stages 8 and 10).
+
+What a set holds is D218's list: PyTorch, the libraries the tasks load with (diffusers,
+transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
+sentencepiece, protobuf, Pillow) — with whatever those depend on. **Never** `kernels`,
+`bitsandbytes`, any quantiser, or `peft`: a resolution that pulls one in is refused, not written.
+
+Each target resolved by uv as onnx-lock does — wheels only, hashes, one index (`--index-url`, never
+an extra one), one `--exclude-newer` time for the run — and each pin's one wheel chosen by pip's
+tag order and checked against uv's digests. This tool borrows onnx-lock's and vllm-lock's own
+functions for that.
+
+Standalone: the standard library and `uv` on PATH. It reads PyPI and installs nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import importlib.machinery
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+SETS_DIR = REPO / "agent" / "src" / "gpm_agent" / "pytorch_sets"
+
+
+def _tool(name: str) -> Any:
+    module_name = name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(module_name, str(HERE / name))
+    spec = importlib.util.spec_from_loader(module_name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+ONNX = _tool("onnx-lock")
+V = ONNX.V
+LockFailed = V.LockFailed
+
+PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+#: Each target: the system, the processor, the accelerator, and the oldest system it is for.
+TARGETS = {
+    "macos-aarch64-mps": ("macos", "aarch64", "mps", "14.0"),
+}
+#: What a set asks of PyPI beside PyTorch itself (D218): the tasks' libraries, and what their
+#: classes need — scipy for the schedulers' beta sigmas, sentencepiece and protobuf for the T5
+#: tokenizer, Pillow for pictures. Unpinned: the resolution of the run decides, and is written.
+ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow")
+#: Projects no set may hold, whatever pulls them in: code fetched from the hub at run time
+#: (`kernels`), quantisers' libraries — a quantised build is out of scope and loads one — and
+#: adapters (`peft`), which load a second model's weights by a name in a file.
+FORBIDDEN = frozenset({
+    "kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "quanto", "torchao", "auto-gptq",
+    "gptqmodel", "autoawq", "hqq", "compressed-tensors", "llmcompressor", "auto-round", "fbgemm-gpu", "gguf",
+    "nvidia-modelopt", "sdnq", "nunchaku",
+})
+
+
+def forbidden_in(pins: dict[str, Any]) -> list[str]:
+    """The projects of a resolution no set may hold (`FORBIDDEN`), by their compared names."""
+    return sorted(name for name in pins if V.normalized(name) in FORBIDDEN)
+
+
+def lock(version: str, python: str, target: str, *, compile: Callable[..., str] = ONNX.uv_compile_for,
+         files: Callable[[str, str], list[dict[str, Any]]] = V.pypi_files, index: str = V.INDEX,
+         exclude_newer: Optional[str] = None, workers: int = 8) -> dict[str, Any]:
+    if not V.VERSION.fullmatch(version):
+        raise LockFailed(f"{version!r} is not a version of digits and dots, which the agent names a directory by")
+    system, processor, accelerator, level = TARGETS[target]
+    requirements = [f"torch=={version}", *ALSO]
+    try:
+        compiled = compile(requirements, python, system, processor, level, index, exclude_newer)
+    except LockFailed as no:
+        raise LockFailed(f"{requirements} do not resolve for Python {python} on {target}: {no}") from no
+    pins = V.parse_compiled(compiled)
+    if pins.get("torch", ("",))[0] != version:
+        raise LockFailed(f"uv's resolution does not pin torch=={version}")
+    refused = forbidden_in(pins)
+    if refused:
+        raise LockFailed(f"the resolution for Python {python} on {target} pulls in {', '.join(refused)}, which no "
+                         "set may hold (D218)")
+    missing = [name for name in ("torch", *ALSO) if V.normalized(name) not in pins]
+    if missing:
+        raise LockFailed(f"the resolution leaves out {', '.join(missing)}")
+    preference = ONNX.macos_tags(python, level)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        listed = dict(zip(pins, pool.map(lambda name: files(name, pins[name][0]), pins)))  # noqa: B905 - both come from `pins`; the tool runs on an older Python too
+    chosen, size = [], 0
+    for name in sorted(pins):
+        pinned, digests = pins[name]
+        wheel = V.choose_wheel(listed[name], preference)
+        if wheel is None:
+            raise LockFailed(f"{name} {pinned} has no wheel for Python {python} on {target}")
+        if wheel["sha256"] not in digests:
+            raise LockFailed(f"{wheel['filename']}'s digest on PyPI is not one uv listed for {name} {pinned}")
+        if not isinstance(wheel["size"], int):
+            raise LockFailed(f"PyPI gives no size for {wheel['filename']}")
+        chosen.append((name, pinned, wheel["sha256"]))
+        size += wheel["size"]
+    return {
+        "torch": version, "python": python, "system": system, "platform": processor, "accelerator": accelerator,
+        "macos": level, "index": index, "wheels": len(chosen), "size_bytes": size,
+        # The versions of what the tasks load with, for the record and the agent's facts.
+        "versions": {name: pins[V.normalized(name)][0] for name in ("torch", *ALSO)},
+        "requirements": V.requirements_text(chosen),
+    }
+
+
+def file_name(locked: dict[str, Any]) -> str:
+    return (f"pytorch-{locked['torch']}-py{locked['python']}-"
+            f"{locked['system']}-{locked['platform']}-{locked['accelerator']}.json")
+
+
+def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX.uv_compile_for,
+         files: Optional[Callable[[str, str], list[dict[str, Any]]]] = None,
+         clock: Callable[[], str] = V.now_rfc3339) -> int:
+    parser = argparse.ArgumentParser(prog="pytorch-lock", description=__doc__.splitlines()[0])
+    parser.add_argument("version", help="the PyTorch version, e.g. 2.9.1")
+    parser.add_argument("--python", nargs="+", default=list(PYTHONS))
+    parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
+    parser.add_argument("--out", type=Path, default=SETS_DIR)
+    args = parser.parse_args(argv)
+    for python in args.python:
+        if not re.fullmatch(r"3\.\d{1,2}", python):
+            parser.error(f"{python!r} is not a Python minor version such as 3.12")
+    fetch = files or V.pypi_files
+    cache: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    def cached(name: str, version: str) -> list[dict[str, Any]]:
+        if (name, version) not in cache:
+            cache[(name, version)] = fetch(name, version)
+        return cache[(name, version)]
+
+    moment = clock()
+    print(f"PyTorch {args.version}: resolving from {V.INDEX} as it stood at {moment}", file=sys.stderr, flush=True)
+    made = []
+    try:
+        for target in args.target:
+            for python in args.python:
+                made.append(lock(args.version, python, target, compile=compile, files=cached, exclude_newer=moment))
+    except LockFailed as no:
+        print(f"pytorch-lock: {no}", file=sys.stderr)
+        return 1
+    # Written only once every set is made: a release never ships some of a version's sets.
+    args.out.mkdir(parents=True, exist_ok=True)
+    for locked in made:
+        path = args.out / file_name(locked)
+        path.write_text(json.dumps(locked, indent=2) + "\n")
+        said = ", ".join(f"{name} {version}" for name, version in locked["versions"].items())
+        print(f"{path.name}: {locked['wheels']} wheels, {locked['size_bytes'] / 1e6:.0f} MB ({said})")
+    print(f"{len(made)} sets in {args.out}, from PyPI as it stood at {moment}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

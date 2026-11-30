@@ -144,11 +144,20 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       longer supported. The sets ship inside the agent: the release carries them, and a machine's
       `latest` is the newest of them.
 
+- [ ] **The `pytorch` engine's locked sets** (D216, D218): for the PyTorch version the agent
+      supports, run `tools/pytorch-lock <version>` (`uv` on PATH; it reads PyPI and installs nothing).
+      It writes one set for each Python 3.11–3.14 for an Apple-silicon Mac, from PyPI as it stood when
+      the run began, or none if any fails — including a resolution that pulls in `kernels`,
+      `bitsandbytes`, `peft` or a quantiser, which it refuses. Read its summary (each set's diffusers
+      and transformers versions and size) before committing `agent/src/gpm_agent/pytorch_sets/`, and
+      remove the sets of a version no longer supported.
+
 - [ ] **Wheels with each GitHub release:** `uv build --package gpm-server --wheel`, and the same for
       `gpm-client` and `gpm-agent`, into an empty `dist/`; attach the three wheels to the release with
       a `SHA256SUMS` file. An installer that cannot build from source — an embeddable Python, whose
       isolated build cannot find `hatchling` — installs them as they are. Check each wheel holds
-      what the package needs at run time: the console's static files, the agent's `vllm_sets/`.
+      what the package needs at run time: the console's static files, the agent's `vllm_sets/`, `onnx_sets/`,
+      `pytorch_sets/`, `pytorch_tasks.json` and `pytorch_server.py`.
 
 ## 4. Deliberately not promised at first release
 

@@ -1,0 +1,762 @@
+"""The host agent's `pytorch` engine (D216, D215, D218): the build's declarations as data, the fetch at
+the pinned commit by the task's files only, the machine's own check of the fetched tree, the plan the
+server is run with, the removal of weights no build names, the hub token, and the locked set.
+
+No PyTorch, no GPU, no network. The hub is a stand-in; the server the agent starts is the real
+`pytorch_server.py` with its PyTorch runtime and loader replaced, run as a process of this test's
+own Python — so the agent's start, plan, reading and stopping of it are the real ones.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import logging
+import pathlib
+import socket
+import sys
+
+import httpx
+import pytest
+from gpm_agent import modelhub, pytorch_builds, pytorch_engine, pytorch_install
+from gpm_agent.installs import InstallRefused, Target
+from gpm_agent.models import ModelWork, Refused
+from gpm_agent.platform import LINUX, MACOS
+from gpm_agent.pytorch_engine import PytorchFacts, checked_spec, directory_name
+from gpm_agent.settings import Settings, SettingsError
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+OTHER_COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+REPO = "owner/drawer"
+TAG = "drawer"
+GB = 10**9
+
+
+def index(**components):
+    return json.dumps({"_class_name": "StableDiffusionXLPipeline", "_diffusers_version": "0.43.0", **components})
+
+
+def repository() -> dict[str, bytes]:
+    """A small pipeline shaped like a two-encoder UNet one: each component's config and weights in
+    both precisions, and beside them what a build never takes — another framework's weights, a
+    picture, a single-file checkpoint and a folder no component names."""
+    files = {
+        "model_index.json": index(scheduler=["diffusers", "EulerDiscreteScheduler"],
+                                  text_encoder=["transformers", "CLIPTextModel"],
+                                  tokenizer=["transformers", "CLIPTokenizer"],
+                                  unet=["diffusers", "UNet2DConditionModel"], vae=["diffusers", "AutoencoderKL"]).encode(),
+        "README.md": b"# a model", "sample.png": b"\x89PNG", "single.safetensors": b"s" * 50,
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "EulerDiscreteScheduler"}).encode(),
+        "tokenizer/merges.txt": b"a b", "tokenizer/vocab.json": b'{"a": 0}',
+        "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "CLIPTokenizer"}).encode(),
+        "other/config.json": json.dumps({"_class_name": "AnythingAtAll"}).encode(),
+        "other/diffusion_pytorch_model.safetensors": b"o" * 10,
+    }
+    for folder, stem, size in (("text_encoder", "model", 20), ("unet", "diffusion_pytorch_model", 40),
+                               ("vae", "diffusion_pytorch_model", 10)):
+        name = {"text_encoder": "CLIPTextModel", "unet": "UNet2DConditionModel", "vae": "AutoencoderKL"}[folder]
+        key = "architectures" if folder == "text_encoder" else "_class_name"
+        files[f"{folder}/config.json"] = json.dumps({key: [name] if key == "architectures" else name}).encode()
+        files[f"{folder}/{stem}.safetensors"] = folder[0].encode() * size
+        files[f"{folder}/{stem}.fp16.safetensors"] = folder[0].encode() * (size // 2)
+        files[f"{folder}/pytorch_model.bin"] = b"p" * size
+    return files
+
+
+class Hub:
+    """The hub, at one commit: a listing, small files from its own host, and the weights handed to
+    its storage on another host, as the hub does for large files. Every request is kept."""
+
+    def __init__(self, files=None, *, storage="https://storage.example", commit=COMMIT):
+        self.files = repository() if files is None else files
+        self.storage, self.commit = storage, commit
+        self.seen: list[httpx.Request] = []
+        self.whoami = {"name": "someone", "auth": {"accessToken": {"role": "read"}}}
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.answer)
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        url, path = request.url, request.url.path
+        if url.host == "storage.example":
+            body = self.files.get(path.lstrip("/"))
+            return httpx.Response(200, content=body) if body is not None else httpx.Response(404)
+        if path == "/api/whoami-v2":
+            return httpx.Response(200, json=self.whoami)
+        if path == f"/api/models/{REPO}/tree/{self.commit}":
+            return httpx.Response(200, json=[{"type": "file", "path": p, "size": len(b)} for p, b in self.files.items()])
+        prefix = f"/{REPO}/resolve/{self.commit}/"
+        if path.startswith(prefix):
+            name = path[len(prefix):]
+            if name not in self.files:
+                return httpx.Response(404)
+            if name.endswith(".safetensors"):
+                return httpx.Response(302, headers={"Location": f"{self.storage}/{name}"})
+            return httpx.Response(200, content=self.files[name])
+        return httpx.Response(404)
+
+    def fetched(self) -> set[str]:
+        """Each file whose bytes were asked for, by its path in the repository."""
+        found = set()
+        for request in self.seen:
+            path = request.url.path
+            if request.url.host == "storage.example":
+                found.add(path.lstrip("/"))
+            elif "/resolve/" in path and not path.split("/resolve/", 1)[1].split("/", 1)[1].endswith(".safetensors"):
+                found.add(path.split("/resolve/", 1)[1].split("/", 1)[1])
+        return found
+
+
+@pytest.fixture(autouse=True)
+def the_hub(monkeypatch):
+    """The hub at an https address of its own, which the stand-in answers for."""
+    monkeypatch.setenv("HF_ENDPOINT", "https://hub.example")
+
+
+SPEC = {"engine": "pytorch", "task": "text-to-image", "dtype": "float16",
+        "weights": [{"hub": REPO, "revision": COMMIT, "include": None, "role": "main"}]}
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def settings_for(tmp_path, **more) -> Settings:
+    made = Settings(key_hash="x", engine="pytorch", engine_url=f"http://127.0.0.1:{free_port()}",
+                    models_path=str(tmp_path / "models"), **more)
+    made.check()
+    return made
+
+
+def engine_for(tmp_path, hub=None, spec=SPEC, **settings) -> PytorchFacts:
+    engine = PytorchFacts(settings_for(tmp_path, **settings), hub_transport=(hub or Hub()).transport())
+    engine.set_specs({TAG: checked_spec(TAG, spec)})
+    return engine
+
+
+def client(engine) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=engine.settings.engine_url, timeout=30)
+
+
+async def pull(engine, tag=TAG):
+    async with client(engine) as c:
+        async for _ in engine.pull(c, tag):
+            pass
+
+
+# --- the declarations, as data (D216 (2), D215 (2)) ---
+
+
+def test_a_builds_declarations_are_checked_and_kept_as_data():
+    said = checked_spec(TAG, {**SPEC, "variant": "fp16", "memory_bytes": 12 * GB, "needs": {"card": True},
+                              "weights": [{"hub": REPO, "revision": COMMIT, "include": ["unet/*"], "role": "main"}]})
+    assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "hub": REPO, "revision": COMMIT,
+                    "include": ["unet/*"], "memory_bytes": 12 * GB}
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"engine": "onnx"}, "not a pytorch build"),
+    ({"command": "rm -rf /"}, "not a pytorch build"),
+    ({"task": "anything"}, "not one this agent's release runs"),
+    ({"dtype": "int8"}, "float16, bfloat16 or float32"),
+    ({"variant": "int4"}, "not one the engine takes"),
+    ({"weights": [{"hub": REPO, "role": "main"}]}, "all 40 hex digits"),
+    ({"weights": [{"hub": REPO, "revision": "main"}]}, "all 40 hex digits"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT[:12]}]}, "all 40 hex digits"),
+    ({"weights": [{"hub": "https://elsewhere.example/x", "revision": COMMIT}]}, "repository id"),
+    ({"weights": [{"hub": "../../etc", "revision": COMMIT}]}, "repository id"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT, "include": ["*.bin"]}]}, "never fetches"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT, "include": ["a\nb"]}]}, "one line of text"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT, "path": "/tmp"}]}, "hub repository, its commit"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT, "role": "vocoder"}]}, "not one text-to-image takes"),
+    ({"weights": [{"hub": REPO, "revision": COMMIT}, {"hub": "owner/other", "revision": COMMIT, "role": "main"}]},
+     "several repositories"),
+    ({"memory_bytes": True}, "whole number of bytes"),
+    ({"memory_bytes": -1}, "whole number of bytes"),
+    ({"memory_bytes": 2**60}, "whole number of bytes"),
+    ({"memory_bytes": "12 GB"}, "whole number of bytes"),
+])
+def test_declarations_outside_the_shape_are_refused(change, said):
+    with pytest.raises(ValueError, match=said):
+        checked_spec(TAG, {**SPEC, **change})
+
+
+async def test_the_set_models_body_reaches_the_engine_checked(tmp_path):
+    engine = PytorchFacts(settings_for(tmp_path))
+    work = ModelWork(engine, client(engine), free_disk_bytes=lambda: 10**12, min_free_disk_gb=1, allow_delete=True)
+    with pytest.raises(Refused, match="bad_specs|all 40 hex"):
+        await work.apply({"tags": [TAG], "residency": "pinned",
+                          "specs": {TAG: {**SPEC, "weights": [{"hub": REPO, "revision": "main"}]}}})
+    with pytest.raises(Refused):
+        await work.apply({"tags": [TAG], "residency": "pinned", "specs": {TAG: {**SPEC, "memory_bytes": -5}}})
+    await work.aclose()
+
+
+# --- fetching at the commit, by the task's files only (D216 (2), (3), (5)) ---
+
+
+async def test_a_build_is_fetched_at_its_commit_by_the_tasks_files_only_into_a_directory_named_for_it(tmp_path):
+    hub = Hub()
+    engine = engine_for(tmp_path, hub)
+    await pull(engine)
+    directory = tmp_path / "models" / directory_name(engine.specs[TAG])
+    assert directory.name.startswith(f"owner__drawer.{COMMIT}.")
+    assert modelhub.is_complete(directory) and (directory / pytorch_engine.OWN_MARKER).is_file()
+    wanted = {"model_index.json", "scheduler/scheduler_config.json", "tokenizer/merges.txt", "tokenizer/vocab.json",
+              "tokenizer/tokenizer_config.json", "text_encoder/config.json", "text_encoder/model.safetensors",
+              "unet/config.json", "unet/diffusion_pytorch_model.safetensors", "vae/config.json",
+              "vae/diffusion_pytorch_model.safetensors"}
+    on_disk = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file()
+               and not p.name.startswith(".gpm-")}
+    assert on_disk == wanted, "the JSON read for the check and not chosen is removed; nothing else is there"
+    assert not {p for p in hub.fetched() if p.endswith((".bin", ".png", ".md")) or p.startswith("single")
+                or ".fp16." in p}
+    assert all(f"/tree/{COMMIT}" in str(r.url) or f"/resolve/{COMMIT}/" in str(r.url) or r.url.host == "storage.example"
+               for r in hub.seen), "every read is at the pinned commit"
+    facts = await engine.describe(client(engine))
+    assert facts["models_on_disk"] == [{"tag": TAG, "size_bytes": sum(len(repository()[p]) for p in wanted),
+                                        "digest": COMMIT}]
+
+
+async def test_the_variant_takes_its_own_files_and_another_pin_lands_in_another_directory(tmp_path):
+    hub = Hub()
+    engine = engine_for(tmp_path, hub, spec={**SPEC, "variant": "fp16"})
+    await pull(engine)
+    weights = {p for p in hub.fetched() if p.endswith(".safetensors")}
+    assert weights == {"text_encoder/model.fp16.safetensors", "unet/diffusion_pytorch_model.fp16.safetensors",
+                       "vae/diffusion_pytorch_model.fp16.safetensors"}
+    first = directory_name(engine.specs[TAG])
+    other = checked_spec(TAG, {**SPEC, "weights": [{"hub": REPO, "revision": OTHER_COMMIT}]})
+    assert directory_name(other) != first and OTHER_COMMIT in directory_name(other)
+    narrowed = checked_spec(TAG, {**SPEC, "weights": [{"hub": REPO, "revision": COMMIT, "include": ["*"]}]})
+    assert directory_name(narrowed) != directory_name(checked_spec(TAG, SPEC)), "another choice of files, another directory"
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"pipeline.py": b"import os"}, "Python code"),
+    ({"unet/config.json": json.dumps({"_class_name": "UNet2DConditionModel",
+                                      "auto_map": {"AutoModel": "x.Y"}}).encode()}, "custom code"),
+    ({"text_encoder/config.json": json.dumps({"architectures": ["CLIPTextModel"],
+                                              "quantization_config": {"bits": 4}}).encode()}, "quantised"),
+    ({"model_index.json": index(unet=["mylib", "Thing"]).encode()}, "not on text-to-image's list"),
+])
+async def test_a_repository_that_would_run_code_is_refused_before_any_weights_move(tmp_path, change, said):
+    files = {**repository(), **change}
+    hub = Hub(files)
+    engine = engine_for(tmp_path, hub)
+    with pytest.raises(Exception, match=said):
+        await pull(engine)
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}, "no weights fetched"
+    assert not modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG]))
+
+
+async def test_the_machines_token_goes_to_the_hubs_host_only_never_on_a_redirect(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+    hub = Hub()
+    await pull(engine_for(tmp_path, hub))
+    to_hub = [r for r in hub.seen if r.url.host == "hub.example"]
+    to_storage = [r for r in hub.seen if r.url.host == "storage.example"]
+    assert to_hub and to_storage
+    assert all(r.headers.get("authorization") == "Bearer hf_fake" for r in to_hub)
+    assert not [r for r in to_storage if "authorization" in r.headers], "the token never follows a redirect"
+
+
+async def test_a_redirect_from_https_to_plain_http_is_not_followed(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+    hub = Hub(storage="http://storage.example")
+    with pytest.raises(Exception, match="does not follow"):
+        await pull(engine_for(tmp_path, hub))
+
+
+async def test_a_fetch_refuses_a_revision_that_is_not_a_commit():
+    with pytest.raises(modelhub.HubRefused, match="40 hex"):
+        await modelhub.listing(REPO, client=httpx.AsyncClient(transport=Hub().transport()), revision="../main")
+
+
+# --- the machine's own check, before loading (D216 (3)) ---
+
+
+@pytest.mark.parametrize(("tamper", "said"), [
+    (lambda d: (d / "unet" / "loader.py").write_text("import os"), "Python code"),
+    (lambda d: (d / "vae" / "config.json").write_text(json.dumps({"_class_name": "AutoencoderKL",
+                                                                  "auto_map": {"a": "b.C"}})), "custom code"),
+    (lambda d: (d / "tokenizer" / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "AutoTokenizer"})),
+     "not on the task's list"),
+    (lambda d: (d / "unet" / "weights.pt").write_bytes(b"x"), "unpickling"),
+    (lambda d: (d / "extra.npy").write_bytes(b"x"), "not one of the files the task fetches"),
+    (lambda d: (d / "vae" / "link.json").symlink_to("/etc/hosts"), "a link"),
+])
+async def test_the_fetched_tree_is_checked_again_on_the_machine_before_anything_loads(tmp_path, tamper, said):
+    engine = engine_for(tmp_path)
+    await pull(engine)
+    tamper(tmp_path / "models" / directory_name(engine.specs[TAG]))
+    async with client(engine) as c:
+        with pytest.raises(Exception, match=said):
+            await engine.hold(c, TAG, pinned=True)
+        assert "refused before loading" in (await engine.describe(c))["models_failed"][TAG]
+    assert engine._current() is None, "nothing was started for it"
+
+
+def test_the_agent_and_the_pool_check_with_the_same_code():
+    for name in ("pytorch_builds.py", "pytorch_tasks.json"):
+        assert (ROOT / "agent/src/gpm_agent" / name).read_bytes() == (ROOT / "server/src/gpm_server" / name).read_bytes()
+
+
+# --- the plan the server is run with (D215 (1), (2)) ---
+
+
+async def fetched_engine(tmp_path, spec=SPEC, **settings):
+    engine = engine_for(tmp_path, spec=spec, **settings)
+    await pull(engine)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    return engine
+
+
+async def test_the_plan_says_the_builds_classes_inputs_memory_and_residency(tmp_path):
+    engine = await fetched_engine(tmp_path, reserve_memory_gb=6)
+    plan = engine._plan()
+    build = plan["builds"][TAG]
+    assert plan["reserve_bytes"] == 6 * GB
+    assert build["pipeline"] == "StableDiffusionXLPipeline" and build["pinned"] is True
+    assert build["classes"]["pipelines"] == pytorch_builds.tasks()["text-to-image"]["pipelines"]
+    assert build["inputs"] == pytorch_builds.tasks()["text-to-image"]["predict"]["inputs"]
+    size = sum(f.stat().st_size for f in pathlib.Path(build["path"]).rglob("*") if f.is_file() and not f.name.startswith("."))
+    assert build["memory_bytes"] == pytorch_engine.memory_estimate_bytes(size), "nothing better known: D207's estimate"
+    engine.set_residency("on_demand")
+    assert engine._plan()["builds"][TAG]["pinned"] is False
+
+
+async def test_the_pools_figure_stands_unless_the_machine_measured_more_in_that_precision(tmp_path):
+    """D219 (4): a measurement is taken after one small made-up input, so it only ever raises what a
+    build is taken to need; it is kept by the build's files and its precision."""
+    engine = await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 9 * GB})
+    key = pytorch_engine.measurement_key(directory_name(engine.specs[TAG]), "float16")
+    assert engine._plan()["builds"][TAG]["memory_bytes"] == 9 * GB
+    engine._remember_measurements({key: 7 * GB})
+    assert engine._plan()["builds"][TAG]["memory_bytes"] == 9 * GB, "less than the pool's figure: the figure stands"
+    engine._remember_measurements({key: 11 * GB})
+    assert engine._plan()["builds"][TAG]["memory_bytes"] == 11 * GB
+    engine._remember_measurements({key: 5 * GB})
+    assert engine._measured()[key] == 11 * GB, "the most it was seen to hold is kept"
+    engine.set_specs({TAG: checked_spec(TAG, {**SPEC, "dtype": "float32", "memory_bytes": 9 * GB})})
+    assert engine._plan()["builds"][TAG]["memory_bytes"] == 9 * GB, "another precision is not measured by it"
+
+
+def test_the_reserve_is_a_fifth_of_memory_and_at_least_4_gb_unless_the_owner_says(tmp_path):
+    assert pytorch_engine.default_reserve(48 * GB) == int(9.6 * GB)
+    assert pytorch_engine.default_reserve(16 * GB) == 4 * GB
+    assert pytorch_engine.default_reserve(None) == 4 * GB
+    with pytest.raises(SettingsError, match="reserve_memory_gb"):
+        settings_for(tmp_path, reserve_memory_gb=-1)
+
+
+def test_the_agents_estimate_is_the_pools():
+    from gpm_server.sizing import memory_estimate_bytes
+
+    for size in (0, 10**6, 6_500_000_000, 33_700_000_000):
+        assert pytorch_engine.memory_estimate_bytes(size) == memory_estimate_bytes(size)
+
+
+# --- the server, started and told by its plan ---
+
+
+FAKE_SERVER = '''
+import argparse, importlib.util, sys, threading, types
+spec = importlib.util.spec_from_file_location("pytorch_server", {server!r})
+server = importlib.util.module_from_spec(spec)
+sys.modules["pytorch_server"] = server
+spec.loader.exec_module(server)
+
+
+class Picture:
+    width = height = 64
+
+    def save(self, out, format):
+        out.write(b"png")
+
+
+class Pipeline:
+    def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
+                 negative_prompt=None, generator=None, callback_on_step_end=None):
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class Runtime:
+    device = "mps"
+    allocated_now = 0
+
+    def unavailable(self):
+        return None
+
+    def budget(self):
+        return {budget}
+
+    def allocated(self):
+        return self.allocated_now
+
+    def release(self):
+        pass
+
+    def dtype(self, name):
+        return name
+
+    def generator(self, seed):
+        return seed
+
+
+def loader(entry, runtime):
+    runtime.allocated_now += {holds}
+    return Pipeline()
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", type=int)
+parser.add_argument("--plan")
+args = parser.parse_args()
+server.harden_environment()
+state = server.Server(args.plan, runtime=Runtime(), loader=loader, available=lambda: {available},
+                      total=lambda: 48 * 10**9)
+listening = server.serve(state, args.port)
+threading.Thread(target=state.watch, daemon=True).start()
+listening.serve_forever()
+'''
+
+
+def with_fake_server(engine, tmp_path, *, budget=36 * GB, available=30 * GB, holds=7 * GB):
+    script = tmp_path / "server_without_torch.py"
+    script.write_text(FAKE_SERVER.format(server=str(pathlib.Path(pytorch_engine.__file__).with_name("pytorch_server.py")),
+                                         budget=budget, available=available, holds=holds))
+    engine._program = lambda: (sys.executable, str(script), None)
+    return engine
+
+
+async def test_a_pinned_build_is_served_reported_with_what_it_holds_and_stopped_when_left(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 9 * GB}), tmp_path)
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            facts = await engine.describe(c)
+            assert facts["answers"] and facts["models_loaded"] == [TAG]
+            assert facts["models_loaded_sizes"] == [{"tag": TAG, "digest": COMMIT, "size_bytes": 7 * GB}]
+            assert facts["memory"]["budget_bytes"] == 36 * GB and facts["memory"]["held_bytes"] == 7 * GB
+            assert engine._measured() == {pytorch_engine.measurement_key(directory_name(engine.specs[TAG]), "float16"): 7 * GB}
+            answer = await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 2}})
+            assert answer.status_code == 200 and answer.json()["outputs"]["steps"] == 2
+            pid = engine._current()["pid"]
+            await engine.hold(c, TAG, pinned=True)
+            assert engine._current()["pid"] == pid, "the same server reads the new plan"
+            await engine.keep_only(c, [])
+            assert engine._current() is None, "nothing to serve: stopped"
+    finally:
+        await engine._stop()
+
+
+async def test_a_build_that_does_not_fit_is_refused_with_the_numbers_and_reported(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 34 * GB}, reserve_memory_gb=9),
+                              tmp_path, budget=36 * GB, available=30 * GB)
+    try:
+        async with client(engine) as c:
+            with pytest.raises(Exception, match=r"does_not_fit: needs 34.0 GB; the budget has 27.0 GB left .*; the "
+                                                r"machine has 21.0 GB available beyond its reserve \(30.0 GB "
+                                                r"available, 9.0 GB reserved\)"):
+                await engine.hold(c, TAG, pinned=True)
+            facts = await engine.describe(c)
+            assert facts["models_loaded"] == [] and facts["models_failed"][TAG].startswith("does_not_fit")
+    finally:
+        await engine._stop()
+
+
+async def test_on_demand_the_server_runs_with_the_set_and_loads_on_the_first_request(tmp_path):
+    engine = with_fake_server(engine_for(tmp_path), tmp_path)
+    await pull(engine)
+    work = ModelWork(engine, client(engine), free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+    try:
+        await work.apply({"tags": [TAG], "residency": "on_demand", "specs": {TAG: SPEC}})
+        await work._task
+        async with client(engine) as c:
+            assert (await engine.describe(c))["models_loaded"] == [], "nothing loaded before it is asked for"
+            answer = await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 1}})
+            assert answer.status_code == 200
+            assert (await engine.describe(c))["models_loaded"] == [TAG]
+    finally:
+        await work.aclose()
+        await engine._stop()
+
+
+async def test_an_engine_that_does_not_load_on_request_still_serves_nothing_on_demand(tmp_path):
+    """Old engines unaffected: only one that says it loads on request is kept serving under on_demand."""
+    asked = []
+
+    class Engine:
+        name = "other"
+        fetches_without_engine = True
+
+        async def describe(self, client):
+            return {"answers": True, "models_on_disk": [{"tag": TAG, "size_bytes": 1}], "models_loaded": []}
+
+        async def keep_only(self, client, tags):
+            asked.append(tuple(tags))
+
+    work = ModelWork(Engine(), None, free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+    await work.apply({"tags": [TAG], "residency": "on_demand"})
+    await work._task
+    assert asked == [()]
+
+
+# --- removing what no build names (D216 (2)) ---
+
+
+async def test_a_weights_directory_no_build_names_is_removed_only_if_the_agent_made_it(tmp_path):
+    engine = engine_for(tmp_path)
+    await pull(engine)
+    models = tmp_path / "models"
+    kept = directory_name(engine.specs[TAG])
+    stale = models / f"owner__drawer.{OTHER_COMMIT}.0123456789ab"
+    stale.mkdir()
+    (stale / pytorch_engine.OWN_MARKER).write_text("{}")
+    not_ours = models / f"owner__drawer.{OTHER_COMMIT}.ba9876543210"
+    not_ours.mkdir()
+    other_name = models / "someone-elses-folder"
+    other_name.mkdir()
+    (other_name / pytorch_engine.OWN_MARKER).write_text("{}")
+    async with client(engine) as c:
+        with pytest.raises(Exception, match="nothing here runs pytorch builds"):
+            await engine.keep_only(c, [TAG])  # no program to serve with; the removal happens all the same
+    assert (models / kept).is_dir() and not stale.exists()
+    assert not_ours.is_dir() and other_name.is_dir(), "only a directory the agent made for this engine"
+
+
+async def test_nothing_is_removed_before_the_pool_has_said_or_where_the_owner_forbids_it(tmp_path):
+    engine = PytorchFacts(settings_for(tmp_path))
+    stale = tmp_path / "models" / f"owner__drawer.{OTHER_COMMIT}.0123456789ab"
+    stale.mkdir(parents=True)
+    (stale / pytorch_engine.OWN_MARKER).write_text("{}")
+    async with client(engine) as c:
+        await engine.keep_only(c, [])
+        assert stale.is_dir(), "the pool has not said its set yet"
+        forbidding = PytorchFacts(settings_for(tmp_path, allow_delete=False))
+        forbidding.set_specs({})
+        await forbidding.keep_only(c, [])
+        assert stale.is_dir(), "allow_delete: false is the owner's last word"
+        engine.set_specs({})
+        await engine.keep_only(c, [])
+        assert not stale.exists()
+
+
+# --- the machine's hub token (D216 (5)) ---
+
+
+async def test_at_start_the_agent_asks_what_its_token_may_do_and_warns_where_it_can_write(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+    hub = Hub()
+    hub.whoami = {"auth": {"accessToken": {"role": "fineGrained", "fineGrained": {
+        "scoped": [{"entity": {"type": "model", "name": "owner/drawer"}, "permissions": ["repo.content.read", "repo.write"]}],
+        "global": []}}}}
+    engine = engine_for(tmp_path, hub)
+    with caplog.at_level(logging.WARNING, logger="gpm_agent"):
+        said = await engine.check_hub_token()
+    assert said == {"can_write": True, "where": ["owner/drawer"]}
+    assert "can write (owner/drawer)" in caplog.text and "hf_fake" not in caplog.text
+    asked = [r for r in hub.seen if r.url.path == "/api/whoami-v2"]
+    assert asked and asked[0].url.host == "hub.example" and asked[0].headers["authorization"] == "Bearer hf_fake"
+    hub.whoami = {"auth": {"accessToken": {"role": "read"}}}
+    assert await engine.check_hub_token() == {"can_write": False, "where": []}
+    monkeypatch.delenv("HF_TOKEN")
+    assert await engine.check_hub_token() is None, "no token: nothing asked"
+
+
+def test_the_token_never_reaches_the_server_it_starts(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+    monkeypatch.setenv("TRUST_REMOTE_CODE", "1")
+    environment = pytorch_engine.server_environment(tmp_path)
+    assert "HF_TOKEN" not in environment and "TRUST_REMOTE_CODE" not in environment
+    assert environment["HF_HUB_OFFLINE"] == "1" and environment["DIFFUSERS_DISABLE_REMOTE_CODE"] == "1"
+
+
+# --- the engine on the agent ---
+
+
+def test_the_registry_knows_the_pytorch_engine_and_it_installs_and_starts_on_loopback(tmp_path):
+    from gpm_agent.engines import engine_facts
+    from gpm_agent.installs import RELEASES, source_for
+
+    assert isinstance(engine_facts("pytorch", settings_for(tmp_path)), PytorchFacts)
+    assert RELEASES["pytorch"].engine == "pytorch"
+    assert isinstance(source_for("pytorch", Target(MACOS, "arm64")), pytorch_install.PytorchSource)
+    with pytest.raises(SettingsError, match="loopback"):
+        Settings(key_hash="x", engine="pytorch", engine_url="http://0.0.0.0:8192").check()
+    Settings(key_hash="x", engine="pytorch", engine_url="http://127.0.0.1:8192", install_engines=True).check()
+
+
+async def test_nothing_runs_without_a_program_and_it_says_what_to_set(tmp_path):
+    engine = await fetched_engine(tmp_path)
+    async with client(engine) as c:
+        with pytest.raises(Exception, match="install_engines .* or engine_binary"):
+            await engine.hold(c, TAG, pinned=True)
+
+
+# --- the locked set (D216 (1), D218) ---
+
+
+def sets():
+    return pytorch_install.load_sets()
+
+
+def test_the_agent_carries_a_set_for_every_python_on_an_apple_silicon_mac_and_only_there():
+    carried = sets()
+    assert {(s.system, s.platform, s.accelerator) for s in carried} == {("macos", "aarch64", "mps")}
+    assert {s.python for s in carried} == {"3.11", "3.12", "3.13", "3.14"}
+    assert len({s.torch for s in carried}) == 1
+
+
+FORBIDDEN = {"kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "torchao", "auto-gptq", "gptqmodel",
+             "autoawq", "hqq", "compressed-tensors"}
+
+
+def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_and_no_quantiser():
+    for path in sorted((ROOT / "agent/src/gpm_agent/pytorch_sets").glob("*.json")):
+        locked = json.loads(path.read_text())
+        assert path.name == f"pytorch-{locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
+        assert locked["index"] == "https://pypi.org/simple" and locked["macos"] == "14.0"
+        lines = [line for line in locked["requirements"].splitlines() if line.strip()]
+        pins = [line.split("==")[0] for line in lines if "==" in line]
+        assert len(pins) == locked["wheels"] and len(lines) == 2 * len(pins)
+        assert all(line.strip().startswith("--hash=sha256:") and len(line.strip()) == len("--hash=sha256:") + 64
+                   for line in lines if "==" not in line), "one digest per pin: the one wheel it may take"
+        assert {"torch", "diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece",
+                "protobuf", "pillow"} <= set(pins)
+        assert not set(pins) & FORBIDDEN, path.name
+        assert not [p for p in pins if "--index-url" in p or "--extra-index-url" in locked["requirements"]]
+        assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
+
+
+async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_in_words():
+    mac = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "15.1")
+    release = await mac.latest(None)
+    assert (await mac.choose(release.version)).accelerator == "mps"
+    old = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "13.6")
+    with pytest.raises(InstallRefused, match="need macOS 14.0 or later"):
+        await old.choose(release.version)
+    linux = pytorch_install.PytorchSource(Target(LINUX, "x86_64"), python="3.12")
+    with pytest.raises(InstallRefused, match="on macos aarch64 in this release, not on linux x86_64"):
+        await linux.latest(None)
+    intel = pytorch_install.PytorchSource(Target(MACOS, "x86_64"), python="3.12")
+    with pytest.raises(InstallRefused, match="not on macos x86_64"):
+        await intel.latest(None)
+
+
+def test_the_installed_server_is_the_packages_own_and_runs_isolated():
+    assert pytorch_install.server_source() == (ROOT / "agent/src/gpm_agent/pytorch_server.py").read_bytes()
+    argv = pytorch_install.server_argv("/v/venv/bin/python", "/v/pytorch_server.py", 8192, pathlib.Path("/s/plan.json"))
+    assert argv == ["/v/venv/bin/python", "-I", "/v/pytorch_server.py", "--port", "8192", "--plan", "/s/plan.json"]
+
+
+# --- the release's tool that makes the sets ---
+
+
+def load_tool():
+    path = ROOT / "tools" / "pytorch-lock"
+    spec = importlib.util.spec_from_loader("pytorch_lock", importlib.machinery.SourceFileLoader("pytorch_lock", str(path)))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TOOL = load_tool()
+
+
+def digest(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+def stand_ins(extra=()):
+    wheels = {
+        ("torch", "2.15.0"): "torch-2.15.0-cp312-none-macosx_11_0_arm64.whl",
+        ("diffusers", "0.43.0"): "diffusers-0.43.0-py3-none-any.whl",
+        ("transformers", "5.24.1"): "transformers-5.24.1-py3-none-any.whl",
+        ("safetensors", "0.8.0"): "safetensors-0.8.0-cp38-abi3-macosx_11_0_arm64.whl",
+        ("accelerate", "1.16.0"): "accelerate-1.16.0-py3-none-any.whl",
+        ("scipy", "1.18.1"): "scipy-1.18.1-cp312-cp312-macosx_14_0_arm64.whl",
+        ("sentencepiece", "0.2.3"): "sentencepiece-0.2.3-cp312-cp312-macosx_11_0_arm64.whl",
+        ("protobuf", "7.36.2"): "protobuf-7.36.2-cp310-abi3-macosx_11_0_universal2.whl",
+        ("pillow", "13.0.0"): "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
+        **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
+    }
+    asked = []
+
+    def compile(requirements, python, system, processor, level, index, exclude_newer):
+        asked.append((requirements, system, processor, level, index))
+        return "".join(f"{n}=={v} \\\n    --hash=sha256:{digest(f)}\n" for (n, v), f in wheels.items())
+
+    def files(name, version):
+        found = wheels[(name, version)]
+        return [{"filename": found, "size": 10**8, "sha256": digest(found), "packagetype": "bdist_wheel"}]
+
+    return compile, files, asked
+
+
+def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
+    compile, files, asked = stand_ins()
+    locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
+    assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 9 and locked["size_bytes"] == 9 * 10**8
+    assert TOOL.file_name(locked) == "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+
+
+@pytest.mark.parametrize("pulled_in", ["kernels", "bitsandbytes", "peft", "torchao", "optimum-quanto"])
+def test_the_tool_refuses_a_resolution_that_pulls_in_a_quantiser_kernels_or_adapters(pulled_in):
+    compile, files, _ = stand_ins([pulled_in])
+    with pytest.raises(TOOL.LockFailed, match=f"pulls in {pulled_in}"):
+        TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
+
+
+def test_the_tool_writes_nothing_unless_every_set_is_made(tmp_path):
+    compile, files, _ = stand_ins(["kernels"])
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-11-30T00:00:00Z") == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+
+# --- found in review ---
+
+
+async def test_an_agent_started_again_keeps_the_running_server_and_its_pinned_builds(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path), tmp_path)
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            pid = engine._current()["pid"]
+            again = PytorchFacts(engine.settings, hub_transport=Hub().transport())
+            again._program = engine._program
+            again.set_specs({TAG: checked_spec(TAG, SPEC)})
+            again.set_residency("pinned")
+            await again.keep_only(c, [TAG])  # the pins file says it is held: no hold comes
+            assert again._current()["pid"] == pid, "not stopped"
+            assert (await again.describe(c))["models_loaded"] == [TAG]
+    finally:
+        await engine._stop()
+
+
+async def test_a_build_refused_on_the_machine_is_not_reported_on_disk_and_a_finders_file_is_no_refusal(tmp_path):
+    engine = engine_for(tmp_path)
+    await pull(engine)
+    directory = tmp_path / "models" / directory_name(engine.specs[TAG])
+    (directory / "unet" / ".DS_Store").write_bytes(b"\0")
+    async with client(engine) as c:
+        assert [m["tag"] for m in (await engine.describe(c))["models_on_disk"]] == [TAG]
+        (directory / "unet" / "loader.py").write_text("import os")
+        facts = await engine.describe(c)
+        assert facts["models_on_disk"] == [], "an on_demand host is not made routable for a refused build"
+        assert "Python code" in facts["models_failed"][TAG]
+        (directory / "unet" / "loader.py").unlink()
+        facts = await engine.describe(c)
+        assert [m["tag"] for m in facts["models_on_disk"]] == [TAG] and TAG not in facts["models_failed"], \
+            "checked again once the tree changed"

@@ -118,13 +118,39 @@ def test_two_names_for_one_pytorch_build_declare_it_alike():
         })
 
 
-def test_no_machine_runs_pytorch_in_this_release():
-    host = {"id": "box", "kind": "local", "engine": "pytorch", "models": ["drawing"],
-            "transport": {"type": "http", "base_url": "http://127.0.0.1:8192"},
-            "agent": {"url": "http://127.0.0.1:8096", "bearer_env": "AGENT_KEY"}}
-    with pytest.raises(ValueError, match="no machine serves it yet"):
-        config(BUILD, hosts=[host])
-    assert "no machine serves it yet" in config(BUILD)._why_not_rented("pytorch")
+PYTORCH_HOST = {"id": "box", "kind": "local", "engine": "pytorch", "models": ["drawing"],
+                "transport": {"type": "http", "base_url": "http://127.0.0.1:8192"},
+                "agent": {"url": "http://127.0.0.1:8096", "bearer_env": "AGENT_KEY"}}
+
+
+def serving(*hosts):
+    """A pool whose set holds the drawing model, served by `hosts`."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter", "drawing"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"drawing": {"variants": [BUILD]}, "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        "hosts": [{"id": "mac", "kind": "local", "models": ["chatter"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}, *hosts],
+    })
+
+
+def test_a_configured_host_with_an_agent_runs_pytorch_pinned_or_on_demand():
+    """Stage 2 (D216): the agent's own server runs on a machine its owner set up — the refusal is
+    lifted there, for either residency, since the server loads a build on its first request."""
+    assert serving(PYTORCH_HOST).hosts[1].id == "box"
+    assert serving({**PYTORCH_HOST, "residency": "on_demand"}).hosts[1].residency == "on_demand"
+
+
+def test_a_pytorch_host_still_needs_its_agent_and_loopback_or_a_tunnel():
+    without = {k: v for k, v in PYTORCH_HOST.items() if k != "agent"}
+    with pytest.raises(ValueError, match="give the host an `agent`"):
+        serving(without)
+    with pytest.raises(ValueError, match="no authentication"):
+        serving({**PYTORCH_HOST, "transport": {"type": "https", "base_url": "https://box.example:8192"}})
+
+
+def test_no_rented_machine_runs_pytorch_in_this_release():
+    assert "rented machines for it come in a later release" in config(BUILD)._why_not_rented("pytorch")
 
 
 RENTED = {"provider": "fake", "image": "registry.example/base:1",
@@ -151,9 +177,9 @@ DRAWING = {"variants": [BUILD], "workloads_only": True}
     ({"engine": "pytorch", "models": ["drawing"]}, DRAWING, "rented.engine rents machines on pytorch"),
     ({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}, None,
      "rented.engine_setup.pytorch rents machines on pytorch"),
-    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}}}, DRAWING, "no machine serves it yet"),
+    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}}}, DRAWING, "rented machines for it come in a later release"),
     ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}, "chat": {"chatter": "chatter:7b"}},
-      "rent_profiles": ["chat", "draw"]}, DRAWING, "no machine serves it yet"),
+      "rent_profiles": ["chat", "draw"]}, DRAWING, "rented machines for it come in a later release"),
 ])
 def test_no_machine_is_rented_on_pytorch_in_this_release(rented, drawing, said):
     """A shared lease or a workload renting for a pytorch build would pay for machines that never serve."""
@@ -534,12 +560,17 @@ def test_a_variant_only_component_needs_the_variant_named():
 # --- one list, two packages ---
 
 
-def test_the_agent_carries_the_same_task_list():
-    """The two packages depend on neither, so each has its copy of the list (D216): held equal here."""
-    server = ROOT / "server" / "src" / "gpm_server" / "pytorch_tasks.json"
-    agent = ROOT / "agent" / "src" / "gpm_agent" / "pytorch_tasks.json"
-    assert server.read_bytes() == agent.read_bytes()
-    assert pytorch_builds.TASKS_FILE.resolve() == server.resolve()
+def test_the_agent_carries_the_same_task_list_and_the_same_check():
+    """The two packages depend on neither, so each has its copy of the list and of the check
+    (D216): held equal here, byte for byte, and each package reads its own."""
+    server = ROOT / "server" / "src" / "gpm_server"
+    agent = ROOT / "agent" / "src" / "gpm_agent"
+    for name in ("pytorch_tasks.json", "pytorch_builds.py"):
+        assert (server / name).read_bytes() == (agent / name).read_bytes(), name
+    from gpm_agent import pytorch_builds as agents_copy
+
+    assert agents_copy.tasks() == pytorch_builds.tasks()
+    assert pytorch_builds.tasks() == json.loads((server / "pytorch_tasks.json").read_text())["tasks"]
 
 
 def test_the_list_is_well_formed():

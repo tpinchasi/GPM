@@ -1,0 +1,795 @@
+"""The pool's own server for `pytorch` builds (D216), with its own memory fit check (D215).
+
+Run by the host's agent with the Python of the private environment it installed PyTorch into —
+never the agent's own — on loopback only. It serves the builds the agent's plan file names (each
+build's directory, already checked on the machine by the agent; its task, precision, pipeline class
+and the classes its task accepts; the memory it needs; whether the pool holds it pinned), reads the
+plan again whenever the agent rewrites it, and answers
+
+- `GET /health` — 200 once it is up;
+- `GET /v1/models` — each planned build: whether it is loaded, the memory it holds, why it is not;
+  the plan it has read, and the machine's memory as it counts it;
+- `POST /v1/predict` — `{"model": tag, "inputs": {...}}` → `{"model": tag, "outputs": {...}}`, the
+  task's inputs checked against its shape (the agent's `pytorch_tasks.json`) and anything else refused.
+
+**No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
+only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
+`Auto*` class or `pipeline()` — its text encoders by their own concrete classes, safetensors only
+(`use_safetensors=True`), `local_files_only=True`, `trust_remote_code=False` passed explicitly,
+`attn_implementation="sdpa"`; the hub is offline (`HF_HUB_OFFLINE=1`), diffusers' remote code
+switched off (`DIFFUSERS_DISABLE_REMOTE_CODE=1`) and `TRUST_REMOTE_CODE` removed, before either
+library is imported.
+
+**A build loads only where it fits** (D215): the memory it needs (the pool's figure, the agent's own
+measurement, or D207's estimate — the plan says) must fit both what is left of the budget — on
+Apple silicon the working set Metal recommends, until read three quarters of the machine's memory
+— less what this server's builds hold, and what the machine has available now less the owner's
+reserve. Where it does not, the least recently used builds not pinned and not serving a request are
+unloaded first; then it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to
+the processor: on shared memory an offload keeps a second copy. PyTorch itself is held to the same
+working set, so a load past it fails rather than swaps.
+
+One worker per build. A request runs to a deadline and is cancelled between steps when its caller
+goes. This module imports nothing from the agent: it is copied into the private environment and run
+there with `python -I`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import gc
+import hashlib
+import inspect
+import io
+import json
+import logging
+import os
+import random
+import re
+import select
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Optional
+
+log = logging.getLogger("gpm-pytorch-server")
+
+#: The most a request body may hold: a prompt and a few numbers.
+MAX_BODY = 1024 * 1024
+#: Text an input's shape leaves unbounded is held to this.
+MAX_TEXT = 4000
+#: How long one request may run, waiting for its build's worker and its load included.
+DEADLINE_S = 600.0
+#: How often the plan file is looked at.
+PLAN_POLL_S = 0.5
+#: What a build is loaded for when no request asked: one made-up input, the least work there is.
+WARM_UP = {"prompt": "a test", "steps": 1, "width": 256, "height": 256, "seed": 0}
+#: The share of the machine's memory taken as the budget until Metal's figure is read (D215 (1)).
+UNREAD_BUDGET_SHARE = 0.75
+GB = 1e9
+
+#: The environment both libraries read as they are imported (D216 (3)).
+OFFLINE_ENVIRONMENT = {
+    "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DIFFUSERS_DISABLE_REMOTE_CODE": "1",
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+}
+#: Names never left in the server's environment, whatever started it.
+REMOVED_ENVIRONMENT = ("TRUST_REMOTE_CODE", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "DIFFUSERS_SDNQ_TRANSFORMERS")
+#: A class name the server never loads, whatever a plan says: the factories that pick a class from
+#: what a repository's files say.
+_NEVER = re.compile(r"^(DiffusionPipeline|Auto(?!encoder)[A-Za-z0-9_]*|pipeline)$")
+_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+
+
+#: Libraries no environment that runs a build may hold (D218): code fetched at run time, quantisers,
+#: adapters. The installed set never has them; an owner's own Python (`engine_binary`) is checked.
+FORBIDDEN_MODULES = ("kernels", "bitsandbytes", "peft", "optimum", "torchao", "auto_gptq", "gptqmodel", "awq",
+                     "hqq", "compressed_tensors", "llmcompressor", "auto_round", "fbgemm_gpu", "gguf", "modelopt",
+                     "sdnq", "nunchaku")
+
+
+def forbidden_present(find: Optional[Callable[[str], Any]] = None) -> list[str]:
+    """Which of `FORBIDDEN_MODULES` this interpreter could import — found, never imported."""
+    import importlib.util
+
+    find = find or importlib.util.find_spec
+    found = []
+    for name in FORBIDDEN_MODULES:
+        try:
+            if find(name) is not None:
+                found.append(name)
+        except (ImportError, ValueError):
+            continue
+    return found
+
+
+class BadInput(ValueError):
+    """The request's own fault, said in words: answered 400."""
+
+
+class ModelFault(RuntimeError):
+    """The build could not be loaded or run: answered 500, or 503 where it is not loaded."""
+
+
+class DoesNotFit(RuntimeError):
+    """The build needs more memory than the machine can give it now (D215): answered 503."""
+
+
+class Cancelled(Exception):
+    """The caller went, or the deadline passed, between two steps."""
+
+
+def harden_environment(environ: Any = None) -> None:
+    """Before diffusers or transformers is imported: the hub offline, remote code off, and no
+    credential or switch that would turn it on (D216 (3))."""
+    environ = os.environ if environ is None else environ
+    for name in REMOVED_ENVIRONMENT:
+        environ.pop(name, None)
+    environ.update(OFFLINE_ENVIRONMENT)
+
+
+# --- inputs (the task's shape, D216 (4)) ---
+
+
+def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
+    """`inputs` held to the task's shape: each a declared name, of its type, within its bounds;
+    the required ones there; anything else refused."""
+    if not isinstance(inputs, dict):
+        raise BadInput("`inputs` is an object of the task's input names to their values")
+    unknown = sorted(set(inputs) - set(shape))
+    if unknown:
+        raise BadInput(f"inputs this task does not take: {', '.join(str(u)[:40] for u in unknown[:10])}")
+    for name, rule in shape.items():
+        if name not in inputs or inputs[name] is None:
+            if rule.get("required"):
+                raise BadInput(f"input {name!r} is missing")
+            continue
+        value, kind = inputs[name], rule.get("type")
+        if kind == "text":
+            longest = int(rule.get("max_length") or MAX_TEXT)
+            if not isinstance(value, str) or len(value) > longest or len(value.strip()) < int(rule.get("min_length") or 0):
+                raise BadInput(f"{name} is text of {rule.get('min_length') or 0} to {longest} characters")
+        elif kind in ("integer", "number"):
+            ok = isinstance(value, int) if kind == "integer" else isinstance(value, (int, float))
+            if isinstance(value, bool) or not ok or value != value:
+                raise BadInput(f"{name} is {'a whole number' if kind == 'integer' else 'a number'}")
+            low, high = rule.get("min"), rule.get("max")
+            if (low is not None and value < low) or (high is not None and value > high):
+                raise BadInput(f"{name} is from {low} to {high}")
+            step = rule.get("multiple_of")
+            if step and value % step:
+                raise BadInput(f"{name} is a multiple of {step}")
+        else:
+            raise ModelFault(f"the task's shape declares {name!r} of a type this server does not read")
+    return {name: value for name, value in inputs.items() if value is not None}
+
+
+# --- memory (D215) ---
+
+
+def parse_vm_stat(text: Optional[str]) -> Optional[int]:
+    """What macOS's `vm_stat` says is available: free, inactive and purgeable pages, by its page
+    size — the agent's facts read it the same way (`facts.memory`), held equal by a test."""
+    if not text:
+        return None
+    lines = text.splitlines()
+    page = 4096
+    if lines and "page size of" in lines[0]:
+        try:
+            page = int(lines[0].split("page size of")[1].split("bytes")[0])
+        except ValueError:
+            pass
+    counts: dict[str, Optional[int]] = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        try:
+            counts[name.strip()] = int(value.strip().rstrip("."))
+        except ValueError:
+            counts[name.strip()] = None
+    found = [counts.get(k) for k in ("Pages free", "Pages inactive", "Pages purgeable")]
+    return sum(found) * page if all(v is not None for v in found) else None  # type: ignore[misc]
+
+
+def parse_meminfo(text: Optional[str]) -> Optional[int]:
+    for line in (text or "").splitlines():
+        name, _, rest = line.partition(":")
+        if name == "MemAvailable":
+            try:
+                return int(rest.strip().split(" ")[0]) * 1024
+            except ValueError:
+                return None
+    return None
+
+
+def available_memory() -> Optional[int]:
+    """Memory available on the machine now, or None where it cannot be read."""
+    if sys.platform == "darwin":
+        try:
+            said = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return parse_vm_stat(said.stdout) if said.returncode == 0 else None
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            return parse_meminfo(handle.read())
+    except OSError:
+        return None
+
+
+def total_memory() -> Optional[int]:
+    try:
+        return int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+def gb(value: Optional[float]) -> str:
+    return "unknown" if value is None else f"{value / GB:.1f} GB"
+
+
+def fit_problem(need: int, budget: Optional[int], held: int, available: Optional[int], reserve: int) -> Optional[str]:
+    """Why a build needing `need` bytes does not fit now, with the numbers — or None where it fits
+    both what is left of the budget — what the GPU may use less the owner's reserve — and what is
+    available beyond the reserve (D215 (1))."""
+    problems = []
+    if budget is not None and need > budget - reserve - held:
+        problems.append(f"the budget has {gb(max(budget - reserve - held, 0))} left ({gb(budget)}, less the "
+                        f"{gb(reserve)} reserve and the {gb(held)} this server's builds hold)")
+    if available is not None and need > available - reserve:
+        problems.append(f"the machine has {gb(max(available - reserve, 0))} available beyond its reserve "
+                        f"({gb(available)} available, {gb(reserve)} reserved)")
+    if not problems:
+        return None
+    return f"does_not_fit: needs {gb(need)}; " + "; ".join(problems)
+
+
+# --- PyTorch, as the server uses it ---
+
+
+class TorchRuntime:
+    """PyTorch on an Apple-silicon Mac's GPU (MPS) — the one device this release runs builds on."""
+
+    device = "mps"
+
+    def __init__(self) -> None:
+        import torch
+
+        self.torch = torch
+
+    def unavailable(self) -> Optional[str]:
+        if not self.torch.backends.mps.is_available():
+            return ("PyTorch's Metal backend (MPS) is not available here: this release's pytorch engine runs "
+                    "builds on an Apple-silicon Mac's GPU only")
+        return None
+
+    def budget(self) -> Optional[int]:
+        """The working set Metal recommends for this process, read now — or None where it cannot be."""
+        try:
+            return int(self.torch.mps.recommended_max_memory())
+        except Exception:  # noqa: BLE001 — said as unread; the budget falls back
+            return None
+
+    def hold_to_budget(self) -> None:
+        """PyTorch's own limit at the recommended working set, not past it (its default lets
+        allocations pass it, which is how a machine comes to swap)."""
+        try:
+            self.torch.mps.set_per_process_memory_fraction(1.0)
+        except Exception as exc:  # noqa: BLE001 — the server's own check still holds
+            log.warning("PyTorch's memory limit could not be set: %s", exc)
+
+    def allocated(self) -> Optional[int]:
+        try:
+            self.torch.mps.synchronize()
+            return int(self.torch.mps.driver_allocated_memory())
+        except Exception:  # noqa: BLE001 — unknown: the plan's figure stands for what it holds
+            return None
+
+    def release(self) -> None:
+        gc.collect()
+        try:
+            self.torch.mps.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def dtype(self, name: str) -> Any:
+        if name not in ("float16", "bfloat16", "float32"):
+            raise ModelFault(f"{name!r} is not a precision this server loads")
+        return getattr(self.torch, name)
+
+    def generator(self, seed: int) -> Any:
+        return self.torch.Generator("cpu").manual_seed(int(seed))
+
+
+def load_pipeline(entry: dict[str, Any], runtime: Any) -> Any:
+    """A text-to-image build, loaded on the device by the task's concrete classes only."""
+    import diffusers
+    import transformers
+
+    name = entry["pipeline"]
+    allowed = entry["classes"]
+    if name not in allowed.get("pipelines", ()) or _NEVER.match(name) or not hasattr(diffusers, name):
+        raise ModelFault(f"the pipeline class {name} is not one this task loads")
+    path = entry["path"]
+    with open(os.path.join(path, "model_index.json"), encoding="utf-8") as handle:
+        index = json.load(handle)
+    if index.get("_class_name") != name:
+        raise ModelFault("model_index.json names another pipeline than the one checked")
+    dtype = runtime.dtype(entry["dtype"])
+    variant = entry.get("variant")
+    components: dict[str, Any] = {}
+    for key, value in index.items():
+        if key.startswith("_") or not isinstance(value, list) or len(value) != 2 or value[0] != "transformers":
+            continue
+        class_name = value[1]
+        if class_name not in allowed.get("transformers", ()) or _NEVER.match(class_name):
+            raise ModelFault(f"the component class {class_name} is not one this task loads")
+        model_class = getattr(transformers, class_name, None)
+        if not isinstance(model_class, type) or not issubclass(model_class, transformers.PreTrainedModel):
+            # A tokenizer or a processor — or a class transformers names otherwise now, which diffusers
+            # maps itself: loaded by the pipeline, by the same listed class.
+            continue
+        components[key] = model_class.from_pretrained(
+            os.path.join(path, key), dtype=dtype, use_safetensors=True, local_files_only=True,
+            trust_remote_code=False, attn_implementation="sdpa", **({"variant": variant} if variant else {}))
+    pipeline = getattr(diffusers, name).from_pretrained(
+        path, torch_dtype=dtype, use_safetensors=True, local_files_only=True, trust_remote_code=False,
+        **({"variant": variant} if variant else {}), **components)
+    pipeline.to(runtime.device)
+    if hasattr(pipeline, "set_progress_bar_config"):
+        pipeline.set_progress_bar_config(disable=True)
+    return pipeline
+
+
+def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
+    """One picture, as the task's shape says (D216 (4)): `step` is called after every step, and
+    raises `Cancelled` to stop the run there."""
+    accepts = inspect.signature(pipeline.__call__).parameters
+    seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
+    kwargs: dict[str, Any] = {"prompt": inputs["prompt"], "generator": runtime.generator(seed)}
+    for said, name in (("steps", "num_inference_steps"), ("width", "width"), ("height", "height"),
+                       ("guidance", "guidance_scale"), ("negative_prompt", "negative_prompt")):
+        if said in inputs:
+            if name not in accepts:
+                raise BadInput(f"this build takes no {said}")
+            kwargs[name] = inputs[said]
+    if "callback_on_step_end" in accepts:
+        def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            step()
+            return tensors
+
+        kwargs["callback_on_step_end"] = each_step
+    steps = kwargs.get("num_inference_steps")
+    if steps is None and "num_inference_steps" in accepts:
+        default = accepts["num_inference_steps"].default
+        steps = default if isinstance(default, int) else None
+    started = time.monotonic()
+    image = pipeline(**kwargs).images[0]
+    seconds = time.monotonic() - started
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return {"image": base64.b64encode(out.getvalue()).decode("ascii"), "seed": seed, "width": image.width,
+            "height": image.height, "steps": steps, "seconds": round(seconds, 3)}
+
+
+#: Each task's runner. Each further task is a decision (D216 (4)).
+RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image}
+
+
+# --- the builds ---
+
+
+class Build:
+    """One planned build: loaded or not, what it holds, whether a request is in it."""
+
+    def __init__(self, tag: str, entry: dict[str, Any], *, fault: Optional[str] = None) -> None:
+        self.tag, self.entry = tag, entry
+        #: Why the plan's entry for it is not one this server loads, if it is not.
+        self.fault = fault
+        self.pipeline: Any = None
+        self.held = 0
+        #: Whether `held` was measured, not taken from the plan's figure.
+        self.measured = False
+        self.error: Optional[str] = fault
+        self.busy = 0
+        self.last_used = 0.0
+        self.leaving = False
+        #: One worker per build (D216 (1)): one request in its pipeline at a time.
+        self.worker = threading.Lock()
+
+    @property
+    def pinned(self) -> bool:
+        return bool(self.entry.get("pinned"))
+
+    @property
+    def loaded(self) -> bool:
+        return self.pipeline is not None
+
+    @property
+    def need(self) -> int:
+        return int(self.entry.get("memory_bytes") or 0)
+
+
+def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
+    """One build of the agent's plan, of the shape the agent writes — the agent checked the build's
+    files before writing it; this is the server's own refusal of a class it never loads."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or entry.get("task") not in RUNNERS:
+        raise ModelFault(f"{tag}: not a build of a task this server runs")
+    name = entry.get("pipeline")
+    classes = entry.get("classes")
+    if not isinstance(name, str) or not _IDENTIFIER.match(name) or _NEVER.match(name) or not isinstance(classes, dict):
+        raise ModelFault(f"{tag}: not a pipeline class this server loads")
+    if not isinstance(entry.get("memory_bytes"), int) or entry["memory_bytes"] <= 0:
+        raise ModelFault(f"{tag}: the plan says no memory it needs")
+    return entry
+
+
+def _same_build(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether two entries are the same build, loaded the same way: all but whether it is pinned
+    and the memory it is said to need, which change without a reload."""
+    ignored = ("pinned", "memory_bytes")
+    return {k: v for k, v in before.items() if k not in ignored} == {k: v for k, v in after.items() if k not in ignored}
+
+
+class Server:
+    """The builds the plan names, their loads and their requests, and the memory they take."""
+
+    def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_pipeline,
+                 available: Callable[[], Optional[int]] = available_memory,
+                 total: Callable[[], Optional[int]] = total_memory,
+                 clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S) -> None:
+        self.plan_path = plan_path
+        self.runtime = runtime
+        self.loader = loader
+        self.available, self.total, self.clock, self.deadline_s = available, total, clock, deadline_s
+        self.builds: dict[str, Build] = {}
+        #: Builds the plan no longer names, with a request still in them.
+        self._retiring: list[Build] = []
+        self.reserve = 0
+        #: The plan's attempt number: a pinned build that failed is tried again only when it changes —
+        #: the agent's hold, at its own backoff (D219 (1)).
+        self.attempt: Any = None
+        #: The digest of the plan read last, once its pinned builds' loads have their outcome.
+        self.applied: Optional[str] = None
+        self._seen: Optional[tuple[int, int]] = None
+        #: Short: the table of builds. Long: one load at a time, its fit check and evictions inside.
+        self._state = threading.Lock()
+        self._loading = threading.Lock()
+        self.why_not: Optional[str] = runtime.unavailable() if runtime is not None else "PyTorch is not loaded"
+
+    # --- the plan ---
+
+    def watch(self) -> None:
+        while True:
+            try:
+                self.read_plan_if_changed()
+            except Exception:  # noqa: BLE001 — a bad look never ends the watching
+                log.exception("the plan could not be read")
+            time.sleep(PLAN_POLL_S)
+
+    def read_plan_if_changed(self) -> bool:
+        if not self.plan_path:
+            return False
+        try:
+            status = os.stat(self.plan_path)
+        except OSError:
+            return False
+        seen = (status.st_mtime_ns, status.st_size)
+        if seen == self._seen:
+            return False
+        with open(self.plan_path, "rb") as handle:
+            raw = handle.read()
+        self._seen = seen
+        self.apply_plan(raw)
+        return True
+
+    def apply_plan(self, raw: bytes) -> None:
+        """Take a plan: builds it no longer names unloaded (once no request is in them), the rest
+        updated, and every pinned build loaded where it fits — then say the plan is read."""
+        digest = hashlib.sha256(raw).hexdigest()
+        plan = json.loads(raw)
+        if not isinstance(plan, dict):
+            raise ValueError("the plan is not an object")
+        reserve = plan.get("reserve_bytes")
+        self.reserve = int(reserve) if isinstance(reserve, int) and reserve >= 0 else 0
+        asked_again = plan.get("attempt") != self.attempt
+        self.attempt = plan.get("attempt")
+        planned = plan.get("builds") if isinstance(plan.get("builds"), dict) else {}
+        with self._state:
+            for tag in [t for t in self.builds if t not in planned]:
+                self._retire(self.builds.pop(tag))
+            for tag, entry in planned.items():
+                current = self.builds.get(tag)
+                try:
+                    entry, fault = _checked_entry(tag, entry), None
+                except ModelFault as no:
+                    entry, fault = {}, str(no)
+                if current is not None and fault is None and current.fault is None and _same_build(current.entry, entry):
+                    current.entry = entry  # pinned or not, and the memory it needs, may change
+                    continue
+                if current is not None:
+                    self._retire(current)  # another build under the same name: loaded afresh
+                self.builds[tag] = Build(tag, entry, fault=fault)
+            self._drop_retired()
+        for build in [b for b in list(self.builds.values())
+                      if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
+            try:
+                self.ensure_loaded(build)
+            except (DoesNotFit, ModelFault):
+                pass  # said in the build's error
+        self.applied = digest
+
+    def _retire(self, build: Build) -> None:
+        """A build the plan no longer names: unloaded now, or once the requests in it end — and
+        counted in what this server holds until then."""
+        build.leaving = True
+        self._retiring.append(build)
+
+    def _drop_retired(self) -> None:
+        for build in [b for b in self._retiring if b.busy == 0]:
+            self._unload(build)
+            self._retiring.remove(build)
+
+    # --- loading, within the machine's memory ---
+
+    def budget(self) -> tuple[Optional[int], str]:
+        read = self.runtime.budget() if self.runtime is not None else None
+        if read:
+            return read, "metal"
+        total = self.total()
+        return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
+
+    def held(self) -> int:
+        return sum(b.held for b in [*self.builds.values(), *self._retiring] if b.loaded)
+
+    def memory(self) -> dict[str, Any]:
+        budget, source = self.budget()
+        return {"budget_bytes": budget, "budget_from": source, "reserve_bytes": self.reserve,
+                "available_bytes": self.available(), "held_bytes": self.held(), "total_bytes": self.total()}
+
+    def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None) -> None:
+        """Load `build` where it fits, unloading the least recently used builds that may yield
+        first; `DoesNotFit` or `ModelFault` otherwise, said in the build's error too. A build
+        already loaded is served at once, never behind another's load; `wait_s` bounds the wait
+        for another load to end (`Cancelled` past it)."""
+        if build.loaded:
+            return
+        if not self._loading.acquire(timeout=-1 if wait_s is None else max(0.0, wait_s)):
+            raise Cancelled("the request's deadline passed while another build was loading")
+        try:
+            if build.loaded:
+                return
+            if build.leaving:
+                raise ModelFault(f"{build.tag} is no longer planned here")
+            if build.fault is not None:
+                raise ModelFault(build.fault)
+            if self.why_not:
+                build.error = self.why_not
+                raise ModelFault(self.why_not)
+            pipeline = None
+            try:
+                self._make_room(build)
+                before = self.runtime.allocated()
+                pipeline = self.loader(build.entry, self.runtime)
+                # Loaded means answered: one made-up input before it is served (D179's rule).
+                RUNNERS[build.entry["task"]](pipeline, WARM_UP, self.runtime, lambda: None)
+                after = self.runtime.allocated()
+                build.measured = before is not None and after is not None and after > before
+                build.held = after - before if build.measured else build.need
+                build.error = None
+                build.last_used = self.clock()
+                build.pipeline = pipeline
+                log.info("%s loaded, holding %s", build.tag, gb(build.held))
+            except DoesNotFit as no:
+                build.error = str(no)
+                log.warning("%s: %s", build.tag, no)
+                raise
+            except Exception as exc:  # noqa: BLE001 — one build that will not load is that build's failure
+                del pipeline
+                build.pipeline, build.held, build.measured = None, 0, False
+                self.runtime.release()
+                build.error = f"{exc.__class__.__name__}: {str(exc)[:500]}"
+                log.error("%s did not load: %s", build.tag, build.error)
+                raise ModelFault(build.error) from exc
+        finally:
+            self._loading.release()
+
+    def _make_room(self, build: Build) -> None:
+        need, base, freed = build.need, None, 0
+        while True:
+            budget, _ = self.budget()
+            read = self.available()
+            base = read if base is None else base
+            # What the system says is available may lag what an unload here just gave back.
+            available = None if read is None else max(read, base + freed) if base is not None else read
+            problem = fit_problem(need, budget, self.held(), available, self.reserve)
+            if problem is None:
+                return
+            with self._state:
+                # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
+                yielding = sorted((b for b in self.builds.values()
+                                   if b.loaded and b is not build and not b.pinned and b.busy == 0),
+                                  key=lambda b: b.last_used)
+                # Nothing is unloaded for a build that would not fit even with every one of them gone.
+                could_free = sum(b.held for b in yielding)
+                if not yielding or fit_problem(need, budget, self.held() - could_free,
+                                               None if available is None else available + could_free,
+                                               self.reserve) is not None:
+                    raise DoesNotFit(problem)
+                log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
+                freed += yielding[0].held
+                self._unload(yielding[0])
+
+    def _unload(self, build: Build) -> None:
+        if build.pipeline is not None:
+            build.pipeline = None
+            build.held, build.measured = 0, False
+            if self.runtime is not None:
+                self.runtime.release()
+
+    # --- requests ---
+
+    def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool]) -> dict[str, Any]:
+        deadline = self.clock() + self.deadline_s
+        with self._state:
+            build = self.builds.get(tag) if isinstance(tag, str) else None
+            if build is None:
+                raise LookupError(f"{str(tag)[:200]} is not served here")
+            build.busy += 1
+        try:
+            checked = checked_inputs(inputs, build.entry.get("inputs") or {})
+            self.ensure_loaded(build, wait_s=deadline - self.clock())
+            if not build.worker.acquire(timeout=max(0.0, deadline - self.clock())):
+                raise Cancelled("the deadline passed while the build's worker was busy")
+            try:
+                build.last_used = self.clock()
+
+                def step() -> None:
+                    if self.clock() > deadline:
+                        raise Cancelled("the request's deadline passed")
+                    if gone():
+                        raise Cancelled("the caller went")
+
+                return RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+            finally:
+                build.last_used = self.clock()
+                build.worker.release()
+        finally:
+            with self._state:
+                build.busy -= 1
+                self._drop_retired()
+
+    def describe(self) -> dict[str, Any]:
+        with self._state:
+            rows = []
+            for tag, build in sorted(self.builds.items()):
+                row: dict[str, Any] = {"id": tag, "loaded": build.loaded, "pinned": build.pinned, "busy": build.busy,
+                                       "held_bytes": build.held if build.loaded else 0,
+                                       "measured": build.loaded and build.measured}
+                if build.error and not build.loaded:
+                    row["error"] = build.error
+                rows.append(row)
+        return {"object": "list", "plan": self.applied, "memory": self.memory(), "data": rows,
+                **({"unavailable": self.why_not} if self.why_not else {})}
+
+
+# --- HTTP ---
+
+
+def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "gpm-pytorch-server"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:  # requests are the pool's to log
+            return
+
+        def _send(self, status: int, body: dict[str, Any]) -> None:
+            data = json.dumps(body, separators=(",", ":")).encode()
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                pass  # the caller went
+
+        def gone(self) -> bool:
+            """Whether the caller has closed its connection: readable, with nothing to read."""
+            try:
+                readable, _, _ = select.select([self.connection], [], [], 0)
+                return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                return True
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/health":
+                self._send(200, {"ok": True})
+            elif self.path == "/v1/models":
+                self._send(200, server.describe())
+            else:
+                self._send(404, {"error": {"message": "not found"}})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path != "/v1/predict":
+                self._send(404, {"error": {"message": "not found"}})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self.close_connection = True  # the body is never read: nothing after it can be
+                self._send(413, {"error": {"message": "the request is too large"}})
+                return
+            try:
+                body = json.loads(self.rfile.read(length) or b"null")
+            except ValueError:
+                self._send(400, {"error": {"message": "the body is not JSON"}})
+                return
+            if not isinstance(body, dict) or not isinstance(body.get("model"), str):
+                self._send(400, {"error": {"message": "send `model` and `inputs`"}})
+                return
+            try:
+                outputs = server.predict(body["model"], body.get("inputs"), self.gone)
+            except LookupError as exc:
+                self._send(404, {"error": {"message": str(exc)}})
+            except BadInput as exc:
+                self._send(400, {"error": {"message": str(exc), "type": "bad_input"}})
+            except DoesNotFit as exc:
+                self._send(503, {"error": {"message": str(exc), "type": "does_not_fit"}})
+            except Cancelled as exc:
+                self._send(504, {"error": {"message": str(exc), "type": "cancelled"}})
+            except ModelFault as exc:
+                self._send(503, {"error": {"message": str(exc), "type": "not_loaded"}})
+            except Exception as exc:  # noqa: BLE001 — one request's failure is its own, never the server's
+                log.exception("a request to %s failed", body["model"][:200])
+                self._send(500, {"error": {"message": f"the model failed to run: {exc.__class__.__name__}: "
+                                           f"{str(exc)[:300]}", "type": "model_fault"}})
+            else:
+                self._send(200, {"model": body["model"], "outputs": outputs})
+
+    return Handler
+
+
+class _HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+
+def serve(server: Server, port: int) -> ThreadingHTTPServer:
+    """The server on loopback only; not yet serving (call `serve_forever`)."""
+    return _HTTPServer(("127.0.0.1", port), _handler(server))
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="gpm-pytorch-server", description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--plan", required=True, help="the agent's plan: each build's directory, classes and memory")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    harden_environment()
+    forbidden = forbidden_present()
+    runtime = TorchRuntime()
+    if runtime.unavailable() is None:
+        runtime.hold_to_budget()
+    state = Server(args.plan, runtime=runtime)
+    if forbidden:
+        # The owner's own Python, holding a library no build may load beside (D218): nothing loads.
+        state.why_not = (f"this Python holds {', '.join(forbidden)}, which no environment that runs a pytorch build "
+                         "may hold (D218); give the agent one without, or let it install its own set")
+    http = serve(state, args.port)
+    threading.Thread(target=state.watch, name="plan", daemon=True).start()
+    log.info("serving on 127.0.0.1:%d", args.port)
+    try:
+        http.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
