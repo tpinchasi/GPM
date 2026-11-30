@@ -130,7 +130,7 @@ def entry(name, need, *, pinned=False, size=None, **extra):
             "memory_bytes": need, "pinned": pinned, "size": size if size is not None else need, **extra}
 
 
-def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, deadline_s=600.0):
+def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, deadline_s=600.0, settle_s=0.0, sleep=None):
     runtime = Runtime(budget)
     machine = Machine(runtime, available)
 
@@ -141,7 +141,8 @@ def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, dea
         original(build)
 
     made = Server(None, runtime=runtime, loader=machine.loader, available=machine.available,
-                  total=lambda: 48 * GB, **({"clock": clock} if clock else {}), deadline_s=deadline_s)
+                  total=lambda: 48 * GB, **({"clock": clock} if clock else {}), deadline_s=deadline_s,
+                  settle_s=settle_s, **({"sleep": sleep} if sleep else {}))
     original = made._unload
     made._unload = unload_frees
     made.reserve = reserve
@@ -816,3 +817,86 @@ def test_a_failed_request_is_given_back_again_once_its_exception_is_handled():
     finally:
         listening.shutdown()
     assert made.runtime.released == released + 2, "once in the request, once after its exception was handled"
+
+
+# --- a request waits for the machine's figure to settle before it is refused (D222) ---
+
+
+class Settling:
+    """A clock that the server's own sleeps move, and memory that comes back after some of them —
+    as macOS counts pages a load just used available only once it has aged them."""
+
+    def __init__(self, machine, *, back_after: int, to: int):
+        self.now, self.sleeps, self.machine, self.back_after, self.to = 0.0, 0, machine, back_after, to
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.sleeps += 1
+        if self.sleeps == self.back_after:
+            self.machine.free = self.to
+
+
+def settling_server(*, back_after, to, settle_s=30.0, deadline_s=600.0):
+    box = {}
+    made, machine = server(available=40 * GB, reserve=8 * GB, clock=lambda: box["s"].clock(),
+                           sleep=lambda t: box["s"].sleep(t), settle_s=settle_s, deadline_s=deadline_s)
+    box["s"] = Settling(machine, back_after=back_after, to=to)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    made.predict("a", BIG, never_gone)  # a needs 11 GB beyond what it holds
+    return made, machine, box["s"]
+
+
+def test_a_request_short_of_memory_waits_for_the_figure_to_settle_and_then_runs():
+    made, machine, settling = settling_server(back_after=20, to=20 * GB)
+    machine.free = 17 * GB  # just after a load: 9 GB beyond the reserve, 11 needed
+    calls = len(made.builds["a"].pipeline.calls)
+    made.predict("a", BIG, never_gone)
+    assert len(made.builds["a"].pipeline.calls) == calls + 1, "run once the figure settled"
+    assert settling.sleeps == 20 and settling.now == 20.0, "read again each second until it fitted"
+
+
+def test_a_request_that_still_does_not_fit_when_the_wait_ends_is_refused_with_the_numbers():
+    made, machine, settling = settling_server(back_after=10**6, to=0)
+    machine.free = 15 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 7.0 GB "):
+        made.predict("a", BIG, never_gone)
+    assert settling.now == pytest.approx(30.0), "refused once the 30 s wait ended, not before"
+    assert not made.builds["a"].running and made.builds["a"].loaded, "nothing left marked running, nothing unloaded"
+
+
+def test_the_wait_ends_when_the_caller_goes_or_the_deadline_comes():
+    made, machine, settling = settling_server(back_after=10**6, to=0)
+    machine.free = 15 * GB
+    asked = {"n": 0}
+
+    def goes_after_three():
+        asked["n"] += 1
+        return asked["n"] > 3
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", BIG, goes_after_three)
+    assert settling.now == pytest.approx(3.0)
+    made, machine, settling = settling_server(back_after=10**6, to=0, deadline_s=5.0)
+    machine.free = 15 * GB
+    start = settling.now
+    with pytest.raises(DoesNotFit):
+        made.predict("a", BIG, never_gone)
+    assert settling.now - start <= 5.0, "never past the request's deadline"
+
+
+def test_requests_queued_behind_one_refused_after_the_whole_wait_are_refused_at_once():
+    made, machine, settling = settling_server(back_after=10**6, to=0)
+    machine.free = 15 * GB
+    with pytest.raises(DoesNotFit):
+        made.predict("a", BIG, never_gone)
+    waited = settling.now
+    with pytest.raises(DoesNotFit):
+        made.predict("a", BIG, never_gone)
+    assert settling.now == waited, "checked once, not made to wait another 30 s"
+    settling.now += 6.0  # past the short window: a later request waits again
+    with pytest.raises(DoesNotFit):
+        made.predict("a", BIG, never_gone)
+    assert settling.now == pytest.approx(waited + 6.0 + 30.0)

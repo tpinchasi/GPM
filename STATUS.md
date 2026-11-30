@@ -22,8 +22,9 @@ Workloads give an app its own key, latency target and budget; trained models (ON
 container images) are served on `POST /v1/predict`. The console and the control API manage all of
 it. Stories S1, S2 and S4–S19 are built; S20 (the pool's own `pytorch` engine) has stages 1 and 2
 merged (#127, #128: an Apple-silicon Mac serves hub models on its GPU), and its memory fix D220 (#129).
-`main` is at gpm-server 0.66.0, gpm-client 0.14.0, gpm-agent 0.27.0 with D221 (an installed engine's
-server kept the agent's own), unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)).
+`main` is at gpm-server 0.66.0, gpm-client 0.14.0, gpm-agent 0.28.0 with D221 (an installed engine's
+server kept the agent's own, #130) and D222 (a request short of memory waits for it to settle),
+unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)).
 
 **In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
 
@@ -42,9 +43,8 @@ balance is counted down from (a typed balance can be older than the retention).
   `mac-gemma`, `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (SDXL base 1.0 fp16 on the
   `pytorch` engine, `on_demand`; its agent's `reserve_memory_gb` is 6, the owner's choice), `anthropic`
   and `ollama-cloud`, the two-engine rented config (profiles `chat` on Ollama, `images` in a container;
-  Vast, RunPod and Verda on; no lease open); on gpm-server 0.66.0 / gpm-agent 0.26.0 since the D220
-  re-check (2026-11-30), with the installed PyTorch's server copy replaced by hand for it (D221 does
-  this itself from agent 0.27.0). Started and stopped by its own `start.sh` /
+  Vast, RunPod and Verda on; no lease open); on gpm-server 0.66.0 / gpm-agent 0.27.0 since 2026-11-30
+  (D221 restarted its PyTorch server on its own, as designed). Started and stopped by its own `start.sh` /
   `stop.sh`; nothing starts it at login.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   running again since 2026-11-21. It is not this repository's code; its console lacks everything
@@ -57,11 +57,14 @@ balance is counted down from (a typed balance can be older than the retention).
   memory went back to about 25 GB after each; two pictures back to back (61.4 s, 61.5 s); swap
   unchanged. With the default reserve (10.3 GB on that Mac) a second picture would be refused while
   only ~25 GB is available — the reserve is the owner's dial.
-- **D221 (this change):** the re-check found the upgraded agent still ran the PyTorch server copied
-  at install, so D220 reached no machine that had installed PyTorch before; ONNX Runtime's copy had
-  the same flaw. Now the agent makes the version's copy its own before every start and restarts a
-  server started from another file. **To do:** restart `~/gpm-pool` on it when convenient (nothing
-  to do by hand: the copy is already current there).
+- **D221 merged (#130)**: the agent makes an installed version's server copy its own before every
+  start (ONNX Runtime's and PyTorch's) and restarts a server started from another file; on
+  `~/gpm-pool`'s restart onto 0.27.0 it replaced the 0.26.0-started PyTorch server by itself.
+- **D222 (this change):** the first SDXL request after a cold load on the owner's Mac was refused
+  (16.2 GB available, 11.3 GB needed beyond the 6 GB reserve); sampling showed macOS's count settles
+  about 20 s after a load (17.6 → 20.4 GB) as pages age from active to inactive. A request short of
+  memory now waits up to 30 s for it before `503 does_not_fit`. **To do:** restart `~/gpm-pool` on
+  agent 0.28.0 when the owner says, then confirm a first picture after a cold load runs.
 - **Known minor issue, not fixed:** after `gpm config apply`, `/pool/status` shows `models: null`
   for every agent host for a while (until the supervisor reads each agent again; cause not traced),
   while serving is unaffected.
@@ -201,6 +204,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-11-30 | **D221 merged (#130)**; `~/gpm-pool` restarted on gpm-agent 0.27.0, which replaced the old PyTorch server by itself. A bedtime picture through the pool: the first request after SDXL's cold load was refused (the machine's count lagged), a retry a minute later ran in 61.5 s. Sampled each second around a second cold load: the lag is macOS ageing ~3 GB from active to inactive over ~20 s, not the file cache. **D222**: a request short of memory waits up to 30 s for the figure to settle before `503 does_not_fit`. gpm-agent 0.28.0. |
 | 2026-11-30 | **D220 merged (#129)** and re-checked on the owner's Mac with a 6 GB reserve: SDXL counted at 18.9 GB, 7.6 GB held between pictures, memory given back after each, two 1024² pictures in a row (61.4 s, 61.5 s), swap unchanged. The re-check found the installed PyTorch still ran the 0.25.0 server copied at install: **D221** — the agent makes an installed version's server copy its own before each start (ONNX Runtime's and PyTorch's) and restarts a server started from another file. gpm-agent 0.27.0. Two D220 assumptions moved to Verified facts. |
 | 2026-11-30 | **D220 built on `fix/pytorch-request-memory`** (owner's word on both fixes) from the live check of S20 stage 2 on the owner's M4 Pro (Metal's working set 40.2 GB; SDXL fp16 through the pool, 61.2 s a 1024² picture; the server measured 8.7 GB after its warm-up while a request took it to 18 GB, kept). The `pytorch` server reads each request's peak and releases the cache after every request (and again once a failure's exception is handled); a build's figure is the most it was seen to need, kept by the agent and the pool; loaded builds are counted at it; a request with no room is `503 does_not_fit`; the agent refuses a build that could never fit before its weights move, and the plan says so. gpm-server 0.66.0, gpm-agent 0.26.0. Six live-check facts moved to Verified facts. Reviewed independently (a failed request's frames outlived the release: fixed). Merged as #129. |
 | 2026-11-29 | **Two engines rented side by side live, D213 and S20 merged, the laptop's pool on 0.63.0.** Under a $2 lease (owner's word; `max_rented_hosts` raised to 2 and put back): Gemma (Ollama, Vast 3090) answered chat, FLUX (container, Vast A6000) drew a picture in 3.8 s; ~$0.20 spent, both destroyed. The machines rented one after the other (~12 minutes lost), fixed as **D213** (#124, gpm-server 0.63.0): one at a time per profile, machines on their way counted so nothing over-rents; full suite 3,397 passed, reviewed independently and read again. **S20** (#125), the pool's own PyTorch engine, written from the owner's question (a container on a Mac never reaches the GPU) and answered by the owner (a generic engine named `pytorch`, widened to every task Ollama and vLLM do not serve, memory shared on one machine, rented machines from a PyTorch image per provider kept current daily, Windows after); four rounds of independent review. Merged branches deleted. |
