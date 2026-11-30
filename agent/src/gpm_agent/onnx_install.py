@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import os
 import platform as py_platform
@@ -117,6 +118,18 @@ def program_in(version_dir: Path) -> Path:
 
 def server_in(version_dir: Path) -> Path:
     return Path(version_dir) / SERVER
+
+
+def made_current(path: Path, source: bytes) -> str:
+    """A server file copied into an installed version, made the same as the one this agent carries
+    (D221): rewritten whole — a new file moved over the old — where it differs, so an agent's
+    upgrade reaches the server it starts and not only versions installed after it. The digest of
+    what is there now."""
+    if not path.is_file() or path.read_bytes() != source:
+        draft = path.with_name(path.name + ".new")
+        draft.write_bytes(source)
+        os.replace(draft, path)
+    return hashlib.sha256(source).hexdigest()
 
 
 def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:

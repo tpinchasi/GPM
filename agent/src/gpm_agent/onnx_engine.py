@@ -29,7 +29,7 @@ import httpx
 
 from . import modelhub
 from . import platform as host_platform
-from .onnx_install import program_in, server_argv, server_in
+from .onnx_install import SERVER, made_current, program_in, server_argv, server_in, server_source
 from .settings import loopback_engine_url_problem
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
@@ -59,6 +59,19 @@ _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _UPLOAD = re.compile(r"^upload/([0-9a-f]{64})$")
 #: How many folders deep in its repository a hub file may sit (D205).
 MAX_FOLDERS = 8
+
+
+def _server_digest(server: Optional[str]) -> Optional[str]:
+    """The digest of the server file this agent would start now (D221): for a version's copy — named
+    as the server is — the server this agent carries, which the copy is made before it starts;
+    otherwise the file as it is. None where nothing is known: a running server is then kept."""
+    if server is None:
+        return None
+    path = Path(server)
+    try:
+        return hashlib.sha256(server_source() if path.name == SERVER else path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -401,7 +414,11 @@ class OnnxFacts:
         plan = self._plan()
         digest = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
         record = self._current()
-        if record is not None and record.get("plan") == digest and self._alive(record):
+        # A server started from another server file than this agent would start — an older
+        # agent's — is started again (D221).
+        wanted = _server_digest(self._program()[1]) if record is not None else None
+        if (record is not None and record.get("plan") == digest and (wanted is None or record.get("server") == wanted)
+                and self._alive(record)):
             if await self._answered_within(client, record, max(15.0, float(record.get("started_at") or 0) + START_TIMEOUT_S - time.time())):
                 return
         if self.installer is not None and self.installer.starting:
@@ -434,6 +451,10 @@ class OnnxFacts:
     def _start(self, python: str, server: str, plan: dict[str, Any], digest: str, version: Optional[str]) -> dict[str, Any]:
         state = self._prepare_state()
         plan_path = state / PLAN_FILE
+        # A version's copy of the server made this agent's own first: an upgrade reaches it (D221).
+        with _refusing(f"could not make {server} this agent's own {PROGRAM}"):
+            served = (made_current(Path(server), server_source()) if Path(server).name == SERVER
+                      else hashlib.sha256(Path(server).read_bytes()).hexdigest())
         with _refusing(f"could not write {PROGRAM}'s plan in {state}"):
             draft = plan_path.with_name(PLAN_FILE + ".new")
             draft.write_text(json.dumps(plan))
@@ -448,7 +469,7 @@ class OnnxFacts:
             raise _refused(f"could not start {python}: {exc}") from exc
         self._process = process
         record = {"pid": process.pid, "tags": sorted(plan), "plan": digest, "argv": argv, "program": python,
-                  "version": version, "created": host_platform.creation_time(process.pid), "log": str(logs / LOG_FILE),
+                  "version": version, "server": served, "created": host_platform.creation_time(process.pid), "log": str(logs / LOG_FILE),
                   "log_offset": offset, "started_at": time.time()}
         try:
             self._remember(record)
