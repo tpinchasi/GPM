@@ -48,13 +48,19 @@ class Pipeline:
     """A text-to-image pipeline that draws nothing, calls back after each step, and records every
     call — so a test sees what it was asked, and that nothing was ever offloaded."""
 
-    def __init__(self, tag):
+    def __init__(self, tag, runtime=None, grows=0):
         self.tag, self.calls, self.methods = tag, [], []
+        #: What a picture larger than the warm-up's takes beyond what the build holds: Metal's cache,
+        #: kept until the server releases it.
+        self.runtime, self.grows = runtime, grows
 
     def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
                  negative_prompt=None, generator=None, callback_on_step_end=None):
         self.calls.append({"prompt": prompt, "steps": num_inference_steps, "width": width, "height": height,
                            "guidance_scale": guidance_scale, "negative_prompt": negative_prompt})
+        if self.grows and width * height > 256 * 256:
+            self.runtime.allocated_now += self.grows
+            self.runtime.cache += self.grows
         for index in range(num_inference_steps):
             if callback_on_step_end is not None:
                 callback_on_step_end(self, index, index, {})
@@ -74,6 +80,7 @@ class Runtime:
     def __init__(self, budget=36 * GB):
         self.recommended = budget
         self.allocated_now = 0
+        self.cache = 0
         self.sizes: dict[str, int] = {}
         self.released = 0
 
@@ -88,6 +95,8 @@ class Runtime:
 
     def release(self):
         self.released += 1
+        self.allocated_now -= self.cache
+        self.cache = 0
 
     def dtype(self, name):
         return name
@@ -107,7 +116,7 @@ class Machine:
         runtime.allocated_now += size
         self.free -= size
         self.loaded.append(entry["path"])
-        pipeline = Pipeline(entry["path"])
+        pipeline = Pipeline(entry["path"], runtime, entry.get("grows", 0))
         pipeline.size = size
         return pipeline
 
@@ -183,7 +192,7 @@ def test_a_build_fits_within_the_budget_less_what_is_held_and_what_is_available_
     assert fit_problem(10 * GB, 36 * GB, 18 * GB, 30 * GB, 8 * GB) is None
     over_budget = fit_problem(20 * GB, 36 * GB, 10 * GB, 60 * GB, 8 * GB)
     assert over_budget == ("does_not_fit: needs 20.0 GB; the budget has 18.0 GB left (36.0 GB, less the 8.0 GB "
-                           "reserve and the 10.0 GB this server's builds hold)"), "the budget is net of the reserve (D215 (1))"
+                           "reserve and the 10.0 GB this server's loaded builds may use)"), "the budget is net of the reserve (D215 (1))"
     over_available = fit_problem(20 * GB, 36 * GB, 0, 25 * GB, 8 * GB)
     assert "the machine has 17.0 GB available beyond its reserve (25.0 GB available, 8.0 GB reserved)" in over_available
     assert fit_problem(10 * GB, None, 0, None, 8 * GB) is None, "nothing known: nothing to hold it to"
@@ -194,7 +203,8 @@ def test_a_pinned_build_loads_where_it_fits_and_reports_what_it_holds():
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, size=9 * GB)))
     described = made.describe()
     assert described["data"] == [{"id": "a", "loaded": True, "pinned": True, "busy": 0, "held_bytes": 9 * GB,
-                                  "measured": True}]
+                                  "counted_bytes": 10 * GB, "measured": True, "peak_bytes": 9 * GB}]
+    assert described["memory"]["counted_bytes"] == 10 * GB, "counted at the plan's figure, more than it holds"
     assert described["plan"] == hashlib.sha256(plan(a=entry("a", 10 * GB, pinned=True, size=9 * GB))).hexdigest()
     assert described["memory"]["budget_bytes"] == 36 * GB and described["memory"]["budget_from"] == "metal"
     assert described["memory"]["held_bytes"] == 9 * GB and described["memory"]["reserve_bytes"] == 8 * GB
@@ -212,7 +222,7 @@ def test_a_build_too_large_for_the_machine_is_refused_with_the_numbers_and_never
     row = made.describe()["data"][0]
     assert not row["loaded"] and machine.loaded == []
     assert row["error"].startswith("does_not_fit: needs 38.0 GB; the budget has 27.0 GB left (36.0 GB, less the "
-                                   "9.0 GB reserve and the 0.0 GB this server's builds hold)")
+                                   "9.0 GB reserve and the 0.0 GB this server's loaded builds may use)")
     assert "21.0 GB available beyond its reserve (30.0 GB available, 9.0 GB reserved)" in row["error"]
 
 
@@ -607,3 +617,202 @@ def test_an_owners_python_holding_a_forbidden_library_is_found_without_importing
     assert pytorch_server.forbidden_present(lambda name: object() if name in present else None) == ["peft"]
     source = inspect.getsource(pytorch_server.main)
     assert source.index("forbidden_present()") < source.index("TorchRuntime()")
+
+
+# --- a request's memory counts, and is given back (D220) ---
+
+
+BIG = {"prompt": "x", "steps": 2, "width": 1024, "height": 1024}
+
+
+def test_a_requests_peak_raises_the_builds_figure_and_the_cache_is_given_back():
+    """The 2026-11-30 check: SDXL held 8.7 GB after its one-step 256x256 warm-up, and a 1024x1024
+    request took the process to 18 GB, which stayed. Here a build holds 7 GB and a real picture
+    takes 11 GB more."""
+    made, machine = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    row = made.describe()["data"][0]
+    assert (row["held_bytes"], row["peak_bytes"], row["counted_bytes"]) == (7 * GB, 7 * GB, 10 * GB), \
+        "the warm-up's peak is all that is known: counted at the plan's figure, which is more"
+    released = made.runtime.released
+    made.predict("a", BIG, never_gone)
+    row = made.describe()["data"][0]
+    assert (row["held_bytes"], row["peak_bytes"], row["counted_bytes"]) == (7 * GB, 18 * GB, 18 * GB)
+    assert row["measured"] is True
+    assert made.runtime.released == released + 1 and made.runtime.allocated_now == 7 * GB, \
+        "the cache went back to the machine after the request"
+    made.predict("a", {"prompt": "x", "steps": 1, "width": 256, "height": 256}, never_gone)
+    assert made.describe()["data"][0]["peak_bytes"] == 18 * GB, "only ever raised"
+    assert made.describe()["memory"]["counted_bytes"] == 18 * GB and made.describe()["memory"]["held_bytes"] == 7 * GB
+
+
+def test_the_cache_is_given_back_after_a_failed_or_cancelled_request_too():
+    made, _ = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    build = made.builds["a"]
+    released = made.runtime.released
+    with pytest.raises(Cancelled):
+        made.predict("a", BIG, lambda: True)
+    assert made.runtime.released == released + 1 and made.runtime.allocated_now == 7 * GB
+    assert build.peak == 18 * GB, "a cancelled request's peak is still what it took"
+
+    def fails(**kwargs):
+        made.runtime.allocated_now += 3 * GB
+        made.runtime.cache += 3 * GB
+        raise RuntimeError("out of memory")
+
+    build.pipeline = HeldPipeline(fails)
+    with pytest.raises(RuntimeError):
+        made.predict("a", BIG, never_gone)
+    assert made.runtime.released == released + 2 and made.runtime.allocated_now == 7 * GB
+    assert not build.running and made._active == 0 and build.busy == 0 and not build.worker.locked()
+
+
+def test_a_measurement_is_taken_only_from_a_request_that_ran_alone():
+    """Metal's figure is the whole process's: a request beside another's is not measured."""
+    made, _ = server(budget=100 * GB, available=100 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB),
+                         b=entry("b", 5 * GB, pinned=True, size=5 * GB)))
+    inside, release = threading.Event(), threading.Event()
+    original = made.builds["b"].pipeline
+
+    def held(**kwargs):
+        inside.set()
+        release.wait(5)
+        return original(**kwargs)
+
+    made.builds["b"].pipeline = HeldPipeline(held)
+    beside = threading.Thread(target=made.predict, args=("b", BIG, never_gone))
+    beside.start()
+    assert inside.wait(5)
+    made.predict("a", BIG, never_gone)
+    release.set()
+    beside.join(5)
+    assert made.builds["a"].peak == 7 * GB, "taken beside another request: not a measurement"
+    made.predict("a", BIG, never_gone)
+    assert made.builds["a"].peak == 18 * GB
+
+
+def test_the_fit_check_counts_each_loaded_build_at_its_figure_not_at_what_it_holds_idle():
+    made, _ = server(budget=36 * GB, available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB), b=entry("b", 12 * GB)))
+    made.predict("a", BIG, never_gone)
+    with pytest.raises(DoesNotFit, match=r"needs 12.0 GB; the budget has 10.0 GB left \(36.0 GB, less the 8.0 GB "
+                                         r"reserve and the 18.0 GB this server's loaded builds may use\)"):
+        made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+
+
+def test_what_a_loaded_builds_requests_may_take_is_kept_out_of_what_is_available():
+    made, _ = server(budget=100 * GB, available=30 * GB, reserve=4 * GB)
+    made.apply_plan(plan(reserve=4 * GB, a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB), b=entry("b", 10 * GB)))
+    made.predict("a", BIG, never_gone)  # 23 GB available now, 11 GB of it kept for a's requests
+    with pytest.raises(DoesNotFit, match=r"the machine has 8.0 GB available beyond its reserve \(23.0 GB available, "
+                                         r"4.0 GB reserved, 11.0 GB kept for the loaded builds' requests\)"):
+        made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+
+
+def test_a_yielding_build_makes_room_by_its_figure_and_nothing_is_unloaded_where_that_would_not_be_enough():
+    made, _ = server(budget=36 * GB, available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB), b=entry("b", 20 * GB),
+                         huge=entry("huge", 29 * GB)))
+    made.predict("a", BIG, never_gone)  # a holds 7 GB and is counted at 18
+    with pytest.raises(DoesNotFit, match="needs 29.0 GB"):
+        made.predict("huge", {"prompt": "x", "steps": 1}, never_gone)
+    assert made.builds["a"].loaded, "28 GB is all there would be with a gone: a is not unloaded for nothing"
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    assert not made.builds["a"].loaded and made.builds["b"].loaded, "a gone gives back its 18 GB, not its 7"
+
+
+def test_a_request_the_machine_has_no_room_for_now_is_refused_with_the_numbers_rather_than_run():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    made.predict("a", BIG, never_gone)  # a needs 11 GB beyond what it holds
+    calls = len(made.builds["a"].pipeline.calls)
+    machine.free = 15 * GB  # something else on the machine took memory
+    with pytest.raises(DoesNotFit, match=r"does_not_fit: a request to a needs 11.0 GB beyond what the build holds; "
+                                         r"the machine has 7.0 GB available beyond its reserve \(15.0 GB available, "
+                                         r"8.0 GB reserved\)"):
+        made.predict("a", BIG, never_gone)
+    assert len(made.builds["a"].pipeline.calls) == calls, "not run"
+    assert made.builds["a"].loaded and "error" not in made.describe()["data"][0], "the build itself is fine"
+    machine.free = 19 * GB
+    made.predict("a", BIG, never_gone)
+
+
+def test_the_request_check_is_answered_503_does_not_fit_over_http():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    made.predict("a", BIG, never_gone)
+    machine.free = 15 * GB
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{listening.server_address[1]}", timeout=10) as http:
+            answer = http.post("/v1/predict", json={"model": "a", "inputs": BIG})
+    finally:
+        listening.shutdown()
+    assert answer.status_code == 503 and answer.json()["error"]["type"] == "does_not_fit"
+    assert "needs 11.0 GB beyond what the build holds" in answer.json()["error"]["message"]
+
+
+def test_a_build_with_no_request_seen_is_held_to_what_its_load_and_the_plan_say_and_no_more():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    machine.free = 9 * GB  # 1 GB beyond the reserve; nothing says a request needs more than the build holds
+    made.predict("a", BIG, never_gone)
+    assert made.builds["a"].peak == 18 * GB
+
+
+def test_a_request_running_in_another_build_is_counted_at_its_whole_share():
+    made, machine = server(budget=100 * GB, available=100 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB),
+                         b=entry("b", 10 * GB, pinned=True, size=7 * GB)))
+    made.predict("a", BIG, never_gone)  # a: 11 GB a request
+    inside, release = threading.Event(), threading.Event()
+    original = made.builds["a"].pipeline
+
+    def held(**kwargs):
+        inside.set()
+        release.wait(5)
+        return original(**kwargs)
+
+    made.builds["a"].pipeline = HeldPipeline(held)
+    beside = threading.Thread(target=made.predict, args=("a", BIG, never_gone))
+    beside.start()
+    assert inside.wait(5)
+    try:
+        machine.free = 20 * GB  # b needs 3 GB a request; 12 GB beyond the reserve, 11 of it a's
+        with pytest.raises(DoesNotFit, match=r"the machine has 1.0 GB available beyond its reserve \(20.0 GB "
+                                             r"available, 8.0 GB reserved, 11.0 GB kept for requests running in "
+                                             r"other builds\)"):
+            made.predict("b", BIG, never_gone)
+    finally:
+        release.set()
+        beside.join(5)
+    made.predict("b", BIG, never_gone)
+
+
+def test_a_failed_request_is_given_back_again_once_its_exception_is_handled():
+    """A failure's traceback keeps the pipeline's frames, and their tensors, alive past the release in
+    the request itself: the server releases again once the answer is sent."""
+    made, _ = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, size=7 * GB)))
+
+    def fails(**kwargs):
+        raise RuntimeError("out of memory")
+
+    made.builds["a"].pipeline = HeldPipeline(fails)
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    released = made.runtime.released
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{listening.server_address[1]}", timeout=10) as http:
+            answer = http.post("/v1/predict", json={"model": "a", "inputs": BIG})
+            assert answer.status_code == 500
+            for _ in range(100):
+                if made.runtime.released == released + 2:
+                    break
+                threading.Event().wait(0.02)
+    finally:
+        listening.shutdown()
+    assert made.runtime.released == released + 2, "once in the request, once after its exception was handled"

@@ -21,6 +21,7 @@ import sys
 import httpx
 import pytest
 from gpm_agent import modelhub, pytorch_builds, pytorch_engine, pytorch_install
+from gpm_agent.facts import Probes
 from gpm_agent.installs import InstallRefused, Target
 from gpm_agent.models import ModelWork, Refused
 from gpm_agent.platform import LINUX, MACOS
@@ -134,8 +135,14 @@ def settings_for(tmp_path, **more) -> Settings:
     return made
 
 
-def engine_for(tmp_path, hub=None, spec=SPEC, **settings) -> PytorchFacts:
-    engine = PytorchFacts(settings_for(tmp_path, **settings), hub_transport=(hub or Hub()).transport())
+def a_mac(total=48 * GB) -> Probes:
+    """The machine the agent reads its memory from: a Mac with `total` bytes, whatever runs the test."""
+    return Probes(system=lambda: "Darwin", run=lambda argv: str(total) if argv[:2] == ["sysctl", "-n"] else None)
+
+
+def engine_for(tmp_path, hub=None, spec=SPEC, *, total=48 * GB, **settings) -> PytorchFacts:
+    engine = PytorchFacts(settings_for(tmp_path, **settings), hub_transport=(hub or Hub()).transport(),
+                          probes=a_mac(total))
     engine.set_specs({TAG: checked_spec(TAG, spec)})
     return engine
 
@@ -383,14 +390,21 @@ class Picture:
 
 
 class Pipeline:
+    def __init__(self, runtime):
+        self.runtime = runtime
+
     def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
                  negative_prompt=None, generator=None, callback_on_step_end=None):
+        if width * height > 256 * 256:  # a real picture's working space, kept in the cache until released
+            self.runtime.allocated_now += {grows}
+            self.runtime.cache += {grows}
         return types.SimpleNamespace(images=[Picture()])
 
 
 class Runtime:
     device = "mps"
     allocated_now = 0
+    cache = 0
 
     def unavailable(self):
         return None
@@ -402,7 +416,8 @@ class Runtime:
         return self.allocated_now
 
     def release(self):
-        pass
+        self.allocated_now -= self.cache
+        self.cache = 0
 
     def dtype(self, name):
         return name
@@ -413,7 +428,7 @@ class Runtime:
 
 def loader(entry, runtime):
     runtime.allocated_now += {holds}
-    return Pipeline()
+    return Pipeline(runtime)
 
 
 parser = argparse.ArgumentParser()
@@ -429,10 +444,10 @@ listening.serve_forever()
 '''
 
 
-def with_fake_server(engine, tmp_path, *, budget=36 * GB, available=30 * GB, holds=7 * GB):
+def with_fake_server(engine, tmp_path, *, budget=36 * GB, available=30 * GB, holds=7 * GB, grows=0):
     script = tmp_path / "server_without_torch.py"
     script.write_text(FAKE_SERVER.format(server=str(pathlib.Path(pytorch_engine.__file__).with_name("pytorch_server.py")),
-                                         budget=budget, available=available, holds=holds))
+                                         budget=budget, available=available, holds=holds, grows=grows))
     engine._program = lambda: (sys.executable, str(script), None)
     return engine
 
@@ -459,13 +474,15 @@ async def test_a_pinned_build_is_served_reported_with_what_it_holds_and_stopped_
 
 
 async def test_a_build_that_does_not_fit_is_refused_with_the_numbers_and_reported(tmp_path):
-    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 34 * GB}, reserve_memory_gb=9),
+    """It fits this machine empty (25 GB within 36 GB less the 9 GB reserve), so it is fetched as
+    ever (D220); it does not fit what is available now, so its load is refused."""
+    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 25 * GB}, reserve_memory_gb=9),
                               tmp_path, budget=36 * GB, available=30 * GB)
+    assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG])), "fetched"
     try:
         async with client(engine) as c:
-            with pytest.raises(Exception, match=r"does_not_fit: needs 34.0 GB; the budget has 27.0 GB left .*; the "
-                                                r"machine has 21.0 GB available beyond its reserve \(30.0 GB "
-                                                r"available, 9.0 GB reserved\)"):
+            with pytest.raises(Exception, match=r"does_not_fit: needs 25.0 GB; the machine has 21.0 GB available "
+                                                r"beyond its reserve \(30.0 GB available, 9.0 GB reserved\)"):
                 await engine.hold(c, TAG, pinned=True)
             facts = await engine.describe(c)
             assert facts["models_loaded"] == [] and facts["models_failed"][TAG].startswith("does_not_fit")
@@ -760,3 +777,89 @@ async def test_a_build_refused_on_the_machine_is_not_reported_on_disk_and_a_find
         facts = await engine.describe(c)
         assert [m["tag"] for m in facts["models_on_disk"]] == [TAG] and TAG not in facts["models_failed"], \
             "checked again once the tree changed"
+
+
+# --- a request's memory counts, and a build that can never fit is not fetched (D220) ---
+
+
+async def test_a_requests_peak_becomes_the_builds_figure_kept_by_the_agent_and_reported_to_the_pool(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 9 * GB}), tmp_path,
+                              holds=7 * GB, grows=11 * GB)
+    key = pytorch_engine.measurement_key(directory_name(engine.specs[TAG]), "float16")
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            facts = await engine.describe(c)
+            assert facts["models_loaded_sizes"] == [{"tag": TAG, "digest": COMMIT, "size_bytes": 7 * GB}]
+            assert engine._metal_budget == 36 * GB, "Metal's figure, as the server said it, kept for the next fetch"
+            answer = await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 2}})
+            assert answer.status_code == 200
+            facts = await engine.describe(c)
+            assert facts["models_loaded_sizes"] == [{"tag": TAG, "digest": COMMIT, "size_bytes": 18 * GB}]
+            assert facts["memory"]["held_bytes"] == 7 * GB and facts["memory"]["counted_bytes"] == 18 * GB, \
+                "the cache went back; the build is counted at what a request took"
+            assert engine._measured() == {key: 18 * GB}, "kept in the state directory, by directory and precision"
+            assert engine._plan()["builds"][TAG]["memory_bytes"] == 18 * GB, "the server is told the figure"
+    finally:
+        await engine._stop()
+    again = engine_for(tmp_path, spec={**SPEC, "memory_bytes": 9 * GB})
+    assert again._measured() == {key: 18 * GB}, "and it outlives the agent"
+
+
+async def test_a_build_that_could_never_fit_here_is_refused_before_its_weights_move_and_reported(tmp_path):
+    from gpm_server.supervisor import agents
+
+    hub = Hub()
+    spec = {**SPEC, "memory_bytes": 34 * GB}
+    engine = engine_for(tmp_path, hub, spec=spec)  # a 48 GB Mac: 36 GB until Metal says, less a 9.6 GB reserve
+    work = ModelWork(engine, client(engine), free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+    try:
+        await work.apply({"tags": [TAG], "residency": "pinned", "specs": {TAG: spec}})
+        await work._task
+        said = await work.snapshot()
+    finally:
+        await work.aclose()
+    model = said["models"][0]
+    assert model["error"] == ("does_not_fit: needs 34.0 GB, more than this machine can ever give it: its budget less "
+                              "its reserve is 26.4 GB (three quarters of memory, 36.0 GB, less the 9.6 GB reserve); "
+                              "none of its weights were downloaded")
+    assert not model["on_disk"] and model["pulling"] is None
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}, "no weights fetched"
+    assert not modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG]))
+    assert engine._current() is None, "nothing was started for it"
+    events = agents.model_events({"models": [{"tag": TAG, "error": None}]}, said)
+    assert [kind for kind, _, _ in events] == ["agent_model_does_not_fit"], "the pool's event for it, as at load"
+    assert agents.model_trouble(said, [TAG]).startswith(f"{TAG}: does_not_fit: needs 34.0 GB"), "the host's reason"
+
+
+async def test_with_no_figure_from_the_pool_d207s_estimate_from_the_files_chosen_decides(tmp_path):
+    hub = Hub()
+    engine = engine_for(tmp_path, hub, total=4 * GB)  # 3 GB until Metal says, and a 4 GB reserve
+    with pytest.raises(Exception, match=r"does_not_fit: needs 3\.2 GB, more than this machine can ever give it"):
+        await pull(engine)
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}
+
+
+async def test_once_the_server_has_said_metals_working_set_that_is_the_budget_a_fetch_is_held_to(tmp_path):
+    spec = {**SPEC, "memory_bytes": 28 * GB}
+    engine = engine_for(tmp_path, spec=spec, reserve_memory_gb=10)
+    with pytest.raises(Exception, match=r"its budget less its reserve is 26.0 GB \(three quarters of memory"):
+        await pull(engine)
+    engine._metal_budget = 40 * GB
+    await pull(engine)
+    assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG])), \
+        "28 GB fits Metal's 40 GB less the 10 GB reserve"
+
+
+async def test_with_no_server_running_the_agent_reports_its_own_budget_and_reserve(tmp_path):
+    engine = engine_for(tmp_path)
+    async with client(engine) as c:
+        facts = await engine.describe(c)
+    assert facts["memory"] == {"budget_bytes": 36 * GB, "budget_from": "three quarters of memory",
+                               "reserve_bytes": int(9.6 * GB), "total_bytes": 48 * GB}
+
+
+def test_the_agent_and_its_server_take_the_same_share_until_metal_says():
+    from gpm_agent import pytorch_server
+
+    assert pytorch_engine.UNREAD_BUDGET_SHARE == pytorch_server.UNREAD_BUDGET_SHARE

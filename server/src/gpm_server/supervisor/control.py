@@ -55,7 +55,7 @@ from ..configplan import (
     set_values,
 )
 from ..contract import CONTRACT_VERSION
-from ..directory import HUB, DirectoryStore, build_sizes_gb, read_directory
+from ..directory import HUB, DirectoryStore, build_memory_bytes, build_sizes_gb, read_directory
 from ..engines import INPUTS, KINDS, EngineNotFound, available_engines, get_engine, kinds_of
 from ..hostcheck import test_connection
 from ..hubbuilds import HubUnavailable, valid_search
@@ -103,6 +103,11 @@ def _same_origin(request: Request, allowed_hosts: set[str]) -> bool:
         return True
     host = urlparse(origin).hostname or ""
     return host in allowed_hosts
+
+
+def _whole(value: Any, least: int = 1) -> Optional[int]:
+    """A whole number an agent said, at least `least` — else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= least else None
 
 
 def _held_on_disk(agent_models: Optional[dict[str, Any]]) -> frozenset[str]:
@@ -663,11 +668,16 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             if view is None or not view.reachable or view.facts is None:
                 continue
             engine = view.facts.get("engine") or {}
+            memory = engine.get("memory") if isinstance(engine.get("memory"), dict) else {}
             found[host.host_id] = MachineNow(
                 capabilities=view.derived_capabilities,
                 on_disk=frozenset(m["tag"] for m in engine.get("models_on_disk", [])),
                 free_disk_bytes=(view.facts.get("disk") or {}).get("free_bytes"),
                 chosen_engine=host.chosen_engine,
+                # What the machine's GPU may use and the owner's reserve (D215 (5)), for a build that
+                # can never load there to be said before it is downloaded (D220).
+                memory_budget_bytes=_whole(memory.get("budget_bytes")),
+                memory_reserve_bytes=_whole(memory.get("reserve_bytes"), 0),
             )
         return found
 
@@ -2072,7 +2082,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     def planned(candidate: PoolConfig) -> list[Change]:
         """What a file would cause, with what the running plug-ins refuse among it (D136, D175,
         D210) — so a preview never says a change will work that saving it would refuse."""
-        changes = plan_changes(supervisor.config, candidate, rented_now(), machines_now(), known_connections())
+        changes = plan_changes(supervisor.config, candidate, rented_now(), machines_now(), known_connections(),
+                               memory_figure=lambda *build: build_memory_bytes(supervisor.db, *build))
         refused = supervisor.accounts.refuse(candidate)
         if refused is not None and refused not in {c.refused for c in changes}:
             changes.append(Change("providers", refused, refused=refused))

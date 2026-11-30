@@ -236,7 +236,7 @@ absolute positions, its tokenizer's length — so Whisper starts at 448
 beside a chat model at 8192. A model capped is in the facts: `engine.max_model_len_capped`,
 `{model: {asked, applied}}`.
 
-### The `pytorch` server and its fit check (D216, D215)
+### The `pytorch` server and its fit check (D216, D215, D220)
 
 The agent runs `pytorch_server.py` with the interpreter of the version it installed (or the owner's
 `engine_binary`), isolated (`python -I`), on 127.0.0.1 at the engine URL's port, with one argument
@@ -273,34 +273,57 @@ offloaded** to the processor — on shared memory an offload keeps a second copy
 check) — and no device map is asked for. Loaded means answered: one made-up input (one step, 256×256)
 is run before the build is served.
 
-**Its fit check** (D215 (1), (2), the server's share): before a build loads, the memory it needs
-must fit both what is left of the budget — the working set Metal recommends for the process
+**A build's figure** (D215 (2), D219 (4), D220): the pool's figure from the *set models* body (§7),
+else D207's estimate from its files — weights plus a tenth plus 3 GiB, the pool's own rule — or the
+most this machine saw it need, where that is more. The most it was seen to need is its load and
+warm-up, or any request's peak, whichever is more: after each, the server reads Metal's
+driver-allocated memory (after a synchronize, its cache included) before it empties the cache, and
+the growth over what the process held before is the peak; what the build holds idle is read after
+the cache is emptied. A reading is taken only from a load or request that ran with nothing else in
+the process — no other load or request, no unload — since Metal's figure is the whole process's.
+The agent keeps it by the build's directory and precision in its state directory, only ever raised,
+and reports it as measured (`models_loaded_sizes`); the pool keeps the most by commit and sends it
+back. A figure the server could not read is never reported as measured.
+
+**Its fit check** (D215 (1), (3), the server's share; D220): before a build loads, its figure must
+fit both what is left of the budget — the working set Metal recommends for the process
 (`torch.mps.recommended_max_memory()`, read before every load; until read, three quarters of the
-machine's memory), less the owner's reserve and what this server's builds hold — and what the
-machine has available now (free, inactive and purgeable memory, read from `vm_stat` as the facts
-read it) less the reserve. The reserve is `reserve_memory_gb` in the agent's settings; unset, a
-fifth of the machine's memory and at least 4 GB. What a build needs is the pool's figure from the
-*set models* body (§7), else D207's estimate from its files — weights plus a tenth plus 3 GiB, the
-pool's own rule — or what this machine measured it to hold, where that is more (D219 (4): kept by
-its directory and precision in the state directory, the most it was seen to hold; a measurement
-taken after one small made-up input only ever raises the figure). Where it does not fit, this
-server's builds that may yield are unloaded first, least recently used first: only one the pool did
-not pin, never one serving a request (D215 (3)); memory an unload gave back counts even before the
-system shows it. Nothing is unloaded for a build that would not fit even with every such build
-gone. Then, if it still does not fit, it is refused as
-`does_not_fit`, with the numbers — what it needs, what the budget has left and what is available
-beyond the reserve — as the build's error, never loaded. PyTorch itself is held to the same working
-set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass it), so a load the
-check let through and that grows past it fails rather than swaps. What each build holds is measured
-after its load and warm-up (the growth of the memory Metal's driver has allocated) and reported as
-measured; where it could not be read, the figure it was loaded by stands, not reported as measured.
+machine's memory), less the owner's reserve and what this server's loaded builds are counted at —
+and what the machine has available now (free, inactive and purgeable memory, read from `vm_stat` as
+the facts read it) less the reserve and the working memory of the loaded builds. **Each loaded build
+is counted at its figure, not at what it holds idle**, since any of them may run a request at any
+moment; its working memory is its figure less what it holds idle, kept out of what is available.
+The reserve is `reserve_memory_gb` in the agent's settings; unset, a fifth of the machine's memory
+and at least 4 GB. Where it does not fit, this server's builds that may yield are unloaded first,
+least recently used first: only one the pool did not pin, never one serving a request (D215 (3));
+each gives back its figure to the budget, what it holds to the machine (counted even before the
+system shows it) and its working memory. Nothing is unloaded for a build that would not fit even
+with every such build gone. Then, if it still does not fit, it is refused as `does_not_fit`, with
+the numbers — what it needs, what the budget has left and what is available beyond the reserve and
+the loaded builds' working memory — as the build's error, never loaded. PyTorch itself is held to
+the same working set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass
+it), so a load the check let through and that grows past it fails rather than swaps.
+
+**A build that could never fit is not fetched** (D220): before any weights move — after the JSON
+check, when the files chosen and their sizes are known from the listing — a build whose figure is
+over the machine's budget less the reserve is the build's error, `does_not_fit` with the numbers:
+nothing fetched, nothing reported on disk, the host's reason and the event
+`agent_model_does_not_fit` as for a refused load. The budget is Metal's working set once the server
+has said it, else three quarters of the machine's memory. A build that would fit the machine empty
+but not now is fetched; its load waits for room.
 
 **Requests**: `POST /v1/predict` with the task's inputs, checked against its shape — a declared
 name, of its type, within its bounds, the required ones there; text with no bound of its own held
 to 4,000 characters; anything else `400` — and the predict contract's answer (D178): text to image
 gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `steps` (the
 pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
-is refused. One worker per build: a second request to a build waits for the first. Each request
+is refused. One worker per build: a second request to a build waits for the first. **Before it
+runs**, the machine must have available beyond the reserve the build's working memory — less again
+the working memory of every other build with a request running, counted whole, since what each has
+taken cannot be told apart — else it is answered `503 does_not_fit` with the numbers rather than run
+into swap; a build with no request seen goes by its load's figure or the plan's (D220). **After
+it** — answered, failed or cancelled — its peak is read and the cache emptied, and emptied again
+once a failure's exception has been handled. Each request
 runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a
 load once begun runs to its end — and is stopped
 between steps — the pipeline calls back after each — when the deadline passes or its caller has
@@ -718,12 +741,16 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
-For `pytorch` (D215 (5)): `engine.memory` — the budget (`budget_bytes`, and `budget_from`: `metal`
-or `three quarters of memory`), the owner's reserve, what is available, what its builds hold in
-all (`held_bytes`) and the machine's total, as the server counts them; `engine.models_loaded_sizes`
-— what each loaded build holds, measured after its load; and each build's commit as its `digest`
-in `models_on_disk` and there, so the pool keeps the measurement by commit (D207). A build refused
-by the machine's check or by the fit check is in `models_failed` with the reason.
+For `pytorch` (D215 (5), D220): `engine.memory` — the budget (`budget_bytes`, and `budget_from`:
+`metal` or `three quarters of memory`), the owner's reserve, what is available, what its loaded
+builds hold idle (`held_bytes`) and what the fit check counts them at (`counted_bytes`), and the
+machine's total, as the server counts them; with no server running, the budget, reserve and total
+as the agent counts them. `engine.models_loaded_sizes` — the most each loaded build was measured
+to need (its load and warm-up, or a request's peak); and each build's commit as its `digest` in
+`models_on_disk` and there, so the pool keeps the measurement by commit (D207). A build refused by
+the machine's check or by the fit check is in `models_failed` with the reason; one refused before
+its fetch as one that could never fit is that model's `error` in the agent's answer, as a failed
+pull is.
 
 From facts the pool **derives the host's capabilities** (`apple-silicon`, `cuda`, …) instead of
 trusting what someone typed, and the console can say *before* a change is applied that a model

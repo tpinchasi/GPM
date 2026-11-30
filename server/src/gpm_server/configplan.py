@@ -17,7 +17,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import yaml
 
@@ -62,6 +62,22 @@ class MachineNow:
     #: The engine the agent chose from the machine (`engine.choice`, D161), as the pool holds it;
     #: None where it has not said.
     chosen_engine: Optional[str] = None
+    #: What the machine's GPU may use and the owner's reserve, where its agent says them
+    #: (`engine.memory`, D215 (5)): a build over the one less the other can never load there (D220).
+    memory_budget_bytes: Optional[int] = None
+    memory_reserve_bytes: Optional[int] = None
+
+
+#: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB) — or None where
+#: nothing says. The supervisor passes the pool's own figure (`directory.build_memory_bytes`); the
+#: default is D207's estimate from the catalog's size alone.
+MemoryFigure = Callable[[str, str, Optional[str], Optional[float]], Optional[int]]
+
+
+def _estimated_memory(engine: str, tag: str, revision: Optional[str], size_gb: Optional[float]) -> Optional[int]:
+    from .sizing import memory_estimate_bytes
+
+    return memory_estimate_bytes(size_gb * 1e9) if size_gb else None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -173,12 +189,13 @@ def plan_changes(
     rented: Sequence[RentedNow] = (),
     machines: Optional[Mapping[str, MachineNow]] = None,
     connection_types: Optional[Mapping[str, str]] = None,
+    memory_figure: Optional[MemoryFigure] = None,
 ) -> list[Change]:
     changes: list[Change] = []
     # Everything the pool holds stops a provider's removal; only hosts count as hosts and burn.
     held = list(rented)
     rented = [r for r in held if not r.host_id.startswith("volume:")]
-    changes.extend(_machine_changes(candidate, machines or {}))
+    changes.extend(_machine_changes(candidate, machines or {}, memory_figure or _estimated_memory))
     turned_on = containers_turned_on(current, candidate)
     if turned_on is not None:
         changes.append(turned_on)
@@ -447,13 +464,40 @@ def _where(agent: Any) -> str:
 _PLATFORMS = frozenset({"apple-silicon", "cuda", "rocm"})
 
 
-def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow]) -> list[Change]:
+def _never_loads(missing: Sequence[Any], machine: MachineNow, memory_figure: MemoryFigure) -> list[str]:
+    """Each `pytorch` build about to be downloaded whose figure is over the machine's budget less its
+    reserve, as its agent says them: one that can never load there, not even alone (D220). Said in
+    the plan, not refused: the agent itself refuses it before its weights move."""
+    from .config import PYTORCH_ENGINE
+
+    budget, reserve = machine.memory_budget_bytes, machine.memory_reserve_bytes
+    if not isinstance(budget, int) or not isinstance(reserve, int) or budget <= 0:
+        return []
+    said = []
+    for variant in missing:
+        if variant.engine != PYTORCH_ENGINE:
+            continue
+        repositories = variant.repositories()
+        revision = getattr(repositories[0], "revision", None) if repositories else None
+        try:
+            need = memory_figure(PYTORCH_ENGINE, variant.tag, revision, variant.size_gb)
+        except Exception:  # noqa: BLE001 — a figure not read is a line not said; the agent still refuses
+            need = None
+        if need and need > budget - reserve:
+            said.append(f"{variant.tag} can never load there: it needs {need / 1e9:.1f} GB, the machine's budget less "
+                        f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB")
+    return said
+
+
+def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow],
+                     memory_figure: MemoryFigure = _estimated_memory) -> list[Change]:
     """What applying this would make each delegated machine do — stated before it happens,
     in gigabytes where the catalog says how big a build is."""
     from .catalog import variants_for_host
 
     changes: list[Change] = []
-    sizes = {v.tag: v.size_gb for entry in candidate.catalog.values() for v in entry.variants}
+    builds = {v.tag: v for entry in candidate.catalog.values() for v in entry.variants}
+    sizes = {tag: v.size_gb for tag, v in builds.items()}
     for host in candidate.hosts:
         machine = machines.get(host.id)
         if host.agent is None or machine is None:
@@ -496,6 +540,9 @@ def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow]) 
         detail = f"host {host.id!r}{chose}: its agent will download {missing} ({size}{free})"
         if known and machine.free_disk_bytes is not None and sum(known) * 1e9 > machine.free_disk_bytes:
             detail += " — which does not fit, so the agent will refuse and the host will stay out of routing"
+        never = _never_loads([builds[tag] for tag in missing if tag in builds], machine, memory_figure)
+        if never:
+            detail += " — " + "; ".join(never) + " (its agent refuses it before downloading it)"
         changes.append(Change("agent_download", detail))
     return changes
 

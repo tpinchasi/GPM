@@ -272,17 +272,24 @@ takes — never `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` — checks the fetched f
 its server, which loads the model offline, safetensors only, by the task's own classes.
 
 **Memory.** A model loads only where it fits: within the working set Metal recommends for the GPU
-(about three quarters of the Mac's memory) less your reserve and what the server already holds, and
-within the memory the Mac has free now less your reserve. What a model needs is the pool's estimate
-— its files plus a tenth plus 3 GiB — sent with the build, or what the Mac measured it to hold, if
-more. Where it does not fit, the server unloads its least recently used models that may yield
-(never a pinned host's, never one answering a request) where that would make room, and otherwise
-refuses with the numbers — `does_not_fit: needs 38.0 GB; the budget has 26.4 GB left (36.0 GB, less
-the 9.6 GB reserve and the 0.0 GB this server's builds hold); the machine has 20.4 GB available
-beyond its reserve (30.0 GB available, 9.6 GB reserved)` — as the host's reason in the console and
-an event. Nothing
-is offloaded to the processor: on a Mac that keeps a second copy. A 6.5 GB image model fits a
-48 GB Mac beside other work; a 34 GB one does not, and is refused before it starts.
+(about four fifths of the Mac's memory — 40.2 GB on a 48 GB M4 Pro) less your reserve and what the
+models already loaded may use, and within the memory the Mac has free now less your reserve and what
+the loaded models' requests may take. What a model needs is the most it was seen to need — its load,
+or any request's peak — once it has run; before that, the pool's estimate (its files plus a tenth
+plus 3 GiB) sent with the build. A request takes far more than the model holds idle: SDXL in fp16
+held 8.7 GB loaded, and one 1024×1024 picture took it to about 18 GB. After every request the server
+gives that working memory back to the Mac, and a loaded model is counted at its whole figure, since
+it may be asked for a picture at any moment. Where a model does not fit, the server unloads its
+least recently used models that may yield (never a pinned host's, never one answering a request)
+where that would make room, and otherwise refuses with the numbers — `does_not_fit: needs 38.0 GB;
+the budget has 26.4 GB left (36.0 GB, less the 9.6 GB reserve and the 0.0 GB this server's loaded
+builds may use); the machine has 20.4 GB available beyond its reserve (30.0 GB available, 9.6 GB
+reserved)` — as the host's reason in the console and an event. A request the Mac has no room for
+at that moment is answered `503 does_not_fit` rather than run into swap. A model that could never
+fit the Mac, not even with nothing else loaded, is refused before it is downloaded, and `gpm config
+plan` says so on its download line. Nothing is offloaded to the processor: on a Mac that keeps a
+second copy. Your reserve (`reserve_memory_gb`, by default a fifth of memory) is the dial: with
+SDXL's 18 GB and a 10.3 GB reserve, it loads only while the Mac has about 28 GB free.
 
 **What an app sends** is what the [live-check image
 server](../examples/live-checks/text-to-image-server/server.py) takes — `prompt` (required, up to
