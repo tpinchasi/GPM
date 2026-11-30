@@ -6,6 +6,7 @@ would name it (`engine_binary`); the hub is a stand-in serving a real model file
 """
 
 import asyncio
+import hashlib
 import json
 import socket
 import sys
@@ -17,6 +18,7 @@ pytest.importorskip("onnxruntime")
 onnx = pytest.importorskip("onnx")
 
 from gpm_agent.models import ModelWork, Refused  # noqa: E402
+from gpm_agent import onnx_install  # noqa: E402
 from gpm_agent.onnx_engine import OnnxFacts, build_of  # noqa: E402
 from gpm_agent.settings import Settings  # noqa: E402
 from onnx import TensorProto, helper  # noqa: E402
@@ -260,3 +262,42 @@ def test_a_file_in_a_folder_of_its_repository_is_fetched_and_served(machine):
     for refused in ("owner/nested/../x.onnx", "owner/nested/a__b/model.onnx", "owner/r/" + "f/" * 9 + "model.onnx"):
         with pytest.raises(Exception, match="not an ONNX build"):
             build_of(refused)
+
+
+# --- an agent's upgrade reaches the server it starts (D221) ---
+
+
+def test_a_versions_copy_of_the_server_is_made_the_agents_own_and_left_alone_when_it_is(tmp_path):
+    from gpm_agent.onnx_install import made_current
+
+    copy = tmp_path / "onnx_server.py"
+    copy.write_bytes(b"# an older agent's server")
+    digest = made_current(copy, b"# this agent's server")
+    assert copy.read_bytes() == b"# this agent's server" and not list(tmp_path.glob("*.new"))
+    assert digest == hashlib.sha256(b"# this agent's server").hexdigest()
+    stamp = copy.stat().st_mtime_ns
+    assert made_current(copy, b"# this agent's server") == digest
+    assert copy.stat().st_mtime_ns == stamp, "the same: not written again"
+    gone = tmp_path / "missing" / "onnx_server.py"
+    gone.parent.mkdir()
+    made_current(gone, b"# this agent's server")
+    assert gone.read_bytes() == b"# this agent's server"
+
+
+def test_a_running_server_started_from_another_server_file_is_started_again(machine):
+    async def scenario():
+        await fetched(machine, DOUBLER)
+        machine.set_specs({DOUBLER: OnnxFacts.checked_spec(DOUBLER, SPEC)})
+        async with client(machine) as c:
+            await machine.hold(c, DOUBLER, pinned=True)
+            first = machine._current()
+            assert first["server"] == hashlib.sha256(onnx_install.server_source()).hexdigest()
+            await machine.hold(c, DOUBLER, pinned=True)
+            assert machine._current()["pid"] == first["pid"], "its own server: kept"
+            older = {k: v for k, v in first.items() if k != "server"}  # an older agent's record says none
+            machine._remember(older)
+            await machine.hold(c, DOUBLER, pinned=True)
+            assert machine._current()["pid"] != first["pid"], "an older agent's server: started again"
+            assert (await ask(machine, DOUBLER, [1.5, 2]))["outputs"] == {"v": [3.0, 4.0]}
+
+    asyncio.run(scenario())

@@ -863,3 +863,40 @@ def test_the_agent_and_its_server_take_the_same_share_until_metal_says():
     from gpm_agent import pytorch_server
 
     assert pytorch_engine.UNREAD_BUDGET_SHARE == pytorch_server.UNREAD_BUDGET_SHARE
+
+
+# --- an agent's upgrade reaches the server it starts (D221) ---
+
+
+def test_a_versions_stale_copy_of_the_server_is_rewritten_before_it_starts(tmp_path):
+    engine = engine_for(tmp_path)
+    version_dir = tmp_path / "engines" / "pytorch" / "8192" / "2.15.0"
+    version_dir.mkdir(parents=True)
+    copy = pytorch_install.server_in(version_dir)
+    copy.write_text("raise SystemExit('an older agent server')")
+    record = engine._start(sys.executable, str(copy), [], "2.15.0")
+    try:
+        assert copy.read_bytes() == pytorch_install.server_source(), "made this agent's own before it started"
+        assert record["server"] == hashlib.sha256(pytorch_install.server_source()).hexdigest()
+    finally:
+        import asyncio
+
+        asyncio.run(engine._stop())
+
+
+async def test_a_running_server_started_from_another_server_file_is_started_again(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path), tmp_path)
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            record = engine._current()
+            assert record["server"] == hashlib.sha256(pathlib.Path(engine._program()[1]).read_bytes()).hexdigest()
+            await engine.keep_only(c, [TAG])
+            assert engine._current()["pid"] == record["pid"], "its own server: kept"
+            engine._remember({**record, "server": "0" * 64})  # what an older agent's server file would say
+            await engine.keep_only(c, [TAG])
+            assert engine._current()["pid"] != record["pid"], "started again from the file this agent runs"
+            assert engine._current()["server"] == record["server"]
+            assert (await engine.describe(c))["models_loaded"] == [TAG]
+    finally:
+        await engine._stop()

@@ -45,7 +45,8 @@ import httpx
 from . import facts as machine_facts
 from . import modelhub, pytorch_builds
 from . import platform as host_platform
-from .pytorch_install import program_in, server_argv, server_in
+from .onnx_install import made_current
+from .pytorch_install import SERVER, program_in, server_argv, server_in, server_source
 from .settings import loopback_engine_url_problem
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
@@ -104,6 +105,19 @@ LEAST_RESERVE = 4 * 10**9
 #: The share of the machine's memory taken as the budget until Metal's figure is read: the
 #: server's own (`pytorch_server.UNREAD_BUDGET_SHARE`), held equal by a test.
 UNREAD_BUDGET_SHARE = 0.75
+
+
+def _server_digest(server: Optional[str]) -> Optional[str]:
+    """The digest of the server file this agent would start now (D221): for a version's copy — named
+    as the server is — the server this agent carries, which the copy is made before it starts;
+    otherwise the file as it is. None where nothing is known: a running server is then kept."""
+    if server is None:
+        return None
+    path = Path(server)
+    try:
+        return hashlib.sha256(server_source() if path.name == SERVER else path.read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def memory_estimate_bytes(weights_bytes: int) -> int:
@@ -686,7 +700,10 @@ class PytorchFacts:
             if self.installer is None or not self.installer.starting:
                 await self._stop()
             return None
-        if record is not None and self._alive(record):
+        # A server started from another server file than this agent would start — an older
+        # agent's — is started again (D221).
+        wanted = _server_digest(self._program()[1]) if record is not None else None
+        if record is not None and self._alive(record) and (wanted is None or record.get("server") == wanted):
             if await self._answered_within(client, record, max(15.0, float(record.get("started_at") or 0)
                                                                 + START_TIMEOUT_S - time.time())):
                 return self._write_plan(plan)
@@ -718,6 +735,10 @@ class PytorchFacts:
 
     def _start(self, python: str, server: str, tags: list[str], version: Optional[str]) -> dict[str, Any]:
         state = self._prepare_state()
+        # A version's copy of the server made this agent's own first: an upgrade reaches it (D221).
+        with _refusing(f"could not make {server} this agent's own {PROGRAM}"):
+            served = (made_current(Path(server), server_source()) if Path(server).name == SERVER
+                      else hashlib.sha256(Path(server).read_bytes()).hexdigest())
         with _refusing(f"could not prepare {PROGRAM}'s logs in {state}"):
             logs = state / "logs"
             host_platform.private_dir(logs, exist_ok=True)
@@ -728,7 +749,7 @@ class PytorchFacts:
         except OSError as exc:
             raise _refused(f"could not start {python}: {exc}") from exc
         self._process = process
-        record = {"pid": process.pid, "tags": tags, "argv": argv, "program": python, "version": version,
+        record = {"pid": process.pid, "tags": tags, "argv": argv, "program": python, "version": version, "server": served,
                   "created": host_platform.creation_time(process.pid), "log": str(logs / LOG_FILE),
                   "log_offset": offset, "started_at": time.time()}
         try:

@@ -490,6 +490,14 @@ diffusers, transformers, safetensors and Pillow and says the version. It is refu
 before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is
 the newest PyTorch the agent has a set for.
 
+**The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
+PyTorch's): before the agent starts it, the version's copy is made the same as the server file the
+agent carries — rewritten whole, a new file moved over the old, where it differs — and the start's
+record keeps the digest of the file it ran. A running server whose record says another file than
+the one the agent would start now — one an older agent started, or a record with no digest — is not
+kept: it is stopped and started again, once, so an agent's upgrade reaches the server too. An
+owner's own Python (`engine_binary`) runs the agent's file where it is, and nothing is copied.
+
 **vLLM** (Linux with an NVIDIA card, D157–D159) is a private Python environment per version, made
 with the agent's own interpreter (Python 3.11–3.14, not a free-threaded build: every set's wheels
 are built for the regular ABI, so a free-threaded `3.13t` has none) under
