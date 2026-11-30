@@ -753,7 +753,11 @@ catalog:
   from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held
   equal to the agent's by a test). The agent's own measurement of the build counts where it is
-  more than the pool's figure (D219 (4)). A build the machine's memory cannot take now is the host's reason while it waits,
+  more than the pool's figure (D219 (4)): the most it was seen to need, its load and warm-up or any
+  request's peak (D220), which the pool keeps by commit and sends back. A build whose figure is over
+  a machine's budget less its reserve, as the host's agent says them, can never load there: the
+  agent refuses it before its weights move, and the configuration plan says so on its download
+  line (D220). A build the machine's memory cannot take now is the host's reason while it waits,
   in the agent's words with the numbers (`does_not_fit: needs …`), and an event,
   `agent_model_does_not_fit`.
 

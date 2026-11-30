@@ -9,8 +9,9 @@ import types
 
 import pytest
 from gpm_server.config import PoolConfig
+from gpm_server.configplan import MachineNow, plan_changes
 from gpm_server.db import Database
-from gpm_server.directory import record_measurements
+from gpm_server.directory import build_memory_bytes, record_measurements
 from gpm_server.sizing import memory_estimate_bytes
 from gpm_server.supervisor import agents
 from gpm_server.supervisor.service import Supervisor
@@ -102,3 +103,40 @@ def test_a_build_that_does_not_fit_is_the_hosts_reason_and_an_event_of_its_own()
     assert agents.model_trouble(after, ["drawer"]) == f"drawer: {error}"
     other = {"models": [{"tag": "drawer", "error": "the hub refused", "attempts": 1}]}
     assert agents.model_events(before, other)[0][0] == "agent_model_failed"
+
+
+# --- the plan says a build can never load on a machine before it is downloaded (D220) ---
+
+
+def mac_now(budget=40_200_000_000, reserve=10_300_000_000):
+    return MachineNow(capabilities=frozenset({"apple-silicon"}), on_disk=frozenset(), free_disk_bytes=63 * GB,
+                      memory_budget_bytes=budget, memory_reserve_bytes=reserve)
+
+
+def download_line(candidate, machine, **more):
+    changes = plan_changes(config(), candidate, machines={"mac": machine}, **more)
+    return next(c.detail for c in changes if c.kind == "agent_download")
+
+
+def test_the_plan_says_a_build_that_can_never_load_on_the_machine_before_it_is_downloaded():
+    """The 2026-11-30 check: a 33.7 GB build, about 40.3 GB loaded, on a Mac whose Metal working set
+    is 40.2 GB and whose reserve is 10.3 GB."""
+    line = download_line(config({**DRAWER, "size_gb": 33.7}), mac_now())
+    assert line == ("host 'mac': its agent will download ['drawer'] (about 33.7 GB; 63 GB free there) — drawer can "
+                    "never load there: it needs 40.3 GB, the machine's budget less its reserve is 29.9 GB (its agent "
+                    "refuses it before downloading it)")
+    changes = plan_changes(config(), config({**DRAWER, "size_gb": 33.7}), machines={"mac": mac_now()})
+    assert not [c for c in changes if c.refused], "information in the plan, not a refusal of the apply"
+
+
+def test_a_build_that_fits_or_a_machine_whose_agent_says_no_budget_gets_no_such_word():
+    assert "never load" not in download_line(config({**DRAWER, "size_gb": 6.9}), mac_now())
+    assert "never load" not in download_line(config({**DRAWER, "size_gb": 33.7}), mac_now(budget=None))
+    assert "never load" not in download_line(config(), mac_now()), "nothing knows its size: nothing to say"
+
+
+def test_the_plan_uses_the_pools_own_figure_where_a_host_measured_that_commit(database):
+    measured(database, COMMIT, memory_bytes=31_000_000_000)
+    line = download_line(config({**DRAWER, "size_gb": 6.9}), mac_now(),
+                         memory_figure=lambda *build: build_memory_bytes(database, *build))
+    assert "drawer can never load there: it needs 31.0 GB" in line, "measured by its commit, not estimated"

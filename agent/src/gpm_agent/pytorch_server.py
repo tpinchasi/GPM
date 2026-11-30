@@ -20,14 +20,23 @@ only, with the task's concrete pipeline class from the list — never `Diffusion
 switched off (`DIFFUSERS_DISABLE_REMOTE_CODE=1`) and `TRUST_REMOTE_CODE` removed, before either
 library is imported.
 
-**A build loads only where it fits** (D215): the memory it needs (the pool's figure, the agent's own
-measurement, or D207's estimate — the plan says) must fit both what is left of the budget — on
-Apple silicon the working set Metal recommends, until read three quarters of the machine's memory
-— less what this server's builds hold, and what the machine has available now less the owner's
-reserve. Where it does not, the least recently used builds not pinned and not serving a request are
-unloaded first; then it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to
-the processor: on shared memory an offload keeps a second copy. PyTorch itself is held to the same
-working set, so a load past it fails rather than swaps.
+**A build loads only where it fits** (D215, D220): the memory it needs (the pool's figure, the
+agent's own measurement, or D207's estimate — the plan says) must fit both what is left of the
+budget — on Apple silicon the working set Metal recommends, until read three quarters of the
+machine's memory — less what this server's loaded builds may use, and what the machine has
+available now less the owner's reserve and what the loaded builds' requests may still take. Each
+loaded build is counted at the most it was seen to need (its load and warm-up, or any request's
+peak), never at what it holds idle: any of them may run a request at any moment. Where it does not
+fit, the least recently used builds not pinned and not serving a request are unloaded first; then
+it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to the processor: on
+shared memory an offload keeps a second copy. PyTorch itself is held to the same working set, so a
+load past it fails rather than swaps.
+
+**A request's memory counts, and is given back** (D220): before it runs, the machine must have
+available beyond the reserve what the build needs beyond what it holds idle, else `does_not_fit`;
+after it — answered, failed or cancelled — the peak it reached is read (Metal's driver-allocated
+memory, its cache included, before the cache is emptied), raises the build's figure where it is
+more, and the cache is emptied so the memory goes back to the machine.
 
 One worker per build. A request runs to a deadline and is cancelled between steps when its caller
 goes. This module imports nothing from the agent: it is copied into the private environment and run
@@ -231,17 +240,20 @@ def gb(value: Optional[float]) -> str:
     return "unknown" if value is None else f"{value / GB:.1f} GB"
 
 
-def fit_problem(need: int, budget: Optional[int], held: int, available: Optional[int], reserve: int) -> Optional[str]:
+def fit_problem(need: int, budget: Optional[int], counted: int, available: Optional[int], reserve: int,
+                working: int = 0) -> Optional[str]:
     """Why a build needing `need` bytes does not fit now, with the numbers — or None where it fits
-    both what is left of the budget — what the GPU may use less the owner's reserve — and what is
-    available beyond the reserve (D215 (1))."""
+    both what is left of the budget — what the GPU may use less the owner's reserve and what the
+    loaded builds are counted at (`counted`) — and what is available beyond the reserve and what
+    the loaded builds' requests may still take (`working`) (D215 (1), D220)."""
     problems = []
-    if budget is not None and need > budget - reserve - held:
-        problems.append(f"the budget has {gb(max(budget - reserve - held, 0))} left ({gb(budget)}, less the "
-                        f"{gb(reserve)} reserve and the {gb(held)} this server's builds hold)")
-    if available is not None and need > available - reserve:
-        problems.append(f"the machine has {gb(max(available - reserve, 0))} available beyond its reserve "
-                        f"({gb(available)} available, {gb(reserve)} reserved)")
+    if budget is not None and need > budget - reserve - counted:
+        problems.append(f"the budget has {gb(max(budget - reserve - counted, 0))} left ({gb(budget)}, less the "
+                        f"{gb(reserve)} reserve and the {gb(counted)} this server's loaded builds may use)")
+    if available is not None and need > available - reserve - working:
+        kept = f", {gb(working)} kept for the loaded builds' requests" if working else ""
+        problems.append(f"the machine has {gb(max(available - reserve - working, 0))} available beyond its reserve "
+                        f"({gb(available)} available, {gb(reserve)} reserved{kept})")
     if not problems:
         return None
     return f"does_not_fit: needs {gb(need)}; " + "; ".join(problems)
@@ -390,9 +402,16 @@ class Build:
         #: Why the plan's entry for it is not one this server loads, if it is not.
         self.fault = fault
         self.pipeline: Any = None
+        #: What it holds idle, between requests: measured after its load, warm-up and the cache's
+        #: release — else the plan's figure.
         self.held = 0
         #: Whether `held` was measured, not taken from the plan's figure.
         self.measured = False
+        #: The most it was seen to need in this process: its load and warm-up, or any request's peak
+        #: (D220) — 0 until measured. Kept across an unload: it is what the build takes, not one load.
+        self.peak = 0
+        #: Whether a request is running in its pipeline now (past its worker and its memory check).
+        self.running = False
         self.error: Optional[str] = fault
         self.busy = 0
         self.last_used = 0.0
@@ -411,6 +430,17 @@ class Build:
     @property
     def need(self) -> int:
         return int(self.entry.get("memory_bytes") or 0)
+
+    @property
+    def figure(self) -> int:
+        """What it is counted at while loaded (D220): the most it was seen to need, or the plan's
+        figure where that is more — never what it holds idle, since a request may start at once."""
+        return max(self.need, self.peak) if self.loaded else 0
+
+    @property
+    def working(self) -> int:
+        """What a request may take beyond what it holds idle: its figure less that."""
+        return max(self.figure - self.held, 0) if self.loaded else 0
 
 
 def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
@@ -458,6 +488,11 @@ class Server:
         #: Short: the table of builds. Long: one load at a time, its fit check and evictions inside.
         self._state = threading.Lock()
         self._loading = threading.Lock()
+        #: Loads and requests running now, and how many have begun (or builds been unloaded) in all:
+        #: a measurement is taken only from one that ran with nothing else in the process, since
+        #: Metal's figure is the whole process's (D220).
+        self._active = 0
+        self._starts = 0
         self.why_not: Optional[str] = runtime.unavailable() if runtime is not None else "PyTorch is not loaded"
 
     # --- the plan ---
@@ -542,13 +577,46 @@ class Server:
         total = self.total()
         return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
 
+    def _loaded(self) -> list[Build]:
+        return [b for b in [*self.builds.values(), *self._retiring] if b.loaded]
+
     def held(self) -> int:
-        return sum(b.held for b in [*self.builds.values(), *self._retiring] if b.loaded)
+        """What the loaded builds hold idle."""
+        return sum(b.held for b in self._loaded())
+
+    def counted(self) -> int:
+        """What the loaded builds are counted at in the fit check: each at its figure (D220)."""
+        return sum(b.figure for b in self._loaded())
+
+    def working(self) -> int:
+        """What the loaded builds' requests may take beyond what they hold idle."""
+        return sum(b.working for b in self._loaded())
 
     def memory(self) -> dict[str, Any]:
         budget, source = self.budget()
         return {"budget_bytes": budget, "budget_from": source, "reserve_bytes": self.reserve,
-                "available_bytes": self.available(), "held_bytes": self.held(), "total_bytes": self.total()}
+                "available_bytes": self.available(), "held_bytes": self.held(), "counted_bytes": self.counted(),
+                "total_bytes": self.total()}
+
+    def _begin(self) -> tuple[bool, int]:
+        """A load or a request begins: whether nothing else was running, and its mark. Under `_state`."""
+        alone = self._active == 0
+        self._active += 1
+        self._starts += 1
+        return alone, self._starts
+
+    def _end(self, began: tuple[bool, int]) -> bool:
+        """It ends: whether it ran alone — nothing else began, ran or was unloaded meanwhile."""
+        with self._state:
+            self._active -= 1
+            return began[0] and self._starts == began[1]
+
+    def _allocated(self) -> Optional[int]:
+        return self.runtime.allocated() if self.runtime is not None else None
+
+    def _release(self) -> None:
+        if self.runtime is not None:
+            self.runtime.release()
 
     def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None) -> None:
         """Load `build` where it fits, unloading the least recently used builds that may yield
@@ -570,15 +638,28 @@ class Server:
                 build.error = self.why_not
                 raise ModelFault(self.why_not)
             pipeline = None
+            began: Optional[tuple[bool, int]] = None
             try:
                 self._make_room(build)
-                before = self.runtime.allocated()
+                with self._state:
+                    began = self._begin()
+                before = self._allocated()
                 pipeline = self.loader(build.entry, self.runtime)
                 # Loaded means answered: one made-up input before it is served (D179's rule).
                 RUNNERS[build.entry["task"]](pipeline, WARM_UP, self.runtime, lambda: None)
-                after = self.runtime.allocated()
-                build.measured = before is not None and after is not None and after > before
-                build.held = after - before if build.measured else build.need
+                # The peak of its load and warm-up — Metal's driver-allocated memory, its cache
+                # included — then the cache given back, and what it holds idle (D220).
+                peak = self._allocated()
+                self._release()
+                idle = self._allocated()
+                alone, began = self._end(began), None
+                build.measured = (alone and before is not None and peak is not None and idle is not None
+                                  and idle > before)
+                if build.measured:
+                    build.held = idle - before
+                    build.peak = max(build.peak, peak - before, build.held)
+                else:
+                    build.held = build.need
                 build.error = None
                 build.last_used = self.clock()
                 build.pipeline = pipeline
@@ -588,6 +669,8 @@ class Server:
                 log.warning("%s: %s", build.tag, no)
                 raise
             except Exception as exc:  # noqa: BLE001 — one build that will not load is that build's failure
+                if began is not None:
+                    self._end(began)
                 del pipeline
                 build.pipeline, build.held, build.measured = None, 0, False
                 self.runtime.release()
@@ -598,26 +681,31 @@ class Server:
             self._loading.release()
 
     def _make_room(self, build: Build) -> None:
-        need, base, freed = build.need, None, 0
+        # The most it was seen to need in this process counts too, before the agent's plan says it.
+        need, base, freed = max(build.need, build.peak), None, 0
         while True:
             budget, _ = self.budget()
             read = self.available()
             base = read if base is None else base
             # What the system says is available may lag what an unload here just gave back.
             available = None if read is None else max(read, base + freed) if base is not None else read
-            problem = fit_problem(need, budget, self.held(), available, self.reserve)
-            if problem is None:
-                return
             with self._state:
+                # Each loaded build at its figure, and its requests' share of what is available (D220).
+                counted, working = self.counted(), self.working()
+                problem = fit_problem(need, budget, counted, available, self.reserve, working)
+                if problem is None:
+                    return
                 # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
                 yielding = sorted((b for b in self.builds.values()
                                    if b.loaded and b is not build and not b.pinned and b.busy == 0),
                                   key=lambda b: b.last_used)
-                # Nothing is unloaded for a build that would not fit even with every one of them gone.
-                could_free = sum(b.held for b in yielding)
-                if not yielding or fit_problem(need, budget, self.held() - could_free,
-                                               None if available is None else available + could_free,
-                                               self.reserve) is not None:
+                # Nothing is unloaded for a build that would not fit even with every one of them gone:
+                # each one gone gives back its figure to the budget, what it holds to the machine,
+                # and its requests' share of what is available.
+                if not yielding or fit_problem(
+                        need, budget, counted - sum(b.figure for b in yielding),
+                        None if available is None else available + sum(b.held for b in yielding),
+                        self.reserve, working - sum(b.working for b in yielding)) is not None:
                     raise DoesNotFit(problem)
                 log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
                 freed += yielding[0].held
@@ -627,6 +715,9 @@ class Server:
         if build.pipeline is not None:
             build.pipeline = None
             build.held, build.measured = 0, False
+            # What the process holds changed under any load or request running now: none of them
+            # is measured (D220).
+            self._starts += 1
             if self.runtime is not None:
                 self.runtime.release()
 
@@ -653,7 +744,12 @@ class Server:
                     if gone():
                         raise Cancelled("the caller went")
 
-                return RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+                began, before = self._start_request(build), None
+                try:
+                    before = self._allocated()
+                    return RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+                finally:
+                    self._end_request(build, began, before)
             finally:
                 build.last_used = self.clock()
                 build.worker.release()
@@ -662,13 +758,53 @@ class Server:
                 build.busy -= 1
                 self._drop_retired()
 
+    def _start_request(self, build: Build) -> tuple[bool, int]:
+        """Before a request runs: the machine must have available, beyond the reserve and what
+        requests running in other builds may take, what this one needs beyond what its build
+        holds idle — else `does_not_fit`, with the numbers, rather than run it into swap (D220). A
+        request running in another build is counted at its whole share, what it has taken already
+        included: Metal's figure is the process's, so what each has taken cannot be told apart."""
+        available = self.available()
+        with self._state:
+            need = build.working
+            others = sum(b.working for b in self._loaded() if b is not build and b.running)
+            if need > 0 and available is not None and need > available - self.reserve - others:
+                running = f", {gb(others)} kept for requests running in other builds" if others else ""
+                raise DoesNotFit(
+                    f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds; the "
+                    f"machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
+                    f"({gb(available)} available, {gb(self.reserve)} reserved{running})")
+            build.running = True
+            return self._begin()
+
+    def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int]) -> None:
+        """After a request — answered, failed or cancelled: the peak it reached raises its build's
+        figure where it is more, and the cache goes back to the machine (D220)."""
+        after = self._allocated()
+        self._release()
+        with self._state:
+            build.running = False
+        alone = self._end(began)
+        if alone and build.loaded and build.measured and before is not None and after is not None:
+            build.peak = max(build.peak, build.held + max(after - before, 0))
+
+    def give_back(self) -> None:
+        """Once a failed or cancelled request's exception has been handled: what its frames held —
+        alive until then through the traceback — went to Metal's cache, and goes back now (D220)."""
+        self._release()
+
     def describe(self) -> dict[str, Any]:
         with self._state:
             rows = []
             for tag, build in sorted(self.builds.items()):
                 row: dict[str, Any] = {"id": tag, "loaded": build.loaded, "pinned": build.pinned, "busy": build.busy,
                                        "held_bytes": build.held if build.loaded else 0,
-                                       "measured": build.loaded and build.measured}
+                                       # What the fit check counts it at while loaded (D220).
+                                       "counted_bytes": build.figure,
+                                       # Whether the most it was seen to need was measured here.
+                                       "measured": build.peak > 0}
+                if build.peak:
+                    row["peak_bytes"] = build.peak
                 if build.error and not build.loaded:
                     row["error"] = build.error
                 rows.append(row)
@@ -734,6 +870,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
+            ran_and_failed = False
             try:
                 outputs = server.predict(body["model"], body.get("inputs"), self.gone)
             except LookupError as exc:
@@ -743,15 +880,20 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             except DoesNotFit as exc:
                 self._send(503, {"error": {"message": str(exc), "type": "does_not_fit"}})
             except Cancelled as exc:
+                ran_and_failed = True
                 self._send(504, {"error": {"message": str(exc), "type": "cancelled"}})
             except ModelFault as exc:
                 self._send(503, {"error": {"message": str(exc), "type": "not_loaded"}})
             except Exception as exc:  # noqa: BLE001 — one request's failure is its own, never the server's
+                ran_and_failed = True
                 log.exception("a request to %s failed", body["model"][:200])
                 self._send(500, {"error": {"message": f"the model failed to run: {exc.__class__.__name__}: "
                                            f"{str(exc)[:300]}", "type": "model_fault"}})
             else:
                 self._send(200, {"model": body["model"], "outputs": outputs})
+            if ran_and_failed:
+                # Outside the handler: the exception, its traceback and the frames it kept are gone.
+                server.give_back()
 
     return Handler
 

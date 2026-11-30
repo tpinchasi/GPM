@@ -12,9 +12,12 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
   beside the files chosen;
 - **runs the pool's own server** (`pytorch_server.py`) on loopback with a plan of the builds to
-  serve — each build's directory, its classes, the memory it needs (its own measurement, else the
-  pool's figure from the *set models* body, else D207's estimate) and whether the pool holds it
-  pinned — rewriting the plan as the set changes, which the server reads again without a restart;
+  serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
+  models* body, else D207's estimate, or the most it measured the build to need where that is more)
+  and whether the pool holds it pinned — rewriting the plan as the set changes, which the server
+  reads again without a restart;
+- **refuses a build that could never load here**, not even on an empty machine, before its weights
+  move (D220);
 - **removes a weights directory no build names any more** — only one it made itself, by its
   marker, and never where the machine's owner set `allow_delete: false`.
 
@@ -62,8 +65,9 @@ PROGRAM = "the PyTorch server"
 RECORD_FILE = "pytorch-server.json"
 PLAN_FILE = "pytorch-plan.json"
 LOG_FILE = "pytorch-server.log"
-#: What each build was measured to hold once loaded, by its directory and precision: the agent's
-#: own figure, which counts where it is more than the pool's (D215 (2), D219 (4)).
+#: The most each build was measured to need — its load and warm-up, or any request's peak — by its
+#: directory and precision: the agent's own figure, which counts where it is more than the pool's
+#: (D215 (2), D219 (4), D220).
 MEASURED_FILE = "pytorch-measured.json"
 #: Written first into every weights directory this agent makes: only such a directory is ever
 #: removed as one no build names any more.
@@ -97,6 +101,9 @@ WORKING_SPACE = 3 * 2**30
 #: fifth of the machine's, and at least 4 GB (D215 (1)).
 RESERVE_SHARE = 0.2
 LEAST_RESERVE = 4 * 10**9
+#: The share of the machine's memory taken as the budget until Metal's figure is read: the
+#: server's own (`pytorch_server.UNREAD_BUDGET_SHARE`), held equal by a test.
+UNREAD_BUDGET_SHARE = 0.75
 
 
 def memory_estimate_bytes(weights_bytes: int) -> int:
@@ -208,6 +215,10 @@ class PytorchFacts:
         self._confirmed: Optional[tuple[int, float]] = None
         self._lock = asyncio.Lock()
         self.installer: Any = None
+        #: The working set Metal recommends, as the server last said it; until it has, the budget is
+        #: three quarters of the machine's memory, as the server's own is (D215 (1)).
+        self._metal_budget: Optional[int] = None
+        self._total_bytes: Optional[int] = None
 
     def use_installer(self, installer: Any) -> None:
         self.installer = installer
@@ -280,11 +291,40 @@ class PytorchFacts:
 
     # --- memory (D215) ---
 
+    def _total(self) -> Optional[int]:
+        """The machine's memory, read once: it does not change while the agent runs."""
+        if self._total_bytes is None:
+            self._total_bytes = machine_facts.memory(self.probes).get("total_bytes")
+        return self._total_bytes
+
     def _reserve(self) -> int:
         said = getattr(self.settings, "reserve_memory_gb", None)
         if said is not None:
             return int(float(said) * 1e9)
-        return default_reserve(machine_facts.memory(self.probes).get("total_bytes"))
+        return default_reserve(self._total())
+
+    def _budget(self) -> tuple[Optional[int], str]:
+        """What the GPU may use: Metal's working set where the server has said it, else three
+        quarters of the machine's memory, as the server's own fit check counts it until it reads one."""
+        if self._metal_budget:
+            return self._metal_budget, "metal"
+        total = self._total()
+        return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
+
+    def _never_fits(self, need: int) -> Optional[str]:
+        """Why a build needing `need` bytes can never load here, not even with nothing else loaded —
+        its figure over the budget less the owner's reserve — or None (D220). A build that fits an
+        empty machine but not now is no such build: it is fetched, and its load waits for room."""
+        budget, source = self._budget()
+        if budget is None:
+            return None
+        reserve = self._reserve()
+        if need <= budget - reserve:
+            return None
+        said = "the working set Metal recommends" if source == "metal" else source
+        return (f"does_not_fit: needs {need / 1e9:.1f} GB, more than this machine can ever give it: its budget less "
+                f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB ({said}, {budget / 1e9:.1f} GB, less the "
+                f"{reserve / 1e9:.1f} GB reserve); none of its weights were downloaded")
 
     def _measured(self) -> dict[str, int]:
         try:
@@ -296,7 +336,8 @@ class PytorchFacts:
         return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, int) and v > 0}
 
     def _remember_measurements(self, held: dict[str, int]) -> None:
-        """What each loaded build holds, by directory, the most it was seen to hold kept."""
+        """The most each build was seen to need — its load and warm-up, or any request's peak (D220) —
+        by directory and precision: only ever raised."""
         known = self._measured()
         changed = {d: n for d, n in held.items() if n > known.get(d, 0)}
         if not changed:
@@ -310,9 +351,8 @@ class PytorchFacts:
             log.warning("what the pytorch builds hold could not be recorded in %s", self._state_dir)
 
     def _need(self, spec: dict[str, Any], directory: Path, size: int) -> int:
-        """The memory a build needs loaded (D215 (2), D219 (4)): the pool's figure, else D207's
-        estimate from its files — or what this machine measured it to hold, where that is more. A
-        measurement is taken after one small made-up input, so it stands in for no more than that."""
+        """The memory a build needs loaded (D215 (2), D219 (4), D220): the pool's figure, else D207's
+        estimate from its files — or the most this machine saw it need, where that is more."""
         stated = spec.get("memory_bytes") or memory_estimate_bytes(size)
         return max(stated, self._measured().get(measurement_key(directory.name, spec["dtype"]), 0))
 
@@ -385,16 +425,24 @@ class PytorchFacts:
             held: dict[str, int] = {}
             for row in said["data"]:
                 tag = row["id"]
+                # The most the build was seen to need — its load and warm-up, or any request's peak
+                # (D220) — and only a figure the server measured: one it took from the plan is none.
+                amount, spec = row.get("peak_bytes"), self.specs.get(tag)
+                peak = (amount if row.get("measured") is True and isinstance(amount, int)
+                        and not isinstance(amount, bool) and 0 < amount <= MOST_MEMORY and spec is not None else None)
+                if peak is not None:
+                    held[measurement_key(directory_name(spec), spec["dtype"])] = peak
                 if row.get("loaded") is True:
                     loaded.append(tag)
-                    amount, spec = row.get("held_bytes"), self.specs.get(tag)
-                    # Only a figure the server measured: one it took from the plan is no measurement.
-                    if row.get("measured") is True and isinstance(amount, int) and amount > 0 and spec is not None:
-                        held[measurement_key(directory_name(spec), spec["dtype"])] = amount
-                        sizes.append({"tag": tag, "digest": spec["revision"], "size_bytes": amount})
+                    if peak is not None:
+                        sizes.append({"tag": tag, "digest": spec["revision"], "size_bytes": peak})
                 elif row.get("error"):
                     failed[tag] = str(row["error"])[:500]
             self._remember_measurements(held)
+            memory = said.get("memory") if isinstance(said.get("memory"), dict) else {}
+            budget = memory.get("budget_bytes")
+            if memory.get("budget_from") == "metal" and isinstance(budget, int) and budget > 0:
+                self._metal_budget = budget
         elif record is not None and not alive and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
@@ -403,14 +451,20 @@ class PytorchFacts:
             "name": self.name, "answers": alive and await self._answers(client), "version": version,
             "binary": python, "models_on_disk": on_disk, "models_loaded": sorted(loaded),
             "models_failed": failed,
-            # What each loaded build holds, measured after its load (D207, D215 (5)).
+            # What each loaded build needs, the most it was measured to (D207, D215 (5), D220).
             "models_loaded_sizes": sizes,
         }
         if said is not None and isinstance(said.get("memory"), dict):
             # The budget and what is held and available, as the server counts them (D215 (5)).
             described["memory"] = {k: v for k, v in said["memory"].items()
                                    if k in ("budget_bytes", "budget_from", "reserve_bytes", "available_bytes",
-                                            "held_bytes", "total_bytes")}
+                                            "held_bytes", "counted_bytes", "total_bytes")}
+        else:
+            # No server to ask: the budget and reserve as this agent counts them, so the pool's plan
+            # can say a build will never load here before it is downloaded (D220).
+            budget, source = self._budget()
+            described["memory"] = {"budget_bytes": budget, "budget_from": source, "reserve_bytes": self._reserve(),
+                                   "total_bytes": self._total()}
         if said is not None and said.get("unavailable"):
             described["detail"] = str(said["unavailable"])[:300]
         return described
@@ -499,6 +553,11 @@ class PytorchFacts:
                                                   include=spec["include"])
         for path in set(texts_wanted) - set(checked.files):
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
+        # A build that could never load here, not even on an empty machine, is refused before its
+        # weights move: by the pool's figure, else D207's estimate from the files chosen (D220).
+        never = await asyncio.to_thread(self._never_fits, self._need(spec, directory, checked.size_bytes))
+        if never is not None:
+            raise _refused(never)
         async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=list(checked.files),
                                              into=directory.name, revision=spec["revision"]):
             yield progress
