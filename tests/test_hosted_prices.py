@@ -78,14 +78,15 @@ def test_openrouter_and_together_listings_are_read_as_dollars_per_million():
 # --- the public price list ---
 
 
-def test_the_price_list_proposes_only_its_providers_chat_models():
+def test_the_price_list_proposes_only_its_providers_token_models():
     prices = PriceList(hosted_prices.PRICE_LIST_URL, fake_fetch())
     found = asyncio.run(prices.prices("anthropic", ["claude-x", "gpt-z"]))
     assert found == {"claude-x": {"input": 3.0, "output": 15.0, "cached_input": 0.3, "cache_write": 3.75}}, \
         "an OpenAI model is never proposed for Anthropic's API"
     assert asyncio.run(prices.prices("groq", ["llama-y"]))["llama-y"] == {"input": 0.05, "output": 0.08}
     found = asyncio.run(prices.prices("openai", ["gpt-z", "embed-w", "bad-v", "unknown"]))
-    assert list(found) == ["gpt-z"], "an embedding, a negative price and an unknown id propose nothing"
+    assert list(found) == ["gpt-z", "embed-w"], "a negative price and an unknown id propose nothing"
+    assert found["embed-w"]["output"] == 0.0, "an embedding is priced by its input; its output costs nothing"
     assert asyncio.run(prices.prices(None, ["claude-x"])) == {}, "a provider of no preset gets nothing from it"
 
 
@@ -367,11 +368,12 @@ def test_choosing_pictures_for_a_model_asks_for_the_prices_a_picture_is_held_at(
             document.querySelector('#provider-dialog form').requestSubmit(); true""")
         page.until("document.getElementById('provider-dialog').textContent.includes('2 model(s) offered')", within=20, what="the test")
         _click(page, "Choose models", "document.getElementById('provider-dialog')")
-        page.until("!!document.querySelector('.model-row[data-tag=\"provider-gpt\"] select')", within=10, what="the models")
+        page.until("!!document.querySelector('.model-row[data-tag=\"provider-gpt\"] input[data-kind]')", within=10, what="the models")
         page.js("""{
             const row = document.querySelector('.model-row[data-tag="provider-gpt"]');
             const box = row.querySelector('input[type=checkbox]'); box.checked = true; box.dispatchEvent(new Event('change'));
-            const does = row.querySelector('select'); does.value = 'image'; does.dispatchEvent(new Event('change')); } true""")
+            for (const [kind, on] of [['chat', false], ['embed', false], ['image', true]]) {
+              const tick = row.querySelector(`input[data-kind="${kind}"]`); tick.checked = on; tick.dispatchEvent(new Event('change')); } } true""")
         labels = page.js("[...document.querySelectorAll('.model-row[data-tag=\"provider-gpt\"] input.price')].map(i => i.placeholder)")
         assert labels[0] == "$/picture" and "$/1M image out" in labels
         page.js("""{
@@ -385,3 +387,98 @@ def test_choosing_pictures_for_a_model_asks_for_the_prices_a_picture_is_held_at(
         assert "$0.04/picture" in page.js("document.querySelector('.hosted-card[data-hosted=\"painting\"]').textContent")
     variant = yaml.safe_load(pool.path.read_text())["catalog"]["provider-gpt"]["variants"][0]
     assert variant["serves"] == ["image"] and variant["price"] == {"per_image": 0.04}
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+@pytest.mark.timeout(180)
+def test_a_model_ticked_for_chat_and_pictures_asks_for_both_prices_and_serves_both(pool):  # noqa: F811
+    from test_hosted_providers import ADMIN_KEY, _click
+
+    with open_page(f"{pool.control}/ui/#providers") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.until("document.body.textContent.includes('No provider yet')", within=30, what="the screen")
+        _click(page, "Add provider")
+        page.until("[...document.querySelectorAll('.plugin-tile')].some(t => t.textContent.includes('Another OpenAI-format API'))",
+                   within=10, what="the choices")
+        page.js("[...document.querySelectorAll('.plugin-tile')].find(t => t.textContent.includes('Another OpenAI-format API')).click(); true")
+        page.until("!!document.querySelector('#hosted-url')", within=10, what="the key step")
+        page.js(f"""
+            const set = (sel, v) => {{ const f = document.querySelector(sel); f.value = v; f.dispatchEvent(new Event('input', {{bubbles: true}})); }};
+            set('#hosted-id', 'both'); set('#hosted-url', {json.dumps(pool.provider_url + '/v1')});
+            set('#provider-dialog input[data-secret]', {json.dumps(KEY)});
+            document.querySelector('#provider-dialog form').requestSubmit(); true""")
+        page.until("document.getElementById('provider-dialog').textContent.includes('2 model(s) offered')", within=20, what="the test")
+        _click(page, "Choose models", "document.getElementById('provider-dialog')")
+        page.until("!!document.querySelector('.model-row[data-tag=\"provider-gpt\"] input[data-kind]')", within=10, what="the models")
+        ticked = page.js("[...document.querySelectorAll('.model-row[data-tag=\"provider-gpt\"] input[data-kind]')]"
+                         ".filter(t => t.checked).map(t => t.dataset.kind)")
+        assert ticked == ["chat", "embed"], "nothing said: chat and embeddings, as the catalog reads it"
+        page.js("""{
+            const row = document.querySelector('.model-row[data-tag="provider-gpt"]');
+            const box = row.querySelector('input[type=checkbox]:not([data-kind])'); box.checked = true; box.dispatchEvent(new Event('change'));
+            const tick = row.querySelector('input[data-kind="image"]'); tick.checked = true; tick.dispatchEvent(new Event('change'));
+            const prices = [...row.querySelectorAll('input.price')];
+            const by = (label) => prices.find(i => i.placeholder === label);
+            for (const [label, v] of [['$/1M in', '1'], ['$/1M out', '2'], ['$/picture', '0.04']]) {
+              const f = by(label); f.value = v; f.dispatchEvent(new Event('input', {bubbles: true})); } } true""")
+        labels = page.js("[...document.querySelectorAll('.model-row[data-tag=\"provider-gpt\"] input.price')].map(i => i.placeholder)")
+        assert "$/1M in" in labels and "$/picture" in labels and labels.count("$/1M in") == 1, labels
+        _click(page, "Continue", "document.getElementById('provider-dialog')")
+        page.until("!document.querySelector('#provider-dialog .wizard-nav button.primary').disabled", within=20, what="the plan to load")
+        _click(page, "Add it", "document.getElementById('provider-dialog')")
+        page.until("!document.getElementById('provider-dialog').open", within=20, what="the save")
+    variant = yaml.safe_load(pool.path.read_text())["catalog"]["provider-gpt"]["variants"][0]
+    assert variant["serves"] == ["chat", "embed", "image"]
+    assert variant["price"] == {"input": 1.0, "output": 2.0, "per_image": 0.04}
+
+
+def test_what_the_console_ticks_is_written_and_a_caller_without_ticks_keeps_the_old_rule(pool):  # noqa: F811
+    def saved(host_id, models):
+        body = {"id": host_id, "engine": "openai-api", "base_url": pool.provider_url + "/v1", "credential": KEY,
+                "models": models}
+        answer = api(pool, "POST", "/pool/hosted", json=body)
+        if answer.status_code == 400 and answer.json().get("error") == "not_confirmed":
+            value = next(c["value"] for c in answer.json()["changes"] if c.get("requires_retype"))
+            answer = api(pool, "POST", "/pool/hosted", json={**body, "confirm": value})
+        assert answer.status_code == 200, answer.text
+        return yaml.safe_load(pool.path.read_text())["catalog"]
+
+    price = {"input": 1.0, "output": 2.0}
+    catalog = saved("ticks", [
+        {"name": "both", "tag": "provider-gpt", "price": price, "serves": ["chat", "embed"], "ticked": True},
+        {"name": "talk", "tag": "provider-claude", "price": price, "serves": ["chat"], "ticked": True}])
+    assert "serves" not in catalog["both"]["variants"][0], "chat and embeddings: what saying nothing means"
+    assert catalog["talk"]["variants"][0]["serves"] == ["chat"], "chat alone, as ticked"
+    catalog = saved("old", [{"name": "older", "tag": "provider-gpt", "price": price, "serves": ["chat"]}])
+    assert "serves" not in catalog["older"]["variants"][0], "a caller without ticks: as before"
+    nothing = api(pool, "POST", "/pool/hosted", json={
+        "id": "none", "engine": "openai-api", "base_url": pool.provider_url + "/v1", "credential": KEY,
+        "models": [{"name": "nothing", "tag": "provider-gpt", "price": price, "serves": [], "ticked": True}]})
+    assert nothing.status_code == 400 and "tick at least one" in nothing.text
+
+
+def test_a_responses_model_is_priced_as_chat_and_an_embedding_is_proposed_as_one():
+    table = {"gpt-pro-x": {"litellm_provider": "openai", "mode": "responses", "input_cost_per_token": 2.1e-05,
+                           "output_cost_per_token": 0.000168},
+             "embed-w": LIST["embed-w"],
+             "whisper-x": {"litellm_provider": "openai", "mode": "audio_transcription", "input_cost_per_second": 0.0001},
+             "transcribe-x": {"litellm_provider": "openai", "mode": "audio_transcription", "input_cost_per_token": 2.5e-06,
+                              "input_cost_per_audio_token": 6e-06, "output_cost_per_token": 1e-05},
+             "gemini/gemini-embed-x": {"litellm_provider": "gemini", "mode": "embedding", "input_cost_per_token": 1.5e-07,
+                                       "output_cost_per_token": 0}}
+
+    async def fetch(url, most=None):
+        return json.dumps(table).encode()
+
+    price_list = hosted_prices.PriceList("https://list.example/p.json", fetch)
+    found, _ = asyncio.run(hosted_prices.proposed("openai", ["gpt-pro-x", "embed-w", "whisper-x", "transcribe-x"], {},
+                                                  price_list))
+    assert found["gpt-pro-x"] == {"price": {"input": 21.0, "output": 168.0}, "source": "price_list"}, \
+        "a chat model filed under OpenAI's Responses API is priced, never left at nothing"
+    assert found["embed-w"]["serves"] == ["embed"]
+    assert found["whisper-x"] == {"price": {"per_minute": 0.006}, "source": "price_list", "serves": ["transcribe"]}
+    assert found["transcribe-x"]["price"] == {"input": 6.0, "output": 10.0}, "audio heard at the dearer input price"
+    gemini, _ = asyncio.run(hosted_prices.proposed("gemini", ["models/gemini-embed-x"], {}, price_list))
+    assert gemini["models/gemini-embed-x"]["serves"] == ["embed"], "what it does, read under `models/` as its price is"

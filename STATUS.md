@@ -62,13 +62,13 @@ balance is counted down from (a typed balance can be older than the retention).
   OpenAI's pictures, speech and live voice need an OpenAI key on the pool, typed by the owner on the
   Providers screen; then one low `gpt-image-1-mini` square (about half a cent), one short `tts-1`
   sentence, a few `gpt-realtime-mini` answers (a session needs about $1.36 of budget room).
-- **D223 merged (#134)** (2026-12-01, rebased onto S21 as gpm-server 0.68.0): the *Google Gemini*
-  preset and OpenAI shown as ChatGPT's; `~/gpm-pool` restarted on it. **D229 (this change)** closes
-  its four gaps: the provider's own words when the pool gives up after its refusals; Google's
-  `limit: 0` 429 tried elsewhere at once rather than waited for; names proposed without `models/`; a new
-  hosted API shown as *checking…*. Gemini's chat on `~/gpm-pool` is the remaining check (about five
-  tiny requests with `gemini-3.5-flash-lite`: ids, counts against `total_tokens`, a stream with and
-  without usage asked, an embedding, the cost recorded).
+- **D223 (#134) and D229 (#135) merged; D230 (this change)**: the console's ticks for what a hosted
+  model does (several at once), the list's `responses`/`embedding` models proposed, and a request
+  only out-of-money providers could serve told so. **The live checks wait for credit**: the owner's
+  Gemini project (prepaid, depleted) and OpenAI account (no credit) both answered out of money on
+  2026-12-01. Once credited and *Money is back* pressed on both cards: Gemini's five chat requests
+  (`gemini-flash-lite`, `gemini-embedding`, already in `~/gpm-pool`), then OpenAI's picture,
+  sentence and live-voice session (`openai-picture`, `openai-voice`, `openai-live`).
 - **D222 merged (#131) and checked**: two SDXL pictures each right after a cold load went through on
   the first request (load 5–10 s, then 61 s).
 
@@ -235,6 +235,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **D229 merged (#135)**; `~/gpm-pool` on it, with the check's models added (Gemini chat and embeddings; OpenAI's `gpt-image-1-mini`, `tts-1`, `gpt-realtime-2.1-mini`). Both accounts answered **out of money** (Gemini `402` prepay credits depleted; OpenAI `credit_balance_exhausted`): read as such, $0 spent. `gpt-5.2-pro` repriced from "paid by plan" to $21/$168 per million on the owner's word. **D230** built: the console's ticks for what a model does, `responses`/`embedding` proposals, and the out-of-money message. |
 | 2026-12-01 | **D223 merged (#134)** after a rebase onto S21 (gpm-server 0.68.0; suite 3693 passed); `~/gpm-pool` restarted on it. **D229** built on the owner's word, "fix the four gemini gaps": a give-up carries the provider's own words; a `limit: 0` 429 is tried on another host, never waited for; names without `models/`; *checking…* for a new hosted API. |
 | 2026-12-01 | **D223 rebased onto S21 and merged** on the owner's word: the Gemini preset and OpenAI shown as ChatGPT's, now gpm-server 0.68.0; conflicts only in the docs (D223 placed before D224; both changelog entries kept). |
 | 2026-12-01 | **S21 answered and built** on `story/s21-hosted-capabilities`: hosted pictures (generate, edit by JSON or form), speech and live voice (OpenAI's Realtime API over a WebSocket, one answer always held ahead), each held and charged by its own price; links fetched into answers under SSRF rules; a `pytorch` text-to-image build answering OpenAI's picture path by translation, the hosted API taking what it cannot; OpenRouter's `/images`; console proposals by the list's `mode`; SDK `images`, `edit_image`, `speech`, `realtime`. Research found OpenAI's video API shut down (2026-09-24), so video is not served. D224–D228. Merged (#132) on a green local suite (3684 passed) after two independent reviews. Live check: SDXL through `/v1/images/generations` (125 s, $0); a Gemini picture refused 404 by Google, whose compatible picture path is Imagen's alone ($0). |

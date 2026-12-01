@@ -1777,17 +1777,21 @@ const MEDIA_PRICE_FIELDS = {
     { key: "image_input", label: "$/1M image in", hint: "The provider's price: $ per million image tokens seen" },
   ],
 };
-// What a model of an OpenAI-format API does, as the dialog offers it.
-const HOSTED_DOES = [
-  { key: "chat", label: "chat", serves: ["chat"] },
-  { key: "image", label: "pictures", serves: ["image"] },
-  { key: "speech", label: "speech", serves: ["speech"] },
-  { key: "realtime", label: "live voice", serves: ["realtime"] },
+// What a model of an OpenAI-format API may do, ticked in the dialog — as many as it does; each
+// request is held at the price of what it asks for, read from its path (S21).
+const HOSTED_KINDS = [
+  { key: "chat", label: "chat" },
+  { key: "embed", label: "embeddings" },
+  { key: "image", label: "pictures" },
+  { key: "speech", label: "speech" },
+  { key: "realtime", label: "live voice" },
+  { key: "transcribe", label: "transcription" },
+  { key: "rerank", label: "ranking" },
 ];
-// A saved model's `serves` as one of those, or null where it is something else (embeddings alone,
-// transcription, ranking), which the dialog keeps as it was.
-const hostedDoes = (serves) => HOSTED_DOES.find((o) => serves && serves.length === 1 && serves[0] === o.key)?.key
-  || (!serves || (serves.includes("chat") && serves.every((k) => ["chat", "embed"].includes(k))) ? "chat" : null);
+// What a model that says nothing does: chat and embeddings, as the catalog reads it.
+const UNSAID_KINDS = ["chat", "embed"];
+const TOKEN_KINDS = ["chat", "embed", "rerank", "transcribe"];
+const PER_MINUTE_FIELD = { key: "per_minute", label: "$/minute", hint: "The provider's price: $ per minute of audio transcribed" };
 // The figures a saved price names beyond the per-token ones the card's columns show.
 function mediaPriceWords(price) {
   if (!price || price.plan) return "";
@@ -1811,24 +1815,43 @@ function mediaPriceWords(price) {
 const appName = (tag) => (tag.startsWith("models/") ? tag.slice("models/".length) : tag);
 
 // Whether a model's price says what its kind is held at (the catalog's own rule, `Price.prices`).
-function pricedFor(m) {
-  const p = m.price || {};
-  if (p.plan) return true;
-  const kind = (m.serves || ["chat"])[0];
+function pricedForKind(p, kind) {
   const tokens = p.input !== undefined && p.output !== undefined;
   if (kind === "image") return p.per_image !== undefined;
   if (kind === "speech") return p.per_million_characters !== undefined || p.per_second !== undefined;
   if (kind === "realtime") return tokens && p.audio_input !== undefined && p.audio_output !== undefined;
-  if (kind === "transcribe") return tokens || p.per_minute !== undefined;
-  return tokens;
+  return tokens || p.per_minute !== undefined;
+}
+function pricedFor(m) {
+  const p = m.price || {};
+  if (m.serves && !m.serves.length) return false;  // nothing ticked: it would serve nothing
+  if (p.plan) return true;
+  return (m.serves || UNSAID_KINDS).every((kind) => pricedForKind(p, kind));
+}
+// Models with nothing ticked, said before any price: no price can make them serve anything.
+function unticked(models) {
+  const none = models.filter((m) => m.serves && !m.serves.length);
+  return none.length ? `Tick what ${none.map((m) => m.name).join(", ")} ${none.length === 1 ? "does" : "do"}: chat, pictures, speech…` : "";
 }
 function priceNeeded(m) {
-  const kind = (m.serves || ["chat"])[0];
+  const p = m.price || {};
+  const kind = (m.serves || UNSAID_KINDS).find((k) => !pricedForKind(p, k)) || "chat";
   return {
     image: "the provider's price per picture (its dearest size and quality)",
     speech: "the provider's price per million characters or per second",
     realtime: "the provider's text and audio prices in and out",
   }[kind] || "the provider's input and output prices";
+}
+// The price fields for what a model does: every ticked kind's, each figure once.
+function priceFieldsFor(kinds, format) {
+  const fields = [];
+  const add = (list) => { for (const f of list) if (!fields.some((g) => g.key === f.key)) fields.push(f); };
+  if (kinds.some((k) => TOKEN_KINDS.includes(k)) || !kinds.length) {
+    add(PRICE_FIELDS.filter((f) => f.key !== "cache_write" || format === "Anthropic"));
+  }
+  if (kinds.includes("transcribe")) add([PER_MINUTE_FIELD]);
+  for (const kind of ["realtime", "image", "speech"]) if (kinds.includes(kind)) add(MEDIA_PRICE_FIELDS[kind]);
+  return fields;
 }
 const PRICE_SOURCE = {
   provider: "price from the provider's API",
@@ -2037,10 +2060,9 @@ function modelsPicker(offered, current, format, proposals = {}) {
   const list = el("div", { class: "models-picker" });
   const byPlan = el("input", { id: "models-plan", type: "checkbox",
     checked: (current.length ? current.every((m) => m.price?.plan) : Boolean(proposals.paid_by_plan)) || undefined });
-  const fieldsFor = (m, tag, does, typed = {}) => {
+  const fieldsFor = (m, tag, kinds, typed = {}) => {
     const from = m?.price && !m.price.plan ? m.price : proposed[tag]?.price?.plan ? null : proposed[tag]?.price;
-    const fields = MEDIA_PRICE_FIELDS[does] || PRICE_FIELDS.filter((f) => f.key !== "cache_write" || format === "Anthropic");
-    return fields.map((f) => {
+    return priceFieldsFor(kinds, format).map((f) => {
       const input = el("input", { type: "number", min: "0", step: "any", inputmode: "decimal",
         value: typed[f.key] ?? from?.[f.key] ?? "",
         "aria-label": `${tag}: ${f.hint}`, title: f.hint, placeholder: f.label, class: "price" });
@@ -2052,24 +2074,31 @@ function modelsPicker(offered, current, format, proposals = {}) {
     const on = el("input", { type: "checkbox", checked: kept ? true : undefined, "aria-label": `Offer ${tag}` });
     const name = el("input", { type: "text", value: kept ? kept.name : appName(tag), autocomplete: "off", spellcheck: "false",
       "aria-label": `Name apps ask for ${tag} by`, class: "mono" });
-    // What it does (S21): as saved, else as the public list says, else chat. A model saved as
-    // something the dialog does not offer (embeddings, transcription, ranking) keeps that.
-    const savedServes = kept?.serves || null;
-    const startDoes = hostedDoes(savedServes) ?? (savedServes ? null : hostedDoes(proposed[tag]?.serves) ?? "chat");
-    const does = format === "Anthropic" || startDoes === null ? null
-      : el("select", { "aria-label": `What ${tag} does`, title: "What apps ask this model for: each is held at its own price before it is sent" },
-        HOSTED_DOES.map((o) => el("option", { value: o.key, selected: o.key === startDoes || undefined }, o.label)));
+    // What it does (S21): as saved, else as the public list says, else chat and embeddings —
+    // ticked, as many as it does; only corrected here where the list is wrong. Anthropic's
+    // format is chat alone.
+    const startKinds = format === "Anthropic" ? ["chat"] : (kept?.serves || proposed[tag]?.serves || UNSAID_KINDS);
+    const ticks = format === "Anthropic" ? null : HOSTED_KINDS.map((k) => ({
+      key: k.key,
+      box: el("input", { type: "checkbox", checked: startKinds.includes(k.key) || undefined,
+        "aria-label": `${tag} does ${k.label}`, "data-kind": k.key }),
+      label: k.label,
+    }));
+    const kindsOf = () => (ticks ? ticks.filter((t) => t.box.checked).map((t) => t.key) : ["chat"]);
+    const does = ticks ? el("span", { class: "row tight model-kinds",
+      title: "What apps may ask this model for, from the public price list where it says: each request is held at the price of what it asks for" },
+      ...ticks.map((t) => el("label", { class: "pick small-text" }, t.box, t.label))) : null;
     const source = !(kept?.price && !kept.price.plan) && proposed[tag] && PRICE_SOURCE[proposed[tag].source];
     const priceBox = el("span", { class: "row tight price-box" });
-    const entry = { on, name, prices: [], priceBox, does, savedServes, kept };
+    const entry = { on, name, prices: [], priceBox, ticks, kindsOf, kept };
     const drawPrices = () => {
       const typed = Object.fromEntries(entry.prices.filter((p) => p.input.value !== "").map((p) => [p.key, p.input.value]));
-      entry.prices = fieldsFor(kept, tag, does ? does.value : startDoes ?? "chat", typed);
+      entry.prices = fieldsFor(kept, tag, kindsOf(), typed);
       priceBox.replaceChildren(...entry.prices.map((p) => p.input),
         ...(source ? [el("span", { class: "muted small-text price-source" }, source)] : []));
     };
     drawPrices();
-    if (does) does.onchange = drawPrices;
+    for (const t of ticks || []) t.box.onchange = drawPrices;
     const detail = el("div", { class: "row tight model-prices", hidden: !kept || undefined },
       el("label", { class: "muted small-text" }, "apps ask for"), name, does, priceBox);
     on.onchange = () => { detail.hidden = !on.checked; if (on.checked) (byPlan.checked ? name : entry.prices[0].input).focus(); };
@@ -2092,8 +2121,9 @@ function modelsPicker(offered, current, format, proposals = {}) {
       const price = {};
       if (byPlan.checked) price.plan = true;
       else for (const p of r.prices) if (p.input.value !== "") price[p.key] = Number(p.input.value);
-      const serves = r.does ? HOSTED_DOES.find((o) => o.key === r.does.value).serves : r.savedServes;
-      out.push({ name: r.name.value.trim() || r.kept?.name || appName(tag), tag, price, ...(serves ? { serves } : {}) });
+      const serves = r.kindsOf();
+      out.push({ name: r.name.value.trim() || r.kept?.name || appName(tag), tag, price,
+        ...(r.ticks ? { serves, ticked: true } : {}) });
     }
     return out;
   };
@@ -2128,7 +2158,7 @@ async function hostedModelsDialog(h) {
     const models = picker.read();
     const unpriced = models.filter((m) => !pricedFor(m));
     if (unpriced.length) {
-      problem.textContent = `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan".`;
+      problem.textContent = unticked(models) || `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan".`;
       problem.hidden = false;
       return;
     }
@@ -2249,7 +2279,7 @@ function addHostedDialog(data, preset = null) {
       nav(el("button", { type: "button", class: "primary", onclick: () => {
         draft.models = picker.read();
         const unpriced = draft.models.filter((m) => !pricedFor(m));
-        if (unpriced.length) { draft.problem = `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan": the pool counts each answer against its app's budget.`; draw(); return; }
+        if (unpriced.length) { draft.problem = unticked(draft.models) || `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan": the pool counts each answer against its app's budget.`; draw(); return; }
         draft.problem = null; draft.step = 5; draft.plan = null; draw(); savePlan();
       } }, "Continue"))];
   }

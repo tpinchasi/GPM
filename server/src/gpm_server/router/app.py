@@ -334,6 +334,40 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
     return {"cost_usd": price.of(prompt, cached, completion, written[0] if written else 0), "tokens_in": prompt}
 
 
+def _out_of_money_for(state: RouterState, need: Need) -> Optional[dict[str, Any]]:
+    """Where the only hosts left for a request are hosted APIs out of money: the first of them as
+    the app is told it — `{host, status, message, detail}` — with the provider's own words, or its
+    balance read at nothing (D188). None where any other reason left no host."""
+    def might_serve(host: Any) -> bool:
+        # The dispatcher's own reasons a host could never take this request, its money aside: a
+        # provider the request may not use is never blamed for being out of money.
+        if host.state is not HostState.READY or state.dispatcher.variant_for(host, need) is None:
+            return False
+        if need.engines and host.engine not in need.engines:
+            return False
+        if host.hosted:
+            return (need.hosted_after is not None and need.reserve is not None and "hosted" not in need.kept_off
+                    and (need.hosted_ids is None or host.host_id in need.hosted_ids))
+        return host.workload in (None, need.workload)
+
+    holders = [host for host in state.hosts if might_serve(host)]
+    broke = [host for host in holders if host.hosted and host.out_of_funds is not None]
+    if not broke or len(broke) != len(holders):
+        return None
+    host = broke[0]
+    if host.out_of_funds_by_balance:
+        message = "its balance was read at nothing"
+    else:
+        message = provider_words(host.out_of_funds.encode("utf-8", "replace")) or "it answered that it is out of money"
+    since = datetime.fromtimestamp(host.out_of_funds_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC") \
+        if host.out_of_funds_at else "earlier"
+    others = f" (and {len(broke) - 1} more)" if len(broke) > 1 else ""
+    return {"host": host.host_id, "status": None, "message": message,
+            "detail": (f"the hosted API {host.host_id!r}{others} that serves {need.model!r} is out of money since "
+                       f"{since}: {message}. Nothing is sent to it until an operator adds credit and says so "
+                       "(Money is back, on its card)")}
+
+
 def _provider_paths(state: RouterState, host: Any) -> Optional[dict[str, str]]:
     """Where a hosted host's provider serves a path elsewhere, from the preset its URL matches
     (S21): OpenRouter's pictures."""
@@ -1740,6 +1774,11 @@ def create_app(
                 await record("cancelled", reason="client_disconnected", queue_wait_ms=(time.monotonic() - started) * 1000)
                 return Response(status_code=499)
             except NoReadyHost:
+                broke = _out_of_money_for(state, need)
+                if broke is not None:
+                    # A workload served by hosted APIs alone, every one of them out of money (D230).
+                    await record("rejected", status_code=503, reason="provider_out_of_funds", host_id=broke["host"])
+                    return _no_capacity("no_eligible_host", broke.pop("detail"), broke)
                 if who.workload is not None:
                     await record("rejected", status_code=503, reason="workload_preparing")
                     return _no_capacity(
@@ -1773,6 +1812,12 @@ def create_app(
                     return Response(content=said_body, status_code=status,
                                     headers={k: v for k, v in said_upstream.headers.items()
                                              if k.lower() not in _DROP_DOWNSTREAM and k.lower() != "retry-after"})
+                broke = None if provider_said is not None else _out_of_money_for(state, need)
+                if broke is not None:
+                    # Every hosted API that could serve it is out of money: said, with its words,
+                    # rather than "no host holds it" (D229's follow-up).
+                    await record("rejected", status_code=503, reason="provider_out_of_funds", host_id=broke["host"])
+                    return _no_capacity("no_eligible_host", broke.pop("detail"), broke)
                 if provider_said is not None:
                     await record("rejected", status_code=503, reason=f"provider_{said_meaning}",
                                  host_id=provider_said["host"])
