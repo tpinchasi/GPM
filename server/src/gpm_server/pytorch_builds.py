@@ -70,6 +70,11 @@ class Checked:
     class_name: str
     files: tuple[str, ...]
     size_bytes: int
+    #: Of `size_bytes`, the text encoders' files — for a pipeline the task may load in turns (D235),
+    #: else 0.
+    encoder_bytes: int = 0
+    #: The components those files are in, by folder.
+    encoders: tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=1)
@@ -164,7 +169,15 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         _check_classes(parsed, allowed_classes(task), path)
         if _INDEX_FILE.match(path.rsplit("/", 1)[-1]):
             _shards_are_chosen(path, parsed, chosen)
-    return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()))
+    turns = spec.get("in_turns") or {}
+    encoders: tuple[str, ...] = ()
+    if class_name in turns.get("pipelines", ()):
+        encoders = tuple(sorted(key for key, value in index.items()
+                                if key in components and isinstance(value, list) and len(value) == 2
+                                and value[1] in turns.get("encoders", ())))
+    encoder_bytes = sum(size for path, size in chosen.items() if path.split("/", 1)[0] in encoders)
+    return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
+                   encoder_bytes=encoder_bytes, encoders=encoders)
 
 
 #: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.

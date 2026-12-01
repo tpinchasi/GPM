@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import gc
 import hashlib
 import inspect
@@ -65,7 +66,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 log = logging.getLogger("gpm-pytorch-server")
 
@@ -332,9 +333,14 @@ class TorchRuntime:
     def generator(self, seed: int) -> Any:
         return self.torch.Generator("cpu").manual_seed(int(seed))
 
+    def inference(self) -> Any:
+        """A context in which nothing is recorded for gradients (D235)."""
+        return self.torch.inference_mode()
 
-def load_pipeline(entry: dict[str, Any], runtime: Any) -> Any:
-    """A text-to-image build, loaded on the device by the task's concrete classes only."""
+
+def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> Any:
+    """A text-to-image build, loaded on the device by the task's concrete classes only — without the
+    components named in `leave_out`, which the pipeline is given as None (D235)."""
     import diffusers
     import transformers
 
@@ -353,6 +359,8 @@ def load_pipeline(entry: dict[str, Any], runtime: Any) -> Any:
     for key, value in index.items():
         if key.startswith("_") or not isinstance(value, list) or len(value) != 2 or value[0] != "transformers":
             continue
+        if key in leave_out:
+            continue
         class_name = value[1]
         if class_name not in allowed.get("transformers", ()) or _NEVER.match(class_name):
             raise ModelFault(f"the component class {class_name} is not one this task loads")
@@ -366,11 +374,106 @@ def load_pipeline(entry: dict[str, Any], runtime: Any) -> Any:
             trust_remote_code=False, attn_implementation="sdpa", **({"variant": variant} if variant else {}))
     pipeline = getattr(diffusers, name).from_pretrained(
         path, torch_dtype=dtype, use_safetensors=True, local_files_only=True, trust_remote_code=False,
-        **({"variant": variant} if variant else {}), **components)
+        **({"variant": variant} if variant else {}), **components, **{key: None for key in leave_out})
     pipeline.to(runtime.device)
     if hasattr(pipeline, "set_progress_bar_config"):
         pipeline.set_progress_bar_config(disable=True)
     return pipeline
+
+
+
+def _encode_flux(pipeline: Any, prompt: str) -> dict[str, Any]:
+    """Flux's prompt, encoded as its own pipeline encodes it, at its own longest sequence."""
+    length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
+    embeds, pooled, _ = pipeline.encode_prompt(prompt=prompt, prompt_2=None, max_sequence_length=length)
+    return {"prompt_embeds": embeds, "pooled_prompt_embeds": pooled, "max_sequence_length": length}
+
+
+#: How each pipeline that may be loaded in turns encodes a prompt apart from drawing (D235). Each
+#: one is a decision; the task's `in_turns` list names no pipeline missing here, held by a test.
+ENCODERS: dict[str, Callable[[Any, str], dict[str, Any]]] = {"FluxPipeline": _encode_flux}
+
+
+def _index(entry: dict[str, Any]) -> dict[str, Any]:
+    with open(os.path.join(entry["path"], "model_index.json"), encoding="utf-8") as handle:
+        index = json.load(handle)
+    return {key: value for key, value in index.items()
+            if not key.startswith("_") and isinstance(value, list) and len(value) == 2 and value[0] is not None}
+
+
+class InTurns:
+    """A build too large for this machine whole, loaded in turns (D235): its image model is held;
+    for each picture it is set aside, the text encoders are loaded, the prompt encoded and the
+    encoders freed, and the image model is loaded again to draw. Its highest point is the larger
+    of the two halves, never their sum."""
+
+    def __init__(self, entry: dict[str, Any], runtime: Any, load: Callable[..., Any] = load_pipeline) -> None:
+        if entry["pipeline"] not in ENCODERS:
+            raise ModelFault(f"the pipeline class {entry['pipeline']} is not one this server loads in turns")
+        self.entry, self.runtime, self.load = entry, runtime, load
+        index = _index(entry)
+        self.encoders = frozenset(entry["turns"])
+        if not self.encoders or not self.encoders <= set(index):
+            raise ModelFault("the plan names text encoders the build does not have")
+        #: The tokenizers go with the encoders; the image model's half has no use for them.
+        self.text = self.encoders | {key for key, value in index.items() if value[0] == "transformers"}
+        #: The models that draw, set aside while the encoders run; a scheduler holds no weights.
+        self.drawing = frozenset(key for key, value in index.items()
+                                 if value[0] == "diffusers" and not str(value[1]).endswith("Scheduler"))
+        #: The most the process held at any point of the last turn, and whether that turn is one to
+        #: measure: it began with the image half held and ran to its end. The server takes both once
+        #: (`taken`), so a later request that never ran a turn is not measured by this one's.
+        self.reached = 0
+        self.whole_turn = False
+        self.image: Any = self.load(entry, runtime, leave_out=self.text)
+
+    def taken(self) -> Optional[int]:
+        """The last turn's highest point, once — None where it is not one to measure."""
+        reached, whole = self.reached, self.whole_turn
+        self.reached, self.whole_turn = 0, False
+        return reached if whole else None
+
+    def _held(self) -> int:
+        return int(self.runtime.allocated() or 0) if self.runtime is not None else 0
+
+    def __call__(self, prompt: str, num_inference_steps: int = 28, width: Optional[int] = None,
+                 height: Optional[int] = None, guidance_scale: float = 3.5, generator: Any = None,
+                 callback_on_step_end: Any = None) -> Any:
+        began_held = self.image is not None
+        self.reached, self.whole_turn = self._held(), False
+        self.image = None
+        gc.collect()
+        self.runtime.release()
+        encoders = self.load(self.entry, self.runtime, leave_out=self.drawing)
+        try:
+            # Without autograd: an encoding that keeps its graph keeps the encoders' weights alive
+            # through the drawing, and the two halves would be held at once.
+            inference = getattr(self.runtime, "inference", None)
+            with inference() if inference is not None else contextlib.nullcontext():
+                embeds = ENCODERS[self.entry["pipeline"]](encoders, prompt)
+            self.reached = max(self.reached, self._held())
+        finally:
+            del encoders
+            gc.collect()
+            self.runtime.release()
+        try:
+            self.image = self.load(self.entry, self.runtime, leave_out=self.text)
+            asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+                     "guidance_scale": guidance_scale, "generator": generator,
+                     "callback_on_step_end": callback_on_step_end}
+            answer = self.image(**embeds, **{name: value for name, value in asked.items() if value is not None})
+        finally:
+            del embeds
+        self.reached = max(self.reached, self._held())
+        self.whole_turn = began_held
+        return answer
+
+
+def load_build(entry: dict[str, Any], runtime: Any) -> Any:
+    """A build as its plan says: in turns where the agent planned it so (D235), else whole."""
+    if entry.get("turns"):
+        return InTurns(entry, runtime)
+    return load_pipeline(entry, runtime)
 
 
 def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
@@ -517,6 +620,10 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: not a pipeline class this server loads")
     if not isinstance(entry.get("memory_bytes"), int) or entry["memory_bytes"] <= 0:
         raise ModelFault(f"{tag}: the plan says no memory it needs")
+    turns = entry.get("turns")
+    if turns is not None and (not isinstance(turns, list) or not turns
+                              or not all(isinstance(k, str) and _IDENTIFIER.match(k) for k in turns)):
+        raise ModelFault(f"{tag}: the plan names its text encoders by something other than component names")
     return entry
 
 
@@ -568,7 +675,7 @@ def _same_build(before: dict[str, Any], after: dict[str, Any]) -> bool:
 class Server:
     """The builds the plan names, their loads and their requests, and the memory they take."""
 
-    def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_pipeline,
+    def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_build,
                  available: Callable[[], Optional[int]] = available_memory,
                  total: Callable[[], Optional[int]] = total_memory,
                  clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S,
@@ -781,6 +888,16 @@ class Server:
     def _allocated(self) -> Optional[int]:
         return self.runtime.allocated() if self.runtime is not None else None
 
+    def _reached(self, pipeline: Any) -> Optional[int]:
+        """What the process holds now — or, for a build in turns, the most it held at any point of
+        its last turn, where that is more (D235): an encoder freed mid-request no longer shows."""
+        now = self._allocated()
+        if not isinstance(pipeline, InTurns):
+            return now
+        reached = pipeline.taken()
+        # A turn that did not begin with its image half held, or did not end, is not measured.
+        return max(now, reached) if now is not None and reached is not None else None
+
     def _release(self) -> None:
         if self.runtime is not None:
             self.runtime.release()
@@ -816,7 +933,7 @@ class Server:
                 RUNNERS[build.entry["task"]](pipeline, WARM_UP, self.runtime, lambda: None)
                 # The peak of its load and warm-up — Metal's driver-allocated memory, its cache
                 # included — then the cache given back, and what it holds idle (D220).
-                peak = self._allocated()
+                peak = self._reached(pipeline)
                 self._release()
                 idle = self._allocated()
                 alone, began = self._end(began), None
@@ -923,6 +1040,8 @@ class Server:
 
                 began, before, answered = self._start_request(build, gone, deadline, size), None, False
                 try:
+                    if isinstance(build.pipeline, InTurns):
+                        build.pipeline.taken()  # a turn's reading is this request's only if it runs one
                     before = self._allocated()
                     answer = RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
                     answered = True
@@ -983,7 +1102,7 @@ class Server:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's
         figure where it is more, and what its picture's size takes (D233); the cache goes back to
         the machine (D220)."""
-        after = self._allocated()
+        after = self._reached(build.pipeline)
         self._release()
         with self._state:
             build.running = False

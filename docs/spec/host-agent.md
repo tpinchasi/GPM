@@ -285,6 +285,16 @@ The agent keeps it by the build's directory and precision in its state directory
 and reports it as measured (`models_loaded_sizes`); the pool keeps the most by commit and sends it
 back. A figure the server could not read is never reported as measured.
 
+**A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
+files could never fit the machine, but whose image half's (every file but its text encoders') and text
+encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder
+folders) and its image half's figure, or what this machine measured it to need in turns (kept apart, never
+the pool's whole figure, and not reported to the pool). The server holds its image half; for each picture
+it drops it, loads the text half alone, encodes the prompt with nothing recorded for gradients, frees it,
+loads the image half again and draws from the embeddings. A request's peak is the most the process held at
+any point of a turn that began with its image half held and ran to its end. A build in turns takes no
+`negative_prompt`.
+
 **Its fit check** (D215 (1), (3), the server's share; D220): before a build loads, its figure must
 fit both what is left of the budget — the working set Metal recommends for the process
 (`torch.mps.recommended_max_memory()`, read before every load; until read, three quarters of the
