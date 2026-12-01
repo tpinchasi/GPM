@@ -1,7 +1,10 @@
 # S21 — Hosted APIs' pictures, speech and live voice: every capability a hosted API sells, held to a budget
 
-> Status: **answered** (2026-12-01) and **built**: D224–D228, gpm-server 0.67.0, gpm-client
-> 0.15.0. The live check (stage 4) waits for the owner's word: it spends. Part of the [feature
+> Status: **answered** (2026-12-01), **built and merged** (#132): D224–D228, gpm-server 0.67.0,
+> gpm-client 0.15.0. **Live check** (2026-12-01, the owner's pool): the pool's own SDXL answered
+> `/v1/images/generations` by translation (1024², 125 s from a cold load, nothing charged); a Gemini
+> picture was refused 404 by Google — its compatible picture path is Imagen's alone — and nothing
+> was charged. OpenAI's pictures, speech and live voice wait for an OpenAI key on the pool. Part of the [feature
 > list](README.md). Builds on S11 (hosted model APIs, D164–D167), S8 (models beyond chat, D142),
 > D176 (prices proposed), S20 (the `pytorch` engine) and D223 (the Gemini preset).
 >
@@ -41,7 +44,7 @@ against the app's budget before it goes, and charges what it did cost.
   | Provider | `/images/generations` | `/images/edits` | `/audio/speech` |
   |---|---|---|---|
   | OpenAI | gpt-image (2.6 …1-mini), dall-e | gpt-image; JSON (`images[]`) or multipart (`image[]`, `mask`) | tts-1, tts-1-hd, gpt-4o-mini-tts (all three shut down 2027-01-06) |
-  | Google Gemini (compatible API) | gemini-2.5-flash-image, gemini-3-pro-image(-preview); `b64_json` | not stated | not served |
+  | Google Gemini (compatible API) | Imagen models only — the path is Imagen's `predict`; Gemini's own picture models answer 404 there (live check, 2026-12-01) | not stated | not served |
   | Together AI | FLUX and others; `width`/`height`, `steps`, `seed`; `response_format: base64` | — (image-to-image on generations) | Kokoro, Orpheus, Cartesia |
   | DeepInfra | FLUX and others; `b64_json` only | listed | at `api.deepinfra.com/v1/audio/speech` |
   | Groq | — | — | Orpheus |
