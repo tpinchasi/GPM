@@ -187,6 +187,12 @@ class FakeHostedApi:
         if what == "busy":
             return JSONResponse({"error": {"message": "Rate limit reached", "type": "rate_limit"}},
                                 status_code=429, headers={"retry-after": "1"})
+        if what == "no_quota":
+            # Google's answer for a model the key may never use as it stands (no free tier).
+            return JSONResponse([{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": (
+                "You exceeded your current quota, please check your plan and billing details. Quota exceeded "
+                "for metric: generate_content_free_tier_requests, limit: 0, model: provider-claude")}}],
+                status_code=429)
         if what == "out_of_funds":
             return JSONResponse({"error": {"message": "You exceeded your project's spend limit",
                                            "code": "project_spend_limit_exceeded"}}, status_code=429)

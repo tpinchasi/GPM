@@ -205,7 +205,8 @@ pull, load or launch settings. It reads a provider's refusals into *busy*, *out 
 request's own* — an error given alone or wrapped in a list; a `402` or a code that means out of
 money first, then words that mean it, except that in a `429` whose `status` is `RESOURCE_EXHAUSTED`
 (looked for in the raw bytes too) "billing" and "quota exceeded" do not, being that rate limit's
-own words (D223); then the busy statuses. An answer's cost is its own counts at the catalog's
+own words (D223); then one whose limit is nothing (`limit: 0`, or a `QuotaFailure` with
+`quotaValue` 0) is `no_quota` — tried on another host (D229); then the busy statuses. An answer's cost is its own counts at the catalog's
 prices; one that generated is never charged for less output than `total_tokens` less the prompt,
 since a provider that leaves thinking tokens out of `completion_tokens` still bills them (D223).
 The request log's `tokens_out` stays `completion_tokens` as the provider said it.

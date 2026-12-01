@@ -170,7 +170,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
 | `404` | `model_not_in_pool` | The model is not in this pool's declared set; it will not be loaded on demand | raise `PoolRequestError` |
-| `503` | `queue_timeout` | All workers busy for longer than the queue limit | wait and retry |
+| `503` | `queue_timeout` | All workers busy for longer than the queue limit. Where a hosted API had answered busy, the body's `provider` says what it last said — `{host, status, message}` — and `detail` repeats it (D229); so does `no_eligible_host` where a provider's refusal left no host | wait and retry |
 | `503` | `preparing` | A host is up but still loading the pool's models | wait and retry |
 | `503` | `recovering` | The supervisor is bringing a host back | wait and retry |
 | `503` | `hosts_unreachable` | Configured hosts are not answering | wait and retry |

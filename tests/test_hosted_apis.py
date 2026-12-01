@@ -295,3 +295,61 @@ def test_the_sdk_says_what_a_hosted_answer_cost(monkeypatch, provider):
             reply = client.chat("claude", [{"role": "user", "content": "hi"}])
             assert reply.cost_usd == pytest.approx(CLAUDE_COST) and reply.host == "provider"
             assert client.chat("llama", [{"role": "user", "content": "hi"}]).cost_usd is None, "a machine's: no cost"
+
+
+# --- what the app is told (the D223 follow-up) ---
+
+
+def test_a_provider_that_stays_busy_is_quoted_when_the_pool_gives_up(monkeypatch, provider):
+    fake, url = provider
+    monkeypatch.setenv("TEST_HOSTED_KEY", KEY)
+    fake.behaviour = ["busy"]
+    with pool_harness(
+        [EngineSpec(id="box", resident={"llama:7b"})], model_set=["llama", "claude"], catalog=CATALOG,
+        extra_hosts=[{"id": "provider", "kind": "hosted", "workers": 4, "capabilities": [],
+                      "transport": {"type": "http", "base_url": f"{url}/v1", "bearer_env": "TEST_HOSTED_KEY"}}],
+        pool_settings={"queue_timeout_s": 2, "bursts": {"hosted": {"after_s": 0.3, "budget": {"per_day": 1.0}}}},
+    ) as pool:
+        pool.reprobe()
+        refused = ask(pool, "claude")
+        assert refused.status_code == 503, refused.text
+        said = refused.json()
+        assert said["reason"] == "queue_timeout"
+        assert said["provider"] == {"host": "provider", "status": 429, "message": "Rate limit reached"}
+        assert "Rate limit reached" in said["detail"]
+        assert logged(pool, "claude")[0]["reason"] == "provider_busy"
+
+
+def test_a_model_the_key_may_never_use_is_tried_elsewhere_and_else_answered_as_the_provider_said(monkeypatch, provider):
+    fake, url = provider
+    fake.behaviour = ["no_quota", "ok"]
+    with hosted_pool(monkeypatch, url, after_s=30) as pool:
+        pool.reprobe()
+        started = time.monotonic()
+        refused = ask(pool, "claude")
+        assert refused.status_code == 429 and "limit: 0" in refused.text, "no other host serves it: the provider's answer"
+        assert time.monotonic() - started < 5, "not waited for: waiting cannot help"
+        assert len(fake.seen) == 1, "asked once, never again"
+        assert ask(pool, "claude").status_code == 200, "the host was not cooled or taken out"
+
+    # Two providers for one model: the one without quota is passed over for this request.
+    loop = BackgroundLoop()
+    other = FakeHostedApi()
+    server = ServerHandle(other.app, loop)
+    try:
+        fake.behaviour, fake.seen = ["no_quota"], []
+        with pool_harness(
+            [EngineSpec(id="box", resident={"llama:7b"})], model_set=["llama", "claude"], catalog=CATALOG,
+            extra_hosts=[{"id": f"p{i}", "kind": "hosted", "workers": 4, "capabilities": [], "priority": 100 + i,
+                          "transport": {"type": "http", "base_url": f"{u}/v1", "bearer_env": "TEST_HOSTED_KEY"}}
+                         for i, u in enumerate((url, server.base_url))],
+            pool_settings={"bursts": {"hosted": {"after_s": 30, "budget": {"per_day": 1.0}}}},
+        ) as pool:
+            pool.reprobe()
+            for _ in range(3):
+                answered = ask(pool, "claude")
+                assert answered.status_code == 200, answered.text
+            assert other.seen, "the provider with quota served it"
+    finally:
+        server.stop()
+        loop.stop()

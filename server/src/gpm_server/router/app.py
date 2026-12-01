@@ -46,6 +46,7 @@ from ..engines import (
 )
 from ..engines.anthropic import AnthropicHostedEngine
 from ..engines.hosted import HostedOpenAIEngine
+from ..engines.hosted import said as provider_words
 from ..engines.thinking import says_thinking, with_thinking
 from ..hosted_presets import preset_for
 from ..keys import match, verify
@@ -221,16 +222,15 @@ async def _who(state: RouterState, request: Request) -> Optional[Identity]:
     return who
 
 
-def _no_capacity(reason: str, detail: Optional[str] = None) -> JSONResponse:
+def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None) -> JSONResponse:
     retry_after = _RETRY_AFTER_S.get(reason, 30)
+    content: dict[str, Any] = {"error": "no_capacity", "reason": reason, "retry_after_s": retry_after, "detail": detail}
+    if provider is not None:
+        # What the hosted API last said when it would not take the request (D223's follow-up).
+        content["provider"] = provider
     return JSONResponse(
         status_code=503,
-        content={
-            "error": "no_capacity",
-            "reason": reason,
-            "retry_after_s": retry_after,
-            "detail": detail,
-        },
+        content=content,
         headers={"Retry-After": str(retry_after), "X-GPM-Contract": CONTRACT_VERSION},
     )
 
@@ -1722,6 +1722,12 @@ def create_app(
         buffered: list[bytes] = []
         attempts = 0
         redispatched = 0
+        #: What a hosted API last said when it would not take the request, and what it meant (D229);
+        #: cleared when a later failure is the more recent cause. The answer of one that had no quota
+        #: for the model, returned as it came where no other host can serve it.
+        provider_said: Optional[dict[str, Any]] = None
+        said_meaning: Optional[str] = None
+        no_quota_answer: Optional[tuple[int, bytes, Any]] = None
         max_buffer_bytes = int(state.config.pool.delivery.max_buffer_mb * 1_000_000)
 
         while True:
@@ -1760,6 +1766,20 @@ def create_app(
                 if no_lease is not None:
                     await record("rejected", status_code=503, reason="no_lease")
                     return _no_capacity("no_lease", no_lease)
+                if no_quota_answer is not None and said_meaning == "no_quota":
+                    # No other host could serve it: the provider's own answer, as it said it.
+                    status, said_body, said_upstream = no_quota_answer
+                    await record("failed", status_code=status, reason="provider_no_quota", host_id=provider_said["host"])
+                    return Response(content=said_body, status_code=status,
+                                    headers={k: v for k, v in said_upstream.headers.items()
+                                             if k.lower() not in _DROP_DOWNSTREAM and k.lower() != "retry-after"})
+                if provider_said is not None:
+                    await record("rejected", status_code=503, reason=f"provider_{said_meaning}",
+                                 host_id=provider_said["host"])
+                    return _no_capacity(
+                        "no_eligible_host",
+                        f"no other host could take it after the hosted API {provider_said['host']!r} answered "
+                        f"{provider_said['status']}: {provider_said['message']}", provider_said)
                 await record("rejected", status_code=503, reason="no_eligible_host")
                 return _no_capacity(
                     "no_eligible_host",
@@ -1781,6 +1801,15 @@ def create_app(
                 if request_deadline is not None and time.monotonic() >= request_deadline:
                     await record("rejected", status_code=504, reason="deadline_exceeded")
                     return _error(504, "deadline_exceeded", "deadline_exceeded", "the request's deadline passed while queued")
+                if provider_said is not None:
+                    # A hosted API refused it and nothing else took the request: the app is told what
+                    # the provider said, not only that the pool waited.
+                    await record("rejected", status_code=503, reason=f"provider_{said_meaning}",
+                                 host_id=provider_said["host"], queue_wait_ms=(time.monotonic() - started) * 1000)
+                    return _no_capacity(
+                        "queue_timeout",
+                        f"no worker was free past the queue limit; the hosted API {provider_said['host']!r} last "
+                        f"answered {provider_said['status']}: {provider_said['message']}", provider_said)
                 await record("rejected", status_code=503, reason="queue_timeout", queue_wait_ms=(time.monotonic() - started) * 1000)
                 return _no_capacity("queue_timeout", "every eligible worker stayed busy past the queue limit")
 
@@ -1879,6 +1908,7 @@ def create_app(
                 host_id = assignment.host.host_id
                 assignment.host.failures += 1
                 await free(assignment, cost=0.0)
+                provider_said = said_meaning = no_quota_answer = None  # the more recent cause
                 log.warning("host %s failed before first byte: %s", host_id, exc)
                 excluded.add(host_id)
                 if len(excluded) > 1:
@@ -1893,8 +1923,26 @@ def create_app(
                 said = await upstream.aread()
                 await upstream.aclose()
                 meaning = host_engine.refusal(upstream.status_code, said)
+                if meaning == "no_quota":
+                    # This key may never use this model as it stands (D229): not worth waiting for,
+                    # and not the host's end — tried elsewhere, and the provider's own answer is the
+                    # app's where nothing else can serve it.
+                    host = assignment.host
+                    provider_said = {"host": host.host_id, "status": upstream.status_code,
+                                     "message": provider_words(said)}
+                    said_meaning = meaning
+                    no_quota_answer = (upstream.status_code, said, upstream)
+                    await free(assignment, cost=0.0)
+                    excluded.add(host.host_id)
+                    await record("redispatched", host_id=host.host_id, model_served=assignment.variant.tag,
+                                 status_code=upstream.status_code, reason="provider_no_quota",
+                                 queue_wait_ms=wait_s * 1000, cost_usd=0.0)
+                    continue
                 if meaning in ("busy", "out_of_funds"):
                     host = assignment.host
+                    provider_said = {"host": host.host_id, "status": upstream.status_code,
+                                     "message": provider_words(said)}
+                    said_meaning = meaning
                     if meaning == "busy":
                         host.cooling_until = time.monotonic() + _retry_after(upstream.headers)
                     else:
@@ -1969,6 +2017,7 @@ def create_app(
                     await upstream.aclose()
                     await free(assignment, cost=None)
                 log.warning("host %s failed while buffering: %s", host_id, exc)
+                provider_said = said_meaning = no_quota_answer = None  # the more recent cause
                 excluded.add(host_id)
                 await record(
                     "redispatched", host_id=host_id, worker_id=assignment.worker.worker_id,

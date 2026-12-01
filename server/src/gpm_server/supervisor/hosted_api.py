@@ -189,6 +189,9 @@ def register(
             "credential": hosted_credentials.describe(supervisor.config, host),
             "state": running.state.value if running else "unknown",
             "last_error": running.last_error if running else None,
+            # Whether the supervisor has asked it yet: a host just added is "checking…", not
+            # "cannot be reached", until its first probe a few seconds on.
+            "checked": bool(running and running.last_probe_at is not None),
             "offered": sorted(running.available) if running else [],
             "out_of_funds": counter.out_of_funds if counter else None,
             "out_of_funds_at": counter.out_of_funds_at if counter else None,

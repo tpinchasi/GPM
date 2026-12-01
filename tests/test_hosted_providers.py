@@ -493,3 +493,20 @@ def test_gemini_and_openai_are_chosen_by_name_and_say_where_their_key_comes_from
     assert "ChatGPT" in openai.name and "subscription" in openai.key_hint
     assert preset_for(gemini.base_url + "/", "openai-api") is gemini, "a trailing slash is the same address"
     assert preset_for(gemini.base_url, "anthropic-api") is None, "the address and the format both match"
+
+
+def test_a_hosted_host_says_whether_it_has_been_checked_yet(pool):
+    assert add_claude(pool).status_code == 200
+    hosts = api(pool, "GET", "/pool/hosted").json()["hosts"]
+    assert hosts and all(isinstance(h["checked"], bool) for h in hosts)
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+def test_a_new_host_is_checking_and_a_listed_id_is_offered_without_models_prefix(pool):
+    with open_page(f"{pool.control}/ui/#providers") as page:
+        page.until("typeof hostedHealth === 'function'", within=60, what="the script")
+        assert page.js("hostedHealth({state: 'unreachable', checked: false, credential: {}}).label") == "checking…"
+        assert page.js("hostedHealth({state: 'unreachable', checked: true, credential: {}}).label") == "cannot be reached"
+        assert page.js("hostedHealth({state: 'ready', checked: true, credential: {}}).label") == "serving"
+        assert page.js("appName('models/gemini-3.5-flash-lite')") == "gemini-3.5-flash-lite"
+        assert page.js("appName('provider-llama')") == "provider-llama"
