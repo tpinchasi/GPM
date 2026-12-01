@@ -1805,6 +1805,11 @@ function mediaPriceWords(price) {
   if (price.per_minute != null) words.push(`$${n(price.per_minute)}/minute`);
   return words.join(", ");
 }
+// The name apps ask for a provider's model by, as first proposed: its id, without the `models/`
+// some providers list their ids under (Google's Gemini API) — `gemini-3.5-flash-lite`, not
+// `models/gemini-3.5-flash-lite`. The provider is still sent its own id.
+const appName = (tag) => (tag.startsWith("models/") ? tag.slice("models/".length) : tag);
+
 // Whether a model's price says what its kind is held at (the catalog's own rule, `Price.prices`).
 function pricedFor(m) {
   const p = m.price || {};
@@ -1837,6 +1842,8 @@ function hostedHealth(h) {
   if (c.source === "missing") return { label: "needs a key", tone: "warn" };
   if (c.source === "withheld") return { label: "key saved for another address", tone: "warn" };
   if (h.state === "ready") return { label: "serving", tone: "ok" };
+  // Added a moment ago: not yet asked whether it answers, which takes a few seconds.
+  if (!h.checked && h.state !== "disabled") return { label: "checking…", tone: "warn" };
   if (h.last_error && /refused the key/.test(h.last_error)) return { label: "key refused", tone: "bad" };
   return { label: h.state === "unknown" ? "starting" : "cannot be reached", tone: h.state === "unknown" ? "warn" : "bad" };
 }
@@ -2043,7 +2050,7 @@ function modelsPicker(offered, current, format, proposals = {}) {
   for (const tag of ids) {
     const kept = (byTag.get(tag) || [])[0];
     const on = el("input", { type: "checkbox", checked: kept ? true : undefined, "aria-label": `Offer ${tag}` });
-    const name = el("input", { type: "text", value: kept ? kept.name : tag, autocomplete: "off", spellcheck: "false",
+    const name = el("input", { type: "text", value: kept ? kept.name : appName(tag), autocomplete: "off", spellcheck: "false",
       "aria-label": `Name apps ask for ${tag} by`, class: "mono" });
     // What it does (S21): as saved, else as the public list says, else chat. A model saved as
     // something the dialog does not offer (embeddings, transcription, ranking) keeps that.
@@ -2054,7 +2061,7 @@ function modelsPicker(offered, current, format, proposals = {}) {
         HOSTED_DOES.map((o) => el("option", { value: o.key, selected: o.key === startDoes || undefined }, o.label)));
     const source = !(kept?.price && !kept.price.plan) && proposed[tag] && PRICE_SOURCE[proposed[tag].source];
     const priceBox = el("span", { class: "row tight price-box" });
-    const entry = { on, name, prices: [], priceBox, does, savedServes };
+    const entry = { on, name, prices: [], priceBox, does, savedServes, kept };
     const drawPrices = () => {
       const typed = Object.fromEntries(entry.prices.filter((p) => p.input.value !== "").map((p) => [p.key, p.input.value]));
       entry.prices = fieldsFor(kept, tag, does ? does.value : startDoes ?? "chat", typed);
@@ -2086,7 +2093,7 @@ function modelsPicker(offered, current, format, proposals = {}) {
       if (byPlan.checked) price.plan = true;
       else for (const p of r.prices) if (p.input.value !== "") price[p.key] = Number(p.input.value);
       const serves = r.does ? HOSTED_DOES.find((o) => o.key === r.does.value).serves : r.savedServes;
-      out.push({ name: r.name.value.trim() || tag, tag, price, ...(serves ? { serves } : {}) });
+      out.push({ name: r.name.value.trim() || r.kept?.name || appName(tag), tag, price, ...(serves ? { serves } : {}) });
     }
     return out;
   };
@@ -2098,6 +2105,7 @@ function modelsPicker(offered, current, format, proposals = {}) {
     el("p", { class: "muted small-text" },
       "These are the provider's prices — per million tokens, or per picture, character or second for pictures and speech — not limits: each app's budget is set on its workload, and the pool's on Hosted budget. ",
       "A picture is held at its price per picture before it is sent: give the price of its dearest size and quality. ",
+      "A name another model already has adds this provider to that model. ",
       "They are filled in from the provider's API, or from LiteLLM's public price list, where either has them: check them against the provider's page before saving. ",
       format === "Anthropic"
         ? "The cache-write price is needed: the pool asks for every prompt to be cached, which the provider charges for once."

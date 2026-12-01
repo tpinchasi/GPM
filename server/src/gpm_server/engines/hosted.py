@@ -68,8 +68,39 @@ OUT_OF_FUNDS_WORDS = ("spend limit", "credit balance", "insufficient credit", "i
 RATE_LIMIT_WORDS = ("billing", "quota exceeded")
 #: A Google-convention status, found in a body too long to parse whole.
 _RESOURCE_EXHAUSTED = re.compile(rb'"status"\s*:\s*"RESOURCE_EXHAUSTED"')
+#: A rate limit whose limit is nothing: Google's `QuotaFailure` with a quota of 0, or its message
+#: "…, limit: 0, model: …" — the key may never use this model as it stands (no free tier, no
+#: billing). Waiting cannot help: the request is refused as the provider said, never retried.
+_NO_QUOTA = (re.compile(rb'"quotaValue"\s*:\s*"?0"?\s*[,}]'),
+             re.compile(rb"(?<![A-Za-z_])limit:\s*0(?![\d.xX]|,\d)"))
+#: An error's `message` in raw bytes, for a body too long to parse whole.
+_MESSAGE = re.compile(rb'"message"\s*:\s*("(?:[^"\\]|\\.)*")')
 #: Statuses that mean "not now": busy, overloaded, or briefly unavailable.
 BUSY_STATUSES = frozenset({429, 502, 503, 529})
+
+
+def said(body: bytes) -> str:
+    """What a provider's error answer says, in its own words, for an app told why the pool gave
+    up (D229): its `error.message` — found in the raw bytes where the body is too long to parse —
+    or nothing where it says none in that shape (an HTML page from a proxy is never passed on)."""
+    text = body[:65536].decode("utf-8", "replace")
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+            parsed = parsed[0]
+        error = parsed.get("error") if isinstance(parsed, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        return message.strip()[:500] if isinstance(message, str) else ""
+    except ValueError:
+        pass
+    found = _MESSAGE.search(body[:65536])
+    if found is None:
+        return ""
+    try:
+        message = json.loads(found.group(1))
+    except ValueError:
+        return ""
+    return message.strip()[:500] if isinstance(message, str) else ""
 
 
 class HostedOpenAIEngine:
@@ -208,8 +239,9 @@ class HostedOpenAIEngine:
 
     @staticmethod
     def refusal(status: int, body: bytes) -> str:
-        """What a provider's error answer means for the pool: `out_of_funds`, `busy`, or
-        `request` (the request's own; returned to the app as the provider said it)."""
+        """What a provider's error answer means for the pool: `out_of_funds`, `busy`, `no_quota`
+        (this key may never use this model as it stands: tried on another host, D229), or `request`
+        (the request's own; returned to the app as the provider said it)."""
         text = body[:4096].decode("utf-8", "replace")
         code = state = ""
         try:
@@ -235,6 +267,10 @@ class HostedOpenAIEngine:
         words = [w for w in OUT_OF_FUNDS_WORDS if not (rate_limited and w in RATE_LIMIT_WORDS)]
         if any(word in lowered for word in words):
             return "out_of_funds"
+        # A rate limit whose limit is nothing: this key may never use this model as it stands
+        # (D229). Not worth waiting for, and not the host's end: the request is tried elsewhere.
+        if rate_limited and any(pattern.search(body) for pattern in _NO_QUOTA):
+            return "no_quota"
         if status in BUSY_STATUSES:
             return "busy"
         return "request"

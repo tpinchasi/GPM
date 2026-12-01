@@ -90,3 +90,49 @@ def test_a_stream_that_says_its_usage_in_every_chunk_is_counted_at_its_last():
         return b"data: " + body(frame) + b"\n\n"
     tail = chunk(10, 1, 11) + chunk(10, 2, 52) + chunk(10, 3, 93) + b"data: [DONE]\n\n"
     assert read.counts(tail) == (10, 0, 83, 0)
+
+
+# --- a rate limit of nothing (the D223 follow-up) ---
+
+NO_QUOTA = {"error": {
+    "code": 429, "status": "RESOURCE_EXHAUSTED",
+    "message": ("You exceeded your current quota, please check your plan and billing details. Quota exceeded for "
+                "metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, "
+                "model: gemini-3-pro-image")}}
+
+
+def test_a_rate_limit_whose_limit_is_nothing_is_never_waited_for():
+    assert read.refusal(429, body(NO_QUOTA)) == "no_quota"
+    assert read.refusal(429, body([NO_QUOTA])) == "no_quota", "list-wrapped as well"
+    failure = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Resource has been exhausted.",
+                         "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                             {"quotaMetric": "m", "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                              "quotaValue": "0"}]}]}}
+    assert read.refusal(429, body(failure)) == "no_quota"
+    spent = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "insufficient credit; limit: 0"}}
+    assert read.refusal(429, body(spent)) == "out_of_funds", "out of money still means that first"
+
+
+def test_a_rate_limit_with_a_quota_is_still_busy():
+    some = json.loads(json.dumps(NO_QUOTA))
+    some["error"]["message"] = some["error"]["message"].replace("limit: 0,", "limit: 10,")
+    assert read.refusal(429, body(some)) == "busy"
+    failure = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Resource has been exhausted.",
+                         "details": [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                      "violations": [{"quotaMetric": "m", "quotaValue": "15"}]}]}}
+    assert read.refusal(429, body(failure)) == "busy"
+    for words in ("limit: 0.5 per second", "limit: 0,5", "ratelimit: 0 remaining", "limit: 0x10"):
+        assert read.refusal(429, body({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                                 "message": words}})) == "busy", words
+
+
+def test_a_providers_own_words_are_read_for_the_app():
+    from gpm_server.engines.hosted import said
+
+    assert said(body(NO_QUOTA)).startswith("You exceeded your current quota")
+    assert said(body([NO_QUOTA])).startswith("You exceeded")
+    assert said(b"<html>bad gateway at 203.0.113.9</html>") == "", "a proxy's page is never passed on"
+    assert len(said(body({"error": {"message": "x" * 5000}}))) == 500
+    long = body({"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded\nfor metric",
+                           "details": [{"pad": "x" * 70000}]}})
+    assert said(long) == "Quota exceeded\nfor metric", "found in the raw bytes, escapes read"
