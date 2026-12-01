@@ -6,6 +6,8 @@ dev-dependencies = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "pytest-timeout>=2.3",
+    # The full suite in parallel: `pytest -n 8 --dist loadfile` (CONTRIBUTING.md).
+    "pytest-xdist>=3.6",
     # Trained models (S15): the ONNX server is tested on real models, on the processor.
     "numpy>=2.0",
     "pillow>=11.0",

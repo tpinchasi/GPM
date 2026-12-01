@@ -8,8 +8,18 @@ to let you clear it without a GPU or a cloud account.
 
 ```sh
 uv sync                  # one workspace, two packages
-uv run pytest            # the whole default suite: no GPU, no cloud account, ~60s
+uv run pytest            # the whole default suite: no GPU, no cloud account, ~15 min one at a time
 ```
+
+The suite runs in parallel too, one test file per worker. On an 8-core machine it takes about two minutes:
+
+```sh
+uv run pytest -n 8 --dist loadfile
+```
+
+A few tests are timed against real servers and a real browser, and on a loaded machine one may
+fail where it passes alone. Run each failure again on its own (`uv run pytest <its id>`). One that
+passes alone was slowed by the load; one that fails alone is a real failure.
 
 Then turn on the secret check, once per clone. It refuses any commit that carries a key, token or
 private key: a credential committed to a public repository is published, and a later commit
