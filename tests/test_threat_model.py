@@ -59,9 +59,15 @@ def test_the_provider_reads_its_credential_from_the_environment_only():
 
 def test_the_app_key_is_stripped_before_a_request_is_forwarded():
     assert "authorization" in router_app._DROP_UPSTREAM
-    # And the whole pool dialect goes too, so nothing of ours leaks into the engine's API.
-    text = source_of(router_app)
-    assert 'key.lower().startswith("x-gpm-")' in text
+    # And the whole pool dialect goes too, so nothing of ours leaks into the engine's API — nor an
+    # app's own Google headers, which would replace a Gemini host's key (D231). Read as the router
+    # reads a request, not as its source is spelled.
+    from types import SimpleNamespace
+
+    asked = SimpleNamespace(headers={"Authorization": "Bearer app", "X-GPM-Session": "s", "x-goog-api-key": "app's",
+                                     "X-Goog-User-Project": "p", "Content-Type": "application/json"})
+    sent = router_app._upstream_headers(asked)
+    assert {k.lower() for k in sent} == {"content-type", "accept-encoding"}
 
 
 # --- T10: no request can trigger a pull or a model load ---
