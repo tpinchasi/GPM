@@ -289,6 +289,32 @@ def test_a_typed_key_is_never_sent_where_the_host_was_moved_by_hand(pool):
     assert "authorization" not in {k.lower() for k in client.headers}
 
 
+def test_a_typed_key_goes_to_another_path_on_its_own_server_and_nowhere_else(pool):
+    """D232: a key is bound to its server — scheme, host and port — not its whole address, so a host
+    moved to another path of the same provider (Google's native API beside its OpenAI-compatible
+    one) keeps its key; another scheme or port is another server."""
+    from gpm_server.credentials import StoredCredential
+
+    assert add_claude(pool).status_code == 200
+    raw = yaml.safe_load(pool.path.read_text())
+    base = next(h for h in raw["hosts"] if h["id"] == "anthropic")["transport"]["base_url"]
+    for moved, kept in ((base.rstrip("/") + "/other", True), (base.replace("http://", "https://"), False),
+                        (base.replace("127.0.0.1:", "127.0.0.1:1"), False)):
+        next(h for h in raw["hosts"] if h["id"] == "anthropic")["transport"] = {"type": moved.split(":")[0], "base_url": moved}
+        config = load_config_text(pool, yaml.safe_dump(raw))
+        host = next(h for h in config.hosts if h.id == "anthropic")
+        assert (hosted_credentials.stored(config, host) is not None) is kept, moved
+    assert hosted_credentials.origin("https://Generativelanguage.googleapis.com:443/v1beta/openai") == \
+        hosted_credentials.origin("https://generativelanguage.googleapis.com/v1beta")
+    # A key saved before D232, bound to a whole address, is read by that address's server.
+    old = StoredCredential(provider="g", value="k", endpoint={"base_url": "https://api.example/v1beta/openai"}, set_at=1.0)
+    from types import SimpleNamespace
+
+    native = SimpleNamespace(transport=SimpleNamespace(base_url="https://api.example/v1beta"))
+    assert hosted_credentials._bound(old, native)
+    assert not hosted_credentials._bound(old, SimpleNamespace(transport=SimpleNamespace(base_url="https://evil.example/v1beta")))
+
+
 def load_config_text(pool, text):
     other = pool.tmp / "moved.yaml"
     other.write_text(text)

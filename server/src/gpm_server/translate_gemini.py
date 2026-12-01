@@ -130,9 +130,10 @@ _CHAT_CARRIED = {"model", "messages", "max_tokens", "max_completion_tokens", "te
                  "seed", "presence_penalty", "frequency_penalty", "response_format", "reasoning_effort",
                  "modalities", "store"}
 _CHAT_DEFAULTS = {"n": (1,), "logprobs": (False,), "top_logprobs": (0,), "service_tier": ("auto", "default")}
-#: OpenAI's reasoning efforts as Gemini's thinking levels (its thinking guide).
-_LEVELS = {"none": "MINIMAL", "minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH",
-           "xhigh": "XHIGH"}
+#: OpenAI's reasoning efforts as Gemini's thinking levels (its thinking guide); "none" as no thinking
+#: budget, which every generation takes (Gemini 4 maps it to its lowest level), where the lowest
+#: level is not offered by every model.
+_LEVELS = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "XHIGH"}
 
 
 def chat_request(body: bytes, *, lenient: bool = False, default_max_tokens: int) -> tuple[bytes, list[str]]:
@@ -240,7 +241,9 @@ def chat_request(body: bytes, *, lenient: bool = False, default_max_tokens: int)
     effort = request.get("reasoning_effort")
     if effort is not None:
         level = _LEVELS.get(str(effort).lower())
-        if level is None:
+        if str(effort).lower() == "none":
+            config["thinkingConfig"] = {"thinkingBudget": 0}
+        elif level is None:
             missing.add(f"reasoning_effort {effort!r}")
         else:
             config["thinkingConfig"] = {"thinkingLevel": level}
@@ -395,6 +398,7 @@ class ChatStream:
         self.finished: Optional[str] = None
         self.usage: Any = None
         self.signature: Optional[str] = None
+        self.errored = False
 
     def _chunk(self, delta: dict[str, Any], finish: Optional[str] = None, usage: Any = None) -> bytes:
         chunk: dict[str, Any] = {"id": self.id, "object": "chat.completion.chunk", "created": int(time.time()),
@@ -408,6 +412,12 @@ class ChatStream:
         self.buffer.extend(chunk)
         out = bytearray()
         for event in _sse_events(self.buffer, self.scanned):
+            if isinstance(event.get("error"), dict):
+                # An error in the middle of the stream: said in OpenAI's form, and the stream not
+                # finished as though it had answered (D232).
+                self.errored = True
+                out += b"data: " + error_into(_dumps(event)) + b"\n\n"
+                continue
             if isinstance(event.get("usageMetadata"), dict):
                 self.usage = event["usageMetadata"]  # a running total: the last is the answer's
             if event.get("modelVersion"):
@@ -442,11 +452,15 @@ class ChatStream:
         """What the stream is charged from (D231): the last running total of a stream seen to its
         finish, from events read whole — never a tail the size of a frame cut it from. Empty where it
         never finished: the hold is charged, as for any stream cut short."""
-        if self.finished is None or not isinstance(self.usage, dict):
+        if self.finished is None or self.errored or not isinstance(self.usage, dict):
             return b"{}"
         return _dumps({"usageMetadata": self.usage})
 
     def finish_stream(self) -> bytes:
+        if self.finished is None or self.errored:
+            # Cut short, or ended in an error: no finish and no `[DONE]`, so an app's SDK sees a
+            # stream that did not complete rather than one that did (D232). It is charged its hold.
+            return b""
         out = bytearray()
         last: dict[str, Any] = {}
         if self.signature:

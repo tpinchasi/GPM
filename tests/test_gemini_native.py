@@ -342,3 +342,57 @@ def test_pictures_are_held_at_geminis_largest_and_their_thinking_and_pictures_se
     facts = openai_api.facts("/v1/chat/completions", "application/json", json.dumps({"model": "m", "messages": [
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}] * 3}]}).encode())
     assert facts.pictures_in == 3
+
+
+# --- the gaps closed after the review (D232) ---
+
+
+def test_a_builds_thinking_off_reaches_gemini_where_the_app_said_nothing(monkeypatch, gemini):
+    fake, url = gemini
+    catalog = {**CATALOG, "gem-chat": {"variants": [{**CATALOG["gem-chat"]["variants"][0], "thinking": "off"}]}}
+    monkeypatch.setitem(globals(), "CATALOG", catalog)
+    with gemini_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        assert chat(pool).status_code == 200
+        assert fake.seen[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        assert chat(pool, reasoning_effort="high").status_code == 200
+        assert fake.seen[-1]["body"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "HIGH"}, "the app's word wins"
+
+
+def test_a_stream_cut_or_ending_in_an_error_is_never_finished_as_though_it_answered():
+    stream = translate_gemini.ChatStream("m", include_usage=True)
+    out = stream.feed(b'data: {"candidates":[{"content":{"parts":[{"text":"Hel"}]}}],"usageMetadata":{"promptTokenCount":3}}\n\n')
+    out += stream.finish_stream()
+    assert b"[DONE]" not in out and b'"finish_reason":"stop"' not in out, "cut: no finish, no [DONE]"
+    assert stream.final_tail() == b"{}", "charged its hold"
+    errored = translate_gemini.ChatStream("m", include_usage=False)
+    said = errored.feed(b'data: {"error":{"code":500,"message":"Internal error","status":"INTERNAL"}}\n\n')
+    assert json.loads(said[5:])["error"]["message"] == "Internal error"
+    assert errored.finish_stream() == b""
+
+
+def test_sound_heard_is_charged_at_its_own_price_or_the_hold_where_none_is_named():
+    from types import SimpleNamespace
+
+    from gpm_server.config import Price
+    from gpm_server.engines.gemini import GeminiHostedEngine
+    from gpm_server.router.app import _charge
+
+    answer = json.dumps({"usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 10,
+                                           "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 200},
+                                                                   {"modality": "AUDIO", "tokenCount": 800}]}}).encode()
+    for price, expected in ((Price(input=0.3, output=2.5, audio_input=1.0), (1000 * 0.3 + 800 * 0.7 + 10 * 2.5) / 1e6),
+                            (Price(input=0.3, output=2.5), 0.5)):
+        state = SimpleNamespace(engine_of=lambda host: GeminiHostedEngine(), price_of=lambda tag, p=price: p)
+        held = SimpleNamespace(host=None, variant=SimpleNamespace(tag="t"), hold=SimpleNamespace(amount=0.5))
+        assert _charge(state, held, answer, "models/t:generateContent")["cost_usd"] == pytest.approx(expected)
+
+
+def test_the_console_asks_for_a_gemini_chat_models_audio_price():
+    """D232: without the field the console would never save the price, and every request carrying
+    sound would be charged its hold. Read from the script: the Gemini preset's own page cannot be
+    driven here without reaching Google."""
+    import pathlib
+
+    script = (pathlib.Path(__file__).parent.parent / "server/src/gpm_server/console/static/app.js").read_text()
+    assert 'key: "audio_input", label: "$/1M audio in"' in script and 'format === "Gemini"' in script

@@ -379,9 +379,10 @@ hosted` host and catalog builds.
   an address of the operator's. The address is https, or http on the pool's own machine only.
 - **The key.** Typed into a dialog, sent once (§5's transport rules), **tested against the
   provider's `/models`** — which spends nothing — and kept by the supervisor in
-  `<credentials_dir>/hosted/<host id>.json`, owner-only, with the `base_url` it was saved for.
+  `<credentials_dir>/hosted/<host id>.json`, owner-only, with the server it was saved for (its scheme, host and port, D232).
   It is used in one order: the host's `bearer_env` (or `basic_env`) when the file names one; else
-  the typed key, **only while the host's `base_url` is the one it was saved for**; else none, and
+  the typed key, **only while the host's `base_url` is on the server it was saved for** — the same
+  scheme, host and port (D232; D171 bound it to the whole address); else none, and
   the host waits for one ("needs a key"). The supervisor writes it; **both processes read it** —
   the router sends the requests — so a new or removed key takes effect without a restart: the
   supervisor builds the host's client again as it saves or removes the key, and the router at each
@@ -417,7 +418,7 @@ hosted` host and catalog builds.
   `{tag, engine, requires: [hosted:<id>], price}` and the host gains the capability
   `hosted:<id>`, so a model id two providers offer is sent and priced as each says; the name
   joins the model set. A name offered by two APIs is one catalog entry with a build for each.
-- **Its card**: status (*serving*, *needs a key*, *key saved for another address*, *key refused*,
+- **Its card**: status (*serving*, *needs a key*, *key saved for another server*, *key refused*,
   *out of money* with **Money is back**, *cannot be reached*, *out of service*), address, the
   key's source and when it was set, requests at once, spend today and this month, its balance
   (§12), its models and prices. **Test**, **Type in / Replace key** (and **Remove key**), **Settings** (requests at once,

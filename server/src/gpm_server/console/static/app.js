@@ -1792,6 +1792,7 @@ const HOSTED_KINDS = [
 const UNSAID_KINDS = ["chat", "embed"];
 const TOKEN_KINDS = ["chat", "embed", "rerank", "transcribe"];
 const PER_MINUTE_FIELD = { key: "per_minute", label: "$/minute", hint: "The provider's price: $ per minute of audio transcribed" };
+const AUDIO_IN_FIELD = { key: "audio_input", label: "$/1M audio in", hint: "The provider's price: $ per million tokens of sound heard (D232); without it, a request carrying sound is charged its hold" };
 // The format a hosted API is reached in, as the console says it (S12, D231).
 const hostedFormat = (engine) => ({ "anthropic-api": "Anthropic", "gemini-api": "Gemini" }[engine] || "OpenAI");
 // The figures a saved price names beyond the per-token ones the card's columns show.
@@ -1865,7 +1866,7 @@ function hostedHealth(h) {
   if (h.disabled) return { label: "out of service", tone: "disabled" };
   if (h.out_of_funds) return { label: "out of money", tone: "bad" };
   if (c.source === "missing") return { label: "needs a key", tone: "warn" };
-  if (c.source === "withheld") return { label: "key saved for another address", tone: "warn" };
+  if (c.source === "withheld") return { label: "key saved for another server", tone: "warn" };
   if (h.state === "ready") return { label: "serving", tone: "ok" };
   // Added a moment ago: not yet asked whether it answers, which takes a few seconds.
   if (!h.checked && h.state !== "disabled") return { label: "checking…", tone: "warn" };
@@ -1877,7 +1878,7 @@ function hostedKeyLine(h) {
   const c = h.credential || {};
   if (c.source === "environment") return el("div", {}, `from ${c.variable} in the pool's environment`);
   if (c.source === "stored") return el("div", {}, `typed in ${c.set_at ? clock(c.set_at) : ""} — kept by the supervisor, never shown again`);
-  if (c.source === "withheld") return el("div", { class: "warn-text" }, c.detail || "saved for another address");
+  if (c.source === "withheld") return el("div", { class: "warn-text" }, c.detail || "saved for another server");
   if (c.variable) return el("div", { class: "error" }, `${c.variable} is not set in the pool's environment`);
   return el("div", { class: "warn-text" }, c.detail || "none yet: type one in");
 }
@@ -2092,7 +2093,11 @@ function modelsPicker(offered, current, format, proposals = {}) {
     checked: (current.length ? current.every((m) => m.price?.plan) : Boolean(proposals.paid_by_plan)) || undefined });
   const fieldsFor = (m, tag, kinds, typed = {}) => {
     const from = m?.price && !m.price.plan ? m.price : proposed[tag]?.price?.plan ? null : proposed[tag]?.price;
-    return priceFieldsFor(kinds, format).map((f) => {
+    const fields = priceFieldsFor(kinds, format);
+    // Sound heard, priced apart where the provider counts it apart (Gemini, D232) or a price says it.
+    if (kinds.includes("chat") && (format === "Gemini" || from?.audio_input != null)
+        && !fields.some((f) => f.key === "audio_input")) fields.push(AUDIO_IN_FIELD);
+    return fields.map((f) => {
       const input = el("input", { type: "number", min: "0", step: "any", inputmode: "decimal",
         value: typed[f.key] ?? from?.[f.key] ?? "",
         "aria-label": `${tag}: ${f.hint}`, title: f.hint, placeholder: f.label, class: "price" });
