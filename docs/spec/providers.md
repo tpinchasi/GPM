@@ -370,10 +370,12 @@ hosted` host and catalog builds.
 
 - **Choosing one.** **Add provider** lists both kinds on its first step — *Rent GPU machines*,
   paid by the hour, and *Hosted model APIs*, paid per token; choosing one of either goes on with
-  that kind's steps. Among the hosted: a short list of known APIs — each only an address and a format
-  (`hosted_presets.py`), and where its provider serves one of the pool's paths elsewhere, that path
-  (OpenRouter's pictures at `/images`, D224 (4)), read back from the saved address — and *another
-  OpenAI-format API* and *another Anthropic-format API* with an address of the operator's. The address is https, or http on the pool's own machine only.
+  that kind's steps. Among the hosted: a short list of known APIs — each only an address, a
+  format and words saying where its key comes from (`hosted_presets.py`; Google Gemini through
+  its OpenAI-compatible API, and OpenAI shown as ChatGPT's, D223), and where its provider serves one
+  of the pool's paths elsewhere, that path (OpenRouter's pictures at `/images`, D224 (4)), read back
+  from the saved address — and *another OpenAI-format API* and *another Anthropic-format API* with
+  an address of the operator's. The address is https, or http on the pool's own machine only.
 - **The key.** Typed into a dialog, sent once (§5's transport rules), **tested against the
   provider's `/models`** — which spends nothing — and kept by the supervisor in
   `<credentials_dir>/hosted/<host id>.json`, owner-only, with the `base_url` it was saved for.

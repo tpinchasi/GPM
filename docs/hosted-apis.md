@@ -1,9 +1,9 @@
 # Hosted model APIs
 
-A pool can send requests to hosted model APIs as well as to its own machines: Anthropic, OpenAI,
-Groq, Together AI, Ollama's cloud, OpenRouter, DeepSeek, Fireworks, DeepInfra, or any other API
-in OpenAI's or Anthropic's format. Apps still know one URL and one key. They ask for a model by
-name, and the pool decides where the answer comes from.
+A pool can send requests to hosted model APIs as well as to its own machines: Anthropic, OpenAI
+(ChatGPT's models), Google Gemini, Groq, Together AI, Ollama's cloud, OpenRouter, DeepSeek,
+Fireworks, DeepInfra, or any other API in OpenAI's or Anthropic's format. Apps still know one URL
+and one key. They ask for a model by name, and the pool decides where the answer comes from.
 
 This guide is for the pool's operator. What an app sees is in
 [client/README.md](../client/README.md#hosted-model-apis-answers-paid-per-token).
@@ -29,9 +29,12 @@ models it is sent to off hosted APIs.
 
 1. **Choose the provider** from the list, or *Another OpenAI-format API* / *Another
    Anthropic-format API* with its address.
-2. **Paste its API key.** The key is tested by listing the provider's models, which costs
-   nothing. It is kept by the supervisor in an owner-only file, sent only to the address it was
-   saved for, and never shown again. Replacing or removing it later takes effect at once.
+2. **Paste its API key** — the one from the provider's API console, which the dialog names: for
+   OpenAI, platform.openai.com/api-keys (a ChatGPT subscription does not include API use; the API
+   is paid separately); for Gemini, Google AI Studio (aistudio.google.com/apikey). The key is
+   tested by listing the provider's models, which costs nothing. It is kept by the supervisor in
+   an owner-only file, sent only to the address it was saved for, and never shown again.
+   Replacing or removing it later takes effect at once.
 3. **Choose the models**, each under the name apps will ask for. A model the pool already has
    (say `gemma4:31b`, on your machines) can be given the same name: the hosted API then becomes
    its overflow.

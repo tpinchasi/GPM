@@ -55,10 +55,15 @@ class HostedPreset:
 
 PRESETS: tuple[HostedPreset, ...] = (
     HostedPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", ANTHROPIC_ENGINE,
-                 key_hint="an API key from the Claude Console",
+                 key_hint="An API key from the Claude Console.",
                  note="Claude, through Anthropic's own API; prompts cached by default (D170)"),
-    HostedPreset("openai", "OpenAI", "https://api.openai.com/v1", OPENAI_ENGINE,
-                 key_hint="an API key from the OpenAI platform"),
+    HostedPreset("openai", "OpenAI (ChatGPT)", "https://api.openai.com/v1", OPENAI_ENGINE,
+                 key_hint="An API key from platform.openai.com/api-keys (a ChatGPT subscription is not one).",
+                 note="the GPT models behind ChatGPT; the API is paid separately from a ChatGPT plan"),
+    HostedPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+                 OPENAI_ENGINE,
+                 key_hint="An API key from Google AI Studio, aistudio.google.com/apikey.",
+                 note="Gemini, through Google's OpenAI-compatible API"),
     HostedPreset("groq", "Groq", "https://api.groq.com/openai/v1", OPENAI_ENGINE),
     HostedPreset("together", "Together AI", "https://api.together.xyz/v1", OPENAI_ENGINE),
     HostedPreset("ollama-cloud", "Ollama's cloud", "https://ollama.com/v1", OPENAI_ENGINE,

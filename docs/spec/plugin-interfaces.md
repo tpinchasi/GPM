@@ -202,7 +202,13 @@ provider's name for the build), the key (the app's stripped, the provider's adde
 a streamed request — `stream_options: {include_usage: true}`, whose extra usage chunk is removed
 from the stream where the app did not ask for it. Its supervisor side asks `/v1/models`; it has no
 pull, load or launch settings. It reads a provider's refusals into *busy*, *out of money* and *the
-request's own*.
+request's own* — an error given alone or wrapped in a list; a `402` or a code that means out of
+money first, then words that mean it, except that in a `429` whose `status` is `RESOURCE_EXHAUSTED`
+(looked for in the raw bytes too) "billing" and "quota exceeded" do not, being that rate limit's
+own words (D223); then the busy statuses. An answer's cost is its own counts at the catalog's
+prices; one that generated is never charged for less output than `total_tokens` less the prompt,
+since a provider that leaves thinking tokens out of `completion_tokens` still bills them (D223).
+The request log's `tokens_out` stays `completion_tokens` as the provider said it.
 
 ### Guarantees the pool requires
 

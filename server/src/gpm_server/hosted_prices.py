@@ -9,7 +9,8 @@ lists a provider's models it fills each one's price from, in order:
    (Ollama's cloud: model, input, cached input, output, USD per million tokens) — the peak row,
    never an off-peak one;
 3. **a public price list** — LiteLLM's community-kept model cost map by default — for a provider
-   whose API and page say none (Anthropic, OpenAI, Groq, DeepSeek, Fireworks, DeepInfra);
+   whose API and page say none (Anthropic, OpenAI, Google Gemini, Groq, DeepSeek, Fireworks,
+   DeepInfra);
 4. nothing: the operator types it, as before.
 
 What is found is only a proposal. It is shown with where it came from, and nothing is priced until
@@ -47,6 +48,7 @@ MOST_PER_MILLION = 10_000.0
 LIST_PROVIDERS: dict[str, tuple[str, ...]] = {
     "anthropic": ("anthropic",),
     "openai": ("openai",),
+    "gemini": ("gemini",),
     "groq": ("groq",),
     "together": ("together_ai",),
     "openrouter": ("openrouter",),
@@ -231,7 +233,10 @@ class PriceList:
             return {}
         found: dict[str, dict[str, float]] = {}
         for model_id in ids:
-            for key in (model_id, *(f"{p}/{model_id}" for p in providers)):
+            # A provider may list its ids under `models/` (D223); the list keys them bare.
+            bare = model_id.removeprefix("models/")
+            keys = (model_id, bare, *(f"{p}/{name}" for name in (model_id, bare) for p in providers))
+            for key in dict.fromkeys(keys):
                 price = _from_list_entry(table.get(key), providers)
                 if price is not None:
                     found[model_id] = price

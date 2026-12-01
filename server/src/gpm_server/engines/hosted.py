@@ -1,8 +1,8 @@
 """`openai-api`: a hosted model API reached with a key (S11, D164).
 
-OpenAI, Together, Ollama's cloud, Groq, Fireworks, DeepInfra, OpenRouter — every provider that
-serves the OpenAI-shaped `/v1` paths is this one engine: a provider is a base URL, a key and a
-price list, never an adapter of its own. Claude is reached through `anthropic-api` instead
+OpenAI, Google Gemini, Together, Ollama's cloud, Groq, Fireworks, DeepInfra, OpenRouter — every
+provider that serves the OpenAI-shaped `/v1` paths is this one engine: a provider is a base URL, a
+key and a price list, never an adapter of its own. Claude is reached through `anthropic-api` instead
 (D170): Anthropic's OpenAI-compatible layer does not cache, and is retired.
 
 What is different about such a host, and why the adapter looks the way it does:
@@ -28,6 +28,7 @@ What is different about such a host, and why the adapter looks the way it does:
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, ClassVar, Optional
 
 import httpx
@@ -47,7 +48,7 @@ from .base import (
 )
 
 #: What each provider says when the money has run out (verified facts, D164): an answer that must
-#: never be read as a rate limit, or it would be tried again for ever.
+#: never be read as a rate limit, or it would be tried again for ever. A code here always wins.
 OUT_OF_FUNDS_CODES = frozenset({
     "project_spend_limit_exceeded",   # OpenAI, 429
     "insufficient_quota",             # OpenAI, 429
@@ -60,6 +61,13 @@ OUT_OF_FUNDS_CODES = frozenset({
 #: Words in a provider's refusal that mean the same, where it gives no code.
 OUT_OF_FUNDS_WORDS = ("spend limit", "credit balance", "insufficient credit", "insufficient balance",
                       "out of credit", "billing", "quota exceeded", "payment required")
+#: The words a rate limit in Google's API convention (a `429` whose `status` is
+#: `RESOURCE_EXHAUSTED`) uses for itself — "exceeded your current quota … check your plan and
+#: billing details", "Quota exceeded for metric" — not read as out of money there (D223). Every
+#: other word still is: such a 429 that speaks of a spend limit or a credit balance is out of money.
+RATE_LIMIT_WORDS = ("billing", "quota exceeded")
+#: A Google-convention status, found in a body too long to parse whole.
+_RESOURCE_EXHAUSTED = re.compile(rb'"status"\s*:\s*"RESOURCE_EXHAUSTED"')
 #: Statuses that mean "not now": busy, overloaded, or briefly unavailable.
 BUSY_STATUSES = frozenset({429, 502, 503, 529})
 
@@ -183,6 +191,15 @@ class HostedOpenAIEngine:
             cached = details.get("cached_tokens") or usage.get("cached_tokens") or 0
             written = details.get("cache_write_tokens") or usage.get("cache_write_tokens") or 0
             completion = completion if isinstance(completion, (int, float)) else 0
+            # An answer that generated is never charged for less output than its total says: a
+            # provider that leaves thinking tokens out of `completion_tokens` still counts them in
+            # `total_tokens`, and bills them as output (D223). Any other surplus in the total is
+            # charged as output too — the error is always upward. An embedding (no
+            # `completion_tokens`) is charged as before.
+            total = usage.get("total_tokens")
+            if ("completion_tokens" in usage and isinstance(total, (int, float)) and not isinstance(total, bool)
+                    and total - prompt > completion):
+                completion = total - prompt
             cached = cached if isinstance(cached, (int, float)) else 0
             written = written if isinstance(written, (int, float)) else 0
             cached = min(cached, prompt)
@@ -194,17 +211,29 @@ class HostedOpenAIEngine:
         """What a provider's error answer means for the pool: `out_of_funds`, `busy`, or
         `request` (the request's own; returned to the app as the provider said it)."""
         text = body[:4096].decode("utf-8", "replace")
-        code = ""
+        code = state = ""
         try:
             parsed = json.loads(text)
+            # Some providers wrap the error in a list: `[{"error": {...}}]`.
+            if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                parsed = parsed[0]
             error = parsed.get("error") if isinstance(parsed, dict) else None
             if isinstance(error, dict):
                 code = str(error.get("code") or error.get("type") or "")
+                state = str(error.get("status") or "")
                 text = str(error.get("message") or "") + " " + code
         except ValueError:
             pass
+        if status == 402 or code in OUT_OF_FUNDS_CODES:
+            return "out_of_funds"
+        # A rate limit in Google's API convention says "quota" and "billing" of itself (D223):
+        # read as out of money, it would take the host out until an operator put it back. Its
+        # status is looked for in the raw bytes too, where its details make it too long to parse.
+        rate_limited = status == 429 and (state.upper() == "RESOURCE_EXHAUSTED"
+                                          or (not state and _RESOURCE_EXHAUSTED.search(body) is not None))
         lowered = text.lower()
-        if status == 402 or code in OUT_OF_FUNDS_CODES or any(word in lowered for word in OUT_OF_FUNDS_WORDS):
+        words = [w for w in OUT_OF_FUNDS_WORDS if not (rate_limited and w in RATE_LIMIT_WORDS)]
+        if any(word in lowered for word in words):
             return "out_of_funds"
         if status in BUSY_STATUSES:
             return "busy"
