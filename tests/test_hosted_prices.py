@@ -35,6 +35,10 @@ LIST = {
               "output_cost_per_token": 4e-06},
     "embed-w": {"litellm_provider": "openai", "mode": "embedding", "input_cost_per_token": 1e-07,
                 "output_cost_per_token": 0},
+    "gemini/gemini-u": {"litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": 3e-07,
+                        "output_cost_per_token": 2.5e-06, "cache_read_input_token_cost": 3e-08},
+    "gemini-u": {"litellm_provider": "vertex_ai-language-models", "mode": "chat", "input_cost_per_token": 9e-06,
+                 "output_cost_per_token": 9e-06},
     "bad-v": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": -1,
               "output_cost_per_token": 1e-06},
 }
@@ -83,6 +87,18 @@ def test_the_price_list_proposes_only_its_providers_chat_models():
     found = asyncio.run(prices.prices("openai", ["gpt-z", "embed-w", "bad-v", "unknown"]))
     assert list(found) == ["gpt-z"], "an embedding, a negative price and an unknown id propose nothing"
     assert asyncio.run(prices.prices(None, ["claude-x"])) == {}, "a provider of no preset gets nothing from it"
+
+
+def test_geminis_models_are_proposed_their_prices_and_no_other_providers():
+    """D223: Google's Gemini models are listed under `gemini`, keyed `gemini/<id>` (read
+    2026-11-30); a model of another provider is never proposed for Gemini's API."""
+    prices = PriceList(hosted_prices.PRICE_LIST_URL, fake_fetch())
+    found = asyncio.run(prices.prices("gemini", ["gemini-u", "gpt-z", "claude-x"]))
+    assert found == {"gemini-u": {"input": 0.3, "output": 2.5, "cached_input": 0.03}}, \
+        "the same bare id under another provider (Vertex AI's) is skipped"
+    found = asyncio.run(prices.prices("gemini", ["models/gemini-u"]))
+    assert found == {"models/gemini-u": {"input": 0.3, "output": 2.5, "cached_input": 0.03}}, \
+        "an id listed under `models/` is found by its bare name"
 
 
 def test_the_price_list_is_fetched_once_a_while_and_its_failure_said():

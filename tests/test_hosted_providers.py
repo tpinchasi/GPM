@@ -174,7 +174,7 @@ def test_the_providers_screen_lists_the_choices_and_needs_no_rented_capacity(poo
     assert answer.status_code == 200, answer.text
     body = answer.json()
     ids = {p["id"] for p in body["presets"]}
-    assert {"anthropic", "openai", "groq", "openai-compatible", "anthropic-compatible"} <= ids
+    assert {"anthropic", "openai", "gemini", "groq", "openai-compatible", "anthropic-compatible"} <= ids
     assert all(p["base_url"].startswith("https://") for p in body["presets"] if not p["custom"])
     assert body["hosts"] == [] and body["budget"] == {"after_s": 0.1, "per_request": None, "per_day": 2.0, "per_month": None}
     assert pool.supervisor.config.rented is None, "a pool that rents nothing still adds hosted APIs"
@@ -479,3 +479,17 @@ def test_the_providers_screen_adds_a_hosted_api_like_a_rented_account(pool):
     assert next(h for h in config["hosts"] if h["id"] == "claude-api")["workers"] == 9
     assert config["catalog"]["claude"]["variants"][0]["requires"] == ["hosted:claude-api"]
     assert (pool.tmp / "provider-credentials" / "hosted" / "claude-api.json").exists()
+
+
+def test_gemini_and_openai_are_chosen_by_name_and_say_where_their_key_comes_from():
+    """D223: an operator picks Gemini or ChatGPT's API by name, never by knowing which format each
+    speaks or typing its address — and a saved host at that address reads back as its preset."""
+    from gpm_server.hosted_presets import preset, preset_for
+
+    gemini, openai = preset("gemini"), preset("openai")
+    assert gemini.name == "Google Gemini" and gemini.engine == "openai-api" and not gemini.custom
+    assert gemini.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert "aistudio.google.com" in gemini.key_hint
+    assert "ChatGPT" in openai.name and "subscription" in openai.key_hint
+    assert preset_for(gemini.base_url + "/", "openai-api") is gemini, "a trailing slash is the same address"
+    assert preset_for(gemini.base_url, "anthropic-api") is None, "the address and the format both match"

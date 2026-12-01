@@ -94,7 +94,8 @@ says which it is in `capabilities` (§4.4).
     models: [llama-3.3-70b]
 ```
 
-What the router does with a provider's refusal, request by request: **busy** (429, 502, 503, 529)
+What the router does with a provider's refusal, request by request: **busy** (429, 502, 503, 529;
+a 429 whose `status` is `RESOURCE_EXHAUSTED` is busy though it says "quota" and "billing", D223)
 cools that host until its `retry-after` (5 s where it gives none) and the request waits for it or
 takes another worker; **out of money** takes the host out of routing — never retried as busy —
 until the operator says its money is back (**Money is back** on the console, `gpm host

@@ -1011,7 +1011,8 @@ function providerIcon(p, size = 40) {
     return img;
   }
   // "Lambda Cloud" → LC, "RunPod" → RP, "Vast.ai" → V.
-  const words = name.split(/\s+/).filter(Boolean);
+  // Only words that start with a letter or digit: "OpenAI (ChatGPT)" → OA, not O(.
+  const words = name.split(/\s+/).filter((w) => /^[\p{L}\p{N}]/u.test(w));
   const capitals = name.replace(/[^A-Z]/g, "");
   const letters = words.length > 1 ? words[0][0] + words[1][0] : capitals.length > 1 ? capitals.slice(0, 2) : name[0];
   let turn = 0;
