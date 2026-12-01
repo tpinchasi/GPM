@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from .service import Supervisor
 
 #: What a model offered through a hosted API may serve (D142); chat unless said.
-KINDS = ("chat", "embed", "transcribe", "rerank")
+KINDS = ("chat", "embed", "transcribe", "rerank", "image", "speech", "realtime")
 #: A catalog name the console writes: what an app asks for.
 MODEL_NAME_MAX = 128
 
@@ -91,14 +91,15 @@ def transport_for(base_url: str) -> TransportConfig:
 def price_of(raw: Any) -> tuple[Optional[dict[str, float]], Optional[str]]:
     """A price as the screen sends it, checked as the catalog would check it."""
     if not isinstance(raw, dict):
-        return None, "every model needs its price: input and output per million tokens, per minute, or paid by plan"
+        return None, ("every model needs its price: input and output per million tokens, per minute, per picture, "
+                      "per character or second spoken, or paid by plan")
     if raw.get("plan") is True:
         # Paid by the provider's plan (D176): nothing else is said with it.
-        if any(raw.get(k) not in (None, "") for k in ("input", "cached_input", "cache_write", "output", "per_minute")):
+        if any(raw.get(k) not in (None, "") for k in Price.FIGURES):
             return None, "a model paid by plan names no per-token price"
         return {"plan": True}, None
     cleaned = {}
-    for key in ("input", "cached_input", "cache_write", "output", "per_minute"):
+    for key in Price.FIGURES:
         value = raw.get(key)
         if value in (None, ""):
             continue

@@ -1753,6 +1753,77 @@ const PRICE_FIELDS = [
   { key: "cache_write", label: "$/1M cache write", hint: "The provider's price: $ per million input tokens written to its cache (Anthropic's format needs it)" },
   { key: "output", label: "$/1M out", hint: "The provider's price: $ per million output tokens" },
 ];
+// What else a hosted model may do, and the prices each is held at before it is sent (S21).
+const MEDIA_PRICE_FIELDS = {
+  image: [
+    { key: "per_image", label: "$/picture", hint: "The provider's price for one picture at its dearest size and quality — what each request is held at" },
+    { key: "per_image_in", label: "$/picture in", hint: "The provider's price for each picture sent in to be edited, where it charges for that" },
+    { key: "input", label: "$/1M text in", hint: "The provider's price: $ per million tokens of the prompt" },
+    { key: "image_input", label: "$/1M image in", hint: "The provider's price: $ per million image tokens sent in" },
+    { key: "image_output", label: "$/1M image out", hint: "The provider's price: $ per million image tokens made, where its answer counts them" },
+  ],
+  speech: [
+    { key: "per_million_characters", label: "$/1M chars", hint: "The provider's price: $ per million characters spoken" },
+    { key: "per_second", label: "$/second", hint: "The provider's price: $ per second of audio — charged at the longest the text could take" },
+  ],
+  realtime: [
+    { key: "input", label: "$/1M text in", hint: "The provider's price: $ per million text tokens heard" },
+    { key: "cached_input", label: "$/1M cached", hint: "The provider's price: $ per million text tokens heard again from its cache" },
+    { key: "output", label: "$/1M text out", hint: "The provider's price: $ per million text tokens said" },
+    { key: "audio_input", label: "$/1M audio in", hint: "The provider's price: $ per million audio tokens heard" },
+    { key: "cached_audio_input", label: "$/1M audio cached", hint: "The provider's price: $ per million audio tokens heard again from its cache" },
+    { key: "audio_output", label: "$/1M audio out", hint: "The provider's price: $ per million audio tokens said" },
+    { key: "image_input", label: "$/1M image in", hint: "The provider's price: $ per million image tokens seen" },
+  ],
+};
+// What a model of an OpenAI-format API does, as the dialog offers it.
+const HOSTED_DOES = [
+  { key: "chat", label: "chat", serves: ["chat"] },
+  { key: "image", label: "pictures", serves: ["image"] },
+  { key: "speech", label: "speech", serves: ["speech"] },
+  { key: "realtime", label: "live voice", serves: ["realtime"] },
+];
+// A saved model's `serves` as one of those, or null where it is something else (embeddings alone,
+// transcription, ranking), which the dialog keeps as it was.
+const hostedDoes = (serves) => HOSTED_DOES.find((o) => serves && serves.length === 1 && serves[0] === o.key)?.key
+  || (!serves || (serves.includes("chat") && serves.every((k) => ["chat", "embed"].includes(k))) ? "chat" : null);
+// The figures a saved price names beyond the per-token ones the card's columns show.
+function mediaPriceWords(price) {
+  if (!price || price.plan) return "";
+  const words = [];
+  const n = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 });
+  if (price.per_image != null) words.push(`$${n(price.per_image)}/picture`);
+  if (price.per_image_in != null) words.push(`$${n(price.per_image_in)}/picture in`);
+  if (price.image_input != null) words.push(`$${n(price.image_input)}/1M image in`);
+  if (price.image_output != null) words.push(`$${n(price.image_output)}/1M image out`);
+  if (price.per_million_characters != null) words.push(`$${n(price.per_million_characters)}/1M chars`);
+  if (price.per_second != null) words.push(`$${n(price.per_second)}/second`);
+  if (price.audio_input != null) words.push(`$${n(price.audio_input)}/1M audio in`);
+  if (price.cached_audio_input != null) words.push(`$${n(price.cached_audio_input)}/1M audio cached`);
+  if (price.audio_output != null) words.push(`$${n(price.audio_output)}/1M audio out`);
+  if (price.per_minute != null) words.push(`$${n(price.per_minute)}/minute`);
+  return words.join(", ");
+}
+// Whether a model's price says what its kind is held at (the catalog's own rule, `Price.prices`).
+function pricedFor(m) {
+  const p = m.price || {};
+  if (p.plan) return true;
+  const kind = (m.serves || ["chat"])[0];
+  const tokens = p.input !== undefined && p.output !== undefined;
+  if (kind === "image") return p.per_image !== undefined;
+  if (kind === "speech") return p.per_million_characters !== undefined || p.per_second !== undefined;
+  if (kind === "realtime") return tokens && p.audio_input !== undefined && p.audio_output !== undefined;
+  if (kind === "transcribe") return tokens || p.per_minute !== undefined;
+  return tokens;
+}
+function priceNeeded(m) {
+  const kind = (m.serves || ["chat"])[0];
+  return {
+    image: "the provider's price per picture (its dearest size and quality)",
+    speech: "the provider's price per million characters or per second",
+    realtime: "the provider's text and audio prices in and out",
+  }[kind] || "the provider's input and output prices";
+}
 const PRICE_SOURCE = {
   provider: "price from the provider's API",
   price_list: "price from LiteLLM's public list — check it",
@@ -1784,14 +1855,15 @@ function hostedModels(h) {
   if (!h.models.length) return el("p", { class: "muted" }, "No model offered yet: choose which of its models apps may ask for.");
   return el("table", { class: "compact" },
     el("thead", {}, el("tr", {}, el("th", {}, "apps ask for"), el("th", {}, "provider's id"),
-      ...PRICE_FIELDS.map((f) => el("th", { title: f.hint }, f.label)))),
+      ...PRICE_FIELDS.map((f) => el("th", { title: f.hint }, f.label)), el("th", {}, "other prices"))),
     el("tbody", {}, h.models.map((m) => el("tr", {},
       el("td", { class: "mono" }, m.name, m.in_model_set ? null : el("span", { class: "muted" }, " (not in the model set)")),
       el("td", { class: "mono muted" }, m.tag),
       ...(m.price?.plan
-        ? [el("td", { colspan: PRICE_FIELDS.length, class: "muted" }, "paid by plan")]
-        : PRICE_FIELDS.map((f) => el("td", {}, m.price ? perMillion(m.price[f.key]) : "—")))))),
-    el("caption", { class: "muted small-text" }, "The provider's prices per million tokens, as saved here. Budgets are each app's, on its workload."));
+        ? [el("td", { colspan: PRICE_FIELDS.length + 1, class: "muted" }, "paid by plan")]
+        : [...PRICE_FIELDS.map((f) => el("td", {}, m.price ? perMillion(m.price[f.key]) : "—")),
+          el("td", { class: "small-text" }, mediaPriceWords(m.price) || "—")])))),
+    el("caption", { class: "muted small-text" }, "The provider's prices, as saved here. Budgets are each app's, on its workload."));
 }
 
 function hostedCard(h, data) {
@@ -1957,10 +2029,12 @@ function modelsPicker(offered, current, format, proposals = {}) {
   const list = el("div", { class: "models-picker" });
   const byPlan = el("input", { id: "models-plan", type: "checkbox",
     checked: (current.length ? current.every((m) => m.price?.plan) : Boolean(proposals.paid_by_plan)) || undefined });
-  const fieldsFor = (m, tag) => {
+  const fieldsFor = (m, tag, does, typed = {}) => {
     const from = m?.price && !m.price.plan ? m.price : proposed[tag]?.price?.plan ? null : proposed[tag]?.price;
-    return PRICE_FIELDS.filter((f) => f.key !== "cache_write" || format === "Anthropic").map((f) => {
-      const input = el("input", { type: "number", min: "0", step: "any", inputmode: "decimal", value: from?.[f.key] ?? "",
+    const fields = MEDIA_PRICE_FIELDS[does] || PRICE_FIELDS.filter((f) => f.key !== "cache_write" || format === "Anthropic");
+    return fields.map((f) => {
+      const input = el("input", { type: "number", min: "0", step: "any", inputmode: "decimal",
+        value: typed[f.key] ?? from?.[f.key] ?? "",
         "aria-label": `${tag}: ${f.hint}`, title: f.hint, placeholder: f.label, class: "price" });
       return { key: f.key, input };
     });
@@ -1970,15 +2044,30 @@ function modelsPicker(offered, current, format, proposals = {}) {
     const on = el("input", { type: "checkbox", checked: kept ? true : undefined, "aria-label": `Offer ${tag}` });
     const name = el("input", { type: "text", value: kept ? kept.name : tag, autocomplete: "off", spellcheck: "false",
       "aria-label": `Name apps ask for ${tag} by`, class: "mono" });
-    const prices = fieldsFor(kept, tag);
+    // What it does (S21): as saved, else as the public list says, else chat. A model saved as
+    // something the dialog does not offer (embeddings, transcription, ranking) keeps that.
+    const savedServes = kept?.serves || null;
+    const startDoes = hostedDoes(savedServes) ?? (savedServes ? null : hostedDoes(proposed[tag]?.serves) ?? "chat");
+    const does = format === "Anthropic" || startDoes === null ? null
+      : el("select", { "aria-label": `What ${tag} does`, title: "What apps ask this model for: each is held at its own price before it is sent" },
+        HOSTED_DOES.map((o) => el("option", { value: o.key, selected: o.key === startDoes || undefined }, o.label)));
     const source = !(kept?.price && !kept.price.plan) && proposed[tag] && PRICE_SOURCE[proposed[tag].source];
-    const priceBox = el("span", { class: "row tight price-box" }, ...prices.map((p) => p.input),
-      source ? el("span", { class: "muted small-text price-source" }, source) : null);
+    const priceBox = el("span", { class: "row tight price-box" });
+    const entry = { on, name, prices: [], priceBox, does, savedServes };
+    const drawPrices = () => {
+      const typed = Object.fromEntries(entry.prices.filter((p) => p.input.value !== "").map((p) => [p.key, p.input.value]));
+      entry.prices = fieldsFor(kept, tag, does ? does.value : startDoes ?? "chat", typed);
+      priceBox.replaceChildren(...entry.prices.map((p) => p.input),
+        ...(source ? [el("span", { class: "muted small-text price-source" }, source)] : []));
+    };
+    drawPrices();
+    if (does) does.onchange = drawPrices;
     const detail = el("div", { class: "row tight model-prices", hidden: !kept || undefined },
-      el("label", { class: "muted small-text" }, "apps ask for"), name, priceBox);
-    on.onchange = () => { detail.hidden = !on.checked; if (on.checked) (byPlan.checked ? name : prices[0].input).focus(); };
+      el("label", { class: "muted small-text" }, "apps ask for"), name, does, priceBox);
+    on.onchange = () => { detail.hidden = !on.checked; if (on.checked) (byPlan.checked ? name : entry.prices[0].input).focus(); };
     const row = el("div", { class: "model-row", "data-tag": tag }, el("label", { class: "pick" }, on, el("span", { class: "mono" }, tag)), detail);
-    rows.set(tag, { on, name, prices, priceBox, row });
+    entry.row = row;
+    rows.set(tag, entry);
     list.append(row);
   }
   const showPrices = () => { for (const r of rows.values()) r.priceBox.hidden = byPlan.checked || undefined; };
@@ -1995,7 +2084,8 @@ function modelsPicker(offered, current, format, proposals = {}) {
       const price = {};
       if (byPlan.checked) price.plan = true;
       else for (const p of r.prices) if (p.input.value !== "") price[p.key] = Number(p.input.value);
-      out.push({ name: r.name.value.trim() || tag, tag, price });
+      const serves = r.does ? HOSTED_DOES.find((o) => o.key === r.does.value).serves : r.savedServes;
+      out.push({ name: r.name.value.trim() || tag, tag, price, ...(serves ? { serves } : {}) });
     }
     return out;
   };
@@ -2005,7 +2095,8 @@ function modelsPicker(offered, current, format, proposals = {}) {
     ids.length > 8 ? filter : null,
     ids.length ? list : el("p", { class: "muted" }, "The provider listed no models for this key."),
     el("p", { class: "muted small-text" },
-      "These are the provider's prices, in dollars per million tokens — not limits: each app's budget is set on its workload, and the pool's on Hosted budget. ",
+      "These are the provider's prices — per million tokens, or per picture, character or second for pictures and speech — not limits: each app's budget is set on its workload, and the pool's on Hosted budget. ",
+      "A picture is held at its price per picture before it is sent: give the price of its dearest size and quality. ",
       "They are filled in from the provider's API, or from LiteLLM's public price list, where either has them: check them against the provider's page before saving. ",
       format === "Anthropic"
         ? "The cache-write price is needed: the pool asks for every prompt to be cached, which the provider charges for once."
@@ -2026,9 +2117,9 @@ async function hostedModelsDialog(h) {
   const save = el("button", { type: "button", class: "primary" }, "Save");
   save.onclick = async () => {
     const models = picker.read();
-    const unpriced = models.filter((m) => !m.price.plan && (m.price.input === undefined || m.price.output === undefined));
+    const unpriced = models.filter((m) => !pricedFor(m));
     if (unpriced.length) {
-      problem.textContent = `Give ${unpriced.map((m) => m.name).join(", ")} the provider's input and output prices, or tick "Paid by plan".`;
+      problem.textContent = `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan".`;
       problem.hidden = false;
       return;
     }
@@ -2148,8 +2239,8 @@ function addHostedDialog(data, preset = null) {
       picker.node, problem(),
       nav(el("button", { type: "button", class: "primary", onclick: () => {
         draft.models = picker.read();
-        const unpriced = draft.models.filter((m) => !m.price.plan && (m.price.input === undefined || m.price.output === undefined));
-        if (unpriced.length) { draft.problem = `Give ${unpriced.map((m) => m.name).join(", ")} the provider's input and output prices, or tick "Paid by plan": the pool counts each answer against its app's budget.`; draw(); return; }
+        const unpriced = draft.models.filter((m) => !pricedFor(m));
+        if (unpriced.length) { draft.problem = `Give ${unpriced.map((m) => `${m.name} ${priceNeeded(m)}`).join("; ")}, or tick "Paid by plan": the pool counts each answer against its app's budget.`; draw(); return; }
         draft.problem = null; draft.step = 5; draft.plan = null; draw(); savePlan();
       } }, "Continue"))];
   }

@@ -34,4 +34,9 @@ class FakePredictServer:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
         inputs = body.get("inputs") or {}
+        if "prompt" in inputs:
+            # A text-to-image build (D216): its picture as base64 PNG, and what it drew it at.
+            return JSONResponse({"model": body.get("model"), "outputs": {
+                "image": "iVBORw0KGgo=", "seed": 7, "width": inputs.get("width", 1024),
+                "height": inputs.get("height", 1024), "steps": inputs.get("steps", 30), "seconds": 1.5}})
         return JSONResponse({"model": body.get("model"), "outputs": {"seen": sorted(inputs)}})

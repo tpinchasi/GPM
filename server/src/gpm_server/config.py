@@ -56,19 +56,58 @@ class Price(BaseModel):
     cache_write: Optional[float] = Field(default=None, ge=0)
     output: Optional[float] = Field(default=None, ge=0)
     per_minute: Optional[float] = Field(default=None, ge=0)
+    #: Pictures (S21): dollars for one picture made, **at the dearest size and quality the model
+    #: offers** — what a request is held at; and for one picture sent in to be edited, where the
+    #: provider charges for that apart.
+    per_image: Optional[float] = Field(default=None, ge=0)
+    per_image_in: Optional[float] = Field(default=None, ge=0)
+    #: Pictures priced by their tokens, dollars per million, where the answer counts them (S21).
+    image_input: Optional[float] = Field(default=None, ge=0)
+    image_output: Optional[float] = Field(default=None, ge=0)
+    #: Speech (S21): dollars per million characters spoken, or per second of audio made.
+    per_million_characters: Optional[float] = Field(default=None, ge=0)
+    per_second: Optional[float] = Field(default=None, ge=0)
+    #: A live voice session (S21): dollars per million audio tokens heard and spoken, and heard
+    #: again from the provider's cache (absent: charged as heard fresh).
+    audio_input: Optional[float] = Field(default=None, ge=0)
+    audio_output: Optional[float] = Field(default=None, ge=0)
+    cached_audio_input: Optional[float] = Field(default=None, ge=0)
     #: Paid by the provider's plan — a subscription with its own limit — not per token (D176).
     plan: bool = False
+
+    #: Every figure a price may name besides `plan`.
+    FIGURES: ClassVar[tuple[str, ...]] = (
+        "input", "cached_input", "cache_write", "output", "per_minute", "per_image", "per_image_in", "image_input",
+        "image_output", "per_million_characters", "per_second", "audio_input", "audio_output", "cached_audio_input")
 
     @model_validator(mode="after")
     def _says_something(self) -> "Price":
         if self.plan:
-            if any(v is not None for v in (self.input, self.cached_input, self.cache_write, self.output, self.per_minute)):
-                raise ValueError("a price paid by `plan` names no per-token or per-minute price")
+            if any(getattr(self, f) is not None for f in self.FIGURES):
+                raise ValueError("a price paid by `plan` names no other price")
             return self
-        if self.per_minute is None and (self.input is None or self.output is None):
+        if not any(self.prices(kind) for kind in ("chat", "transcribe", "image", "speech", "realtime")):
             raise ValueError("a price names `input` and `output` (dollars per million tokens), `per_minute`, "
-                             "or `plan: true`")
+                             "`per_image`, `per_million_characters` or `per_second`, or `plan: true`")
         return self
+
+    def prices(self, kind: str) -> bool:
+        """Whether this price says what a request of this kind costs (S21): what a hosted build
+        serving the kind must name, or the pool could hold no worst case for it."""
+        if self.plan:
+            return True
+        tokens = self.input is not None and self.output is not None
+        if kind == "transcribe":
+            return self.per_minute is not None or tokens
+        if kind == "image":
+            return self.per_image is not None
+        if kind == "speech":
+            return self.per_million_characters is not None or self.per_second is not None
+        if kind == "realtime":
+            return tokens and self.audio_input is not None and self.audio_output is not None
+        # Chat, embeddings and ranking: by tokens — or per minute, as a price could say before
+        # kinds were priced apart, and is held so (`_worst_case`).
+        return tokens or self.per_minute is not None
 
     @property
     def write_price(self) -> float:
@@ -109,6 +148,8 @@ HOSTED_ENGINES = frozenset({HOSTED_ENGINE, ANTHROPIC_ENGINE})
 ONNX_ENGINE = "onnx"
 CONTAINER_ENGINE = "container"
 PYTORCH_ENGINE = "pytorch"
+#: The pytorch task whose pictures are also served on OpenAI's picture path (S21).
+TEXT_TO_IMAGE = "text-to-image"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a
 #: machine its owner set up, an Apple-silicon Mac so far (D216, S20 stage 2).
@@ -305,7 +346,10 @@ class Variant(BaseModel):
     size_gb: Optional[float] = Field(default=None, gt=0)
     #: What this build answers (D142). Unset: chat and embeddings — how every build behaved
     #: before kinds existed, so no catalog written then changes meaning.
-    serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict"]]] = None
+    #: `image`, `speech` and `realtime` are hosted APIs' (S21) — and `image` a `pytorch`
+    #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`.
+    serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
+                                  "realtime"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
@@ -361,8 +405,10 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
                                  "`container` or `pytorch`)")
             return self
-        if self.serves is not None and set(self.serves) != {"predict"}:
-            raise ValueError(f"{self.tag!r}: a {self.engine} build serves `predict` alone (D178)")
+        if self.serves is not None and set(self.serves) != {"predict"} and not (
+                self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE and set(self.serves) == {"predict", "image"}):
+            raise ValueError(f"{self.tag!r}: a {self.engine} build serves `predict` alone (D178); a pytorch "
+                             "text-to-image build may serve `[predict, image]` (S21)")
         if self.inputs is not None or self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
@@ -455,6 +501,9 @@ class Variant(BaseModel):
     def kinds(self) -> frozenset[str]:
         if self.serves is not None:
             return frozenset(self.serves)
+        if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE:
+            # Its pictures are asked for in OpenAI's format too, translated to its predict (S21).
+            return frozenset({"predict", "image"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -836,6 +885,9 @@ class DeliveryConfig(BaseModel):
     max_redispatch: int = Field(default=1, ge=0, le=3)
     #: A response larger than this is flushed and streamed from there on, never failed.
     max_buffer_mb: float = Field(default=16.0, gt=0)
+    #: A picture answer is held whole up to this, to be charged by its pictures and to have its
+    #: links fetched into it (S21, D226); a larger one is streamed as it came and charged its hold.
+    max_picture_mb: float = Field(default=100.0, gt=0, le=1000)
 
     def for_kind(self, kind: str) -> str:
         return {
@@ -2894,6 +2946,18 @@ class PoolConfig(BaseModel):
                 "per million tokens (or `per_minute` for transcription), as the provider's price page says: "
                 "the pool reads no price from a provider, and a build it cannot price it cannot charge to a budget"
             )
+        # Every kind a build serves is held at its worst case before it goes (S21): its price names
+        # what that worst case is read from — a price per picture alone holds a chat request at $0.
+        short = [f"{name} ({variant.tag}): {kind}" for name, entry in self.catalog.items()
+                 for variant in entry.variants if variant.hosted and variant.price is not None
+                 for kind in sorted(variant.kinds()) if not variant.price.prices(kind)]
+        if short:
+            raise ValueError(
+                f"hosted builds without the price their kind is held at: {short}. Chat, embeddings and "
+                "ranking name `input` and `output` (dollars per million tokens); a picture model `per_image` "
+                "(dollars for one picture at its dearest size and quality) and `serves: [image]`; a voice "
+                "`per_million_characters` or `per_second`; a live session `input`, `output`, `audio_input` and "
+                "`audio_output`")
         if priced:
             raise ValueError(f"{priced} have a price but are not hosted builds (`engine: {HOSTED_ENGINE}` or "
                              f"`{ANTHROPIC_ENGINE}`); a machine's build costs nothing per token — remove `price`")

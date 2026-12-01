@@ -21,18 +21,21 @@ from typing import Any, AsyncIterator, Mapping, Optional
 
 import anyio
 import httpx
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from .. import plan_assistant, translate
+from .. import media, picture_links, plan_assistant, translate
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
 from ..directory import read_directory
 from ..engines import (
+    IMAGE,
+    SPEECH,
     AmbiguousField,
     BadUpload,
+    InvalidField,
     MediaNotInline,
     RequestFacts,
     anthropic_api,
@@ -42,7 +45,9 @@ from ..engines import (
     rewrite_of,
 )
 from ..engines.anthropic import AnthropicHostedEngine
+from ..engines.hosted import HostedOpenAIEngine
 from ..engines.thinking import says_thinking, with_thinking
+from ..hosted_presets import preset_for
 from ..keys import match, verify
 from ..models import HostState
 from ..provisioning_store import HashTaken
@@ -56,6 +61,7 @@ from ..serving_plan import (
     why_kept_off,
 )
 from ..state import RouterState, open_database
+from . import realtime
 from .budgets import days_in_month, period_starts
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
@@ -198,6 +204,10 @@ class ClientGone(Exception):
 #: Reads a request in Anthropic's format where no engine of this pool serves it natively — it is
 #: then translated for every host (S12). The engines that do serve it read it the same way.
 _ANTHROPIC_READER = AnthropicHostedEngine()
+#: Who reads a picture or speech request where no engine of the pool claims its path — a pool
+#: whose pictures come from its own text-to-image builds alone (S21).
+_OPENAI_MEDIA_READER = HostedOpenAIEngine()
+_MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS
 
 
 async def _who(state: RouterState, request: Request) -> Optional[Identity]:
@@ -288,19 +298,33 @@ _BYTES_PER_TOKEN = 3
 _AUDIO_BYTES_PER_S = 16_000
 
 
-def _worst_case(price: Any, request_bytes: int, most_out: int) -> float:
-    """What a hosted request could cost at most: its whole body as input, and all it may generate."""
+def _worst_case(price: Any, request_bytes: int, most_out: int, facts: Optional[RequestFacts] = None) -> float:
+    """What a hosted request could cost at most: its whole body as input, and all it may generate —
+    or, for a picture or speech, what its kind is priced by (S21)."""
+    if facts is not None and facts.kind == IMAGE:
+        return media.most_for_pictures(price, facts.pictures, facts.characters, facts.pictures_in, facts.partials)
+    if facts is not None and facts.kind == SPEECH:
+        return media.speech_cost(price, facts.characters, facts.speed)
     if price.per_minute is not None:
         return price.per_minute * max(1.0, request_bytes / _AUDIO_BYTES_PER_S / 60)
     return price.most_for_input(request_bytes // _BYTES_PER_TOKEN + 1) + price.of(0, 0, most_out)
 
 
-def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str = "") -> dict[str, Any]:
+def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str = "",
+            facts: Optional[RequestFacts] = None) -> dict[str, Any]:
     """What a hosted answer cost, from its own counts at its build's price — or its whole hold
     where it said none (D166): `tokens_in` and `cost_usd` for the request log. Counting a
-    prompt's tokens costs nothing anywhere."""
+    prompt's tokens costs nothing anywhere. A picture is charged by `media.picture_cost`, and
+    speech what it was held at: its answer says nothing of its own (S21)."""
     if path in anthropic_api.FREE_PATHS:
         return {"cost_usd": 0.0, "tokens_in": None}
+    if facts is not None and facts.kind in (IMAGE, SPEECH):
+        price = state.price_of(assignment.variant.tag)
+        # A stream of several pictures may count each in its own event, and only the last is in the
+        # tail: it is charged its hold.
+        counted = facts.kind == IMAGE and not (facts.stream and facts.pictures > 1)
+        cost = media.picture_cost(price, tail, facts.pictures_in) if (price is not None and counted) else None
+        return {"cost_usd": assignment.hold.amount if cost is None else cost, "tokens_in": None}
     engine = state.engine_of(assignment.host)
     counts = engine.counts(tail) if hasattr(engine, "counts") else None
     price = state.price_of(assignment.variant.tag)
@@ -308,6 +332,15 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
         return {"cost_usd": assignment.hold.amount, "tokens_in": counts[0] if counts else None}
     prompt, cached, completion, *written = counts
     return {"cost_usd": price.of(prompt, cached, completion, written[0] if written else 0), "tokens_in": prompt}
+
+
+def _provider_paths(state: RouterState, host: Any) -> Optional[dict[str, str]]:
+    """Where a hosted host's provider serves a path elsewhere, from the preset its URL matches
+    (S21): OpenRouter's pictures."""
+    config = state.registry.host_config(host.host_id)
+    base_url = getattr(getattr(config, "transport", None), "base_url", None)
+    found = preset_for(base_url or "", host.engine) if base_url else None
+    return dict(found.paths) if found is not None and found.paths else None
 
 
 def _retry_after(headers: Any, default: float = 5.0) -> float:
@@ -1125,6 +1158,67 @@ def create_app(
         found = await asyncio.to_thread(read_directory, database, q, tuple(state.config.pool.model_set))
         return JSONResponse(found, headers={"X-GPM-Contract": CONTRACT_VERSION})
 
+    @app.websocket("/v1/realtime")
+    async def realtime_session(websocket: WebSocket) -> None:
+        await _realtime(websocket, None)
+
+    @app.websocket("/w/{name}/v1/realtime")
+    async def workload_realtime_session(websocket: WebSocket, name: str) -> None:
+        await _realtime(websocket, name)
+
+    async def _realtime(websocket: WebSocket, named: Optional[str]) -> None:
+        """A live voice session (S21, `realtime`): the key checked as for any request, before the
+        socket is accepted, so a refused one is never opened."""
+        who = await _who(state, websocket)  # type: ignore[arg-type]
+        if who is None:
+            return await websocket.close(code=1008, reason="unauthorized: missing or invalid app key")
+        if who.provisioner is not None:
+            return await websocket.close(code=1008, reason="forbidden: a provisioning key never opens a session")
+        if named is not None and named != who.workload:
+            return await websocket.close(code=1008, reason=realtime.close_reason(f"forbidden: this key is not for workload {named!r}"))
+        workload_models: Optional[tuple[str, ...]] = None
+        if who.workload is not None:
+            workload_state, workload_models = _workload_now(who.workload)
+            spec = state.registry.workloads.get(who.workload)
+            if spec is not None and not _peer_certificate_matches(websocket, spec.cert_fingerprint):  # type: ignore[arg-type]
+                return await websocket.close(code=1008, reason="forbidden: client_certificate_required")
+            if workload_state not in ("preparing", "serving"):
+                return await websocket.close(code=1008, reason="workload_ended")
+        # A session is a hosted API's: what the request's options and its plan's rules in force keep
+        # off every hosted source keeps it from opening (S19, D201).
+        plan = state.plan_for(who.workload) if who.workload is not None else None
+        try:
+            chosen = request_options(plan, websocket.headers.get("x-gpm-priority"), websocket.headers.get("x-gpm-keep-on"))
+        except ValueError as bad:
+            return await websocket.close(code=1008, reason=realtime.close_reason(f"unknown_option: {bad}"))
+        model = websocket.query_params.get("model") or ""
+        ruled_off = "hosted" in kept_off(*chosen)
+        hosted_ids: Optional[frozenset[str]] = None
+        if plan is not None and model and not ruled_off:
+            if _hosted_alone(who.workload, model):
+                if plan.rules:
+                    from ..serving_plan import narrowed, narrowing
+
+                    in_force = narrowing(plan, state.registry.armed.get(who.workload, frozenset()), *chosen)
+                    ruled_off = bool(in_force.by) and not narrowed(plan, in_force).hosted_sources()
+            else:
+                routing = _plan_routing(plan, who.workload, model, chosen)
+                ruled_off = routing.hosted_after_s is None
+                hosted_ids = routing.hosted_ids  # only the providers its plan's sources name
+        if ruled_off:
+            return await websocket.close(code=1008, reason="kept_off: this request's options or its plan keep it off hosted APIs")
+
+        async def still_allowed() -> Optional[str]:
+            now = _identity(state, websocket)  # type: ignore[arg-type]
+            if now != who:
+                return "key_revoked"
+            if who.workload is not None and _workload_now(who.workload)[0] not in ("preparing", "serving"):
+                return "workload_ended"
+            return None
+
+        await realtime.relay(state, websocket, who, tuple(workload_models) if workload_models is not None else None,
+                             still_allowed, hosted_ids)
+
     @app.post("/{full_path:path}")
     async def inference(request: Request, full_path: str) -> Response:
         """A request on Anthropic's format is answered in it: the pool's own refusals take that
@@ -1218,7 +1312,7 @@ def create_app(
         # before the pool knows where it will go (D93). Engines that serve the same path read it
         # identically, by construction — they share one module for it.
         engine = state.parser_for(path) or (_ANTHROPIC_READER if path in anthropic_api.INFERENCE_PATHS else None) \
-            or state.engine
+            or (_OPENAI_MEDIA_READER if path in _MEDIA_PATHS else None) or state.engine
         request_id = uuid.uuid4().hex
         session_id = request.headers.get("x-gpm-session")
         started = time.monotonic()
@@ -1282,8 +1376,11 @@ def create_app(
         except AmbiguousField as ambiguous:
             refused = ("ambiguous_field", f"the body names `{ambiguous.field}` more than once or in another letter case; "
                                           "name it once, in lower case")
-        except MediaNotInline as media:
-            refused = ("media_not_inline", f"{media.what}: send pictures and sound inside the request")
+        except MediaNotInline as inline:
+            refused = ("media_not_inline", f"{inline.what}: send pictures and sound inside the request")
+        except InvalidField as invalid:
+            refused = ("invalid_field", f"`{invalid.field}` is {invalid.expected}; the most the request may cost is "
+                                        "held from it")
         except BadUpload as upload:
             refused = ("bad_upload", f"the upload could not be read as one clean form: {upload.why}")
         requested = facts.model
@@ -1391,7 +1488,7 @@ def create_app(
                 price = state.price_of(variant.tag)
                 if price is None:
                     return None
-                return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out))
+                return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out, facts))
 
         # Untouched wherever a host speaks the request's format; translated to one that does not
         # only where everything the request carries can be carried (S12) — or the app asked for
@@ -1414,8 +1511,8 @@ def create_app(
                     await record("rejected", status_code=400, reason="unsupported_feature")
                     return _error(
                         400, "bad_request", "unsupported_feature",
-                        f"{requested!r} is served here only by hosts that speak the other API format, and this "
-                        f"request carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
+                        f"{requested!r} is served here only by hosts that take this request in another format, "
+                        f"and it carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
                         "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
                     )
         default_max = burst.reserve_max_tokens if burst is not None else translate.DEFAULT_MAX_TOKENS
@@ -1543,7 +1640,7 @@ def create_app(
                                 spender, budgets_of[source.budget_id],
                                 # The most a request naming none may generate is what a translation
                                 # writes for it: the largest of the sources' (`burst`'s, compiled).
-                                _worst_case(price, body_size, asked_out or burst.reserve_max_tokens),
+                                _worst_case(price, body_size, asked_out or burst.reserve_max_tokens, facts),
                                 budget_id=source.budget_id, total=total, route=f"{role}/{source.name}")
                             if held is not None:
                                 return held
@@ -1723,8 +1820,8 @@ def create_app(
             if hosted:
                 # The provider's path under its own base URL; a stream asked for its usage, which
                 # the budget is settled from (D164, D166).
-                upstream_path = host_engine.upstream_path(send_path)
-                if host_engine.is_streaming(send_path, forwarded):
+                upstream_path = host_engine.upstream_path(send_path, _provider_paths(state, assignment.host))
+                if facts.kind not in (IMAGE, SPEECH) and host_engine.is_streaming(send_path, forwarded):
                     forwarded, app_asked_usage = host_engine.ask_for_usage(forwarded_type or send_type, forwarded)
                 if translation is not None:
                     app_asked_usage = True  # the translation reads the usage, and says it in the app's format
@@ -1838,13 +1935,18 @@ def create_app(
             buffered = []
             raw = upstream.aiter_raw()
 
-            async def fill(raw: Any = raw, buffered: list = buffered) -> bool:
+            # A picture answer is held whole up to its own limit (S21): its pictures are counted
+            # for its cost, and any given by link fetched into it.
+            most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000) if facts.kind == IMAGE
+                         else max_buffer_bytes)
+
+            async def fill(raw: Any = raw, buffered: list = buffered, most_held: int = most_held) -> bool:
                 """Hold the answer until whole; True where it outgrew the pool's limit."""
                 size = 0
                 async for chunk in raw:
                     buffered.append(chunk)
                     size += len(chunk)
-                    if size > max_buffer_bytes:
+                    if size > most_held:
                         # Bigger than the pool will hold: stream the rest rather than fail it.
                         return True
                 return False
@@ -1911,7 +2013,9 @@ def create_app(
                 reader, read_path = (host_engine, send_path) if translation is not None else (engine, path)
                 tokens_out, generate_ms = reader.usage(read_path, prefix[-_USAGE_TAIL_BYTES:])
                 if held.hold is not None:
-                    charged = _charge(state, held, prefix, send_path)
+                    # A picture answer may be tens of megabytes: read in a worker thread (D144).
+                    charged = (await asyncio.to_thread(_charge, state, held, prefix, send_path, facts)
+                               if len(prefix) > _READ_OFF_LOOP_BYTES else _charge(state, held, prefix, send_path, facts))
                     cost_header = f"X-GPM-Cost-USD={charged['cost_usd']:.6f}"
                 await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
                 await record(
@@ -1931,14 +2035,25 @@ def create_app(
                     **charged,
                 )
             content = prefix
+            links_left: Optional[str] = None
             if translation is not None:
-                content = translation.response(prefix) if upstream.status_code < 400 else translation.error(prefix)
-            return Response(
-                content=content,
-                status_code=upstream.status_code,
-                headers=_downstream_headers(upstream, assignment, wait_s, delivery, attempts, cost_header,
-                                            translation=translation, route=logged["route"]),
-            )
+                try:
+                    content = translation.response(prefix) if upstream.status_code < 400 else translation.error(prefix)
+                except (ValueError, TypeError, AttributeError):
+                    # A build's answer the translation could not read: said, not passed on raw.
+                    return _error(502, "bad_gateway", "untranslatable_answer",
+                                  "the host's answer could not be carried back to the format asked in")
+            elif facts.kind == IMAGE and held.host.hosted and upstream.status_code < 400:
+                # Pictures given by link are fetched and put inside the answer (S21).
+                content, links_left = await picture_links.inline_pictures(state.link_client, prefix)
+            headers = _downstream_headers(upstream, assignment, wait_s, delivery, attempts, cost_header,
+                                          translation=translation, route=logged["route"])
+            if content is not prefix:
+                headers.pop("content-length", None)
+                headers.pop("Content-Length", None)
+            if links_left is not None:
+                headers["X-GPM-Picture-Links"] = links_left[:500]
+            return Response(content=content, status_code=upstream.status_code, headers=headers)
 
         strip = _UsageFrameFilter(state.engine_of(held.host).is_usage_frame) if (
             held.host.hosted and not app_asked_usage) else None
@@ -2021,7 +2136,7 @@ def create_app(
                     charged: dict[str, Any] = {}
                     if held.hold is not None:
                         # A stream cut before its usage came is charged what was held for it.
-                        charged = _charge(state, held, counted, send_path)
+                        charged = _charge(state, held, counted, send_path, facts)
                     await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
                     await record(
                         outcome,

@@ -52,6 +52,23 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **S21 built on `story/s21-hosted-capabilities`** (2026-12-01, unmerged, not pushed; the owner
+  answered its four questions: "all now", "get the link and download", "do it now",
+  "overcharge"). Hosted pictures, speech and live voice on OpenAI's paths, each held to a budget by
+  its own price; pictures by link fetched into the answer; the pool's own text-to-image builds on
+  the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. **Video is not
+  served**: OpenAI shut its video API down on 2026-09-24 and Google's compatible endpoint has none.
+  **To do:** the owner's word to push and merge; then its live check (stage 4, spends: one low
+  `gpt-image-1-mini` square, about half a cent; one Gemini picture once that key's project has
+  billing; one short speech sentence; a few realtime answers on `gpt-realtime-mini` under a small
+  budget — a session needs a budget of one answer's worst case, about $1.36 on the mini model).
+- **The Gemini preset (D223) on `feat/gemini-preset`** is still unmerged; the pool on `~/gpm-pool`
+  runs its gpm-server from that worktree. Whichever of the two branches merges second takes the
+  next server version (both say 0.67.0) and rebases its decisions table (D223 is on the Gemini
+  branch only). Its remaining fixes: the provider's own reason when the pool gives up after its
+  busy answers; a 429 meaning "no quota for this model" refused at once rather than retried; the
+  console's suggested name without `models/`; a new host shown as "checking…".
+
 - **D220 merged (#129) and re-checked on the owner's Mac** (2026-11-30, reserve 6 GB): SDXL's figure
   rose to 18.9 GB after its first 1024² picture and it holds 7.6 GB between pictures; available
   memory went back to about 25 GB after each; two pictures back to back (61.4 s, 61.5 s); swap
@@ -117,6 +134,10 @@ balance is counted down from (a typed balance can be older than the retention).
 - **D213's live check**: one lease on `~/gpm-pool` with `max_rented_hosts` raised to 2, both profiles should rent in one pass; needs the owner's word and a cap.
 - **One image per provider for a build?** A build names one image for every provider; Vast's own image is likely cached on Vast, RunPod's on RunPod. For S20's engine the owner answered per provider, kept current daily; for container builds still a finding.
 - **The benchmark's spend** (next action 4).
+- **S21's live check** (above): what to spend, and whether billing is on for the Gemini key's project.
+- **Checking a container image before renting for it** (proposed 2026-11-30): a free registry check at
+  Test/Add, readiness by `/v1/models` and an example `/v1/predict`, a failed image remembered by
+  digest. Waiting for the owner's "build it".
 - **Which live checks to pay for, and when** (below).
 - Nothing else is waiting on the owner. Let go on 2026-11-24: a lease counted in workers rather
   than hosts (D186).
@@ -204,6 +225,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **S21 answered and built** on `story/s21-hosted-capabilities`: hosted pictures (generate, edit by JSON or form), speech and live voice (OpenAI's Realtime API over a WebSocket, one answer always held ahead), each held and charged by its own price; links fetched into answers under SSRF rules; a `pytorch` text-to-image build answering OpenAI's picture path by translation, the hosted API taking what it cannot; OpenRouter's `/images`; console proposals by the list's `mode`; SDK `images`, `edit_image`, `speech`, `realtime`. Research found OpenAI's video API shut down (2026-09-24), so video is not served. D224–D228. Not pushed. |
 | 2026-11-30 | **D221 merged (#130)**; `~/gpm-pool` restarted on gpm-agent 0.27.0, which replaced the old PyTorch server by itself. A bedtime picture through the pool: the first request after SDXL's cold load was refused (the machine's count lagged), a retry a minute later ran in 61.5 s. Sampled each second around a second cold load: the lag is macOS ageing ~3 GB from active to inactive over ~20 s, not the file cache. **D222**: a request short of memory waits up to 30 s for the figure to settle before `503 does_not_fit`. gpm-agent 0.28.0. |
 | 2026-11-30 | **D220 merged (#129)** and re-checked on the owner's Mac with a 6 GB reserve: SDXL counted at 18.9 GB, 7.6 GB held between pictures, memory given back after each, two 1024² pictures in a row (61.4 s, 61.5 s), swap unchanged. The re-check found the installed PyTorch still ran the 0.25.0 server copied at install: **D221** — the agent makes an installed version's server copy its own before each start (ONNX Runtime's and PyTorch's) and restarts a server started from another file. gpm-agent 0.27.0. Two D220 assumptions moved to Verified facts. |
 | 2026-11-30 | **D220 built on `fix/pytorch-request-memory`** (owner's word on both fixes) from the live check of S20 stage 2 on the owner's M4 Pro (Metal's working set 40.2 GB; SDXL fp16 through the pool, 61.2 s a 1024² picture; the server measured 8.7 GB after its warm-up while a request took it to 18 GB, kept). The `pytorch` server reads each request's peak and releases the cache after every request (and again once a failure's exception is handled); a build's figure is the most it was seen to need, kept by the agent and the pool; loaded builds are counted at it; a request with no room is `503 does_not_fit`; the agent refuses a build that could never fit before its weights move, and the plan says so. gpm-server 0.66.0, gpm-agent 0.26.0. Six live-check facts moved to Verified facts. Reviewed independently (a failed request's frames outlived the release: fixed). Merged as #129. |

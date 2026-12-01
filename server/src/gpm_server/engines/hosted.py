@@ -33,7 +33,18 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import openai_api
-from .base import CHAT, EMBED, RERANK, TRANSCRIBE, Health, PullResult, RequestFacts
+from .base import (
+    CHAT,
+    EMBED,
+    IMAGE,
+    REALTIME,
+    RERANK,
+    SPEECH,
+    TRANSCRIBE,
+    Health,
+    PullResult,
+    RequestFacts,
+)
 
 #: What each provider says when the money has run out (verified facts, D164): an answer that must
 #: never be read as a rate limit, or it would be tried again for ever.
@@ -57,7 +68,7 @@ class HostedOpenAIEngine:
     interface_version: ClassVar[str] = "2"
     name: ClassVar[str] = "openai-api"
     #: Whatever a provider serves of these, the catalog says per model (D142).
-    kinds: ClassVar[frozenset[str]] = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK})
+    kinds: ClassVar[frozenset[str]] = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, IMAGE, SPEECH, REALTIME})
     serves_one_model: ClassVar[bool] = False
     #: Hosted: never pulled, loaded, rented or launched (D164).
     hosted: ClassVar[bool] = True
@@ -77,7 +88,8 @@ class HostedOpenAIEngine:
     # --- request path ---
 
     def inference_paths(self) -> set[str]:
-        return set(openai_api.INFERENCE_PATHS | openai_api.TRANSCRIBE_PATHS | openai_api.RERANK_PATHS)
+        return set(openai_api.INFERENCE_PATHS | openai_api.TRANSCRIBE_PATHS | openai_api.RERANK_PATHS
+                   | openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS)
 
     def kind_of(self, path: str) -> Optional[str]:
         return openai_api.kind_of(path) if path in self.inference_paths() else None
@@ -107,8 +119,12 @@ class HostedOpenAIEngine:
         return openai_api.keepalive_frame(path)
 
     @staticmethod
-    def upstream_path(path: str) -> str:
-        """The request's path under the provider's base URL, which already ends at its `/v1`."""
+    def upstream_path(path: str, elsewhere: Optional[dict[str, str]] = None) -> str:
+        """The request's path under the provider's base URL, which already ends at its `/v1` —
+        or where its provider serves that path instead (`elsewhere`, from its preset: OpenRouter's
+        pictures are at `/images`, S21)."""
+        if elsewhere and path in elsewhere:
+            return elsewhere[path]
         return path[len("/v1"):] if path.startswith("/v1/") else path
 
     # --- what a hosted request needs besides the model (D166) ---

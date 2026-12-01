@@ -309,3 +309,63 @@ def test_the_models_step_fills_the_providers_prices_and_offers_paid_by_plan(pool
         assert width > 100, f"the name field is {width}px wide"
     variant = yaml.safe_load(pool.path.read_text())["catalog"]["provider-gpt"]["variants"][0]
     assert variant["price"] == {"plan": True}
+
+
+def test_a_picture_model_is_saved_through_the_api_with_what_it_serves_and_its_price_per_picture(pool):  # noqa: F811
+    body = {"id": "pictures", "engine": "openai-api", "base_url": pool.provider_url + "/v1", "credential": KEY,
+            "models": [{"name": "painter", "tag": "provider-gpt", "serves": ["image"],
+                        "price": {"per_image": 0.04, "image_output": 8.0}}]}
+    answer = api(pool, "POST", "/pool/hosted", json=body)
+    if answer.status_code == 400 and answer.json().get("error") == "not_confirmed":
+        value = next(c["value"] for c in answer.json()["changes"] if c.get("requires_retype"))
+        answer = api(pool, "POST", "/pool/hosted", json={**body, "confirm": value})
+    assert answer.status_code == 200, answer.text
+    variant = yaml.safe_load(pool.path.read_text())["catalog"]["painter"]["variants"][0]
+    assert variant["serves"] == ["image"] and variant["price"] == {"per_image": 0.04, "image_output": 8.0}
+
+    unpriced = {**body, "id": "unpriced", "models": [{"name": "p2", "tag": "provider-gpt", "serves": ["image"],
+                                                      "price": {"input": 1, "output": 2}}]}
+    refused = api(pool, "POST", "/pool/hosted", json=unpriced)
+    assert refused.status_code == 400 and "per_image" in refused.text
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+@pytest.mark.timeout(180)
+def test_choosing_pictures_for_a_model_asks_for_the_prices_a_picture_is_held_at(pool):  # noqa: F811
+    from test_hosted_providers import ADMIN_KEY, _click
+
+    with open_page(f"{pool.control}/ui/#providers") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.until("document.body.textContent.includes('No provider yet')", within=30, what="the screen")
+        _click(page, "Add provider")
+        page.until("[...document.querySelectorAll('.plugin-tile')].some(t => t.textContent.includes('Another OpenAI-format API'))",
+                   within=10, what="the choices")
+        page.js("[...document.querySelectorAll('.plugin-tile')].find(t => t.textContent.includes('Another OpenAI-format API')).click(); true")
+        page.until("!!document.querySelector('#hosted-url')", within=10, what="the key step")
+        page.js(f"""
+            const set = (sel, v) => {{ const f = document.querySelector(sel); f.value = v; f.dispatchEvent(new Event('input', {{bubbles: true}})); }};
+            set('#hosted-id', 'painting'); set('#hosted-url', {json.dumps(pool.provider_url + '/v1')});
+            set('#provider-dialog input[data-secret]', {json.dumps(KEY)});
+            document.querySelector('#provider-dialog form').requestSubmit(); true""")
+        page.until("document.getElementById('provider-dialog').textContent.includes('2 model(s) offered')", within=20, what="the test")
+        _click(page, "Choose models", "document.getElementById('provider-dialog')")
+        page.until("!!document.querySelector('.model-row[data-tag=\"provider-gpt\"] select')", within=10, what="the models")
+        page.js("""{
+            const row = document.querySelector('.model-row[data-tag="provider-gpt"]');
+            const box = row.querySelector('input[type=checkbox]'); box.checked = true; box.dispatchEvent(new Event('change'));
+            const does = row.querySelector('select'); does.value = 'image'; does.dispatchEvent(new Event('change')); } true""")
+        labels = page.js("[...document.querySelectorAll('.model-row[data-tag=\"provider-gpt\"] input.price')].map(i => i.placeholder)")
+        assert labels[0] == "$/picture" and "$/1M image out" in labels
+        page.js("""{
+            const price = document.querySelector('.model-row[data-tag="provider-gpt"] input.price');
+            price.value = '0.04'; price.dispatchEvent(new Event('input', {bubbles: true})); } true""")
+        _click(page, "Continue", "document.getElementById('provider-dialog')")
+        page.until("!document.querySelector('#provider-dialog .wizard-nav button.primary').disabled", within=20, what="the plan to load")
+        _click(page, "Add it", "document.getElementById('provider-dialog')")
+        page.until("!document.getElementById('provider-dialog').open", within=20, what="the save")
+        page.until("!!document.querySelector('.hosted-card[data-hosted=\"painting\"]')", within=20, what="the new card")
+        assert "$0.04/picture" in page.js("document.querySelector('.hosted-card[data-hosted=\"painting\"]').textContent")
+    variant = yaml.safe_load(pool.path.read_text())["catalog"]["provider-gpt"]["variants"][0]
+    assert variant["serves"] == ["image"] and variant["price"] == {"per_image": 0.04}

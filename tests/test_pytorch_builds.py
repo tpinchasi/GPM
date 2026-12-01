@@ -33,11 +33,12 @@ def config(*builds, hosts=(), **extra):
 # --- the catalog ---
 
 
-def test_a_pytorch_build_is_a_task_a_precision_and_pinned_weights_and_serves_predict():
+def test_a_pytorch_build_is_a_task_a_precision_and_pinned_weights_and_serves_predict_and_pictures():
     loaded = config({**BUILD, "variant": "fp16",
                      "weights": {**BUILD["weights"], "include": ["unet/*", "model_index.json"]}})
     build = loaded.catalog["drawing"].variants[0]
-    assert build.kinds() == frozenset({"predict"})
+    # A text-to-image build is asked on OpenAI's picture path too, translated to its predict (S21).
+    assert build.kinds() == frozenset({"predict", "image"})
     said = loaded.trained_build_specs(["drawer"])["drawer"]
     assert said == {"engine": "pytorch", "task": "text-to-image", "dtype": "float16", "variant": "fp16",
                     "weights": [{"hub": "owner/drawing-model", "revision": COMMIT, "role": "main",

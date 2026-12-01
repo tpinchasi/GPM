@@ -15,7 +15,18 @@ import re
 from typing import Any, Iterable, Optional
 
 from . import multipart
-from .base import CHAT, EMBED, RERANK, TRANSCRIBE, AmbiguousField, MediaNotInline, RequestFacts
+from .base import (
+    CHAT,
+    EMBED,
+    IMAGE,
+    RERANK,
+    SPEECH,
+    TRANSCRIBE,
+    AmbiguousField,
+    InvalidField,
+    MediaNotInline,
+    RequestFacts,
+)
 
 #: Paths that take a worker. `/v1/models` is excluded on purpose: listing models is metadata,
 #: costs an engine nothing, and must not consume capacity the pool is counting.
@@ -33,12 +44,19 @@ STREAMING_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/res
 #: speaking this protocol inherits: an engine claims these itself, or it does not serve them.
 TRANSCRIBE_PATHS = frozenset({"/v1/audio/transcriptions", "/v1/audio/translations"})
 RERANK_PATHS = frozenset({"/v1/rerank"})
+#: Pictures made or edited, and text spoken (S21): served by hosted APIs, which claim them.
+GENERATE_PATH, EDIT_PATH = "/v1/images/generations", "/v1/images/edits"
+IMAGE_PATHS = frozenset({GENERATE_PATH, EDIT_PATH})
+SPEECH_PATH = "/v1/audio/speech"
+SPEECH_PATHS = frozenset({SPEECH_PATH})
 
 _KIND_BY_PATH = {
     **{path: CHAT for path in STREAMING_PATHS},
     "/v1/embeddings": EMBED,
     **{path: TRANSCRIBE for path in TRANSCRIBE_PATHS},
     **{path: RERANK for path in RERANK_PATHS},
+    **{path: IMAGE for path in IMAGE_PATHS},
+    **{path: SPEECH for path in SPEECH_PATHS},
 }
 
 
@@ -301,6 +319,145 @@ def json_facts(path: str, body: bytes) -> RequestFacts:
     )
 
 
+# --- pictures and speech (S21): what their worst case is held from ---
+
+#: The fields the pool reads from a picture request, each once and in lower case (D141): every
+#: one of them sets what the request may cost, or what it carries.
+IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "partial_images", "images", "mask",
+                          "response_format"})
+#: The fields the pool reads from a speech request.
+SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format"})
+#: The most pictures one request may ask for: OpenAI's limit, and the most any provider documents.
+MOST_PICTURES = 10
+#: The pictures an edit may carry: OpenAI's limit of 16, and its mask.
+MOST_PICTURES_IN = 16
+#: The partial pictures a streamed picture may ask for (OpenAI's 0 to 3).
+MOST_PARTIALS = 3
+#: How slowly speech may be asked for, and how fast: OpenAI's range for `speed`.
+SLOWEST_SPEED, FASTEST_SPEED = 0.25, 4.0
+#: The file fields of an edit sent as a form: its pictures (a list, `image[]`, or one, `image`)
+#: and its mask.
+_EDIT_FILES = frozenset({"image[]", "image"})
+
+
+def _whole_number(value: Any, name: str, least: int, most: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
+        raise InvalidField(name, f"a whole number from {least} to {most}")
+    return value
+
+
+#: Top-level fields of a picture request that are the request's own text, never a picture.
+_PICTURE_TEXT_FIELDS = frozenset({"model", "prompt", "user", "negative_prompt"})
+
+
+def _pictures_sent(value: Any, where: str) -> int:
+    """How many pictures a field of a picture request sends inside it (`data:` URLs), anywhere in
+    it — and `MediaNotInline` for a link or a `file_id` anywhere: a provider's own field for a
+    picture (`image`, `image_url`, `input_references`, ...) is held to the inline rule as `images`
+    is, and counted for the hold. A link would make the provider fetch from wherever the app points
+    it, and a `file_id` names a file in the provider's account, out of an app's reach (S21). Read
+    without recursion, so no depth of nesting is a crash."""
+    count = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            text = item.strip().lower()
+            if text.startswith(("http://", "https://", "ftp://", "//")):
+                raise MediaNotInline(f"{where} gives a picture by link rather than inside the request")
+            count += text.startswith("data:")
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            if any(key.casefold() == "file_id" for key in item):
+                raise MediaNotInline(f"{where} names a picture by file id rather than sending it")
+            stack.extend(item.values())
+    return count
+
+
+def image_facts(path: str, body: bytes) -> RequestFacts:
+    """A picture request sent as JSON: how many pictures it asks for, and how many it sends."""
+    found = members(body, keep_written=True)
+    if found is None:
+        return RequestFacts(model=None, kind=IMAGE)
+    model = model_of(found, IMAGE_FIELDS)
+    fields = {key: value for key, value, _, _ in found}
+    pictures = _whole_number(fields.get("n", 1), "n", 1, MOST_PICTURES) if fields.get("n") is not None else 1
+    sent = fields.get("images")
+    if path == EDIT_PATH and sent is not None and (not isinstance(sent, list) or not 1 <= len(sent) <= MOST_PICTURES_IN):
+        raise InvalidField("images", f"a list of 1 to {MOST_PICTURES_IN} pictures")
+    # The request's own text is exempt only where it is text: a prompt that is an object is read.
+    pictures_in = sum(_pictures_sent(value, f"`{key}`") for key, value in fields.items()
+                      if not (key in _PICTURE_TEXT_FIELDS and isinstance(value, str)))
+    partials = fields.get("partial_images")
+    partials = _whole_number(partials, "partial_images", 0, MOST_PARTIALS) if partials is not None else 0
+    prompt = fields.get("prompt")
+    return RequestFacts(
+        model=model, kind=IMAGE, inputs=frozenset({"image"}) if pictures_in else frozenset(),
+        stream=fields.get("stream") is True, pictures=pictures, pictures_in=pictures_in, partials=partials,
+        characters=len(prompt) if isinstance(prompt, str) else 0,
+    )
+
+
+def edit_upload_facts(content_type: str, body: bytes) -> RequestFacts:
+    """A picture edit sent as a form: its files are its pictures, read as an upload is (D144)."""
+    parts = multipart.parse(content_type, body, max_parts=MOST_PICTURES_IN + 24, repeatable=frozenset({"image[]"}))
+    n = multipart.field(parts, "n")
+    try:
+        pictures = _whole_number(int(n.strip()), "n", 1, MOST_PICTURES) if n is not None else 1
+    except ValueError:
+        raise InvalidField("n", f"a whole number from 1 to {MOST_PICTURES}") from None
+    pictures_in = sum(1 for part in parts if part.filename is not None and part.name in _EDIT_FILES | {"mask"})
+    for part in parts:
+        # A text field is held to the inline rule as JSON is: a picture by link or `file_id` in any
+        # field but the request's own text is refused, and one sent as a `data:` URL counted.
+        if part.filename is None and part.name.casefold() not in _PICTURE_TEXT_FIELDS:
+            if part.name.casefold() == "file_id":
+                raise MediaNotInline(f"`{part.name}` names a picture by file id rather than sending it")
+            try:
+                value = part.data.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            pictures_in += _pictures_sent(value, f"`{part.name}`")
+    if sum(1 for part in parts if part.filename is not None and part.name in _EDIT_FILES) > MOST_PICTURES_IN:
+        raise InvalidField("image[]", f"1 to {MOST_PICTURES_IN} pictures")
+    for name in ("size", "quality", "stream", "prompt"):
+        multipart.field(parts, name)  # each a plain text field, once (D141), where it is sent
+    stream = (multipart.field(parts, "stream") or "").strip().lower() == "true"
+    partials = multipart.field(parts, "partial_images")
+    try:
+        partials = _whole_number(int(partials.strip()), "partial_images", 0, MOST_PARTIALS) if partials is not None else 0
+    except ValueError:
+        raise InvalidField("partial_images", f"a whole number from 0 to {MOST_PARTIALS}") from None
+    prompt = multipart.field(parts, "prompt") or ""
+    return RequestFacts(model=multipart.field(parts, "model"), kind=IMAGE,
+                        inputs=frozenset({"image"}) if pictures_in else frozenset(), stream=stream,
+                        pictures=pictures, pictures_in=pictures_in, partials=partials, characters=len(prompt))
+
+
+def speech_facts(body: bytes) -> RequestFacts:
+    """Text to speak: its length, and how fast it is to be spoken."""
+    found = members(body, keep_written=True)
+    if found is None:
+        return RequestFacts(model=None, kind=SPEECH)
+    model = model_of(found, SPEECH_FIELDS)
+    fields = {key: value for key, value, _, _ in found}
+    text = fields.get("input")
+    if not isinstance(text, str):
+        raise InvalidField("input", "the text to speak")
+    speed = fields.get("speed", 1.0)
+    if speed is None:
+        speed = 1.0
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SLOWEST_SPEED <= speed <= FASTEST_SPEED:
+        raise InvalidField("speed", f"a number from {SLOWEST_SPEED} to {FASTEST_SPEED}")
+    return RequestFacts(model=model, kind=SPEECH, stream=fields.get("stream_format") == "sse",
+                        characters=len(text), speed=float(speed))
+
+
+def is_form(content_type: str) -> bool:
+    return (content_type or "").split(";", 1)[0].strip().lower() == "multipart/form-data"
+
+
 def upload_facts(content_type: str, body: bytes) -> RequestFacts:
     """The facts of a transcription upload — parsed strictly, refused when it would have to be
     guessed about (`multipart.BadUpload`, D144). Its file is sound by definition."""
@@ -314,6 +471,12 @@ def upload_facts(content_type: str, body: bytes) -> RequestFacts:
 def facts(path: str, content_type: str, body: bytes) -> RequestFacts:
     if path in TRANSCRIBE_PATHS:
         return upload_facts(content_type, body)
+    if path == EDIT_PATH and is_form(content_type):
+        return edit_upload_facts(content_type, body)
+    if path in IMAGE_PATHS:
+        return image_facts(path, body)
+    if path in SPEECH_PATHS:
+        return speech_facts(body)
     return json_facts(path, body)
 
 
@@ -322,6 +485,9 @@ def rewrite_model(path: str, content_type: str, body: bytes, tag: str) -> tuple[
     pool's own canonical form, every file's bytes untouched (D144)."""
     if path in TRANSCRIBE_PATHS:
         return multipart.rebuild(multipart.parse(content_type, body), replace={"model": tag})
+    if path == EDIT_PATH and is_form(content_type):
+        parts = multipart.parse(content_type, body, max_parts=MOST_PICTURES_IN + 24, repeatable=frozenset({"image[]"}))
+        return multipart.rebuild(parts, replace={"model": tag})
     return content_type, with_model(body, tag)
 
 
@@ -333,6 +499,10 @@ def is_streaming(path: str, body: bytes) -> bool:
     not apply one default to the other — the pool would hold a stream it thinks is a body, or
     frame a body it thinks is a stream.
     """
+    if path in IMAGE_PATHS:
+        return decode(body).get("stream") is True
+    if path in SPEECH_PATHS:
+        return decode(body).get("stream_format") == "sse"
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 

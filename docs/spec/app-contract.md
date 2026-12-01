@@ -88,9 +88,33 @@ the kinds it can, and a pool may run several engines (D93):
 | transcription | `/v1/audio/transcriptions`, `/v1/audio/translations` — a `multipart/form-data` upload | vLLM; whisper.cpp transcribes only (its server answers no translation path) |
 | ranking | `/v1/rerank` | vLLM |
 | prediction | `/v1/predict` — a trained model's own inputs and outputs (D178) | `onnx`, `container`; `pytorch` (D216), on a configured host's Mac |
+| pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`); a `pytorch` text-to-image build, generations only, translated to its `predict` (D228) |
+| speech | `/v1/audio/speech` — text spoken, answered as the provider's audio bytes (D224) | hosted APIs (`openai-api`) |
+| live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
 
 Only these exact paths are forwarded. A model name resolves to a build that serves the kind
 asked for; a name with no such build is refused `400 kind_not_served`.
+
+**Pictures, speech and live voice** (S21; additions — the contract version is unchanged). A picture request is held at its worst case before it
+goes — `n` pictures at the model's price for its dearest picture (D225) — and charged what its answer
+says it cost; its pictures always come back **inside the answer** as `b64_json`: one a provider
+answered with a link is fetched by the pool (D226), and where it could not be, the link is left
+and `X-GPM-Picture-Links` says why. An edit sends its pictures inside the request, never by link
+or `file_id` (`400 media_not_inline`). `n` (1 to 10), `partial_images` (0 to 3) and speech's
+`speed` (0.25 to 4) set the hold, so a value outside them is `400 invalid_field`. Speech is
+charged what it is held at — its characters, or for a voice priced by the second, the longest the
+text could take — since its answer says nothing of its cost. A live session opens with the app key
+as a bearer header (`/w/<name>/v1/realtime` for a workload); events pass both ways as the provider
+defines them; one answer's worst case is always held ahead, each answer is charged from its usage,
+and the session ends with an `error` event `hosted_budget_spent` when the budget cannot hold the
+next. Transcription inside a session is refused with an `error` event `transcription_not_relayed`;
+one naming the session's `model`, with `model_not_relayed`; an event that is not one JSON object,
+or names a field the pool reads twice or in another letter case, with `event_not_json` or
+`ambiguous_event`; an answer asked for (`response.create`) that the budget cannot hold, with
+`hosted_budget_spent`, and it is not sent. A revoked key or an ended workload ends the session
+within 15 seconds (`key_revoked`, `workload_ended`). Client secrets, WebRTC and SIP are not offered. A picture drawn by the pool's own text-to-image
+build carries `X-GPM-Translated`; what it cannot do — `n` over 1, a style — is `400
+unsupported_feature`, or dropped with `X-GPM-Unsupported: drop`; a stream is refused either way.
 
 **Pictures and sound travel inside the request.** A chat message may carry an image (an
 `image_url` part whose URL is a `data:` URL, an `input_image` part, or Ollama's `images`) or
@@ -134,10 +158,11 @@ It is served from a cached copy, never by asking a third party while the app wai
 | engine's own | — | Passed through | returned |
 | `401` | — | Missing or wrong app key | raise `PoolAuthError`, never retried |
 | `400` | `model_missing` | The body names no model, or is not one JSON object in UTF-8 | raise `PoolRequestError` |
-| `400` | `ambiguous_field` | The body names `model`, `stream`, `response_format` or `format` — or a field that carries pictures and sound: `messages`, `input`, `query`, `documents`, a message's `content` or `images` — more than once, or in another letter case: an engine could read a different value than the pool checked (D141, D143) | raise `PoolRequestError` |
+| `400` | `ambiguous_field` | The body names `model`, `stream`, `response_format` or `format` — or a field that carries pictures and sound: `messages`, `input`, `query`, `documents`, a message's `content` or `images` — more than once, or in another letter case: an engine could read a different value than the pool checked (D141, D143). On the picture and speech paths, so are the fields their cost is held from: `prompt`, `n`, `size`, `quality`, `partial_images`, `images`, `mask`; `input`, `speed`, `stream_format` (D224) | raise `PoolRequestError` |
 | `400` | `kind_not_served` | No build of this model that the pool could hold does what the path asks — a transcription asked of a chat model, or ranking on a pool with no engine for it | raise `PoolRequestError` |
 | `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
-| `400` | `media_not_inline` | A picture or sound was given by link, or as a part type the pool does not accept | raise `PoolRequestError` |
+| `400` | `media_not_inline` | A picture or sound was given by link, or as a part type the pool does not accept; an edit's picture by link or `file_id` | raise `PoolRequestError` |
+| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), speech's `speed` (0.25–4) or an `input` that is not text (D224) | raise `PoolRequestError` |
 | `400` | `bad_upload` | An upload the pool could not read as one clean form, one naming the model twice, or a request with more than one `Content-Type` header | raise `PoolRequestError` |
 | `400` | `content_encoding` | The request has a `Content-Encoding` other than identity; the pool reads only uncompressed bodies (D144) | raise `PoolRequestError` |
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
@@ -233,6 +258,10 @@ pool.chat("my-vision-model", [{"role": "user", "content": [
 text = pool.transcribe("my-speech-model", "call.m4a", language="he").text
 ranked = pool.rerank("my-reranker", query, documents, top_n=5)            # best first
 labels = pool.predict("my-classifier", {"image": photo_bytes})["label"]      # a trained model (D178)
+png = pool.images("my-picture-model", "a lighthouse at dusk", size="1024x1024").pictures[0]   # S21
+edited = pool.edit_image("my-picture-model", "add a boat", [png])          # pictures sent inline
+mp3 = pool.speech("my-voice", "Good night", voice="nova").audio
+url, headers = pool.realtime("my-live-voice")    # open with any WebSocket library (D227)
 pool.wait_until_ready()                     # optional pre-flight for a batch driver
 ```
 
@@ -328,6 +357,8 @@ If the host is lost while buffering, the app has received nothing, so the pool r
 again itself (rule 2). Generation has no side effects — a tool call is returned to the app, never
 executed by the pool. If no host can take it, the app gets a retryable `503`.
 
+- A picture answer is held whole up to `max_picture_mb` (default 100) instead (S21), to be charged by
+  its pictures and have its links fetched into it.
 - A response that outgrows `max_buffer_mb` (default 16) is flushed and streamed from there on,
   marked `stream-after-overflow`, rather than failed.
 - Cancel-on-disconnect is unchanged: the app's connection stays open while the pool buffers.

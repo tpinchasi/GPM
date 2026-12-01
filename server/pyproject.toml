@@ -1,6 +1,6 @@
 [project]
 name = "gpm-server"
-version = "0.66.0"
+version = "0.67.0"
 description = "GPM router: serves GPU inference from a pool of hosts behind one URL, without an app knowing where the GPU runs."
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,8 @@ dependencies = [
     "pyyaml>=6.0",
     "pydantic>=2.7",
     "cryptography>=43",
+    # A live voice session (S21): the router's WebSocket to the app, and its own to the provider.
+    "websockets>=14,<17",
 ]
 
 [project.scripts]

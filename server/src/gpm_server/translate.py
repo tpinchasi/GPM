@@ -27,6 +27,11 @@ from .engines import anthropic_api
 
 CHAT_PATH = "/v1/chat/completions"
 MESSAGES_PATH = anthropic_api.MESSAGES_PATH
+#: A picture asked for in OpenAI's format, and a trained model's own path (S21): one direction
+#: only — a text-to-image build on the pool's own machines answers OpenAI's picture path; a
+#: `predict` request is never sent to a hosted picture API.
+IMAGES_PATH = "/v1/images/generations"
+PREDICT_PATH = "/v1/predict"
 
 #: Output a request that names no limit may generate, where the target format requires one
 #: (Anthropic's `max_tokens` is required).
@@ -43,7 +48,7 @@ class Unsupported(ValueError):
 
 def peer(path: str) -> Optional[str]:
     """The path a request on this one is translated to, where one exists."""
-    return {CHAT_PATH: MESSAGES_PATH, MESSAGES_PATH: CHAT_PATH}.get(path)
+    return {CHAT_PATH: MESSAGES_PATH, MESSAGES_PATH: CHAT_PATH, IMAGES_PATH: PREDICT_PATH}.get(path)
 
 
 def _dumps(value: Any) -> bytes:
@@ -558,6 +563,78 @@ class OpenAIToAnthropicStream:
 
 
 # ====================================================================================
+# OpenAI's picture request -> a text-to-image build's `predict` (S21)
+# ====================================================================================
+
+#: The sizes a text-to-image build draws (its task's `predict` inputs, pytorch_tasks.json).
+_SIDE_LEAST, _SIDE_MOST, _SIDE_STEP = 64, 2048, 16
+#: OpenAI picture fields that need nothing carried when they say this.
+_IMAGE_DEFAULTS = {"n": (1,), "quality": ("auto", "standard"), "output_format": ("png",), "background": ("auto",),
+                   "moderation": ("auto", "low"), "response_format": ("b64_json", "url"), "partial_images": (0,),
+                   "size": ("auto",)}
+#: Fields with no meaning for a picture drawn on the pool's machines, harmless to leave out.
+_IMAGE_HARMLESS = frozenset({"user"})
+#: Fields some providers take that a text-to-image build takes too, under its own name.
+_IMAGE_CARRIED = {"seed": "seed", "negative_prompt": "negative_prompt", "steps": "steps"}
+
+
+def _side(text: str) -> Optional[int]:
+    try:
+        side = int(text)
+    except ValueError:
+        return None
+    return side if _SIDE_LEAST <= side <= _SIDE_MOST and side % _SIDE_STEP == 0 else None
+
+
+def images_to_predict_request(body: bytes, *, lenient: bool = False) -> tuple[bytes, list[str]]:
+    """`{"model", "prompt", "size", ...}` as a text-to-image build's `{"model", "inputs"}`. A
+    request asking for a stream is refused even when the app allows drops: a picture drawn here
+    comes whole, and a client reading events would wait for ever."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("the body is not a JSON object")
+    if asked.get("stream") is True:
+        raise Unsupported(["stream (a picture drawn on the pool's machines comes whole)"])
+    missing = _Missing(lenient)
+    prompt = asked.get("prompt")
+    if not isinstance(prompt, str) or not prompt:
+        raise ValueError("`prompt` is the text to draw")
+    inputs: dict[str, Any] = {"prompt": prompt}
+    for key, value in asked.items():
+        if key in ("model", "prompt", "stream") or key in _IMAGE_HARMLESS:
+            continue
+        if key in _IMAGE_CARRIED and isinstance(value, (int, str)) and not isinstance(value, bool):
+            inputs[_IMAGE_CARRIED[key]] = value
+        elif key == "size" and isinstance(value, str) and value not in _IMAGE_DEFAULTS["size"]:
+            width, _, height = value.lower().partition("x")
+            w, h = _side(width), _side(height)
+            if w is None or h is None:
+                missing.add(f"size {value!r} (drawn here from {_SIDE_LEAST} to {_SIDE_MOST} in steps of {_SIDE_STEP})")
+            else:
+                inputs["width"], inputs["height"] = w, h
+        elif key in _IMAGE_DEFAULTS and value in _IMAGE_DEFAULTS[key]:
+            continue
+        elif key == "n":
+            missing.add("n (one picture to a request on the pool's machines)")
+        else:
+            missing.add(key)
+    dropped = missing.done()
+    return _dumps({"model": asked.get("model"), "inputs": inputs}), dropped
+
+
+def predict_to_images_response(body: bytes) -> bytes:
+    """A text-to-image build's answer as OpenAI's: its picture, inline, and its size."""
+    answer = json.loads(body)
+    outputs = answer.get("outputs") if isinstance(answer, dict) else None
+    if not isinstance(outputs, dict) or not isinstance(outputs.get("image"), str):
+        raise ValueError("the build's answer holds no picture")
+    out: dict[str, Any] = {"created": int(time.time()), "data": [{"b64_json": outputs["image"]}], "output_format": "png"}
+    if isinstance(outputs.get("width"), int) and isinstance(outputs.get("height"), int):
+        out["size"] = f"{outputs['width']}x{outputs['height']}"
+    return _dumps(out)
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 
@@ -579,7 +656,7 @@ def error_into(source_path: str, body: bytes) -> bytes:
     if not isinstance(parsed, dict):
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
-    if source_path == CHAT_PATH:
+    if source_path in (CHAT_PATH, IMAGES_PATH):
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 
@@ -601,6 +678,9 @@ class Translation:
         self.include_usage = False
 
     def request(self, body: bytes) -> bytes:
+        if self.source_path == IMAGES_PATH:
+            out, self.dropped = images_to_predict_request(body, lenient=self.lenient)
+            return out
         if self.source_path == CHAT_PATH:
             asked = json.loads(body)
             options = asked.get("stream_options")
@@ -612,6 +692,8 @@ class Translation:
         return out
 
     def response(self, body: bytes) -> bytes:
+        if self.source_path == IMAGES_PATH:
+            return predict_to_images_response(body)
         if self.source_path == CHAT_PATH:
             return anthropic_to_openai_response(body)
         return openai_to_anthropic_response(body)
@@ -629,8 +711,12 @@ def unsupported(source_path: str, body: bytes) -> list[str]:
     """What this request carries that its translation could not, without translating it for a
     host — so the pool knows before choosing one whether a translating host may take it."""
     try:
+        if source_path == IMAGES_PATH:
+            return images_to_predict_request(body, lenient=True)[1]
         if source_path == CHAT_PATH:
             return openai_to_anthropic_request(body, lenient=True)[1]
         return anthropic_to_openai_request(body, lenient=True)[1]
+    except Unsupported as refused:
+        return refused.fields
     except (ValueError, TypeError, AttributeError):
         return ["the body"]

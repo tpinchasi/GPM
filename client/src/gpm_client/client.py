@@ -123,6 +123,39 @@ class Prediction:
         return self.outputs[name]
 
 
+@dataclasses.dataclass
+class Pictures:
+    """What `images()` and `edit_image()` return (S21): each picture's bytes, and the facts of the
+    call. `links_left` says why any picture is still a link (`raw` holds it), where the pool could
+    not fetch it into the answer."""
+
+    pictures: list
+    served_model: Optional[str] = None
+    host: Optional[str] = None
+    runtime_class: Optional[str] = None
+    wait_s: Optional[float] = None
+    cost_usd: Optional[float] = None
+    route: Optional[str] = None
+    substituted_for: Optional[str] = None
+    links_left: Optional[str] = None
+    raw: dict = dataclasses.field(default_factory=dict, repr=False)
+
+
+@dataclasses.dataclass
+class Speech:
+    """What `speech()` returns (S21): the audio as the provider made it, and its type."""
+
+    audio: bytes
+    content_type: Optional[str] = None
+    served_model: Optional[str] = None
+    host: Optional[str] = None
+    runtime_class: Optional[str] = None
+    wait_s: Optional[float] = None
+    cost_usd: Optional[float] = None
+    route: Optional[str] = None
+    substituted_for: Optional[str] = None
+
+
 #: The two request shapes a pool can speak, and where each keeps its paths and its answer.
 #:
 #: `openai` is what both shipped engines serve, so it is what these convenience methods use by
@@ -140,6 +173,11 @@ _TRANSCRIBE_PATH = "/v1/audio/transcriptions"
 _RERANK_PATH = "/v1/rerank"
 #: A trained model's one path (D178).
 _PREDICT_PATH = "/v1/predict"
+#: Pictures made and edited, text spoken, and a live voice session (S21).
+_IMAGES_PATH = "/v1/images/generations"
+_EDIT_PATH = "/v1/images/edits"
+_SPEECH_PATH = "/v1/audio/speech"
+_REALTIME_PATH = "/v1/realtime"
 
 #: Transcription formats answered as plain text rather than JSON.
 _TEXT_FORMATS = frozenset({"text", "srt", "vtt"})
@@ -350,6 +388,68 @@ def _predict_body(model: str, inputs: dict) -> dict:
 def _prediction_from_response(response: httpx.Response) -> Prediction:
     data = response.json()
     return Prediction(outputs=dict(data.get("outputs") or {}), raw=data, **_facts(response, data.get("model")))
+
+
+def _images_body(model: str, prompt: str, n: int, size: Optional[str], extra: dict) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "prompt": prompt, "n": n, **extra}
+    if size is not None:
+        body["size"] = size
+    return body
+
+
+def _data_url(picture: Union[bytes, bytearray, str, Path]) -> str:
+    """A picture sent inside the request, as the pool takes it (S21): never a link."""
+    if isinstance(picture, (str, Path)):
+        kind = mimetypes.guess_type(str(picture))[0] or "image/png"
+        picture = Path(picture).read_bytes()
+    elif hasattr(picture, "read"):
+        return _data_url(picture.read())
+    else:
+        head = bytes(picture[:12])
+        kind = ("image/jpeg" if head.startswith(b"\xff\xd8") else
+                "image/webp" if head[:4] == b"RIFF" and head[8:12] == b"WEBP" else "image/png")
+    return f"data:{kind};base64," + base64.b64encode(bytes(picture)).decode("ascii")
+
+
+def _edit_body(model: str, prompt: str, images: Iterable[Any], mask: Any, n: int, size: Optional[str],
+               extra: dict) -> dict[str, Any]:
+    body = _images_body(model, prompt, n, size, extra)
+    if isinstance(images, (bytes, bytearray, str, Path)) or hasattr(images, "read"):
+        images = [images]  # one picture, not a list of its bytes or lines
+    body["images"] = [{"image_url": _data_url(picture)} for picture in images]
+    if mask is not None:
+        body["mask"] = {"image_url": _data_url(mask)}
+    return body
+
+
+def _pictures_from_response(response: httpx.Response) -> Pictures:
+    response.raise_for_status()
+    data = response.json()
+    pictures = [base64.b64decode(item["b64_json"]) for item in data.get("data") or []
+                if isinstance(item, dict) and isinstance(item.get("b64_json"), str)]
+    return Pictures(pictures=pictures, links_left=response.headers.get("X-GPM-Picture-Links"), raw=data,
+                    **_facts(response, data.get("model")))
+
+
+def _speech_from_response(response: httpx.Response) -> Speech:
+    response.raise_for_status()
+    return Speech(audio=response.content, content_type=response.headers.get("content-type"), **_facts(response))
+
+
+def _speech_body(model: str, text: str, voice: str, format: str, speed: Optional[float], extra: dict) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "input": text, "voice": voice, "response_format": format, **extra}
+    if speed is not None:
+        body["speed"] = speed
+    return body
+
+
+def _realtime(base_url: str, api_key: Optional[str], model: str) -> tuple[str, dict[str, str]]:
+    from urllib.parse import urlencode
+
+    url = str(base_url).rstrip("/")
+    url = "wss://" + url[len("https://"):] if url.startswith("https://") else "ws://" + url[len("http://"):]
+    return f"{url}{_REALTIME_PATH}?{urlencode({'model': model})}", (
+        {"Authorization": f"Bearer {api_key}"} if api_key else {})
 
 
 def _ranked_of(data: dict) -> list[Ranked]:
@@ -577,6 +677,41 @@ class PoolClient:
         response = self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
         return _prediction_from_response(response)
 
+    def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
+               session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+               substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+        """Pictures made from `prompt` (S21), as bytes: by a hosted picture model, or the pool's own
+        text-to-image build. `extra` goes in the request as the provider names it (`quality`, ...).
+        What it cost is `cost_usd`: each picture was held at its model's dearest before it went."""
+        headers = self._headers(session_id, priority, keep_on, substitute)
+        response = self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra), headers=headers)
+        return _pictures_from_response(response)
+
+    def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
+                   size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                   keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+        """Pictures made from `images` — each bytes or a path, sent inside the request — and
+        `prompt` (S21)."""
+        headers = self._headers(session_id, priority, keep_on, substitute)
+        body = _edit_body(model, prompt, images, mask, n, size, extra)
+        response = self._client.post(_EDIT_PATH, json=body, headers=headers)
+        return _pictures_from_response(response)
+
+    def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3", speed: Optional[float] = None,
+               session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+               substitute: Optional[bool] = None, **extra: Any) -> Speech:
+        """`text` spoken (S21): the audio bytes in `format`."""
+        headers = self._headers(session_id, priority, keep_on, substitute)
+        response = self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
+                                     headers=headers)
+        return _speech_from_response(response)
+
+    def realtime(self, model: str) -> tuple[str, dict[str, str]]:
+        """Where to open a live voice session (S21) — the pool's WebSocket address for `model`, and
+        the headers to open it with — for the WebSocket library of the app's choosing. The session
+        speaks the provider's events; every answer is held against the app's budget."""
+        return _realtime(self.base_url, self.api_key, model)
+
     def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
                  substitute: Optional[bool] = None) -> dict[str, str]:
         headers = {"X-GPM-Session": session_id} if session_id else {}
@@ -734,6 +869,37 @@ class AsyncPoolClient:
         headers = await self._headers(session_id, priority, keep_on, substitute)
         response = await self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
         return _prediction_from_response(response)
+
+    async def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
+                     session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
+                     substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+        """See `PoolClient.images`."""
+        headers = await self._headers(session_id, priority, keep_on, substitute)
+        response = await self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra),
+                                           headers=headers)
+        return _pictures_from_response(response)
+
+    async def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
+                         size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                         keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+        """See `PoolClient.edit_image`."""
+        headers = await self._headers(session_id, priority, keep_on, substitute)
+        body = _edit_body(model, prompt, images, mask, n, size, extra)
+        response = await self._client.post(_EDIT_PATH, json=body, headers=headers)
+        return _pictures_from_response(response)
+
+    async def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3",
+                     speed: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+                     keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Speech:
+        """See `PoolClient.speech`."""
+        headers = await self._headers(session_id, priority, keep_on, substitute)
+        response = await self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
+                                           headers=headers)
+        return _speech_from_response(response)
+
+    def realtime(self, model: str) -> tuple[str, dict[str, str]]:
+        """See `PoolClient.realtime`."""
+        return _realtime(self.base_url, self.api_key, model)
 
     async def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
                  substitute: Optional[bool] = None) -> dict[str, str]:
