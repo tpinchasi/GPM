@@ -2046,10 +2046,38 @@ function hostedKeyDialog(h) {
   secret.input.focus();
 }
 
-// The models step, shared by Add and by Models and prices: each id the provider offers, the name
-// apps ask for it by, and its price — the provider's, proposed from its API or a public price list
-// where either has it (D176), and saved only as the operator leaves it. Or paid by plan: no price
-// per token, the plan's own limit the cap.
+// The models step, shared by Add and by Models and prices: each id the provider offers, grouped
+// by what it does, with its price where the provider's API or the public price list says it
+// (D176). Ticking one opens its panel: the name apps ask for it by, what it does (ticks, filled
+// from the list, D230) and its price fields, labelled. Or paid by plan: no price, the plan's own
+// limit the cap. Rows keep `.model-row[data-tag]`, the tick for the model first.
+const PICKER_GROUPS = [
+  { key: "chat", label: "Chat" },
+  { key: "image", label: "Pictures" },
+  { key: "speech", label: "Speech" },
+  { key: "realtime", label: "Live voice" },
+  { key: "transcribe", label: "Transcription" },
+  { key: "embed", label: "Embeddings" },
+  { key: "rerank", label: "Ranking" },
+];
+// The group a model is listed under: the first of what it does, in the groups' order.
+const pickerGroup = (kinds) => PICKER_GROUPS.find((g) => kinds.includes(g.key))?.key || "chat";
+const kindWords = (kinds) => kinds.map((k) => HOSTED_KINDS.find((h) => h.key === k)?.label || k).join(" · ");
+// A price in one short line, for the list: what an operator compares before ticking anything.
+function priceLine(price) {
+  if (!price) return "";
+  if (price.plan) return "paid by plan";
+  const n = (v) => `$${Number(v).toLocaleString(undefined, { maximumFractionDigits: 6 })}`;
+  const parts = [];
+  if (price.per_image != null) parts.push(`${n(price.per_image)} / picture`);
+  if (price.per_million_characters != null) parts.push(`${n(price.per_million_characters)} / M chars`);
+  if (price.per_second != null) parts.push(`${n(price.per_second)} / second`);
+  if (price.per_minute != null) parts.push(`${n(price.per_minute)} / minute`);
+  if (price.audio_input != null && price.audio_output != null) parts.push(`audio ${n(price.audio_input)} / ${n(price.audio_output)} per M`);
+  if (price.input != null && price.output != null) parts.push(`${n(price.input)} / ${n(price.output)} per M`);
+  else if (price.image_output != null) parts.push(`${n(price.image_output)} per M image tokens`);
+  return parts.join(" · ");
+}
 function modelsPicker(offered, current, format, proposals = {}) {
   const rows = new Map();
   const ids = [...new Set([...current.map((m) => m.tag), ...offered])].sort();
@@ -2057,7 +2085,7 @@ function modelsPicker(offered, current, format, proposals = {}) {
   for (const m of current) { if (!byTag.has(m.tag)) byTag.set(m.tag, []); byTag.get(m.tag).push(m); }
   const proposed = proposals.prices || {};
   const filter = el("input", { type: "search", placeholder: `Filter ${ids.length} model${ids.length === 1 ? "" : "s"}…`, autocomplete: "off" });
-  const list = el("div", { class: "models-picker" });
+  const count = el("span", { class: "muted small-text" });
   const byPlan = el("input", { id: "models-plan", type: "checkbox",
     checked: (current.length ? current.every((m) => m.price?.plan) : Boolean(proposals.paid_by_plan)) || undefined });
   const fieldsFor = (m, tag, kinds, typed = {}) => {
@@ -2066,18 +2094,23 @@ function modelsPicker(offered, current, format, proposals = {}) {
       const input = el("input", { type: "number", min: "0", step: "any", inputmode: "decimal",
         value: typed[f.key] ?? from?.[f.key] ?? "",
         "aria-label": `${tag}: ${f.hint}`, title: f.hint, placeholder: f.label, class: "price" });
-      return { key: f.key, input };
+      return { key: f.key, input, field: el("label", { class: "price-field", title: f.hint },
+        el("span", { class: "small-text muted" }, f.label), input) };
     });
+  };
+  const sections = new Map(PICKER_GROUPS.map((g) => [g.key, { ...g, rows: [] }]));
+  const updateCount = () => {
+    const ticked = [...rows.values()].filter((r) => r.on.checked).length;
+    count.textContent = ticked ? `${ticked} ticked` : "none ticked yet";
   };
   for (const tag of ids) {
     const kept = (byTag.get(tag) || [])[0];
+    const listed = proposed[tag];
     const on = el("input", { type: "checkbox", checked: kept ? true : undefined, "aria-label": `Offer ${tag}` });
     const name = el("input", { type: "text", value: kept ? kept.name : appName(tag), autocomplete: "off", spellcheck: "false",
       "aria-label": `Name apps ask for ${tag} by`, class: "mono" });
-    // What it does (S21): as saved, else as the public list says, else chat and embeddings —
-    // ticked, as many as it does; only corrected here where the list is wrong. Anthropic's
-    // format is chat alone.
-    const startKinds = format === "Anthropic" ? ["chat"] : (kept?.serves || proposed[tag]?.serves || UNSAID_KINDS);
+    // What it does: as saved, else as the public list says, else chat and embeddings (D230).
+    const startKinds = format === "Anthropic" ? ["chat"] : (kept?.serves || listed?.serves || UNSAID_KINDS);
     const ticks = format === "Anthropic" ? null : HOSTED_KINDS.map((k) => ({
       key: k.key,
       box: el("input", { type: "checkbox", checked: startKinds.includes(k.key) || undefined,
@@ -2085,34 +2118,78 @@ function modelsPicker(offered, current, format, proposals = {}) {
       label: k.label,
     }));
     const kindsOf = () => (ticks ? ticks.filter((t) => t.box.checked).map((t) => t.key) : ["chat"]);
-    const does = ticks ? el("span", { class: "row tight model-kinds",
-      title: "What apps may ask this model for, from the public price list where it says: each request is held at the price of what it asks for" },
-      ...ticks.map((t) => el("label", { class: "pick small-text" }, t.box, t.label))) : null;
-    const source = !(kept?.price && !kept.price.plan) && proposed[tag] && PRICE_SOURCE[proposed[tag].source];
-    const priceBox = el("span", { class: "row tight price-box" });
+    const kindsText = el("span", { class: "model-kinds-text small-text" });
+    const listPrice = el("span", { class: "model-list-price small-text muted" });
+    const unlisted = !kept && !listed;
+    const source = !(kept?.price && !kept.price.plan) && listed && PRICE_SOURCE[listed.source];
+    const priceBox = el("div", { class: "price-box" });
+    // What its kinds still need before it can be held to a budget, said as it is typed.
+    const needs = el("p", { class: "warn-text small-text model-needs" });
     const entry = { on, name, prices: [], priceBox, ticks, kindsOf, kept };
+    const drawNeeds = () => {
+      const price = Object.fromEntries(entry.prices.filter((p) => p.input.value !== "").map((p) => [p.key, Number(p.input.value)]));
+      const model = { serves: kindsOf(), price: byPlan.checked ? { plan: true } : price };
+      needs.textContent = !pricedFor(model)
+        ? `Needs ${unticked([{ ...model, name: "it" }]) ? "at least one thing it does, ticked" : priceNeeded(model)}.`
+        // Anthropic's format: every prompt is cached, which the provider charges for (D170).
+        : format === "Anthropic" && !model.price.plan && model.price.cache_write === undefined
+          ? "Needs the provider's cache-write price: the pool asks for every prompt to be cached." : "";
+      needs.hidden = !needs.textContent || undefined;
+    };
+    const drawLine = () => {
+      kindsText.textContent = kindWords(kindsOf()) + (unlisted ? " (not in the list)" : "");
+      kindsText.title = unlisted ? "The public price list does not know this model: check what it does and its price" : "";
+      listPrice.textContent = priceLine(kept?.price || listed?.price) || "no listed price";
+    };
     const drawPrices = () => {
       const typed = Object.fromEntries(entry.prices.filter((p) => p.input.value !== "").map((p) => [p.key, p.input.value]));
       entry.prices = fieldsFor(kept, tag, kindsOf(), typed);
-      priceBox.replaceChildren(...entry.prices.map((p) => p.input),
+      priceBox.replaceChildren(...entry.prices.map((p) => p.field),
         ...(source ? [el("span", { class: "muted small-text price-source" }, source)] : []));
+      for (const p of entry.prices) p.input.addEventListener("input", drawNeeds);
+      drawLine();
+      drawNeeds();
     };
     drawPrices();
     for (const t of ticks || []) t.box.onchange = drawPrices;
-    const detail = el("div", { class: "row tight model-prices", hidden: !kept || undefined },
-      el("label", { class: "muted small-text" }, "apps ask for"), name, does, priceBox);
-    on.onchange = () => { detail.hidden = !on.checked; if (on.checked) (byPlan.checked ? name : entry.prices[0].input).focus(); };
-    const row = el("div", { class: "model-row", "data-tag": tag }, el("label", { class: "pick" }, on, el("span", { class: "mono" }, tag)), detail);
+    const does = ticks ? el("div", { class: "model-kinds" },
+      el("span", { class: "small-text muted" }, "What it does"),
+      el("div", { class: "kind-ticks" }, ...ticks.map((t) => el("label", { class: "pick small-text" }, t.box, t.label)))) : null;
+    const detail = el("div", { class: "model-detail", hidden: !kept || undefined },
+      el("label", { class: "name-field" }, el("span", { class: "small-text muted" }, "Apps ask for it as"), name),
+      does, priceBox, needs);
+    on.onchange = () => {
+      detail.hidden = !on.checked;
+      row.classList.toggle("on", on.checked);
+      updateCount();
+      if (on.checked) (byPlan.checked || !entry.prices.length ? name : entry.prices[0].input).focus();
+    };
+    const row = el("div", { class: `model-row${kept ? " on" : ""}`, "data-tag": tag },
+      el("div", { class: "model-line" },
+        el("label", { class: "pick model-pick" }, on, el("span", { class: "mono" }, tag)),
+        kindsText, listPrice),
+      detail);
     entry.row = row;
+    entry.drawNeeds = drawNeeds;
     rows.set(tag, entry);
-    list.append(row);
+    sections.get(pickerGroup(startKinds)).rows.push(row);
   }
-  const showPrices = () => { for (const r of rows.values()) r.priceBox.hidden = byPlan.checked || undefined; };
+  const groups = [...sections.values()].filter((g) => g.rows.length).map((g) => {
+    g.node = el("section", { class: "picker-group" },
+      el("h4", {}, g.label, el("span", { class: "muted small-text" }, ` ${g.rows.length}`)), ...g.rows);
+    return g;
+  });
+  const list = el("div", { class: "models-picker" }, ...groups.map((g) => g.node));
+  const showPrices = () => {
+    for (const r of rows.values()) { r.priceBox.hidden = byPlan.checked || undefined; r.drawNeeds(); }
+  };
   byPlan.onchange = showPrices;
   showPrices();
+  updateCount();
   filter.oninput = () => {
     const q = filter.value.trim().toLowerCase();
     for (const [tag, r] of rows) r.row.hidden = Boolean(q) && !tag.toLowerCase().includes(q) && !r.on.checked;
+    for (const g of groups) g.node.hidden = g.rows.every((row) => row.hidden) || undefined;
   };
   const read = () => {
     const out = [];
@@ -2127,19 +2204,19 @@ function modelsPicker(offered, current, format, proposals = {}) {
     }
     return out;
   };
-  const node = el("div", {},
-    el("label", { class: "pick option", for: "models-plan" }, byPlan,
-      "Paid by plan — a subscription, not per token. Its answers count nothing against a budget; the plan's own limit is the cap."),
-    ids.length > 8 ? filter : null,
+  const node = el("div", { class: "hosted-models" },
+    el("div", { class: "picker-head" }, ids.length > 8 ? filter : null, count),
     ids.length ? list : el("p", { class: "muted" }, "The provider listed no models for this key."),
-    el("p", { class: "muted small-text" },
-      "These are the provider's prices — per million tokens, or per picture, character or second for pictures and speech — not limits: each app's budget is set on its workload, and the pool's on Hosted budget. ",
-      "A picture is held at its price per picture before it is sent: give the price of its dearest size and quality. ",
-      "A name another model already has adds this provider to that model. ",
-      "They are filled in from the provider's API, or from LiteLLM's public price list, where either has them: check them against the provider's page before saving. ",
-      format === "Anthropic"
-        ? "The cache-write price is needed: the pool asks for every prompt to be cached, which the provider charges for once."
-        : "The cached price is optional; without it a cached token is charged as input."),
+    el("label", { class: "pick option small-text", for: "models-plan" }, byPlan,
+      "Paid by plan — a subscription, not per token: its answers count nothing against a budget."),
+    el("details", { class: "small-text muted picker-notes" },
+      el("summary", {}, "Prices are the provider's, filled from its API or LiteLLM's public price list — check them before saving. More…"),
+      el("p", {}, "They are not limits: each app's budget is set on its workload, and the pool's on Hosted budget. ",
+        "A picture is held at its price per picture before it is sent: give the price of its dearest size and quality. ",
+        "A name another model already has adds this provider to that model. ",
+        format === "Anthropic"
+          ? "The cache-write price is needed: the pool asks for every prompt to be cached, which the provider charges for once."
+          : "The cached price is optional; without it a cached token is charged as input.")),
     proposals.price_list_problem ? el("p", { class: "warn-text small-text" }, `${proposals.price_list_problem[0].toUpperCase()}${proposals.price_list_problem.slice(1)}: type the prices from the provider's page.`) : null);
   return { node, read };
 }

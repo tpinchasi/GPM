@@ -116,14 +116,14 @@ table.workloads td:last-child { min-width: 14rem; }
 .form-holder { margin-top: 16px; }
 .programs { margin-top: 28px; }
 .model-rows { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
-.model-row { display: grid; grid-template-columns: minmax(12rem, 1.4fr) 1fr 1fr auto; gap: 12px; align-items: end; }
-.model-row + .model-row { border-top: 1px dashed var(--line); padding-top: 10px; }
-.model-row > button { justify-self: start; }
-.model-row .field input, .model-row .field select { min-width: 0; width: 100%; }
+.model-rows > .model-row { display: grid; grid-template-columns: minmax(12rem, 1.4fr) 1fr 1fr auto; gap: 12px; align-items: end; }
+.model-rows > .model-row + .model-row { border-top: 1px dashed var(--line); padding-top: 10px; }
+.model-rows > .model-row > button { justify-self: start; }
+.model-rows > .model-row .field input, .model-rows > .model-row .field select { min-width: 0; width: 100%; }
 td.num > div { white-space: nowrap; }
 @media (max-width: 720px) {
-  .model-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .model-row > .field:first-child { grid-column: 1 / -1; }
+  .model-rows > .model-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-rows > .model-row > .field:first-child { grid-column: 1 / -1; }
 }
 fieldset.field { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.field > legend { font-weight: 600; font-size: 12.5px; padding: 0; margin-bottom: 4px; }
@@ -213,14 +213,36 @@ header#top .right button { white-space: nowrap; }
 
 /* Providers: hosted model APIs (S13) */
 h2.section { margin: 26px 0 10px; font-size: 18px; }
-.models-picker { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow: auto; padding: 4px 2px; }
-.model-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: var(--panel-alt, rgba(127,127,127,.06)); }
-.model-row .model-prices { flex-wrap: wrap; padding-left: 26px; }
-.model-row input.price { width: 7.5em; }
-.model-row .price-box { flex-wrap: wrap; }
-.model-row .model-prices input.mono { flex: 1 1 12em; min-width: 10em; }
-.model-row .price-source { white-space: nowrap; }
-.model-row input.mono { width: 14em; }
+/* The hosted models step (D230): one line per model, grouped by what it does; a ticked one opens its panel. */
+.hosted-models [hidden] { display: none !important; }
+.hosted-models .picker-head { display: flex; gap: 12px; align-items: center; margin-bottom: 6px; }
+.hosted-models .picker-head input[type=search] { flex: 1; }
+.models-picker { display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow: auto; padding: 2px; }
+.models-picker .picker-group h4 { margin: 4px 0 2px; font-size: 0.8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted, #667); }
+.models-picker .model-row { border-radius: 6px; padding: 4px 8px; }
+.models-picker .model-row.on { background: var(--panel-alt, rgba(127,127,127,.08)); }
+.models-picker .model-line { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr) minmax(0, 12em); gap: 10px; align-items: center; min-height: 28px; }
+.models-picker .model-pick { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.models-picker .model-pick .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.models-picker .model-kinds-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.models-picker .model-list-price { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.models-picker { overflow-x: hidden; }
+.models-picker .model-detail { display: grid; gap: 8px; padding: 6px 0 8px 26px; }
+.models-picker .name-field, .models-picker .price-field { display: flex; flex-direction: column; gap: 2px; }
+.models-picker .name-field input { max-width: 22em; }
+.models-picker .kind-ticks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.models-picker .price-box { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.models-picker .price-field { width: 8.5em; }
+.models-picker input.price { width: 100%; }
+.models-picker input.price::placeholder { color: transparent; }
+.models-picker .model-kinds-text { justify-self: start; text-align: left; }
+.models-picker .model-needs { margin: 0; }
+.models-picker .price-source { align-self: center; }
+.hosted-models .picker-notes summary { cursor: pointer; }
+@media (max-width: 640px) {
+  .models-picker .model-line { grid-template-columns: minmax(0, 1fr) minmax(0, 10em); }
+  .models-picker .model-kinds-text { grid-column: 1 / -1; order: 3; }
+}
 .hosted-card table.compact { width: 100%; font-size: 13px; }
 .hosted-card table.compact caption { caption-side: bottom; text-align: left; padding-top: 4px; }
 .renting-setup { max-width: 640px; }
