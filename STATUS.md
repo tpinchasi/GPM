@@ -60,7 +60,11 @@ balance is counted down from (a typed balance can be older than the retention).
   the scene right but the people and the plane wrong. At 15.8 GB available SDXL was refused
   `does_not_fit` until an app was closed — and at 768² too: the check counted a build at the most
   it was ever seen to take, whatever size was asked. **D233** (gpm-agent 0.29.0) counts a request
-  for its picture's size; the agent must be restarted on it, then the owner's 768² SDXL pictures.
+  for its picture's size. After the restart SDXL's cold load still asked for its whole 18.9 GB with
+  18.3 GB to spare; with more memory free later both 768² pictures went through (80 s and 68 s; 768²
+  took 6.79 GB, 0.43 GB more than D233's estimate). **D234** (gpm-agent 0.30.0) counts a load for the
+  size asked. **To do:** restart `~/gpm-pool` on 0.30.0; its first SDXL load still needs the whole
+  18.9 GB (nothing measured on it yet), and after that a cold load for 768² needs about 14 GB.
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -249,6 +253,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **D233 merged (#143)**, the pool restarted on it: the 768² SDXL pictures were refused at the load (whole 18.9 GB, 18.3–18.7 GB to spare). **D234** on the owner's "+ 2": a load for a known size needs what the build holds plus that size's figure, kept across restarts. gpm-agent 0.30.0. |
 | 2026-12-01 | **D233** on the owner's word, "fix the memory check for smaller pictures": a `pytorch` request is counted for its picture's size (smaller than one seen: scaled down by pixels), recorded only from a finished, guided picture drawn alone, kept across a restart beside the plan. The independent review found the cancelled-request and guidance cases; both fixed. gpm-agent 0.29.0. |
 | 2026-12-01 | **pytest-xdist added** on the owner's word: the full suite in about 2 min on 8 workers, against about 15 min serially. The first parallel run failed 24 tests: a 63 GB junk temp file (repeated `y` lines, from outside GPM) had filled the disk. Deleted with the owner's OK. Two later runs each had one different test fail under load (a vLLM start, a console focus check); both pass alone. |
 | 2026-12-01 | **D232 merged (#140)**, `~/gpm-pool` on it and on the native Gemini engine (key kept). **The owner's two `gemini-3-pro-image` pictures** made through `/v1/images/generations`: $0.275, charged exactly Google's counts; one `503` "high demand" before, $0. Working agreement: related tests while working, the full suite once before merging. |

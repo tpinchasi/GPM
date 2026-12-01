@@ -317,7 +317,12 @@ name, of its type, within its bounds, the required ones there; text with no boun
 to 4,000 characters; anything else `400` — and the predict contract's answer (D178): text to image
 gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `steps` (the
 pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
-is refused. One worker per build: a second request to a build waits for the first. **Before it
+is refused. **A load started by a request naming its picture's size** needs, of the machine's
+available memory, the larger of the load's own peak and what the build holds plus what that size
+takes, where both load figures were measured (kept in the sizes file); else, and always against the
+GPU budget, its whole figure. A load that was not measured is taken to hold what an earlier load was
+measured to hold, else its whole figure (D234). One worker per build: a second request to a build
+waits for the first. **Before it
 runs**, the machine must have available beyond the reserve what the request may take beyond what its
 build holds (D233): for a picture size seen before, the most a request of that size took — one that
 answered, ran alone and ran with guidance above 1; for a size never seen but smaller than one that
@@ -333,7 +338,7 @@ comes, is it answered `503 does_not_fit` with the numbers rather than run into s
 goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. For 5 seconds after
 a request was refused at the end of a whole wait, the requests queued behind it on the same build
 are checked once and refused at once, not made to wait in turn. A build with no request seen goes
-by its load's figure or the plan's (D220). **After it** — answered, failed or cancelled — its peak
+by its load's figure or the plan's (D220). **After a request** — answered, failed or cancelled — its peak
 is read, kept for its picture's size where it ran alone (D233), and the cache emptied, and emptied again once a failure's exception has been handled. Each
 request
 runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a

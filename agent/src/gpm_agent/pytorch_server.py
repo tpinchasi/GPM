@@ -253,22 +253,27 @@ def gb(value: Optional[float]) -> str:
 
 
 def fit_problem(need: int, budget: Optional[int], counted: int, available: Optional[int], reserve: int,
-                working: int = 0) -> Optional[str]:
+                working: int = 0, need_now: Optional[int] = None) -> Optional[str]:
     """Why a build needing `need` bytes does not fit now, with the numbers — or None where it fits
     both what is left of the budget — what the GPU may use less the owner's reserve and what the
     loaded builds are counted at (`counted`) — and what is available beyond the reserve and what
-    the loaded builds' requests may still take (`working`) (D215 (1), D220)."""
+    the loaded builds' requests may still take (`working`) (D215 (1), D220). Against what is
+    available it may need less now (`need_now`): a load for a picture of a known size (D234)."""
     problems = []
+    now = need if need_now is None else min(need, need_now)
+    needs = f"needs {gb(need)}"
     if budget is not None and need > budget - reserve - counted:
         problems.append(f"the budget has {gb(max(budget - reserve - counted, 0))} left ({gb(budget)}, less the "
                         f"{gb(reserve)} reserve and the {gb(counted)} this server's loaded builds may use)")
-    if available is not None and need > available - reserve - working:
+    if available is not None and now > available - reserve - working:
         kept = f", {gb(working)} kept for the loaded builds' requests" if working else ""
         problems.append(f"the machine has {gb(max(available - reserve - working, 0))} available beyond its reserve "
                         f"({gb(available)} available, {gb(reserve)} reserved{kept})")
+        if now < need and len(problems) == 1:
+            needs = f"needs {gb(now)} for this picture ({gb(need)} for the largest)"
     if not problems:
         return None
-    return f"does_not_fit: needs {gb(need)}; " + "; ".join(problems)
+    return f"does_not_fit: {needs}; " + "; ".join(problems)
 
 
 # --- PyTorch, as the server uses it ---
@@ -443,6 +448,10 @@ class Build:
         #: took beyond what the build holds — one that answered, ran alone and with guidance (D233).
         #: Kept across an unload, as `peak` is, and across a restart in the server's sizes file.
         self.by_pixels: dict[int, int] = {}
+        #: What it held idle, and what its load and warm-up took at their peak, in its last measured
+        #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
+        self.known_held = 0
+        self.known_load = 0
         #: Whether a request is running in its pipeline now (past its worker and its memory check).
         self.running = False
         #: Until when a request to it is checked once, not waited for: a request just waited the
@@ -484,18 +493,17 @@ class Build:
         such size's figure scaled down by pixels — a picture's memory grows at least as fast as its
         pixels, so never less than it takes. Never below what a smaller size was seen to take. A
         size larger than any seen, or a request that names none, is counted at the whole figure."""
-        whole = self.working
-        if pixels is None or pixels <= 0 or not self.loaded:
+        return _sized(self.by_pixels, self.working, pixels) if self.loaded else 0
+
+    def load_need(self, pixels: Optional[int]) -> int:
+        """What loading it for a picture of `pixels` needs of the machine's available memory (D234):
+        the larger of its load's own peak and what it holds plus what that picture takes — where
+        both were measured in an earlier load and the size is known; else its whole figure."""
+        whole = max(self.need, self.peak, self.known_load)
+        if pixels is None or self.known_held <= 0 or self.known_load <= 0:
             return whole
-        smaller = max((took for size, took in self.by_pixels.items() if size < pixels), default=0)
-        if pixels in self.by_pixels:
-            return min(whole, max(self.by_pixels[pixels], smaller))
-        larger = [size for size in self.by_pixels if size > pixels]
-        if not larger:
-            return whole
-        nearest = min(larger)
-        scaled = -(-self.by_pixels[nearest] * pixels // nearest)
-        return min(whole, max(scaled, smaller))
+        took = _sized(self.by_pixels, max(whole - self.known_held, 0), pixels)
+        return min(whole, max(self.known_load, self.known_held + took))
 
 
 def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
@@ -526,6 +534,22 @@ def _stack() -> str:
         except importlib.metadata.PackageNotFoundError:
             found.append(f"{name}=absent")
     return " ".join([f"python={platform.python_version()}", *found])
+
+
+def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
+    """What a picture of `pixels` takes beyond what its build holds, from what sizes were seen to
+    take (D233), never more than `whole`."""
+    if pixels is None or pixels <= 0:
+        return whole
+    smaller = max((took for size, took in by_pixels.items() if size < pixels), default=0)
+    if pixels in by_pixels:
+        return min(whole, max(by_pixels[pixels], smaller))
+    larger = [size for size in by_pixels if size > pixels]
+    if not larger:
+        return whole
+    nearest = min(larger)
+    scaled = -(-by_pixels[nearest] * pixels // nearest)
+    return min(whole, max(scaled, smaller))
 
 
 def _identity(entry: dict[str, Any]) -> str:
@@ -633,7 +657,8 @@ class Server:
                     self._retire(current)  # another build under the same name: loaded afresh
                 self.builds[tag] = Build(tag, entry, fault=fault)
                 if fault is None:
-                    self.builds[tag].by_pixels = self._known_sizes(kept, tag, entry)
+                    made = self.builds[tag]
+                    made.by_pixels, made.known_held, made.known_load = self._known_sizes(kept, tag, entry)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -663,19 +688,22 @@ class Server:
         return kept["builds"]
 
     @staticmethod
-    def _known_sizes(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> dict[int, int]:
-        """What a build's picture sizes took in an earlier run of this server — only where the build
-        is the same one, loaded the same way."""
+    def _known_sizes(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> tuple[dict[int, int], int, int]:
+        """What a build's picture sizes took in an earlier run of this server, and what it held and
+        its load took (D234) — only where the build is the same one, loaded the same way."""
         record = kept.get(tag)
-        if not isinstance(record, dict) or record.get("build") != _identity(entry) or \
-                not isinstance(record.get("by_pixels"), dict):
-            return {}
+        if not isinstance(record, dict) or record.get("build") != _identity(entry):
+            return {}, 0, 0
         known: dict[int, int] = {}
-        for size, took in record["by_pixels"].items():
-            if isinstance(size, str) and size.isascii() and size.isdecimal() and int(size) > 0 \
-                    and type(took) is int and took >= 0:
-                known[int(size)] = took
-        return known
+        if isinstance(record.get("by_pixels"), dict):
+            for size, took in record["by_pixels"].items():
+                if isinstance(size, str) and size.isascii() and size.isdecimal() and int(size) > 0 \
+                        and type(took) is int and took >= 0:
+                    known[int(size)] = took
+        held, load = record.get("held"), record.get("load")
+        if not (type(held) is int and type(load) is int and 0 < held <= load):
+            held, load = 0, 0
+        return known, held, load
 
     def _save_sizes(self) -> None:
         """Written whole, by a rename, one save at a time: a reader never sees half of it, and an
@@ -685,15 +713,15 @@ class Server:
             return
         with self._saving:
             with self._state:
-                builds = {tag: {"build": _identity(b.entry),
+                builds = {tag: {"build": _identity(b.entry), "held": b.known_held, "load": b.known_load,
                                 "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())}}
-                          for tag, b in self.builds.items() if b.by_pixels and b.fault is None}
+                          for tag, b in self.builds.items() if (b.by_pixels or b.known_held) and b.fault is None}
             try:
                 partial = f"{self.sizes_path}.partial"
                 with open(partial, "w", encoding="utf-8") as handle:
                     json.dump({"stack": self.stack, "builds": builds}, handle, indent=1, sort_keys=True)
                 os.replace(partial, self.sizes_path)
-            except OSError:
+            except Exception:  # noqa: BLE001 — figures not kept are measured again, never a request lost
                 log.warning("the picture sizes' figures could not be kept in %s", self.sizes_path)
 
     def _retire(self, build: Build) -> None:
@@ -757,7 +785,7 @@ class Server:
         if self.runtime is not None:
             self.runtime.release()
 
-    def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None) -> None:
+    def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None, pixels: Optional[int] = None) -> None:
         """Load `build` where it fits, unloading the least recently used builds that may yield
         first; `DoesNotFit` or `ModelFault` otherwise, said in the build's error too. A build
         already loaded is served at once, never behind another's load; `wait_s` bounds the wait
@@ -779,7 +807,7 @@ class Server:
             pipeline = None
             began: Optional[tuple[bool, int]] = None
             try:
-                self._make_room(build)
+                self._make_room(build, pixels)
                 with self._state:
                     began = self._begin()
                 before = self._allocated()
@@ -797,8 +825,12 @@ class Server:
                 if build.measured:
                     build.held = idle - before
                     build.peak = max(build.peak, peak - before, build.held)
+                    build.known_held, build.known_load = build.held, max(peak - before, build.held)
                 else:
-                    build.held = build.need
+                    # Not measured: what an earlier load was measured to hold, else the whole figure —
+                    # never more than measured, so its requests are still checked for what they take
+                    # beyond it, a load admitted for a smaller picture included (D234).
+                    build.held = build.known_held or build.need
                 build.error = None
                 build.last_used = self.clock()
                 build.pipeline = pipeline
@@ -818,10 +850,14 @@ class Server:
                 raise ModelFault(build.error) from exc
         finally:
             self._loading.release()
+        if build.loaded and build.measured:
+            self._save_sizes()
 
-    def _make_room(self, build: Build) -> None:
-        # The most it was seen to need in this process counts too, before the agent's plan says it.
+    def _make_room(self, build: Build, pixels: Optional[int] = None) -> None:
+        # The most it was seen to need in this process counts too, before the agent's plan says it;
+        # against what is available, what this load needs for its picture (D234).
         need, base, freed = max(build.need, build.peak), None, 0
+        need_now = build.load_need(pixels)
         while True:
             budget, _ = self.budget()
             read = self.available()
@@ -831,7 +867,7 @@ class Server:
             with self._state:
                 # Each loaded build at its figure, and its requests' share of what is available (D220).
                 counted, working = self.counted(), self.working()
-                problem = fit_problem(need, budget, counted, available, self.reserve, working)
+                problem = fit_problem(need, budget, counted, available, self.reserve, working, need_now)
                 if problem is None:
                     return
                 # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
@@ -844,7 +880,7 @@ class Server:
                 if not yielding or fit_problem(
                         need, budget, counted - sum(b.figure for b in yielding),
                         None if available is None else available + sum(b.held for b in yielding),
-                        self.reserve, working - sum(b.working for b in yielding)) is not None:
+                        self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
                     raise DoesNotFit(problem)
                 log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
                 freed += yielding[0].held
@@ -871,7 +907,9 @@ class Server:
             build.busy += 1
         try:
             checked = checked_inputs(inputs, build.entry.get("inputs") or {})
-            self.ensure_loaded(build, wait_s=deadline - self.clock())
+            size = _size(checked)
+            pixels = size[0] * size[1] if size else None
+            self.ensure_loaded(build, wait_s=deadline - self.clock(), pixels=pixels)
             if not build.worker.acquire(timeout=max(0.0, deadline - self.clock())):
                 raise Cancelled("the deadline passed while the build's worker was busy")
             try:
@@ -883,8 +921,6 @@ class Server:
                     if gone():
                         raise Cancelled("the caller went")
 
-                size = _size(checked)
-                pixels = size[0] * size[1] if size else None
                 began, before, answered = self._start_request(build, gone, deadline, size), None, False
                 try:
                     before = self._allocated()

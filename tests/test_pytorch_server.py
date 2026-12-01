@@ -1100,3 +1100,111 @@ def test_a_damaged_sizes_file_costs_the_figures_never_the_plan(tmp_path, content
         contents.replace('"S"', json.dumps(made.stack)).replace('"B"', json.dumps(pytorch_server._identity(built))))
     made.apply_plan(plan(a=built))
     assert made.builds["a"].loaded and made.builds["a"].by_pixels == {}
+
+
+# --- a load counted for the picture it is for (D234) ---
+
+
+def test_a_cold_load_for_a_smaller_picture_needs_what_it_holds_and_that_picture_takes(tmp_path):
+    """The 2026-12-01 check: SDXL's server restarted, and a 768x768 picture was refused at its load for
+    SDXL's whole 18.9 GB (what it holds and a 1024x1024 picture) with 18.3 GB to spare. Once a load
+    and what each size takes are known, a load for 768x768 needs what it holds and 768x768's share."""
+    plan_path = str(tmp_path / "pytorch-plan.json")
+    made, _ = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)  # loads (holds 7 GB) and draws 1024x1024 (11 GB more)
+
+    again, machine = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    again.apply_plan(plan(a=entry("a", 18 * GB, size=7 * GB, grows=11 * GB, scales=True)))  # the pool's figure
+    assert (again.builds["a"].known_held, again.builds["a"].known_load) == (7 * GB, 7 * GB)
+    machine.free = 25 * GB  # 17 GB beyond the reserve: short of the whole 18 GB
+    with pytest.raises(DoesNotFit, match=r"needs 18.0 GB; the machine has 17.0 GB available beyond its reserve"):
+        again.predict("a", BIG, never_gone)
+    assert not again.builds["a"].loaded
+    again.predict("a", MID, never_gone)  # 7 GB held and 6.2 GB for 768x768: 13.2 GB of the 17
+    assert again.builds["a"].loaded
+
+
+def test_a_load_with_nothing_known_or_no_size_needs_the_whole_figure(tmp_path):
+    made, machine = server(available=25 * GB, reserve=8 * GB, plan_path=str(tmp_path / "pytorch-plan.json"))
+    made.apply_plan(plan(a=entry("a", 18 * GB, size=7 * GB, grows=11 * GB, scales=True)))
+    with pytest.raises(DoesNotFit, match=r"needs 18.0 GB; the machine has 17.0 GB"):
+        made.predict("a", MID, never_gone)  # nothing known of its load yet
+    made.builds["a"].known_held, made.builds["a"].known_load = 7 * GB, 7 * GB
+    made.builds["a"].by_pixels = {1024 * 1024: 11 * GB}
+    with pytest.raises(DoesNotFit, match=r"needs 18.0 GB; the machine has 17.0 GB"):
+        made.predict("a", {"prompt": "x", "steps": 1}, never_gone)  # no size: the pipeline's own
+
+
+def test_a_load_never_needs_less_than_its_own_peak():
+    made, machine = server(available=25 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 18 * GB, size=7 * GB)))
+    build = made.builds["a"]
+    build.known_held, build.known_load, build.by_pixels = 7 * GB, 15 * GB, {1024 * 1024: 11 * GB}
+    assert build.load_need(768 * 768) == 15 * GB, "its load and warm-up take more than 7 GB and 768x768's 6.2"
+    build.known_load = 7 * GB
+    assert build.load_need(768 * 768) == 7 * GB + 11 * GB * 9 // 16
+    assert build.load_need(2048 * 2048) == 18 * GB, "larger than any seen: the whole figure"
+
+
+def test_the_load_figures_kept_are_only_for_the_same_build(tmp_path):
+    plan_path = tmp_path / "pytorch-plan.json"
+    made, _ = server(plan_path=str(plan_path))
+    built = entry("a", 7 * GB, size=7 * GB)  # not pinned: nothing loads, so only the file speaks
+    (tmp_path / "pytorch-plan.json.sizes.json").write_text(json.dumps(
+        {"stack": made.stack, "builds": {"a": {"build": "another", "held": 7 * GB, "load": 8 * GB,
+                                               "by_pixels": {"589824": 6 * GB}}}}))
+    made.apply_plan(plan(a=built))
+    build = made.builds["a"]
+    assert not build.loaded and (build.known_held, build.known_load, build.by_pixels) == (0, 0, {})
+    (tmp_path / "pytorch-plan.json.sizes.json").write_text(json.dumps(
+        {"stack": made.stack, "builds": {"a": {"build": pytorch_server._identity(built), "held": 9 * GB, "load": 8 * GB}}}))
+    assert made._known_sizes(made._read_sizes(), "a", built) == ({}, 0, 0), "held above its load's peak: not trusted"
+
+
+def test_a_load_on_its_own_keeps_what_it_holds_and_its_peak(tmp_path):
+    made, _ = server(plan_path=str(tmp_path / "pytorch-plan.json"))
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB)))
+    kept = json.loads((tmp_path / "pytorch-plan.json.sizes.json").read_text())["builds"]["a"]
+    assert (kept["held"], kept["load"]) == (7 * GB, 7 * GB)
+
+
+def after_a_restart(tmp_path, **sizes):
+    """A server started again with what a first one measured: SDXL-like, holding 7 GB, 1024x1024 11 GB more."""
+    plan_path = str(tmp_path / "pytorch-plan.json")
+    first, _ = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    first.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB, scales=True)))
+    first.predict("a", BIG, never_gone)
+    again, machine = server(available=25 * GB, reserve=8 * GB, plan_path=plan_path)
+    again.apply_plan(plan(a=entry("a", 18 * GB, size=7 * GB, grows=11 * GB, scales=True)))
+    return again, machine
+
+
+def test_after_a_load_for_a_smaller_picture_a_larger_one_is_still_checked_for_what_it_takes(tmp_path):
+    again, machine = after_a_restart(tmp_path)
+    again.predict("a", MID, never_gone)  # loaded at 7 GB + 6.2 GB of the 17 GB beyond the reserve
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 10.0 GB"):
+        again.predict("a", BIG, never_gone)
+
+
+def test_a_load_beside_another_request_is_counted_at_what_an_earlier_load_held(tmp_path):
+    """From review: a load not measured was taken to hold its whole figure, so its requests needed
+    nothing more and ran unchecked — a 1024x1024 one after a load let in for 768x768 included."""
+    again, machine = after_a_restart(tmp_path)
+    again._active = 1  # a request in another build is running: this load is not measured
+    again.predict("a", MID, never_gone)
+    again._active = 0
+    build = again.builds["a"]
+    assert not build.measured and build.held == 7 * GB and build.working == 11 * GB
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 10.0 GB"):
+        again.predict("a", BIG, never_gone)
+
+
+def test_a_load_refused_for_a_smaller_picture_says_what_that_picture_needs(tmp_path):
+    again, machine = after_a_restart(tmp_path)
+    machine.free = 20 * GB  # 12 GB beyond the reserve: short of 768x768's 13.2 GB
+    with pytest.raises(DoesNotFit, match=r"does_not_fit: needs 13.2 GB for this picture \(18.0 GB for the largest\); "
+                                         r"the machine has 12.0 GB available beyond its reserve"):
+        again.predict("a", MID, never_gone)
