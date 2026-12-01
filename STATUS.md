@@ -52,6 +52,15 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **S22 (#139) and D232 (#140) merged**; `~/gpm-pool` on main 6bb1cfa (gpm-server 0.73.0) with the Gemini host
+  moved to the native `gemini-api` engine, its key kept. **The owner's two `gemini-3-pro-image` pictures
+  passed** (2026-12-01): a bedtime story and a plane over a sunset sea, 1024², $0.138 and $0.137 —
+  each charged exactly Google's counts; one earlier try met Google's `503` "high demand", passed on
+  in its words, $0 (Verified facts). The same prompts on the Mac's SDXL (1024², $0): 144 s and 122 s,
+  the scene right but the people and the plane wrong. At 15.8 GB available SDXL was refused
+  `does_not_fit` until an app was closed — **and at 768² too: the fit check counts a build at the
+  most it was ever seen to take (a 1024² picture's 11.3 GB), whatever size is asked.** To do: scale
+  the check by the size asked. **Next:** pytest-xdist for the full suite (owner, 2026-12-01).
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -236,6 +245,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **D232 merged (#140)**, `~/gpm-pool` on it and on the native Gemini engine (key kept). **The owner's two `gemini-3-pro-image` pictures** made through `/v1/images/generations`: $0.275, charged exactly Google's counts; one `503` "high demand" before, $0. Working agreement: related tests while working, the full suite once before merging. |
 | 2026-12-01 | **D232** on the owner's "yes": a typed key bound to its server, not its whole address (amends D171), so the Gemini host moves to the native engine with its key; and D231's three gaps closed (audio priced, thinking off, a cut stream never finished). gpm-server 0.73.0. |
 | 2026-12-01 | **S22's independent review** found a stream charged from its first chunk when its last was over 4 KB, the console's Test/Save sending a Gemini key as a bearer, an app's own `x-goog-api-key` overriding the host's, a malformed limit unbounding the answer, any media type in a picture's part, and picture holds short of thinking and 4K — all fixed (D231 (4), (5), (5a)). Left then, closed by D232: a Gemini answer's audio input charged at the text price; a build's `thinking` default doing nothing on Gemini; a Gemini stream cut without a finish ending `stop`. |
 | 2026-12-01 | **S22 built on the owner's word** ("merge it and go"): Google's Gemini API in its own format behind OpenAI's (D231) — engine `gemini-api`, translation of chat, pictures and embeddings, charged from `usageMetadata`, key as `x-goog-api-key`; the Gemini preset moved to it. The models-step redesign merged first (#138). Live check after the merge: a chat, an embedding and the owner's two `gemini-3-pro-image` pictures. |
