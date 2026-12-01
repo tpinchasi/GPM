@@ -123,7 +123,7 @@ def from_listing(entries: Any) -> dict[str, dict[str, float]]:
 #: What a model does, by the price list's `mode` (S21): what the console proposes it `serves`.
 SERVES_BY_MODE = {"image_generation": ["image"], "image_edit": ["image"], "audio_speech": ["speech"],
                   "realtime": ["realtime"], "embedding": ["embed"], "audio_transcription": ["transcribe"],
-                  "rerank": ["rerank"]}
+                  "rerank": ["rerank"], "chat": ["chat"], "responses": ["chat"]}
 #: Modes priced by tokens in and out: chat; `responses`, a chat model the list files under OpenAI's
 #: Responses API (gpt-5.2-pro); and embeddings, whose output costs nothing.
 TOKEN_MODES = frozenset({"chat", "responses", "embedding", "rerank"})

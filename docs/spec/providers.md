@@ -401,11 +401,12 @@ hosted` host and catalog builds.
   is shown with where it came from and is saved only as the operator leaves it; a number that is
   not a finite dollar amount under $10,000 per million tokens is dropped, never guessed at. Or the
   operator ticks **paid by plan** — for a provider sold as a subscription with its own limit — and
-  each model is saved as `price: {plan: true}`. **What each model does** — chat, embeddings, pictures,
-  speech, live voice, transcription, ranking (S21, D224, D230) — is ticked beside it in an
-  OpenAI-format API's picker, as many as it does: filled as saved, else from the list's `mode`
-  (`chat` and `responses`, `embedding`, `image_generation` or `image_edit`, `audio_speech`,
-  `realtime`), else chat and embeddings; and the fields shown are every ticked kind's, each figure
+  each model is saved as `price: {plan: true}`. The picker lists one line per model — its id, what it does,
+  its listed price — grouped by what it does, with a filter; ticking one opens its panel. **What
+  each model does** — chat, embeddings, pictures, speech, live voice, transcription, ranking (S21,
+  D224, D230) — is ticked there, as many as it does: filled as saved, else from the list's `mode`
+  (`chat` and `responses` as chat alone, `embedding`, `image_generation` or `image_edit`,
+  `audio_speech`, `realtime`, `audio_transcription`, `rerank`), else chat and embeddings; and the fields shown are every ticked kind's, each figure
   once — those its kinds are held at (D225): a picture model's `per_image` — its dearest picture,
   which the list gives for some models and the operator for the rest — with `per_image_in`, `input`,
   `image_input` and `image_output`; a voice's `per_million_characters` or `per_second`; a live

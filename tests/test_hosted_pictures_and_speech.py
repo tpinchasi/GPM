@@ -499,7 +499,7 @@ def test_the_public_list_proposes_what_picture_voice_and_session_models_do_and_t
     assert found["gpt-realtime"]["price"] == {"input": 4.0, "output": 16.0, "audio_input": 32.0, "audio_output": 64.0,
                                               "cached_audio_input": 0.4}
     assert found["gpt-realtime"]["serves"] == ["realtime"]
-    assert "serves" not in found["gpt-chat"]
+    assert found["gpt-chat"]["serves"] == ["chat"], "a chat model: chat alone, not the embeddings saying nothing would add"
     assert "sora-2" not in found, "video is not served: nothing proposed"
     assert found["flat-image"]["price"] == {"per_image": 0.134, "per_image_in": 0.0011, "input": 2.0}
 

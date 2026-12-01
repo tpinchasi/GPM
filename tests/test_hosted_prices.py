@@ -149,7 +149,7 @@ def test_the_provider_is_asked_first_its_page_next_and_the_list_after():
     prices = PriceList(hosted_prices.PRICE_LIST_URL, fake_fetch())
     out, problem = asyncio.run(proposed("openai", ["gpt-z", "other"], {"other": {"input": 1.0, "output": 2.0}}, prices))
     assert out == {"other": {"price": {"input": 1.0, "output": 2.0}, "source": "provider"},
-                   "gpt-z": {"price": {"input": 1.0, "output": 4.0}, "source": "price_list"}}
+                   "gpt-z": {"price": {"input": 1.0, "output": 4.0}, "source": "price_list", "serves": ["chat"]}}
     assert problem is None
 
     page = PricingPage("https://provider.invalid/pricing", page_fetch())
@@ -475,10 +475,59 @@ def test_a_responses_model_is_priced_as_chat_and_an_embedding_is_proposed_as_one
     price_list = hosted_prices.PriceList("https://list.example/p.json", fetch)
     found, _ = asyncio.run(hosted_prices.proposed("openai", ["gpt-pro-x", "embed-w", "whisper-x", "transcribe-x"], {},
                                                   price_list))
-    assert found["gpt-pro-x"] == {"price": {"input": 21.0, "output": 168.0}, "source": "price_list"}, \
+    assert found["gpt-pro-x"] == {"price": {"input": 21.0, "output": 168.0}, "source": "price_list", "serves": ["chat"]}, \
         "a chat model filed under OpenAI's Responses API is priced, never left at nothing"
     assert found["embed-w"]["serves"] == ["embed"]
     assert found["whisper-x"] == {"price": {"per_minute": 0.006}, "source": "price_list", "serves": ["transcribe"]}
     assert found["transcribe-x"]["price"] == {"input": 6.0, "output": 10.0}, "audio heard at the dearer input price"
     gemini, _ = asyncio.run(hosted_prices.proposed("gemini", ["models/gemini-embed-x"], {}, price_list))
     assert gemini["models/gemini-embed-x"]["serves"] == ["embed"], "what it does, read under `models/` as its price is"
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+@pytest.mark.timeout(180)
+def test_the_models_step_groups_models_shows_their_listed_price_and_says_what_a_ticked_one_needs(pool, monkeypatch):  # noqa: F811
+    from test_hosted_providers import ADMIN_KEY, _click
+
+    table = {"gpt-chat-x": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 1e-06,
+                            "output_cost_per_token": 4e-06},
+             "img-x": {"litellm_provider": "openai", "mode": "image_generation", "output_cost_per_image_token": 8e-06}}
+
+    async def fetch(url, most=None):
+        return json.dumps(table).encode()
+
+    monkeypatch.setitem(hosted_prices.LIST_PROVIDERS, "", ("openai",))  # as a preset's provider reads the list
+    pool.supervisor.price_list.fetch = fetch
+    pool.fake.models = ("gpt-chat-x", "img-x", "mystery-z")
+    with open_page(f"{pool.control}/ui/#providers") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.until("document.body.textContent.includes('No provider yet')", within=30, what="the screen")
+        _click(page, "Add provider")
+        page.until("[...document.querySelectorAll('.plugin-tile')].some(t => t.textContent.includes('Another OpenAI-format API'))",
+                   within=10, what="the choices")
+        page.js("[...document.querySelectorAll('.plugin-tile')].find(t => t.textContent.includes('Another OpenAI-format API')).click(); true")
+        page.until("!!document.querySelector('#hosted-url')", within=10, what="the key step")
+        page.js(f"""
+            const set = (sel, v) => {{ const f = document.querySelector(sel); f.value = v; f.dispatchEvent(new Event('input', {{bubbles: true}})); }};
+            set('#hosted-id', 'grouped'); set('#hosted-url', {json.dumps(pool.provider_url + '/v1')});
+            set('#provider-dialog input[data-secret]', {json.dumps(KEY)});
+            document.querySelector('#provider-dialog form').requestSubmit(); true""")
+        page.until("document.getElementById('provider-dialog').textContent.includes('model(s) offered')", within=20, what="the test")
+        _click(page, "Choose models", "document.getElementById('provider-dialog')")
+        page.until("!!document.querySelector('.model-row[data-tag=\"img-x\"]')", within=10, what="the models")
+        groups = page.js("[...document.querySelectorAll('.picker-group h4')].map(h => h.textContent.trim())")
+        assert groups == ["Chat 2", "Pictures 1"], groups
+        line = page.js("document.querySelector('.model-row[data-tag=\"gpt-chat-x\"] .model-line').textContent")
+        assert "chat" in line and "$1 / $4 per M" in line and "embeddings" not in line, line
+        assert "(not in the list)" in page.js("document.querySelector('.model-row[data-tag=\"mystery-z\"]').textContent")
+        assert page.js("getComputedStyle(document.querySelector('.model-row[data-tag=\"img-x\"] .model-detail')).display") == "none", \
+            "an unticked model shows one line, not its panel"
+        page.js("""{ const box = document.querySelector('.model-row[data-tag="img-x"] input[type=checkbox]:not([data-kind])');
+                     box.checked = true; box.dispatchEvent(new Event('change')); } true""")
+        needs = "document.querySelector('.model-row[data-tag=\"img-x\"] .model-needs')"
+        assert "price per picture" in page.js(f"{needs}.textContent")
+        page.js("""{ const f = [...document.querySelectorAll('.model-row[data-tag="img-x"] input.price')].find(i => i.placeholder === '$/picture');
+                     f.value = '0.05'; f.dispatchEvent(new Event('input', {bubbles: true})); } true""")
+        assert page.js(f"{needs}.hidden") is True, "priced: nothing more needed"
