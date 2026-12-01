@@ -62,13 +62,14 @@ balance is counted down from (a typed balance can be older than the retention).
   OpenAI's pictures, speech and live voice need an OpenAI key on the pool, typed by the owner on the
   Providers screen; then one low `gpt-image-1-mini` square (about half a cent), one short `tts-1`
   sentence, a few `gpt-realtime-mini` answers (a session needs about $1.36 of budget room).
-- **D223 (#134) and D229 (#135) merged; D230 (this change)**: the console's ticks for what a hosted
-  model does (several at once), the list's `responses`/`embedding` models proposed, and a request
-  only out-of-money providers could serve told so. **The live checks wait for credit**: the owner's
-  Gemini project (prepaid, depleted) and OpenAI account (no credit) both answered out of money on
-  2026-12-01. Once credited and *Money is back* pressed on both cards: Gemini's five chat requests
-  (`gemini-flash-lite`, `gemini-embedding`, already in `~/gpm-pool`), then OpenAI's picture,
-  sentence and live-voice session (`openai-picture`, `openai-voice`, `openai-live`).
+- **D223 (#134), D229 (#135) and D230 (#136) merged**; `~/gpm-pool` on main 076335d (gpm-server
+  0.70.0). **Gemini's chat check passed** (2026-12-01, after the owner added credit): ids under
+  `models/`, a plain answer charged exactly by its counts, streams charged from their last chunk
+  (Google sends usage in every chunk), an embedding charged its hold (Google says no usage) —
+  $0.00025 in all (Verified facts). **OpenAI's checks wait for API credit** (platform.openai.com →
+  Billing; ChatGPT's free tier is not the API), then *Money is back* on its card: one
+  `openai-picture`, one `openai-voice` sentence, an `openai-live` session — the models are in
+  `~/gpm-pool`. The key lists the GPT-6 family (`gpt-6-luna` … `gpt-6.2-astra`), priced from the list.
 - **D222 merged (#131) and checked**: two SDXL pictures each right after a cold load went through on
   the first request (load 5–10 s, then 61 s).
 
@@ -235,6 +236,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **D230 merged (#136)**; `~/gpm-pool` on it. **Gemini's chat check passed** after the owner added credit (five requests, $0.00025; facts recorded). OpenAI's checks wait for API credit. |
 | 2026-12-01 | **D229 merged (#135)**; `~/gpm-pool` on it, with the check's models added (Gemini chat and embeddings; OpenAI's `gpt-image-1-mini`, `tts-1`, `gpt-realtime-2.1-mini`). Both accounts answered **out of money** (Gemini `402` prepay credits depleted; OpenAI `credit_balance_exhausted`): read as such, $0 spent. `gpt-5.2-pro` repriced from "paid by plan" to $21/$168 per million on the owner's word. **D230** built: the console's ticks for what a model does, `responses`/`embedding` proposals, and the out-of-money message. |
 | 2026-12-01 | **D223 merged (#134)** after a rebase onto S21 (gpm-server 0.68.0; suite 3693 passed); `~/gpm-pool` restarted on it. **D229** built on the owner's word, "fix the four gemini gaps": a give-up carries the provider's own words; a `limit: 0` 429 is tried on another host, never waited for; names without `models/`; *checking…* for a new hosted API. |
 | 2026-12-01 | **D223 rebased onto S21 and merged** on the owner's word: the Gemini preset and OpenAI shown as ChatGPT's, now gpm-server 0.68.0; conflicts only in the docs (D223 placed before D224; both changelog entries kept). |
