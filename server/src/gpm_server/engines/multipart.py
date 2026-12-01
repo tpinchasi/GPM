@@ -57,14 +57,16 @@ _TEXT_CONTROLS = frozenset(chr(c) for c in [*range(0x20), *range(0x7F, 0xA0)])
 _PLAIN_TEXT = frozenset({"text/plain", "text/plain;charset=utf-8", 'text/plain;charset="utf-8"'})
 
 
-def parse(content_type: str, body: bytes, *, max_parts: int = 16) -> list[Part]:
+def parse(content_type: str, body: bytes, *, max_parts: int = 16,
+          repeatable: frozenset[str] = frozenset()) -> list[Part]:
     """The form's parts in order, or `BadUpload`.
 
     Refused: a `Content-Type` that is not `multipart/form-data` with exactly one plain
     `boundary`; a preamble, an epilogue or a form left open; a delimiter, header or parameter
     another parser could read differently; a nested form; no parts, or more than `max_parts`;
-    two parts whose names differ only in letter case; and a `model` field that is a file, is
-    spelled other than `model`, or is not one line of UTF-8 text.
+    two parts whose names differ only in letter case — except **files** named exactly as one of
+    `repeatable` (a picture edit's `image[]`, S21), the way a form sends a list; and a `model`
+    field that is a file, is spelled other than `model`, or is not one line of UTF-8 text.
     """
     dash = b"--" + _boundary(content_type)
     if not body.startswith(dash + b"\r\n"):
@@ -75,11 +77,16 @@ def parse(content_type: str, body: bytes, *, max_parts: int = 16) -> list[Part]:
     at = len(dash) + 2
     parts: list[Part] = []
     names: set[str] = set()
+    #: Names seen so far only as files that may repeat: a text field of the same name is refused.
+    listed_names: set[str] = set()
     while True:
         part, at = _part(body, at, delimiter)
         folded = part.name.casefold()
-        if folded in names:
+        listed = part.filename is not None and part.name in repeatable
+        if folded in names and not (listed and part.name in listed_names):
             raise BadUpload("two parts have the same name")
+        if listed:
+            listed_names.add(part.name)
         names.add(folded)
         if folded == MODEL:
             _model_checks(part)

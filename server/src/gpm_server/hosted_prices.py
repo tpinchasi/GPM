@@ -118,10 +118,59 @@ def from_listing(entries: Any) -> dict[str, dict[str, float]]:
     return found
 
 
+#: What a model does, by the price list's `mode` (S21): what the console proposes it `serves`.
+SERVES_BY_MODE = {"image_generation": ["image"], "image_edit": ["image"], "audio_speech": ["speech"],
+                  "realtime": ["realtime"]}
+#: A picture's or a spoken second's price is not per million: a sane one is under this.
+MOST_PER_UNIT = 100.0
+
+
+def _unit(value: Any) -> Optional[float]:
+    """Dollars for one picture or one second, or None for anything that is not a sane price."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 6) if math.isfinite(number) and 0 <= number <= MOST_PER_UNIT else None
+
+
+def _media_price(entry: dict[str, Any], mode: str) -> Optional[dict[str, float]]:
+    """A picture model's, a voice's or a live session's price from its list entry (S21). A picture
+    model's `per_image` is proposed only where the list says one; it is the price of the dearest
+    picture, which the operator checks against the provider's page."""
+    def per_million(key: str) -> Optional[float]:
+        return _dollars(entry.get(key), True) if key in entry else None
+
+    found: dict[str, Optional[float]] = {}
+    if mode in ("image_generation", "image_edit"):
+        found = {"per_image": _unit(entry.get("output_cost_per_image")) if "output_cost_per_image" in entry else None,
+                 "per_image_in": _unit(entry.get("input_cost_per_image")) if "input_cost_per_image" in entry else None,
+                 "input": per_million("input_cost_per_token"),
+                 "image_input": per_million("input_cost_per_image_token"),
+                 "image_output": per_million("output_cost_per_image_token")}
+    elif mode == "audio_speech":
+        found = {"per_million_characters": per_million("input_cost_per_character"),
+                 "per_second": _unit(entry.get("output_cost_per_second")) if "output_cost_per_second" in entry else None}
+    elif mode == "realtime":
+        found = {"input": per_million("input_cost_per_token"), "output": per_million("output_cost_per_token"),
+                 "cached_input": per_million("cache_read_input_token_cost"),
+                 "audio_input": per_million("input_cost_per_audio_token"),
+                 "cached_audio_input": per_million("cache_read_input_audio_token_cost"),
+                 "audio_output": per_million("output_cost_per_audio_token"),
+                 "image_input": per_million("input_cost_per_image_token")}
+    price = {key: value for key, value in found.items() if value is not None}
+    return price or None
+
+
 def _from_list_entry(entry: Any, providers: tuple[str, ...]) -> Optional[dict[str, float]]:
     if not isinstance(entry, dict) or entry.get("litellm_provider") not in providers:
         return None
-    if entry.get("mode", "chat") != "chat":
+    mode = entry.get("mode", "chat")
+    if mode in SERVES_BY_MODE:
+        return _media_price(entry, mode)
+    if mode != "chat":
         return None
     return _price(_dollars(entry.get("input_cost_per_token"), True),
                   _dollars(entry.get("output_cost_per_token"), True),
@@ -186,6 +235,24 @@ class PriceList:
                 price = _from_list_entry(table.get(key), providers)
                 if price is not None:
                     found[model_id] = price
+                    break
+        return found
+
+
+    async def serves(self, preset_id: Optional[str], ids: list[str]) -> dict[str, list[str]]:
+        """What the list says these models do, where it is not chat (S21): a picture model, a
+        voice, a live session — proposed as what each serves."""
+        providers = LIST_PROVIDERS.get(preset_id or "")
+        table = await self.table() if providers and ids else None
+        if not table:
+            return {}
+        found: dict[str, list[str]] = {}
+        for model_id in ids:
+            for key in (model_id, *(f"{p}/{model_id}" for p in providers)):
+                entry = table.get(key)
+                if isinstance(entry, dict) and entry.get("litellm_provider") in providers:
+                    if entry.get("mode") in SERVES_BY_MODE:
+                        found[model_id] = list(SERVES_BY_MODE[entry["mode"]])
                     break
         return found
 
@@ -300,4 +367,8 @@ async def proposed(preset_id: Optional[str], ids: list[str], listed: dict[str, d
         for model_id, price in (await price_list.prices(preset_id, rest)).items():
             out[model_id] = {"price": price, "source": "price_list"}
         problems.append(price_list.problem)
+    if price_list is not None and LIST_PROVIDERS.get(preset_id or ""):
+        # What each does, where the list says it is not chat (S21): proposed, as its price is.
+        for model_id, serves in (await price_list.serves(preset_id, ids)).items():
+            out.setdefault(model_id, {"price": None, "source": None})["serves"] = serves
     return out, "; ".join(p for p in problems if p) or None

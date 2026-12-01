@@ -554,7 +554,10 @@ left untouched — it names the tag that really ran — and the router adds `X-G
   it.
 
 **A hosted build carries its price** (D164): `price: {input, cached_input, output}` in dollars per
-million tokens, `per_minute` for transcription, or `plan: true` — paid by the provider's plan, with
+million tokens, `per_minute` for transcription — and, for what its kind is held at (D225): a picture
+model `per_image` (its dearest picture), with `per_image_in`, `image_input` and `image_output` where
+the provider prices so; a voice `per_million_characters` or `per_second`; a live session `audio_input`
+and `audio_output` beside `input` and `output` (and `cached_audio_input`) — or `plan: true` — paid by the provider's plan, with
 no charge per token (D176): its answers cost nothing against a budget, and the plan's own limit is
 the cap, met as any provider's "out of money" is. A hosted variant without one is refused, since
 the budget that pays for it could not be counted (D166); a provider with peak and off-peak rates is

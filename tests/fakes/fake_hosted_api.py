@@ -15,7 +15,8 @@ from typing import Any
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 KEY = "test-hosted-key"
 
@@ -34,6 +35,13 @@ class FakeHostedApi:
             Route("/v1/chat/completions", self._chat, methods=["POST"]),
             Route("/v1/messages", self._messages, methods=["POST"]),
             Route("/v1/messages/count_tokens", self._count, methods=["POST"]),
+            # Pictures and speech (S21); `/v1/images` is OpenRouter's place for pictures.
+            Route("/v1/images/generations", self._pictures, methods=["POST"]),
+            Route("/v1/images/edits", self._pictures, methods=["POST"]),
+            Route("/v1/images", self._pictures, methods=["POST"]),
+            Route("/v1/audio/speech", self._speech, methods=["POST"]),
+            # A live voice session (S21): OpenAI's Realtime API over a WebSocket.
+            WebSocketRoute("/v1/realtime", self._realtime),
             # What is left in the account (D188), in the shapes OpenRouter's and DeepSeek's API
             # references give: `GET /api/v1/credits`, `GET /user/balance`.
             Route("/v1/credits", self._credits, methods=["GET"]),
@@ -44,6 +52,23 @@ class FakeHostedApi:
             {"currency": "USD", "total_balance": "7.50", "granted_balance": "0.00", "topped_up_balance": "7.50"}]}
         #: What the balance addresses answer with instead, where a test says (403: not a management key).
         self.balance_status = 200
+        #: A picture answer's `usage`, as OpenAI's gpt-image gives it — None for a provider that says
+        #: none (S21) — and whether pictures come inline or as links to `picture_link`.
+        self.picture_usage: Any = {"input_tokens": 50, "input_tokens_details": {"text_tokens": 50, "image_tokens": 0},
+                                   "output_tokens": 4000, "total_tokens": 4050}
+        self.pictures_as = "b64"
+        self.picture_link = "https://pictures.example/abc.png"
+        self.speech_bytes = b"ID3-not-really-audio"
+        #: Each answer's usage in a live session, as `response.done` carries it, and what the
+        #: session was sent by the app (through the pool).
+        self.answer_usage: dict[str, Any] = {
+            "total_tokens": 1500, "input_tokens": 1000, "output_tokens": 500,
+            "input_token_details": {"text_tokens": 200, "audio_tokens": 800, "cached_tokens": 0},
+            "output_token_details": {"text_tokens": 100, "audio_tokens": 400}}
+        self.session_events: list[dict[str, Any]] = []
+        #: Whether a live session begins answers by itself (turn detection on).
+        self.answers_by_itself = False
+        self.sessions: list[dict[str, Any]] = []
         #: Anthropic's counts: input after the last cache mark, read from and written to the cache.
         self.anthropic_usage = {"input_tokens": 100, "cache_read_input_tokens": 700,
                                 "cache_creation_input_tokens": 200, "output_tokens": 500}
@@ -71,6 +96,78 @@ class FakeHostedApi:
         if not self._authorised(request):
             return JSONResponse({"error": {"message": "Authentication Fails"}}, status_code=401)
         return JSONResponse(self.user_balance, status_code=self.balance_status)
+
+    async def _pictures(self, request: Request) -> Response:
+        body = await request.body()
+        form = (request.headers.get("content-type") or "").startswith("multipart/")
+        self.seen.append({"headers": dict(request.headers), "path": request.url.path,
+                          "body": None if form else json.loads(body), "raw": body})
+        if not self._authorised(request):
+            return JSONResponse({"error": {"message": "bad key"}}, status_code=401)
+        what = self._next()
+        if what == "busy":
+            return JSONResponse({"error": {"message": "Rate limit reached"}}, status_code=429, headers={"retry-after": "1"})
+        n = 1
+        if not form:
+            asked = json.loads(body)
+            n = asked.get("n") or 1
+            if asked.get("stream"):
+                async def frames():
+                    yield b'event: image_generation.partial_image\ndata: {"type":"image_generation.partial_image","b64_json":"UEFSVA=="}\n\n'
+                    done = {"type": "image_generation.completed", "b64_json": "QUJD" * 2000, "usage": self.picture_usage}
+                    yield b"event: image_generation.completed\ndata: " + json.dumps(done).encode() + b"\n\n"
+                return StreamingResponse(frames(), media_type="text/event-stream")
+        item = {"b64_json": "QUJD"} if self.pictures_as == "b64" else {"url": self.picture_link}
+        answer: dict[str, Any] = {"created": 1, "data": [dict(item) for _ in range(n)]}
+        if self.picture_usage is not None:
+            answer["usage"] = self.picture_usage
+        return JSONResponse(answer)
+
+    async def _speech(self, request: Request) -> Response:
+        body = await request.body()
+        self.seen.append({"headers": dict(request.headers), "path": request.url.path, "body": json.loads(body)})
+        if not self._authorised(request):
+            return JSONResponse({"error": {"message": "bad key"}}, status_code=401)
+        return Response(self.speech_bytes, media_type="audio/mpeg")
+
+    async def _realtime(self, websocket: WebSocket) -> None:
+        self.sessions.append({"headers": dict(websocket.headers), "query": dict(websocket.query_params)})
+        if websocket.headers.get("authorization") != f"Bearer {KEY}":
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        # Turn detection as the provider says it: off unless a test turns it on, so the app's own
+        # `response.create` is what begins an answer.
+        detection = {"type": "server_vad"} if self.answers_by_itself else None
+        await websocket.send_json({"type": "session.created", "session": {
+            "model": websocket.query_params.get("model"), "audio": {"input": {"turn_detection": detection}}}})
+        answers = 0
+        try:
+            while True:
+                event = await websocket.receive_json()
+                self.session_events.append(event)
+                if event.get("type") == "response.create":
+                    answers += 1
+                    rid = f"resp_{answers}"
+                    await websocket.send_json({"type": "response.created", "response": {"id": rid, "status": "in_progress"}})
+                    await websocket.send_json({"type": "response.output_audio.delta", "delta": "AAAA"})
+                    await websocket.send_json({"type": "response.done", "response": {
+                        "id": rid, "status": "completed", "usage": self.answer_usage}})
+                elif event.get("type") == "input_audio_buffer.commit" and self.answers_by_itself:
+                    # What turn detection does when the app has spoken: an answer begun unasked.
+                    answers += 1
+                    rid = f"resp_{answers}"
+                    await websocket.send_json({"type": "response.created", "response": {"id": rid, "status": "in_progress"}})
+                    await websocket.send_json({"type": "response.done", "response": {
+                        "id": rid, "status": "completed", "usage": self.answer_usage}})
+                elif event.get("type") == "conversation.item.create":
+                    # The provider's echo of what the app said, quoting its words as they were.
+                    await websocket.send_json({"type": "conversation.item.created", "item": event.get("item")})
+                elif event.get("type") == "response.cancel":
+                    await websocket.send_json({"type": "response.done", "response": {
+                        "id": f"resp_{answers}", "status": "cancelled", "usage": self.answer_usage}})
+        except WebSocketDisconnect:
+            return
 
     def _next(self) -> str:
         return self.behaviour.pop(0) if len(self.behaviour) > 1 else self.behaviour[0]

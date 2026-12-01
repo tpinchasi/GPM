@@ -225,7 +225,8 @@ embeddings: On a path several engines share, the router reads requests with a ve
 reader where one is installed, so a version-1 plug-in never switches off what a version-2 one reads.
 
 ```python
-    kinds: ClassVar[frozenset[str]]          # what it can serve: chat, embed, transcribe, rerank, predict
+    kinds: ClassVar[frozenset[str]]          # what it can serve: chat, embed, transcribe, rerank, predict,
+                                             # image, speech, realtime (S21)
     def kind_of(self, path: str) -> str | None: ...                       # its own paths only
     def request_facts(self, path: str, content_type: str, body: bytes) -> RequestFacts: ...
     def rewrite_model(self, path: str, content_type: str, body: bytes, tag: str) -> tuple[str, bytes]: ...
@@ -238,7 +239,7 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
 
 | Member | Guarantee |
 |---|---|
-| `kinds`, `kind_of` | Declared, never inferred, and never inherited from a shared list: an engine that cannot run a kind does not claim it. Configuration load refuses a build whose `serves` its engine does not declare (D147) |
+| `kinds`, `kind_of` | Declared, never inferred, and never inherited from a shared list: an engine that cannot run a kind does not claim it. Configuration load refuses a build whose `serves` its engine does not declare (D147). `openai-api` claims `image`, `speech` and `realtime` on their paths (D224); `pytorch` claims `image` too, served only by translation to its `predict` (D228) |
 | `request_facts` | Model, stream, schema, kind and the inputs carried (`image`, `audio`), read **once** from a body the router has already bounded (D144). Raises `AmbiguousField` (D141), `MediaNotInline` for a link or an unknown part type (D143), `BadUpload` for a form it would have to guess about (D144) |
 | `rewrite_model` | For JSON, `with_model`'s rule. For an upload, returns a **rebuilt** form — its own boundary, canonical part headers, the `model` part rewritten — and the new content type; every file's bytes untouched |
 | `observed_inputs` | What each tag accepts on this host, where the engine can say (Ollama's capabilities); `None` where it cannot, and the catalog's declaration stands (D143) |

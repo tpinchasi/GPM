@@ -150,7 +150,7 @@ class PoolHarness:
 
                 fake = FakeWhisperCpp()
                 fake.start(spec.resident)  # started by its agent, which the test stands in for
-            elif spec.engine in ("onnx", "container"):
+            elif spec.engine in ("onnx", "container", "pytorch"):
                 from .fake_predict_server import FakePredictServer
 
                 fake = FakePredictServer()

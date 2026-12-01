@@ -6,11 +6,13 @@ capacity is the default behaviour — an app opts *out*, not in.
 
 from .client import (
     AsyncPoolClient,
+    Pictures,
     PoolClient,
     Prediction,
     Ranked,
     Ranking,
     Reply,
+    Speech,
     Transcript,
     image_part,
 )
@@ -31,6 +33,7 @@ __all__ = [
     "AsyncPoolTransport",
     "PoolAuthError",
     "PoolClient",
+    "Pictures",
     "Prediction",
     "PoolError",
     "PoolOptionNotHonoured",
@@ -41,6 +44,7 @@ __all__ = [
     "Ranked",
     "Ranking",
     "Reply",
+    "Speech",
     "RetryPolicy",
     "Transcript",
     "Workload",

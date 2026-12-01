@@ -12,6 +12,9 @@ import secrets
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
+
+from . import picture_links
 from .catalog import for_engine
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
@@ -67,6 +70,10 @@ class RouterState:
         #: What each workload has spent on hosted APIs and holds for requests in flight (D166);
         #: loaded from the request log when the router starts.
         self.budgets = HostedBudgets()
+        #: What fetches the pictures a provider answered with a link (S21, `picture_links`): its
+        #: own client, never a host's, so no host's key or address goes with it.
+        self.link_client = httpx.AsyncClient(timeout=picture_links.FETCH_TIMEOUT_S, follow_redirects=False,
+                                             trust_env=False, limits=httpx.Limits(max_keepalive_connections=0))
         #: Each workload's hosted burst, parsed from the policy it was read with.
         self._bursts: dict[str, tuple[Any, Any]] = {}
         #: Each workload's serving plan, parsed from the policy it was read with (S19).
@@ -436,3 +443,4 @@ class RouterState:
 
     async def aclose(self) -> None:
         await self.registry.aclose()
+        await self.link_client.aclose()

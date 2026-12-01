@@ -1,0 +1,202 @@
+"""What pictures, speech and a live voice session cost (S21): the most a request may cost, held
+before it is sent, and what its answer did cost, charged after (D165, D166).
+
+Chat is priced by tokens and its worst case is the prompt and `max_tokens`. These kinds are priced
+otherwise, and each has its own worst case:
+
+- **A picture** is held at `n` times the build's `per_image` — the price of its dearest size and
+  quality — plus its prompt, any pictures sent in, and the partial pictures a stream asks for. Its
+  answer is charged by the cost the provider states where it states one, else by its token counts
+  at the image token prices, else by the pictures it holds.
+- **Speech** says no usage in its answer, so it is charged what it is held at: the characters sent
+  at the per-character price — exact — and, for a voice priced by the second, the longest ordinary
+  text could take at the speed asked: an over-charge by design for ordinary text. Text that says
+  more than it spells — long numbers, abbreviations — can take longer, and is then charged less
+  than its length (an unverified bound, D225).
+- **A live session** is charged from each answer's usage as it comes, and holds at every moment at
+  least what one more answer could cost (`most_per_answer`).
+
+Everything here is on the router's request path: arithmetic and parsing, no I/O.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Optional
+
+#: The slowest speech is spoken, in characters a second at `speed` 1 — about half the rate of
+#: ordinary speech, so a voice priced by the second is never held or charged under its length.
+SLOWEST_CHARACTERS_PER_S = 8.0
+#: The most tokens one picture sent in to be edited may count as, at the image input price: more
+#: than any provider documents for its largest input at its highest fidelity.
+MOST_TOKENS_PER_PICTURE_IN = 10_000
+#: What each partial picture a streamed picture asks for adds, in output image tokens (OpenAI's
+#: image generation guide).
+TOKENS_PER_PARTIAL_PICTURE = 100
+#: One dollar in xAI's ticks, where an answer states its cost in them.
+_TICKS_PER_DOLLAR = 1e10
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return float(value)
+
+
+def _per_million(count: Any, price: Optional[float]) -> float:
+    number = _number(count)
+    return (number or 0.0) * (price or 0.0) / 1e6
+
+
+# --- the worst case ---
+
+
+def most_for_pictures(price: Any, pictures: int, prompt_characters: int, pictures_in: int = 0,
+                      partials: int = 0) -> float:
+    """The most a picture request may cost: each picture at the dearest, its prompt counted a
+    token a character, each picture sent in at the most it could count as, and the partial
+    pictures of a stream."""
+    if price.plan:
+        return 0.0
+    made = pictures * (price.per_image or 0.0)
+    made += pictures * partials * _per_million(TOKENS_PER_PARTIAL_PICTURE, price.image_output)
+    prompt = _per_million(prompt_characters, max(price.input or 0.0, price.image_input or 0.0))
+    one_in = max(price.per_image_in or 0.0, _per_million(MOST_TOKENS_PER_PICTURE_IN, price.image_input or price.input))
+    return made + prompt + pictures_in * one_in
+
+
+def longest_speech_s(characters: int, speed: float) -> float:
+    return characters / (SLOWEST_CHARACTERS_PER_S * max(speed, 0.25))
+
+
+def speech_cost(price: Any, characters: int, speed: float) -> float:
+    """What speaking this text costs — held and charged alike, since the answer says nothing of
+    its own: per character where the build is priced so, per second at the longest it could take
+    where it is priced so, and the dearer of the two where it names both."""
+    if price.plan:
+        return 0.0
+    by_characters = _per_million(characters, price.per_million_characters)
+    by_seconds = longest_speech_s(characters, speed) * (price.per_second or 0.0)
+    return max(by_characters, by_seconds)
+
+
+def most_per_answer(price: Any, context_tokens: int, most_out: int) -> float:
+    """The most one answer of a live session may cost: its whole context heard as audio at the
+    dearest input price, and all it may say at the dearest output price."""
+    if price.plan:
+        return 0.0
+    heard = max(price.input or 0.0, price.audio_input or 0.0, price.image_input or 0.0)
+    said = max(price.output or 0.0, price.audio_output or 0.0)
+    return _per_million(context_tokens, heard) + _per_million(most_out, said)
+
+
+# --- reading an answer ---
+
+_USAGE = re.compile(r'"usage"\s*:\s*\{')
+
+
+def last_usage(data: bytes) -> Optional[dict[str, Any]]:
+    """The last `usage` object in an answer — a whole body or the tail of a stream — found in its
+    text, since a picture's base64 makes the frame around it too long to keep whole. Decoded once;
+    a large answer is read in a worker thread by the router."""
+    text = data.decode("utf-8", "replace")
+    decoder = json.JSONDecoder()
+    for match in reversed(list(_USAGE.finditer(text))):
+        try:
+            value, _ = decoder.raw_decode(text, match.end() - 1)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def stated_cost(usage: Optional[dict[str, Any]]) -> Optional[float]:
+    """The dollars a provider says an answer cost, where it says (OpenRouter's `usage.cost`; xAI's
+    `cost_in_usd_ticks`): the provider's own figure is charged over any the pool computes."""
+    if not isinstance(usage, dict):
+        return None
+    cost = _number(usage.get("cost"))
+    if cost is not None:
+        return cost
+    ticks = _number(usage.get("cost_in_usd_ticks"))
+    return ticks / _TICKS_PER_DOLLAR if ticks is not None else None
+
+
+def pictures_in_answer(body: bytes) -> Optional[int]:
+    """How many pictures a whole answer holds, or None where it is not one JSON object."""
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        return None
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if not isinstance(data, list):
+        return None
+    return sum(1 for item in data if isinstance(item, dict) and ("b64_json" in item or "url" in item))
+
+
+def picture_cost(price: Any, answer: bytes, pictures_in: int = 0) -> Optional[float]:
+    """What a picture answer cost: the provider's own figure; else its token counts at the image
+    token prices; else its pictures at `per_image`. None where the answer says none of these —
+    the hold is then charged."""
+    if price.plan:
+        return 0.0
+    usage = last_usage(answer)
+    stated = stated_cost(usage)
+    if stated is not None:
+        return stated
+    if isinstance(usage, dict) and price.image_output is not None and _number(usage.get("output_tokens")) is not None:
+        details_in = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
+        details_out = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), dict) else {}
+        total_in = _number(usage.get("input_tokens")) or 0.0
+        image_in = _number(details_in.get("image_tokens")) or 0.0
+        text_in = _number(details_in.get("text_tokens"))
+        text_in = text_in if text_in is not None else max(0.0, total_in - image_in)
+        total_out = _number(usage.get("output_tokens")) or 0.0
+        text_out = _number(details_out.get("text_tokens")) or 0.0
+        image_out = _number(details_out.get("image_tokens"))
+        image_out = image_out if image_out is not None else max(0.0, total_out - text_out)
+        return (_per_million(text_in, price.input or price.image_input)
+                + _per_million(image_in, price.image_input or price.input)
+                + _per_million(image_out, price.image_output)
+                + _per_million(text_out, price.output or price.image_output))
+    made = pictures_in_answer(answer)
+    if made is None or price.per_image is None:
+        return None
+    return made * price.per_image + pictures_in * (price.per_image_in or 0.0)
+
+
+def answer_cost(price: Any, usage: dict[str, Any]) -> float:
+    """What one answer of a live session cost, from its `usage` (OpenAI's Realtime API): text,
+    audio and pictures heard — fresh or from the provider's cache — and text and audio said."""
+    if price.plan:
+        return 0.0
+    stated = stated_cost(usage)
+    if stated is not None:
+        return stated
+    heard = usage.get("input_token_details") if isinstance(usage.get("input_token_details"), dict) else {}
+    cached = heard.get("cached_tokens_details") if isinstance(heard.get("cached_tokens_details"), dict) else {}
+    said = usage.get("output_token_details") if isinstance(usage.get("output_token_details"), dict) else {}
+
+    def fresh(kind: str) -> float:
+        return max(0.0, (_number(heard.get(kind)) or 0.0) - (_number(cached.get(kind)) or 0.0))
+
+    if not heard:
+        # No breakdown: all of it at the dearest input price, and all said at the dearest output.
+        return (_per_million(usage.get("input_tokens"), max(price.input or 0.0, price.audio_input or 0.0,
+                                                            price.image_input or 0.0))
+                + _per_million(usage.get("output_tokens"), max(price.output or 0.0, price.audio_output or 0.0)))
+    text_in, audio_in, image_in = fresh("text_tokens"), fresh("audio_tokens"), fresh("image_tokens")
+    cost = (_per_million(text_in, price.input) + _per_million(audio_in, price.audio_input)
+            + _per_million(image_in, price.image_input or price.input)
+            + _per_million(cached.get("text_tokens"), price.cached_input if price.cached_input is not None else price.input)
+            + _per_million(cached.get("audio_tokens"),
+                           price.cached_audio_input if price.cached_audio_input is not None else price.audio_input)
+            + _per_million(cached.get("image_tokens"), price.cached_input if price.cached_input is not None
+                           else (price.image_input or price.input)))
+    if said:
+        cost += _per_million(said.get("text_tokens"), price.output) + _per_million(said.get("audio_tokens"), price.audio_output)
+    else:
+        cost += _per_million(usage.get("output_tokens"), max(price.output or 0.0, price.audio_output or 0.0))
+    return cost

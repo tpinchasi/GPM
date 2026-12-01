@@ -21,7 +21,7 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import openai_api
-from .base import PREDICT, EngineOption, Health, Occupancy, PullResult, RequestFacts
+from .base import IMAGE, PREDICT, EngineOption, Health, Occupancy, PullResult, RequestFacts
 
 #: The one path a trained model is asked on (D178).
 PREDICT_PATH = "/v1/predict"
@@ -218,6 +218,9 @@ class PytorchEngine(TrainedModelEngine):
     request where the host is `on_demand` (D39), so such a host may be."""
 
     name: ClassVar[str] = "pytorch"
+    #: A text-to-image build's pictures are asked for in OpenAI's format too, and translated to
+    #: its predict (S21): the build says which it serves (`Variant.kinds`).
+    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
     default_port: ClassVar[int] = 8192

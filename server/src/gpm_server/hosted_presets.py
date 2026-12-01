@@ -41,6 +41,9 @@ class HostedPreset:
     balance_format: str = ""
     #: What to know about reading it, said on the card when the provider will not answer.
     balance_note: str = ""
+    #: Paths of the pool's format this provider serves elsewhere under its base URL (S21), as
+    #: (the app's path, the provider's): read back from the saved host's URL, never stored.
+    paths: tuple[tuple[str, str], ...] = ()
 
     @property
     def custom(self) -> bool:
@@ -64,7 +67,8 @@ PRESETS: tuple[HostedPreset, ...] = (
     HostedPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", OPENAI_ENGINE,
                  balance_url="https://openrouter.ai/api/v1/credits", balance_format="openrouter-credits",
                  balance_note="OpenRouter answers the account's credits only to a management key; "
-                              "with an ordinary key, type the balance here"),
+                              "with an ordinary key, type the balance here",
+                 paths=(("/v1/images/generations", "/images"),)),
     HostedPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", OPENAI_ENGINE,
                  balance_url="https://api.deepseek.com/user/balance", balance_format="deepseek-balance"),
     HostedPreset("fireworks", "Fireworks AI", "https://api.fireworks.ai/inference/v1", OPENAI_ENGINE),

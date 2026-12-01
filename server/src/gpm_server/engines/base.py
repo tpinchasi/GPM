@@ -229,9 +229,11 @@ class EngineNotFound(Exception):
 
 
 #: What a request asks a model to do — read from the path it arrived on (D142). `predict` is a
-#: trained model's own inputs and outputs (D178).
+#: trained model's own inputs and outputs (D178). `image`, `speech` and `realtime` are what hosted
+#: APIs sell besides text (S21): pictures made or edited, text spoken, and a live voice session.
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
-KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT})
+IMAGE, SPEECH, REALTIME = "image", "speech", "realtime"
+KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME})
 #: What a request may carry besides text (D143).
 INPUTS = frozenset({"image", "audio"})
 #: What an engine that does not say serves: what every engine served before kinds existed.
@@ -247,6 +249,25 @@ class RequestFacts:
     inputs: frozenset[str] = frozenset()
     stream: bool = False
     wants_schema: bool = False
+    #: What a request of a kind priced otherwise than by tokens asks for (S21), read with the rest
+    #: so its worst case can be held: pictures to make (`n`, 1 where unsaid), pictures sent in,
+    #: partial pictures a stream asks for, characters of the prompt or of the text to speak, and
+    #: the `speed` it is to be spoken at.
+    pictures: int = 0
+    pictures_in: int = 0
+    partials: int = 0
+    characters: int = 0
+    speed: float = 1.0
+
+
+class InvalidField(ValueError):
+    """A field the pool reads to hold a request's worst case, set to what no provider takes (S21):
+    a count of pictures, a speed. Refused rather than guessed at, since a guess sets the hold."""
+
+    def __init__(self, field: str, expected: str):
+        super().__init__(f"{field}: {expected}")
+        self.field = field
+        self.expected = expected
 
 
 class MediaNotInline(ValueError):
