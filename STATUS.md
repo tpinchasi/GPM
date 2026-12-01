@@ -221,6 +221,10 @@ and would break every clone, tag and release link.
 
 ## Working agreements carried over
 
+- **Tests (owner, 2026-12-01):** while working, run the related test files. Before a merge, run the
+  full suite once in parallel (`uv run pytest -n 8 --dist loadfile`, about 2 min) and run any failure
+  again on its own. A failure that passes alone was slowed by the load and is named in the report;
+  one that fails alone blocks the merge.
 - **Nothing that spends money, calls a paid API, or starts a long-running job runs without the
   owner's explicit approval.** Validate on the smallest possible case first.
 - **Keep changes to the requested scope**; ask before widening.
@@ -245,6 +249,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **pytest-xdist added** on the owner's word: the full suite in about 2 min on 8 workers, against about 15 min serially. The first parallel run failed 24 tests: a 63 GB junk temp file (repeated `y` lines, from outside GPM) had filled the disk. Deleted with the owner's OK. Two later runs each had one different test fail under load (a vLLM start, a console focus check); both pass alone. |
 | 2026-12-01 | **D232 merged (#140)**, `~/gpm-pool` on it and on the native Gemini engine (key kept). **The owner's two `gemini-3-pro-image` pictures** made through `/v1/images/generations`: $0.275, charged exactly Google's counts; one `503` "high demand" before, $0. Working agreement: related tests while working, the full suite once before merging. |
 | 2026-12-01 | **D232** on the owner's "yes": a typed key bound to its server, not its whole address (amends D171), so the Gemini host moves to the native engine with its key; and D231's three gaps closed (audio priced, thinking off, a cut stream never finished). gpm-server 0.73.0. |
 | 2026-12-01 | **S22's independent review** found a stream charged from its first chunk when its last was over 4 KB, the console's Test/Save sending a Gemini key as a bearer, an app's own `x-goog-api-key` overriding the host's, a malformed limit unbounding the answer, any media type in a picture's part, and picture holds short of thinking and 4K — all fixed (D231 (4), (5), (5a)). Left then, closed by D232: a Gemini answer's audio input charged at the text price; a build's `thinking` default doing nothing on Gemini; a Gemini stream cut without a finish ending `stop`. |
