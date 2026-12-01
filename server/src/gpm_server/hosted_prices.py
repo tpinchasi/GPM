@@ -122,7 +122,11 @@ def from_listing(entries: Any) -> dict[str, dict[str, float]]:
 
 #: What a model does, by the price list's `mode` (S21): what the console proposes it `serves`.
 SERVES_BY_MODE = {"image_generation": ["image"], "image_edit": ["image"], "audio_speech": ["speech"],
-                  "realtime": ["realtime"]}
+                  "realtime": ["realtime"], "embedding": ["embed"], "audio_transcription": ["transcribe"],
+                  "rerank": ["rerank"]}
+#: Modes priced by tokens in and out: chat; `responses`, a chat model the list files under OpenAI's
+#: Responses API (gpt-5.2-pro); and embeddings, whose output costs nothing.
+TOKEN_MODES = frozenset({"chat", "responses", "embedding", "rerank"})
 #: A picture's or a spoken second's price is not per million: a sane one is under this.
 MOST_PER_UNIT = 100.0
 
@@ -155,6 +159,17 @@ def _media_price(entry: dict[str, Any], mode: str) -> Optional[dict[str, float]]
     elif mode == "audio_speech":
         found = {"per_million_characters": per_million("input_cost_per_character"),
                  "per_second": _unit(entry.get("output_cost_per_second")) if "output_cost_per_second" in entry else None}
+    elif mode == "audio_transcription":
+        # Per second of audio where the list says so (whisper), else by tokens — its audio heard at
+        # the dearer of its text and audio prices, since the pool counts them as one input.
+        per_second = _unit(entry.get("input_cost_per_second")) if "input_cost_per_second" in entry else None
+        heard = [v for v in (per_million("input_cost_per_token"), per_million("input_cost_per_audio_token"))
+                 if v is not None]
+        found = {"per_minute": round(per_second * 60, 6) if per_second is not None else None,
+                 "input": max(heard) if heard and per_second is None else None,
+                 "output": per_million("output_cost_per_token") if per_second is None else None}
+        if found["input"] is None or found["output"] is None:
+            found["input"] = found["output"] = None
     elif mode == "realtime":
         found = {"input": per_million("input_cost_per_token"), "output": per_million("output_cost_per_token"),
                  "cached_input": per_million("cache_read_input_token_cost"),
@@ -170,9 +185,9 @@ def _from_list_entry(entry: Any, providers: tuple[str, ...]) -> Optional[dict[st
     if not isinstance(entry, dict) or entry.get("litellm_provider") not in providers:
         return None
     mode = entry.get("mode", "chat")
-    if mode in SERVES_BY_MODE:
+    if mode in SERVES_BY_MODE and mode not in TOKEN_MODES:
         return _media_price(entry, mode)
-    if mode != "chat":
+    if mode not in TOKEN_MODES:
         return None
     return _price(_dollars(entry.get("input_cost_per_token"), True),
                   _dollars(entry.get("output_cost_per_token"), True),
@@ -253,7 +268,10 @@ class PriceList:
             return {}
         found: dict[str, list[str]] = {}
         for model_id in ids:
-            for key in (model_id, *(f"{p}/{model_id}" for p in providers)):
+            # A provider may list its ids under `models/` (D223); the list keys them bare.
+            bare = model_id.removeprefix("models/")
+            keys = (model_id, bare, *(f"{p}/{name}" for name in (model_id, bare) for p in providers))
+            for key in dict.fromkeys(keys):
                 entry = table.get(key)
                 if isinstance(entry, dict) and entry.get("litellm_provider") in providers:
                     if entry.get("mode") in SERVES_BY_MODE:

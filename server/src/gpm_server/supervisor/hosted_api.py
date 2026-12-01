@@ -329,10 +329,13 @@ def register(
             if engine == ANTHROPIC_ENGINE and "input" in price and "cache_write" not in price:
                 return [], error(400, "bad_price", f"{name}: an Anthropic-format model needs its cache-write price, "
                                  "since the pool asks for its prompts to be cached (D170)")
+            if item.get("ticked") is True and not item.get("serves"):
+                return [], error(400, "bad_models", f"{name}: tick at least one thing it does")
             serves = item.get("serves") or ["chat"]
             if not isinstance(serves, list) or not set(serves) <= set(KINDS):
                 return [], error(400, "bad_models", f"{name}: serves is a list of {', '.join(KINDS)}")
-            out.append({"name": name, "tag": tag, "price": price, "serves": list(dict.fromkeys(serves))})
+            out.append({"name": name, "tag": tag, "price": price, "serves": list(dict.fromkeys(serves)),
+                        "ticked": item.get("ticked") is True})
         return out, None
 
     def with_models(text: str, host: HostConfig, wanted: list[dict]) -> str:
@@ -351,7 +354,11 @@ def register(
             if name in by_name:
                 w = by_name[name]
                 build: dict[str, Any] = {"tag": w["tag"], "engine": host.engine, "requires": [mark], "price": w["price"]}
-                if w["serves"] != ["chat"]:
+                # A build that says nothing serves chat and embeddings. What the console's ticks say
+                # is written unless it is just that; a caller that sends no ticks keeps the older
+                # rule, where `["chat"]` (the default) meant the same.
+                unsaid = {"chat", "embed"} if w["ticked"] else {"chat"}
+                if set(w["serves"]) != unsaid:
                     build["serves"] = w["serves"]
                 kept.append(build)
             if kept:

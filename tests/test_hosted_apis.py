@@ -353,3 +353,35 @@ def test_a_model_the_key_may_never_use_is_tried_elsewhere_and_else_answered_as_t
     finally:
         server.stop()
         loop.stop()
+
+
+def test_a_model_only_providers_out_of_money_serve_is_said_to_be_out_of_money(monkeypatch, provider):
+    fake, url = provider
+    fake.behaviour = ["out_of_funds"]
+    with hosted_pool(monkeypatch, url, after_s=30) as pool:
+        pool.reprobe()
+        ask(pool, "claude")  # read as out of money: the provider is taken out
+        later = ask(pool, "claude")
+        assert later.status_code == 503, later.text
+        said = later.json()
+        assert said["reason"] == "no_eligible_host" and said["provider"]["host"] == "provider"
+        assert "out of money" in said["detail"] and "spend limit" in said["detail"], said["detail"]
+        assert "Money is back" in said["detail"]
+        assert len(fake.seen) == 1, "nothing more sent to it"
+
+
+def test_a_provider_the_request_may_not_use_is_never_blamed_for_being_out_of_money(monkeypatch, provider):
+    fake, url = provider
+    monkeypatch.setenv("TEST_HOSTED_KEY", KEY)
+    with pool_harness(
+        [EngineSpec(id="box", resident={"llama:7b"})], model_set=["llama", "claude"], catalog=CATALOG,
+        extra_hosts=[{"id": "provider", "kind": "hosted", "workers": 4, "capabilities": [],
+                      "transport": {"type": "http", "base_url": f"{url}/v1", "bearer_env": "TEST_HOSTED_KEY"}}],
+    ) as pool:  # no hosted burst: the shared workload never reaches a hosted API
+        pool.reprobe()
+        (host,) = [h for h in pool.state.hosts if h.host_id == "provider"]
+        host.out_of_funds, host.out_of_funds_at = '{"error": {"message": "no credit"}}', time.time()
+        refused = ask(pool, "claude")
+        assert refused.status_code == 503
+        assert "provider" not in refused.json() and "out of money" not in refused.json()["detail"], \
+            "credit would not help: the request may not use a hosted API at all"
