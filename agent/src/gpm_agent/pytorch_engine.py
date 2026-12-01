@@ -185,6 +185,11 @@ def measurement_key(directory: str, dtype: str) -> str:
     return f"{directory}:{dtype}"
 
 
+def turns_key(directory: str, dtype: str) -> str:
+    """Where what a build needed loaded in turns (D235) is kept: apart from what it needed whole."""
+    return measurement_key(directory, dtype) + ":turns"
+
+
 def directory_name(spec: dict[str, Any]) -> str:
     """Where a build's files land, under the models path: named for its repository, its commit and
     the files chosen of it (the task, the variant, the include), so a new pin never finds the old
@@ -222,6 +227,8 @@ class PytorchFacts:
         #: The tree check's outcome per directory and completion marker, and why a build was refused.
         self._checked: dict[tuple[str, ...], Any] = {}
         self._refusals: dict[str, str] = {}
+        #: The builds the last plan loads in turns (D235): their peaks are kept and reported apart.
+        self._in_turns: set[str] = set()
         self._fetching: set[str] = set()
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
@@ -364,6 +371,24 @@ class PytorchFacts:
         except Exception:  # noqa: BLE001 — a measurement not kept is measured again
             log.warning("what the pytorch builds hold could not be recorded in %s", self._state_dir)
 
+    def _planned(self, spec: dict[str, Any], directory: Path, checked: pytorch_builds.Checked) -> tuple[int, bool]:
+        """What a build needs, and whether it is loaded in turns (D235): where the estimate from all
+        its files could never fit this machine, but its image model's and its text encoders' each
+        could, it is held without its encoders and needs the larger of the two — decided from its
+        files and the budget alone, never from a figure measured in either way, so it does not
+        change with one."""
+        whole = self._need(spec, directory, checked.size_bytes)
+        if not checked.encoder_bytes or self._never_fits(memory_estimate_bytes(checked.size_bytes)) is None:
+            return whole, False
+        image = memory_estimate_bytes(checked.size_bytes - checked.encoder_bytes)
+        # The image half is the one held and measured by picture size (D233): a pipeline whose text
+        # half is the larger is not taken in turns.
+        if image < memory_estimate_bytes(checked.encoder_bytes) or self._never_fits(image) is not None:
+            return whole, False
+        # Never the pool's figure, which is the whole build's (D215 (2)): the estimate of its image
+        # half, or what this machine measured it to need in turns, under a key of its own.
+        return max(image, self._measured().get(turns_key(directory.name, spec["dtype"]), 0)), True
+
     def _need(self, spec: dict[str, Any], directory: Path, size: int) -> int:
         """The memory a build needs loaded (D215 (2), D219 (4), D220): the pool's figure, else D207's
         estimate from its files — or the most this machine saw it need, where that is more."""
@@ -444,11 +469,14 @@ class PytorchFacts:
                 amount, spec = row.get("peak_bytes"), self.specs.get(tag)
                 peak = (amount if row.get("measured") is True and isinstance(amount, int)
                         and not isinstance(amount, bool) and 0 < amount <= MOST_MEMORY and spec is not None else None)
+                turns = tag in self._in_turns
                 if peak is not None:
-                    held[measurement_key(directory_name(spec), spec["dtype"])] = peak
+                    key = (turns_key if turns else measurement_key)(directory_name(spec), spec["dtype"])
+                    held[key] = peak
                 if row.get("loaded") is True:
                     loaded.append(tag)
-                    if peak is not None:
+                    # A peak in turns is not what the build needs whole, which the pool's figure is.
+                    if peak is not None and not turns:
                         sizes.append({"tag": tag, "digest": spec["revision"], "size_bytes": peak})
                 elif row.get("error"):
                     failed[tag] = str(row["error"])[:500]
@@ -569,7 +597,7 @@ class PytorchFacts:
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
         # A build that could never load here, not even on an empty machine, is refused before its
         # weights move: by the pool's figure, else D207's estimate from the files chosen (D220).
-        never = await asyncio.to_thread(self._never_fits, self._need(spec, directory, checked.size_bytes))
+        never = await asyncio.to_thread(lambda: self._never_fits(self._planned(spec, directory, checked)[0]))
         if never is not None:
             raise _refused(never)
         async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=list(checked.files),
@@ -658,6 +686,7 @@ class PytorchFacts:
         """Every wanted build that is whole on disk and passed its check here, as the server reads it.
         Run in a thread: the pool's declarations are read once, as they stand now."""
         builds: dict[str, Any] = {}
+        in_turns: set[str] = set()
         tasks = pytorch_builds.tasks()
         specs, released, residency = dict(self.specs), set(self._released), self.residency
         wanted = (self._wanted if residency == "pinned" else self._wanted | set(specs)) & set(specs)
@@ -670,14 +699,20 @@ class PytorchFacts:
             if checked is None:
                 continue
             task = tasks[spec["task"]]
+            need, turns = self._planned(spec, directory, checked)
+            if turns:
+                in_turns.add(tag)
             builds[tag] = {
                 "path": str(directory), "task": spec["task"], "dtype": spec["dtype"], "variant": spec["variant"],
                 "pipeline": checked.class_name,
                 "classes": {"pipelines": list(task["pipelines"]), **{k: list(v) for k, v in task["classes"].items()}},
                 "inputs": task["predict"]["inputs"],
-                "memory_bytes": int(self._need(spec, directory, checked.size_bytes)),
+                "memory_bytes": int(need),
                 "pinned": residency == "pinned" and tag not in released,
             }
+            if turns:
+                builds[tag]["turns"] = list(checked.encoders)
+        self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
 
     def _write_plan(self, plan: dict[str, Any]) -> str:

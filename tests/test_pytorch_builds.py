@@ -321,6 +321,19 @@ def test_a_unet_pipeline_is_text_to_image_and_its_full_precision_files_are_chose
     assert found.size_bytes == sum(files[f] for f in found.files)
 
 
+
+def test_a_pipeline_that_may_be_loaded_in_turns_counts_its_text_encoders_apart():
+    """D235: the agent sizes Flux's two halves from these figures; a pipeline not on the task's
+    in-turns list counts none."""
+    files, texts = transformer_pipeline()
+    found = check_repository("text-to-image", files, texts)
+    assert found.encoders == ("text_encoder", "text_encoder_2")
+    assert found.encoder_bytes == sum(files[f] for f in found.files if f.startswith(("text_encoder/", "text_encoder_2/")))
+    assert 0 < found.encoder_bytes < found.size_bytes
+    files, texts = unet_pipeline()
+    found = check_repository("text-to-image", files, texts)
+    assert (found.encoders, found.encoder_bytes) == ((), 0), "SDXL is not on the in-turns list"
+
 def test_the_fp16_variant_takes_only_the_fp16_safetensors():
     files, texts = unet_pipeline()
     found = check_repository("text-to-image", files, texts, variant="fp16")

@@ -779,6 +779,24 @@ async def test_a_build_refused_on_the_machine_is_not_reported_on_disk_and_a_find
             "checked again once the tree changed"
 
 
+
+async def test_a_peak_in_turns_is_kept_apart_and_never_reported_to_the_pool_as_the_builds(tmp_path):
+    engine = with_fake_server(await fetched_engine(tmp_path, spec={**SPEC, "memory_bytes": 9 * GB}), tmp_path,
+                              holds=7 * GB, grows=11 * GB)
+    directory = directory_name(engine.specs[TAG])
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            engine._in_turns = {TAG}  # as a plan in turns leaves it
+            answer = await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 2}})
+            assert answer.status_code == 200
+            facts = await engine.describe(c)
+            assert facts["models_loaded_sizes"] == [], "the pool's figure is the whole build's"
+            assert engine._measured() == {pytorch_engine.turns_key(directory, "float16"): 18 * GB}
+    finally:
+        await engine._stop()
+
+
 # --- a request's memory counts, and a build that can never fit is not fetched (D220) ---
 
 
@@ -900,3 +918,64 @@ async def test_a_running_server_started_from_another_server_file_is_started_agai
             assert (await engine.describe(c))["models_loaded"] == [TAG]
     finally:
         await engine._stop()
+
+
+# --- a build too large whole, planned in turns (D235) ---
+
+
+def checked(size, encoders=0, name="FluxPipeline"):
+    return pytorch_builds.Checked(task="text-to-image", class_name=name, files=(), size_bytes=size,
+                                  encoder_bytes=encoders, encoders=("text_encoder", "text_encoder_2") if encoders else ())
+
+
+def test_a_build_too_large_whole_but_not_in_its_halves_is_planned_in_turns(tmp_path):
+    """FLUX.1-schnell on a 48 GB Mac: 33.7 GB of files, 9.8 GB of them its text encoders; Metal's
+    working set 40.2 GB less a 6 GB reserve. Whole, about 40 GB; its image model, about 30."""
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = int(40.2 * GB)
+    spec = checked_spec(TAG, SPEC)
+    need, turns = engine._planned(spec, tmp_path / "flux", checked(int(33.7 * GB), int(9.8 * GB)))
+    assert turns and need == pytorch_engine.memory_estimate_bytes(int(33.7 * GB) - int(9.8 * GB))
+    need, turns = engine._planned(spec, tmp_path / "sdxl", checked(int(6.9 * GB), name="StableDiffusionXLPipeline"))
+    assert not turns and need == pytorch_engine.memory_estimate_bytes(int(6.9 * GB))
+    need, turns = engine._planned(spec, tmp_path / "small", checked(int(12 * GB), int(9.8 * GB)))
+    assert not turns, "a build that fits whole is loaded whole"
+    need, turns = engine._planned(spec, tmp_path / "huge", checked(int(70 * GB), int(9.8 * GB)))
+    assert not turns and engine._never_fits(need) is not None, "too large even in turns: refused as before"
+
+
+def test_a_build_in_turns_needs_what_it_was_measured_to_need_in_turns_never_a_whole_figure(tmp_path):
+    """From review: the pool's figure, and a peak measured whole, are the whole build's; FLUX with a
+    catalog size was refused before download for its 40 GB whole estimate."""
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = int(40.2 * GB)
+    directory = tmp_path / "flux"
+    spec = checked_spec(TAG, {**SPEC, "memory_bytes": pytorch_engine.memory_estimate_bytes(int(33.7 * GB))})
+    flux = checked(int(33.7 * GB), int(9.8 * GB))
+    image = pytorch_engine.memory_estimate_bytes(int(33.7 * GB) - int(9.8 * GB))
+    assert engine._planned(spec, directory, flux) == (image, True), "the pool's whole figure is not the half's"
+    engine._remember_measurements({pytorch_engine.measurement_key(directory.name, spec["dtype"]): 39 * GB})
+    assert engine._planned(spec, directory, flux) == (image, True), "nor a peak measured whole"
+    engine._remember_measurements({pytorch_engine.turns_key(directory.name, spec["dtype"]): 33 * GB})
+    assert engine._planned(spec, directory, flux) == (33 * GB, True), "what it was measured to need in turns"
+
+
+def test_a_pipeline_whose_text_half_is_the_larger_is_not_taken_in_turns(tmp_path):
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = int(40.2 * GB)
+    need, turns = engine._planned(checked_spec(TAG, SPEC), tmp_path / "x", checked(int(40 * GB), int(22 * GB)))
+    assert not turns
+
+
+def test_the_plan_names_a_build_in_turns_by_its_text_encoders(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = int(40.2 * GB)
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: checked(int(33.7 * GB), int(9.8 * GB)))
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["turns"] == ["text_encoder", "text_encoder_2"]
+    monkeypatch.setattr(engine, "_tree_checked",
+                        lambda tag, spec, directory: checked(int(6.9 * GB), name="StableDiffusionXLPipeline"))
+    assert "turns" not in engine._plan()["builds"][TAG]

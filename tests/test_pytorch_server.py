@@ -16,6 +16,7 @@ import pathlib
 import sys
 import threading
 import types
+import weakref
 
 import httpx
 import pytest
@@ -1208,3 +1209,214 @@ def test_a_load_refused_for_a_smaller_picture_says_what_that_picture_needs(tmp_p
     with pytest.raises(DoesNotFit, match=r"does_not_fit: needs 13.2 GB for this picture \(18.0 GB for the largest\); "
                                          r"the machine has 12.0 GB available beyond its reserve"):
         again.predict("a", MID, never_gone)
+
+
+# --- a build loaded in turns (D235) ---
+
+FLUX_INDEX = {"_class_name": "FluxPipeline", "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+              "text_encoder": ["transformers", "CLIPTextModel"], "text_encoder_2": ["transformers", "T5EncoderModel"],
+              "tokenizer": ["transformers", "CLIPTokenizer"], "tokenizer_2": ["transformers", "T5TokenizerFast"],
+              "transformer": ["diffusers", "FluxTransformer2DModel"], "vae": ["diffusers", "AutoencoderKL"]}
+
+
+class Embedding(str):
+    """An encoding's tensor: recorded for gradients, it keeps its encoder alive, as autograd does."""
+
+
+class Encoders:
+    """Flux's text half: encodes a prompt, as its pipeline does — keeping a hold on itself through
+    what it returns unless nothing is recorded for gradients."""
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+
+    def __call__(self, prompt=None, max_sequence_length=512):
+        raise AssertionError("the text half never draws")
+
+    def encode_prompt(self, prompt, prompt_2, max_sequence_length):
+        embeds, pooled = Embedding(f"embeds:{prompt}"), Embedding(f"pooled:{prompt}")
+        if not getattr(self.runtime, "inferring", False):
+            embeds.graph = pooled.graph = self
+        return (embeds, pooled, "ids")
+
+
+class Drawing:
+    def __init__(self, runtime, grows):
+        self.runtime, self.grows, self.calls = runtime, grows, []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        self.runtime.allocated_now += self.grows
+        self.runtime.cache += self.grows
+        if kwargs.get("callback_on_step_end"):
+            kwargs["callback_on_step_end"](self, 0, 0, {})
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class Halves:
+    """A loader of Flux's halves on the fake runtime: what each takes, and every load in order."""
+
+    def __init__(self, runtime, image=24 * GB, text=10 * GB, grows=8 * GB):
+        self.runtime, self.sizes, self.grows, self.loads = runtime, {"image": image, "text": text}, grows, []
+        self.before_image: list[int] = []
+
+    def __call__(self, entry, runtime, leave_out=()):
+        half = "text" if "transformer" in leave_out else "image"
+        assert ("text_encoder_2" in leave_out) == (half == "image"), "each half leaves out the other"
+        if half == "image" and self.loads and self.loads[-1] == "text":
+            # What the process holds when the image half is loaded again: the text half must be gone.
+            self.before_image.append(self.runtime.allocated_now)
+        self.loads.append(half)
+        self.runtime.allocated_now += self.sizes[half]
+        made = Encoders(self.runtime) if half == "text" else Drawing(self.runtime, self.grows)
+        made.half = half
+        weakref.finalize(made, self._free, self.sizes[half])  # given back once nothing refers to it
+        return made
+
+    def _free(self, size):
+        self.runtime.allocated_now -= size
+
+
+class Inferring(Runtime):
+    """The runtime's context in which nothing is recorded for gradients."""
+
+    inferring = False
+
+    def inference(self):
+        runtime = self
+
+        class Context:
+            def __enter__(self):
+                runtime.inferring = True
+
+            def __exit__(self, *exc):
+                runtime.inferring = False
+
+        return Context()
+
+
+def flux_entry(tmp_path, need=33 * GB, **extra):
+    (tmp_path / "model_index.json").write_text(json.dumps(FLUX_INDEX))
+    return {**entry("flux", need, **extra), "path": str(tmp_path), "pipeline": "FluxPipeline",
+            "turns": ["text_encoder", "text_encoder_2"]}
+
+
+def test_a_build_in_turns_holds_its_image_model_and_encodes_each_prompt_with_the_encoders_alone(tmp_path):
+    runtime = Inferring()
+    halves = Halves(runtime)
+    made = pytorch_server.InTurns(flux_entry(tmp_path), runtime, load=halves)
+    assert halves.loads == ["image"]
+    held = runtime.allocated_now
+    answer = made(prompt="a kid in bed", num_inference_steps=4, width=768, height=768, guidance_scale=0.0,
+                  generator="g")
+    assert halves.loads == ["image", "text", "image"], "set aside, encoded alone, loaded again to draw"
+    assert halves.before_image == [0], "the encoders were gone before the image half was loaded again"
+    drawn = made.image.calls[-1]
+    assert drawn["prompt_embeds"] == "embeds:a kid in bed" and drawn["pooled_prompt_embeds"] == "pooled:a kid in bed"
+    assert drawn["max_sequence_length"] == 512 and drawn["num_inference_steps"] == 4 and drawn["width"] == 768
+    assert "prompt" not in drawn, "the image half is never given the text"
+    assert answer.images and held == 24 * GB
+    assert made.reached == 24 * GB + 8 * GB, "the drawing's turn, its cache included: the most it held"
+    runtime.release()
+    assert runtime.allocated_now == 24 * GB, "the encoders went back; the image model is held"
+
+
+def test_a_build_in_turns_refuses_what_its_turns_do_not_take(tmp_path):
+    runtime = Runtime()
+    made = pytorch_server.InTurns(flux_entry(tmp_path), runtime, load=Halves(runtime))
+    with pytest.raises(pytorch_server.BadInput, match="negative_prompt"):
+        pytorch_server.text_to_image(made, {"prompt": "x", "negative_prompt": "y"}, runtime, lambda: None)
+    answer = pytorch_server.text_to_image(made, {"prompt": "x"}, runtime, lambda: None)
+    assert answer["steps"] == 28, "the pipeline's own default steps, said back"
+
+
+def test_only_a_pipeline_the_server_encodes_apart_and_encoders_the_build_has_are_taken_in_turns(tmp_path):
+    runtime = Runtime()
+    with pytest.raises(ModelFault, match="does not have"):
+        pytorch_server.InTurns({**flux_entry(tmp_path), "turns": ["text_encoder_3"]}, runtime, load=Halves(runtime))
+    with pytest.raises(ModelFault, match="not one this server loads in turns"):
+        pytorch_server.InTurns({**flux_entry(tmp_path), "pipeline": "StableDiffusionXLPipeline"}, runtime,
+                               load=Halves(runtime))
+    for bad in ([], "text_encoder", ["../x"]):
+        with pytest.raises(ModelFault, match="component names"):
+            pytorch_server._checked_entry("flux", {**flux_entry(tmp_path), "turns": bad})
+
+
+def test_every_pipeline_the_task_may_load_in_turns_has_its_encoding_here():
+    assert set(pytorch_builds.tasks()["text-to-image"]["in_turns"]["pipelines"]) <= set(pytorch_server.ENCODERS)
+
+
+def test_a_build_in_turns_is_measured_at_the_most_its_turn_held(tmp_path):
+    """The server measures a request by what the process holds when it ends; a build in turns
+    says the most it held at any point, so an encoder freed mid-request is still counted."""
+    made, machine = server(budget=40 * GB, available=45 * GB, reserve=6 * GB)
+    made.runtime.inference = Inferring.inference.__get__(made.runtime)
+    halves = Halves(made.runtime, image=24 * GB, text=30 * GB, grows=2 * GB)  # its text half larger than drawing
+    made.loader = lambda built, runtime: pytorch_server.InTurns(built, runtime, load=halves)
+    built = flux_entry(tmp_path, need=34 * GB, pinned=True)
+    made.apply_plan(plan(reserve=6 * GB, flux=built))
+    build = made.builds["flux"]
+    assert build.loaded and build.measured
+    assert build.peak == 30 * GB, "its encoders' turn, though freed before it ended, not the drawing's 26 GB"
+    assert build.held == 24 * GB
+
+
+
+def test_an_encoding_recorded_for_gradients_would_keep_the_encoders_through_the_drawing(tmp_path):
+    """From review: Flux's `encode_prompt` runs with gradients on, and what it returns held T5's
+    weights while the image half loaded. The server encodes without them; here, a runtime with no
+    such context shows what it would cost."""
+    runtime = Runtime()  # no `inference`: as if encoded with gradients recorded
+    halves = Halves(runtime)
+    made = pytorch_server.InTurns(flux_entry(tmp_path), runtime, load=halves)
+    made(prompt="x", num_inference_steps=1)
+    assert halves.before_image == [10 * GB], "the text half still held when the image half came back"
+
+
+def flux_server(tmp_path, available=60 * GB):
+    made, machine = server(budget=40 * GB, available=available, reserve=6 * GB)
+    made.runtime.inference = Inferring.inference.__get__(made.runtime)
+    halves = Halves(made.runtime, image=24 * GB, text=10 * GB, grows=8 * GB)
+    made.loader = lambda built, runtime: pytorch_server.InTurns(built, runtime, load=halves)
+    made.apply_plan(plan(reserve=6 * GB, flux=flux_entry(tmp_path, need=34 * GB, pinned=True)))
+    return made, halves
+
+
+def test_a_request_in_turns_is_measured_as_any_other(tmp_path):
+    made, halves = flux_server(tmp_path)
+    build = made.builds["flux"]
+    assert (build.held, build.peak) == (24 * GB, 32 * GB), "loaded and warmed up: 24 GB held, 8 more to draw"
+    made.predict("flux", BIG, never_gone)
+    assert build.by_pixels == {1024 * 1024: 8 * GB} and build.peak == 32 * GB
+
+
+def test_a_turn_that_failed_is_not_measured_and_neither_is_the_next_that_began_without_its_image_half(tmp_path):
+    """From review: a turn that failed after setting its image half aside left nothing held; the next
+    request measured from there took the image half's reload for its own, a 57 GB figure."""
+    made, halves = flux_server(tmp_path)
+    build = made.builds["flux"]
+    real = halves.__call__
+
+    def image_will_not_load(entry, runtime, leave_out=()):
+        if "transformer" not in leave_out:
+            raise RuntimeError("MPS backend out of memory")
+        return real(entry, runtime, leave_out)
+
+    halves.__class__ = type("Failing", (Halves,), {"__call__": lambda self, e, r, leave_out=(): image_will_not_load(e, r, leave_out)})
+    with pytest.raises(RuntimeError):
+        made.predict("flux", BIG, never_gone)
+    halves.__class__ = Halves
+    assert build.pipeline.image is None
+    made.predict("flux", BIG, never_gone)  # begins without its image half: drawn, not measured
+    assert build.peak == 32 * GB and build.by_pixels == {}
+    made.predict("flux", BIG, never_gone)  # a whole turn again
+    assert build.peak == 32 * GB and build.by_pixels == {1024 * 1024: 8 * GB}
+
+
+def test_a_request_that_never_ran_a_turn_is_not_measured_by_the_last_one(tmp_path):
+    made, _ = flux_server(tmp_path)
+    build = made.builds["flux"]
+    build.pipeline.reached, build.pipeline.whole_turn = 50 * GB, True  # left over, as from a turn not measured
+    with pytest.raises(BadInput):
+        made.predict("flux", {"prompt": "x", "negative_prompt": "y", "width": 1024, "height": 1024}, never_gone)
+    assert build.peak == 32 * GB, "refused before it drew: nothing measured"

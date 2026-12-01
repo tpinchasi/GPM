@@ -11,6 +11,11 @@
         "FluxPipeline"
       ],
       "models": [],
+      "in_turns": {
+        "about": "Pipelines a machine may load in turns where the whole would never fit it (D235): the image model held, the text encoders (these classes) loaded for each prompt and freed before drawing.",
+        "pipelines": ["FluxPipeline"],
+        "encoders": ["CLIPTextModel", "CLIPTextModelWithProjection", "T5EncoderModel"]
+      },
       "classes": {
         "diffusers": [
           "AutoencoderKL",
