@@ -403,6 +403,23 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
 RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image}
 
 
+
+def _size(inputs: dict[str, Any]) -> Optional[tuple[int, int]]:
+    """The picture's width and height a request asks for — None where it names not both (the
+    pipeline's own size, which the server does not know)."""
+    width, height = inputs.get("width"), inputs.get("height")
+    if type(width) is int and type(height) is int and width > 0 and height > 0:
+        return width, height
+    return None
+
+
+def _guided(inputs: dict[str, Any]) -> bool:
+    """Whether a request runs with guidance — the pipeline's own unless it says 1 or less, which
+    for most pipelines halves the work of every step, and so what it takes (D233)."""
+    guidance = inputs.get("guidance")
+    return not isinstance(guidance, (int, float)) or isinstance(guidance, bool) or guidance > 1
+
+
 # --- the builds ---
 
 
@@ -422,6 +439,10 @@ class Build:
         #: The most it was seen to need in this process: its load and warm-up, or any request's peak
         #: (D220) — 0 until measured. Kept across an unload: it is what the build takes, not one load.
         self.peak = 0
+        #: For each picture size asked (width × height, in pixels): the most a request of that size
+        #: took beyond what the build holds — one that answered, ran alone and with guidance (D233).
+        #: Kept across an unload, as `peak` is, and across a restart in the server's sizes file.
+        self.by_pixels: dict[int, int] = {}
         #: Whether a request is running in its pipeline now (past its worker and its memory check).
         self.running = False
         #: Until when a request to it is checked once, not waited for: a request just waited the
@@ -457,6 +478,25 @@ class Build:
         """What a request may take beyond what it holds idle: its figure less that."""
         return max(self.figure - self.held, 0) if self.loaded else 0
 
+    def working_for(self, pixels: Optional[int]) -> int:
+        """What a request for a picture of `pixels` may take beyond what the build holds (D233):
+        what that size took where it was seen; else, below a larger size that was seen, the nearest
+        such size's figure scaled down by pixels — a picture's memory grows at least as fast as its
+        pixels, so never less than it takes. Never below what a smaller size was seen to take. A
+        size larger than any seen, or a request that names none, is counted at the whole figure."""
+        whole = self.working
+        if pixels is None or pixels <= 0 or not self.loaded:
+            return whole
+        smaller = max((took for size, took in self.by_pixels.items() if size < pixels), default=0)
+        if pixels in self.by_pixels:
+            return min(whole, max(self.by_pixels[pixels], smaller))
+        larger = [size for size in self.by_pixels if size > pixels]
+        if not larger:
+            return whole
+        nearest = min(larger)
+        scaled = -(-self.by_pixels[nearest] * pixels // nearest)
+        return min(whole, max(scaled, smaller))
+
 
 def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     """One build of the agent's plan, of the shape the agent writes — the agent checked the build's
@@ -470,6 +510,28 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     if not isinstance(entry.get("memory_bytes"), int) or entry["memory_bytes"] <= 0:
         raise ModelFault(f"{tag}: the plan says no memory it needs")
     return entry
+
+
+def _stack() -> str:
+    """The libraries a build runs on, by their installed versions — read without importing them. A
+    figure measured on one stack is not trusted on another (D233): an upgrade may change what a
+    picture takes."""
+    import importlib.metadata
+    import platform
+
+    found = []
+    for name in ("torch", "diffusers", "transformers"):
+        try:
+            found.append(f"{name}={importlib.metadata.version(name)}")
+        except importlib.metadata.PackageNotFoundError:
+            found.append(f"{name}=absent")
+    return " ".join([f"python={platform.python_version()}", *found])
+
+
+def _identity(entry: dict[str, Any]) -> str:
+    """A digest of what makes a build the one it is, loaded the way it is (`_same_build`'s fields)."""
+    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes")}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _same_build(before: dict[str, Any], after: dict[str, Any]) -> bool:
@@ -511,6 +573,10 @@ class Server:
         self._active = 0
         self._starts = 0
         self.why_not: Optional[str] = runtime.unavailable() if runtime is not None else "PyTorch is not loaded"
+        #: The libraries' versions the sizes' figures are kept for (D233).
+        self.stack = _stack()
+        #: One save of the sizes' figures at a time, its snapshot and its rename together.
+        self._saving = threading.Lock()
 
     # --- the plan ---
 
@@ -550,6 +616,7 @@ class Server:
         asked_again = plan.get("attempt") != self.attempt
         self.attempt = plan.get("attempt")
         planned = plan.get("builds") if isinstance(plan.get("builds"), dict) else {}
+        kept = self._read_sizes()
         with self._state:
             for tag in [t for t in self.builds if t not in planned]:
                 self._retire(self.builds.pop(tag))
@@ -565,6 +632,8 @@ class Server:
                 if current is not None:
                     self._retire(current)  # another build under the same name: loaded afresh
                 self.builds[tag] = Build(tag, entry, fault=fault)
+                if fault is None:
+                    self.builds[tag].by_pixels = self._known_sizes(kept, tag, entry)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -573,6 +642,59 @@ class Server:
             except (DoesNotFit, ModelFault):
                 pass  # said in the build's error
         self.applied = digest
+
+    # --- what each picture size takes, kept across a restart (D233) ---
+
+    @property
+    def sizes_path(self) -> Optional[str]:
+        return f"{self.plan_path}.sizes.json" if self.plan_path else None
+
+    def _read_sizes(self) -> dict[str, Any]:
+        """The sizes file, if it is one this server wrote for these libraries — else nothing known."""
+        if not self.sizes_path:
+            return {}
+        try:
+            with open(self.sizes_path, encoding="utf-8") as handle:
+                kept = json.load(handle)
+        except Exception:  # noqa: BLE001 — a file that cannot be read costs the figures, never the plan
+            return {}
+        if not isinstance(kept, dict) or kept.get("stack") != self.stack or not isinstance(kept.get("builds"), dict):
+            return {}
+        return kept["builds"]
+
+    @staticmethod
+    def _known_sizes(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> dict[int, int]:
+        """What a build's picture sizes took in an earlier run of this server — only where the build
+        is the same one, loaded the same way."""
+        record = kept.get(tag)
+        if not isinstance(record, dict) or record.get("build") != _identity(entry) or \
+                not isinstance(record.get("by_pixels"), dict):
+            return {}
+        known: dict[int, int] = {}
+        for size, took in record["by_pixels"].items():
+            if isinstance(size, str) and size.isascii() and size.isdecimal() and int(size) > 0 \
+                    and type(took) is int and took >= 0:
+                known[int(size)] = took
+        return known
+
+    def _save_sizes(self) -> None:
+        """Written whole, by a rename, one save at a time: a reader never sees half of it, and an
+        older snapshot never lands after a newer one. A file that cannot be written costs only the
+        figures, never the request."""
+        if not self.sizes_path:
+            return
+        with self._saving:
+            with self._state:
+                builds = {tag: {"build": _identity(b.entry),
+                                "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())}}
+                          for tag, b in self.builds.items() if b.by_pixels and b.fault is None}
+            try:
+                partial = f"{self.sizes_path}.partial"
+                with open(partial, "w", encoding="utf-8") as handle:
+                    json.dump({"stack": self.stack, "builds": builds}, handle, indent=1, sort_keys=True)
+                os.replace(partial, self.sizes_path)
+            except OSError:
+                log.warning("the picture sizes' figures could not be kept in %s", self.sizes_path)
 
     def _retire(self, build: Build) -> None:
         """A build the plan no longer names: unloaded now, or once the requests in it end — and
@@ -761,12 +883,17 @@ class Server:
                     if gone():
                         raise Cancelled("the caller went")
 
-                began, before = self._start_request(build, gone, deadline), None
+                size = _size(checked)
+                pixels = size[0] * size[1] if size else None
+                began, before, answered = self._start_request(build, gone, deadline, size), None, False
                 try:
                     before = self._allocated()
-                    return RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+                    answer = RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+                    answered = True
+                    return answer
                 finally:
-                    self._end_request(build, began, before)
+                    # Only a whole picture, drawn with guidance, says what its size takes (D233).
+                    self._end_request(build, began, before, pixels if answered and _guided(checked) else None)
             finally:
                 build.last_used = self.clock()
                 build.worker.release()
@@ -776,17 +903,20 @@ class Server:
                 self._drop_retired()
 
     def _start_request(self, build: Build, gone: Callable[[], bool] = lambda: False,
-                       deadline: Optional[float] = None) -> tuple[bool, int]:
+                       deadline: Optional[float] = None,
+                       size: Optional[tuple[int, int]] = None) -> tuple[bool, int]:
         """Before a request runs: the machine must have available, beyond the reserve and what
         requests running in other builds may take, what this one needs beyond what its build
         holds idle — else `does_not_fit`, with the numbers, rather than run it into swap (D220). A
         request running in another build is counted at its whole share, what it has taken already
         included: Metal's figure is the process's, so what each has taken cannot be told apart.
+        What this one needs is counted for the size of picture it asks for (D233).
 
         Where it does not fit, the figure is read again each second for up to `settle_s` (D222):
         the machine's count of available memory lags what a load or a request just gave back. The
         caller going, or the request's deadline, ends the wait; nothing is unloaded meanwhile."""
         now = self.clock()
+        pixels = size[0] * size[1] if size else None
         # Just refused after a whole wait: the ones queued behind it are not made to wait again.
         until = now if now < build.short_until else now + self.settle_s
         if deadline is not None:
@@ -794,7 +924,7 @@ class Server:
         while True:
             available = self.available()
             with self._state:
-                need = build.working
+                need = build.working_for(pixels)
                 others = sum(b.working for b in self._loaded() if b is not build and b.running)
                 if not (need > 0 and available is not None and need > available - self.reserve - others):
                     build.running = True
@@ -805,22 +935,29 @@ class Server:
                 if until > now:
                     build.short_until = self.clock() + SETTLED_SHORT_S
                 running = f", {gb(others)} kept for requests running in other builds" if others else ""
+                sized = f" for a {size[0]}x{size[1]} picture" if size and need < build.working else ""
                 raise DoesNotFit(
-                    f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds; the "
-                    f"machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
+                    f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds{sized}; "
+                    f"the machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
                     f"({gb(available)} available, {gb(self.reserve)} reserved{running})")
             self.sleep(SETTLE_POLL_S)
 
-    def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int]) -> None:
+    def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int],
+                     pixels: Optional[int] = None) -> None:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's
-        figure where it is more, and the cache goes back to the machine (D220)."""
+        figure where it is more, and what its picture's size takes (D233); the cache goes back to
+        the machine (D220)."""
         after = self._allocated()
         self._release()
         with self._state:
             build.running = False
         alone = self._end(began)
         if alone and build.loaded and build.measured and before is not None and after is not None:
-            build.peak = max(build.peak, build.held + max(after - before, 0))
+            took = max(after - before, 0)
+            build.peak = max(build.peak, build.held + took)
+            if pixels is not None and pixels > 0 and took > build.by_pixels.get(pixels, -1):
+                build.by_pixels[pixels] = took
+                self._save_sizes()
 
     def give_back(self) -> None:
         """Once a failed or cancelled request's exception has been handled: what its frames held —
