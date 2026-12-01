@@ -1579,7 +1579,7 @@ function presetTile(p, { chosen = false, onclick }) {
   return el("button", { type: "button", class: `plugin-tile${chosen ? " chosen" : ""}`, onclick },
     providerIcon({ display_name: p.name }, 36),
     el("div", {}, el("strong", {}, p.name),
-      el("div", { class: "muted small-text" }, p.custom ? p.note : `${p.engine === "anthropic-api" ? "Anthropic" : "OpenAI"} format${p.note ? ` — ${p.note}` : ""}`)));
+      el("div", { class: "muted small-text" }, p.custom ? p.note : `${hostedFormat(p.engine)} format${p.note ? ` — ${p.note}` : ""}`)));
 }
 
 // Add provider: choose → name and credential → test → save, one step on screen at a time.
@@ -1792,6 +1792,8 @@ const HOSTED_KINDS = [
 const UNSAID_KINDS = ["chat", "embed"];
 const TOKEN_KINDS = ["chat", "embed", "rerank", "transcribe"];
 const PER_MINUTE_FIELD = { key: "per_minute", label: "$/minute", hint: "The provider's price: $ per minute of audio transcribed" };
+// The format a hosted API is reached in, as the console says it (S12, D231).
+const hostedFormat = (engine) => ({ "anthropic-api": "Anthropic", "gemini-api": "Gemini" }[engine] || "OpenAI");
 // The figures a saved price names beyond the per-token ones the card's columns show.
 function mediaPriceWords(price) {
   if (!price || price.plan) return "";
@@ -2315,7 +2317,7 @@ function addHostedDialog(data, preset = null) {
     };
     fill(form,
       el("header", { class: "provider-head" }, providerIcon({ display_name: p.name }, 32), el("div", {}, el("strong", {}, p.name),
-        el("div", { class: "muted small-text" }, `${p.engine === "anthropic-api" ? "Anthropic" : "OpenAI"} format`))),
+        el("div", { class: "muted small-text" }, `${hostedFormat(p.engine)} format`))),
       el("div", { class: "field" }, el("label", { for: "hosted-id" }, "Name in this pool"), id,
         el("small", { id: "hosted-id-hint", class: "muted" }, "How hosts, spend and decisions name this API.")),
       el("div", { class: "field" }, el("label", { for: "hosted-url" }, "Address"), url,
@@ -2349,7 +2351,7 @@ function addHostedDialog(data, preset = null) {
   }
 
   function models() {
-    const format = draft.preset.engine === "anthropic-api" ? "Anthropic" : "OpenAI";
+    const format = hostedFormat(draft.preset.engine);
     picker = picker || modelsPicker(draft.tested.models, draft.models, format, draft.tested);
     return [el("p", { class: "muted" }, "Tick the models apps may ask for, and the name they ask by. Their prices are the provider's."),
       picker.node, problem(),

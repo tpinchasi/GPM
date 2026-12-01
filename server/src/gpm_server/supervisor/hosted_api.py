@@ -25,7 +25,14 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from .. import hosted_credentials, hosted_prices
-from ..config import ANTHROPIC_ENGINE, HOSTED_ENGINES, HostConfig, Price, TransportConfig
+from ..config import (
+    ANTHROPIC_ENGINE,
+    GEMINI_ENGINE,
+    HOSTED_ENGINES,
+    HostConfig,
+    Price,
+    TransportConfig,
+)
 from ..configplan import (
     CannotEdit,
     append_list_item,
@@ -54,7 +61,7 @@ def pin(host_id: str) -> str:
 
 
 def format_of(engine: str) -> str:
-    return "Anthropic" if engine == ANTHROPIC_ENGINE else "OpenAI"
+    return {ANTHROPIC_ENGINE: "Anthropic", GEMINI_ENGINE: "Gemini"}.get(engine, "OpenAI")
 
 
 def _loopback(host: str) -> bool:
@@ -228,7 +235,8 @@ def register(
         if saved is not None:
             client = hosted_credentials.client(supervisor.config, saved)
         else:
-            client = build_client(transport, supervisor.config.pool, transport.base_url, bearer=key)
+            client = hosted_credentials.keyed_as(
+                engine, build_client(transport, supervisor.config.pool, transport.base_url, bearer=key))
         try:
             entries = await get_engine(engine).listing(client)
             ids = {e["id"] for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str)}
@@ -277,7 +285,7 @@ def register(
                                  **await prices_for(found.id if found else None, ids, listed)})
         engine, base_url = str(body.get("engine") or ""), str(body.get("base_url") or "").strip()
         if engine not in HOSTED_ENGINES:
-            return error(400, "bad_engine", "choose OpenAI's format or Anthropic's")
+            return error(400, "bad_engine", "choose OpenAI's format, Anthropic's or Gemini's")
         problem = address_problem(base_url)
         if problem:
             return error(400, "bad_address", problem)
@@ -427,7 +435,7 @@ def register(
             return error(409, "exists", f"there is already a host named {host_id!r}")
         engine, base_url = str(body.get("engine") or ""), str(body.get("base_url") or "").strip().rstrip("/")
         if engine not in HOSTED_ENGINES:
-            return error(400, "bad_engine", "choose OpenAI's format or Anthropic's")
+            return error(400, "bad_engine", "choose OpenAI's format, Anthropic's or Gemini's")
         problem = address_problem(base_url)
         if problem:
             return error(400, "bad_address", problem)

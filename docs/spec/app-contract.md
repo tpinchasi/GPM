@@ -83,12 +83,12 @@ the kinds it can, and a pool may run several engines (D93):
 
 | Kind | Paths | Served by |
 |---|---|---|
-| chat | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`; Ollama's `/api/chat`, `/api/generate` | Ollama, vLLM |
-| embeddings | `/v1/embeddings`; Ollama's `/api/embed`, `/api/embeddings` | Ollama, vLLM |
+| chat | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`; Ollama's `/api/chat`, `/api/generate` | Ollama, vLLM; hosted APIs (`openai-api`, `anthropic-api` and `gemini-api` by translation, S12, D231) |
+| embeddings | `/v1/embeddings`; Ollama's `/api/embed`, `/api/embeddings` | Ollama, vLLM; hosted APIs (`openai-api`, `gemini-api` by translation) |
 | transcription | `/v1/audio/transcriptions`, `/v1/audio/translations` — a `multipart/form-data` upload | vLLM; whisper.cpp transcribes only (its server answers no translation path) |
 | ranking | `/v1/rerank` | vLLM |
 | prediction | `/v1/predict` — a trained model's own inputs and outputs (D178) | `onnx`, `container`; `pytorch` (D216), on a configured host's Mac |
-| pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`); a `pytorch` text-to-image build, generations only, translated to its `predict` (D228) |
+| pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`; `gemini-api` by translation, D231 — generations and JSON edits, one picture each); a `pytorch` text-to-image build, generations only, translated to its `predict` (D228) |
 | speech | `/v1/audio/speech` — text spoken, answered as the provider's audio bytes (D224) | hosted APIs (`openai-api`) |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
 

@@ -140,8 +140,10 @@ CACHE_WRITE_UNSAID = 2.5
 HOSTED_ENGINE = "openai-api"
 #: The engine of a hosted model API speaking Anthropic's Messages format (S12).
 ANTHROPIC_ENGINE = "anthropic-api"
+#: The engine of Google's Gemini API in its own format, which apps reach in OpenAI's (D231).
+GEMINI_ENGINE = "gemini-api"
 #: Every hosted engine: never pulled, loaded or rented; builds named for it carry a price.
-HOSTED_ENGINES = frozenset({HOSTED_ENGINE, ANTHROPIC_ENGINE})
+HOSTED_ENGINES = frozenset({HOSTED_ENGINE, ANTHROPIC_ENGINE, GEMINI_ENGINE})
 #: The engines of trained models (S15): an ONNX file (D179), a container image (D180) and hub
 #: models run by the agent's own PyTorch server (D216). They serve `predict` alone, and take only
 #: builds named for them.
@@ -741,8 +743,9 @@ class HostConfig(BaseModel):
         if self.engine is None:
             self.engine = HOSTED_ENGINE
         if self.engine not in HOSTED_ENGINES:
-            raise ValueError(f"host {self.id!r}: a hosted API's engine is `{HOSTED_ENGINE}` (OpenAI's format) or "
-                             f"`{ANTHROPIC_ENGINE}` (Anthropic's Messages format), not {self.engine!r}")
+            raise ValueError(f"host {self.id!r}: a hosted API's engine is `{HOSTED_ENGINE}` (OpenAI's format), "
+                             f"`{ANTHROPIC_ENGINE}` (Anthropic's Messages format) or `{GEMINI_ENGINE}` (Google's "
+                             f"Gemini API), not {self.engine!r}")
         if self.agent is not None:
             raise ValueError(f"host {self.id!r}: a hosted API has no machine for an agent to run on; remove `agent`")
         if self.transport.type == "tunnel":

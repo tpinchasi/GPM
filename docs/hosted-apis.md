@@ -2,7 +2,8 @@
 
 A pool can send requests to hosted model APIs as well as to its own machines: Anthropic, OpenAI
 (ChatGPT's models), Google Gemini, Groq, Together AI, Ollama's cloud, OpenRouter, DeepSeek,
-Fireworks, DeepInfra, or any other API in OpenAI's or Anthropic's format. Apps still know one URL
+Fireworks, DeepInfra, or any other API in OpenAI's or Anthropic's format. Claude and Gemini are
+reached in their own providers' formats — Gemini's pictures included — while apps ask in OpenAI's. Apps still know one URL
 and one key. They ask for a model by name, and the pool decides where the answer comes from.
 
 This guide is for the pool's operator. What an app sees is in
