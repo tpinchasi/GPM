@@ -318,8 +318,14 @@ to 4,000 characters; anything else `400` — and the predict contract's answer (
 gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `steps` (the
 pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
 is refused. One worker per build: a second request to a build waits for the first. **Before it
-runs**, the machine must have available beyond the reserve the build's working memory — less again
-the working memory of every other build with a request running, counted whole, since what each has
+runs**, the machine must have available beyond the reserve what the request may take beyond what its
+build holds (D233): for a picture size seen before, the most a request of that size took — one that
+answered, ran alone and ran with guidance above 1; for a size never seen but smaller than one that
+was, the nearest larger size's figure scaled down by pixels; either way never below what a smaller
+size took; for a larger size, or a request naming no width and height, the build's whole working
+memory. The figures are kept across a restart in `pytorch-plan.json.sizes.json` beside the plan,
+for a build only while it is the same build loaded the same way on the same libraries' versions. Beyond that, it must have the
+working memory of every other build with a request running, counted whole, since what each has
 taken cannot be told apart. Where it has not, the figure is read again each second for up to 30 s
 (D222): macOS counts memory a load or a request just used available only once it has aged those
 pages from active to inactive, some 20 seconds later. Only then, or when the request's deadline
@@ -328,7 +334,7 @@ goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. 
 a request was refused at the end of a whole wait, the requests queued behind it on the same build
 are checked once and refused at once, not made to wait in turn. A build with no request seen goes
 by its load's figure or the plan's (D220). **After it** — answered, failed or cancelled — its peak
-is read and the cache emptied, and emptied again once a failure's exception has been handled. Each
+is read, kept for its picture's size where it ran alone (D233), and the cache emptied, and emptied again once a failure's exception has been handled. Each
 request
 runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a
 load once begun runs to its end — and is stopped

@@ -58,9 +58,9 @@ balance is counted down from (a typed balance can be older than the retention).
   each charged exactly Google's counts; one earlier try met Google's `503` "high demand", passed on
   in its words, $0 (Verified facts). The same prompts on the Mac's SDXL (1024², $0): 144 s and 122 s,
   the scene right but the people and the plane wrong. At 15.8 GB available SDXL was refused
-  `does_not_fit` until an app was closed — **and at 768² too: the fit check counts a build at the
-  most it was ever seen to take (a 1024² picture's 11.3 GB), whatever size is asked.** To do: scale
-  the check by the size asked. **Next:** pytest-xdist for the full suite (owner, 2026-12-01).
+  `does_not_fit` until an app was closed — and at 768² too: the check counted a build at the most
+  it was ever seen to take, whatever size was asked. **D233** (gpm-agent 0.29.0) counts a request
+  for its picture's size; the agent must be restarted on it, then the owner's 768² SDXL pictures.
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -249,6 +249,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-01 | **D233** on the owner's word, "fix the memory check for smaller pictures": a `pytorch` request is counted for its picture's size (smaller than one seen: scaled down by pixels), recorded only from a finished, guided picture drawn alone, kept across a restart beside the plan. The independent review found the cancelled-request and guidance cases; both fixed. gpm-agent 0.29.0. |
 | 2026-12-01 | **pytest-xdist added** on the owner's word: the full suite in about 2 min on 8 workers, against about 15 min serially. The first parallel run failed 24 tests: a 63 GB junk temp file (repeated `y` lines, from outside GPM) had filled the disk. Deleted with the owner's OK. Two later runs each had one different test fail under load (a vLLM start, a console focus check); both pass alone. |
 | 2026-12-01 | **D232 merged (#140)**, `~/gpm-pool` on it and on the native Gemini engine (key kept). **The owner's two `gemini-3-pro-image` pictures** made through `/v1/images/generations`: $0.275, charged exactly Google's counts; one `503` "high demand" before, $0. Working agreement: related tests while working, the full suite once before merging. |
 | 2026-12-01 | **D232** on the owner's "yes": a typed key bound to its server, not its whole address (amends D171), so the Gemini host moves to the native engine with its key; and D231's three gaps closed (audio priced, thinking off, a cut stream never finished). gpm-server 0.73.0. |

@@ -48,19 +48,22 @@ class Pipeline:
     """A text-to-image pipeline that draws nothing, calls back after each step, and records every
     call — so a test sees what it was asked, and that nothing was ever offloaded."""
 
-    def __init__(self, tag, runtime=None, grows=0):
+    def __init__(self, tag, runtime=None, grows=0, scales=False):
         self.tag, self.calls, self.methods = tag, [], []
         #: What a picture larger than the warm-up's takes beyond what the build holds: Metal's cache,
         #: kept until the server releases it.
         self.runtime, self.grows = runtime, grows
+        #: Whether what it takes grows with the picture's pixels (`grows` at 1024x1024), not flat.
+        self.scales = scales
 
     def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
                  negative_prompt=None, generator=None, callback_on_step_end=None):
         self.calls.append({"prompt": prompt, "steps": num_inference_steps, "width": width, "height": height,
                            "guidance_scale": guidance_scale, "negative_prompt": negative_prompt})
         if self.grows and width * height > 256 * 256:
-            self.runtime.allocated_now += self.grows
-            self.runtime.cache += self.grows
+            took = self.grows * width * height // (1024 * 1024) if self.scales else self.grows
+            self.runtime.allocated_now += took
+            self.runtime.cache += took
         for index in range(num_inference_steps):
             if callback_on_step_end is not None:
                 callback_on_step_end(self, index, index, {})
@@ -116,7 +119,7 @@ class Machine:
         runtime.allocated_now += size
         self.free -= size
         self.loaded.append(entry["path"])
-        pipeline = Pipeline(entry["path"], runtime, entry.get("grows", 0))
+        pipeline = Pipeline(entry["path"], runtime, entry.get("grows", 0), entry.get("scales", False))
         pipeline.size = size
         return pipeline
 
@@ -130,7 +133,8 @@ def entry(name, need, *, pinned=False, size=None, **extra):
             "memory_bytes": need, "pinned": pinned, "size": size if size is not None else need, **extra}
 
 
-def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, deadline_s=600.0, settle_s=0.0, sleep=None):
+def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, deadline_s=600.0, settle_s=0.0, sleep=None,
+           plan_path=None):
     runtime = Runtime(budget)
     machine = Machine(runtime, available)
 
@@ -140,7 +144,7 @@ def server(*, budget=36 * GB, available=40 * GB, reserve=8 * GB, clock=None, dea
             runtime.allocated_now -= build.pipeline.size
         original(build)
 
-    made = Server(None, runtime=runtime, loader=machine.loader, available=machine.available,
+    made = Server(plan_path, runtime=runtime, loader=machine.loader, available=machine.available,
                   total=lambda: 48 * GB, **({"clock": clock} if clock else {}), deadline_s=deadline_s,
                   settle_s=settle_s, **({"sleep": sleep} if sleep else {}))
     original = made._unload
@@ -900,3 +904,199 @@ def test_requests_queued_behind_one_refused_after_the_whole_wait_are_refused_at_
     with pytest.raises(DoesNotFit):
         made.predict("a", BIG, never_gone)
     assert settling.now == pytest.approx(waited + 6.0 + 30.0)
+
+
+# --- a request counted for the size of picture it asks for (D233) ---
+
+MID = {"prompt": "x", "steps": 2, "width": 768, "height": 768}
+
+
+def test_a_smaller_picture_than_one_seen_is_counted_at_that_ones_figure_scaled_by_pixels():
+    """The 2026-12-01 check: SDXL's 1024x1024 picture took 11.3 GB beyond what it holds, and a
+    768x768 one was refused for those 11.3 GB with 9.8 GB to spare. A 768x768 picture is 9/16 of
+    the pixels: counted at 9/16 of 11 GB, about 6.2 GB, it runs."""
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    machine.free = 18 * GB  # 10 GB beyond the reserve: short of 1024x1024's 11 GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 10.0 GB"):
+        made.predict("a", BIG, never_gone)
+    calls = len(made.builds["a"].pipeline.calls)
+    made.predict("a", MID, never_gone)
+    assert len(made.builds["a"].pipeline.calls) == calls + 1, "run"
+    assert made.builds["a"].by_pixels[768 * 768] == 11 * GB * 9 // 16, "and what it took is now known"
+    assert made.builds["a"].peak == 18 * GB, "the build's whole figure is still the largest picture's"
+
+
+def test_a_size_seen_is_counted_at_what_it_took_not_at_an_estimate():
+    """A picture that took more than its pixels' share (here a flat 11 GB at any size) is counted
+    at what it took once it has been seen — the estimate is only for a size never asked for."""
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    made.predict("a", BIG, never_gone)
+    made.predict("a", MID, never_gone)  # took 11 GB, though its share of 1024x1024's would be 6.2
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 10.0 GB"):
+        made.predict("a", MID, never_gone)
+
+
+def test_never_less_than_a_smaller_size_was_seen_to_take():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB)))
+    made.predict("a", BIG, never_gone)
+    made.predict("a", {"prompt": "x", "steps": 1, "width": 512, "height": 512}, never_gone)  # a flat 11 GB again
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 10.0 GB"):
+        made.predict("a", MID, never_gone)  # 768x768's share of 1024x1024 would be 6.2 GB; 512x512 took 11
+
+
+def test_a_larger_picture_than_any_seen_or_one_naming_no_size_is_counted_at_the_whole_figure():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", MID, never_gone)  # 768x768 took 6.2 GB
+    made.predict("a", BIG, never_gone)  # and 1024x1024 11 GB: the whole figure now
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine"):
+        made.predict("a", {"prompt": "x", "steps": 1, "width": 1536, "height": 1024}, never_gone)
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine"):
+        made.predict("a", {"prompt": "x", "steps": 1}, never_gone)  # the pipeline's own size: not known here
+
+
+def test_a_refusal_for_a_smaller_picture_says_the_size_it_was_counted_for():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=16 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    machine.free = 16 * GB  # 8 GB beyond the reserve; 768x768 is counted at 9 GB
+    with pytest.raises(DoesNotFit, match=r"needs 9.0 GB beyond what the build holds for a 768x768 picture; "
+                                         r"the machine has 8.0 GB available"):
+        made.predict("a", MID, never_gone)
+
+
+def test_a_size_measured_beside_another_request_is_not_recorded():
+    made, _ = server(budget=100 * GB, available=100 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True),
+                         b=entry("b", 5 * GB, pinned=True, size=5 * GB)))
+    inside, release = threading.Event(), threading.Event()
+    original = made.builds["b"].pipeline
+
+    def held(**kwargs):
+        inside.set()
+        release.wait(5)
+        return original(**kwargs)
+
+    made.builds["b"].pipeline = HeldPipeline(held)
+    beside = threading.Thread(target=made.predict, args=("b", BIG, never_gone))
+    beside.start()
+    assert inside.wait(5)
+    made.predict("a", MID, never_gone)
+    release.set()
+    beside.join(5)
+    assert made.builds["a"].by_pixels == {}, "taken beside another request: not a measurement"
+
+
+def test_only_a_whole_picture_says_what_its_size_takes_never_one_cancelled_or_failed():
+    """From review: a request stopped between steps never reaches the image decoder, its largest
+    part; counted at what it took, the next of its size would run short of memory."""
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    with pytest.raises(Cancelled):
+        made.predict("a", MID, lambda: True)
+    build = made.builds["a"]
+
+    def fails(**kwargs):
+        raise RuntimeError("out of memory")
+
+    drawing = build.pipeline
+    build.pipeline = HeldPipeline(fails)
+    with pytest.raises(RuntimeError):
+        made.predict("a", {"prompt": "x", "steps": 1, "width": 512, "height": 512}, never_gone)
+    build.pipeline = drawing
+    assert build.by_pixels == {1024 * 1024: 11 * GB}
+    assert build.peak == 18 * GB
+
+
+def test_a_picture_drawn_without_guidance_is_not_taken_as_what_its_size_takes():
+    """From review: guidance of 1 or less halves most pipelines' work at every step."""
+    made, _ = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", {**MID, "guidance": 1.0}, never_gone)
+    assert made.builds["a"].by_pixels == {}
+    made.predict("a", {**MID, "guidance": 7.5}, never_gone)
+    assert made.builds["a"].by_pixels == {768 * 768: 11 * GB * 9 // 16}
+
+
+def test_a_request_naming_only_its_width_is_counted_at_the_whole_figure():
+    made, machine = server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    machine.free = 18 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine"):
+        made.predict("a", {"prompt": "x", "steps": 1, "width": 512}, never_gone)
+
+
+def test_what_each_size_took_is_kept_across_an_unload():
+    made, machine = server(budget=36 * GB, available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB, scales=True), b=entry("b", 20 * GB)))
+    made.predict("a", BIG, never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    assert not made.builds["a"].loaded
+    made.predict("a", {"prompt": "x", "steps": 1, "width": 256, "height": 256}, never_gone)  # loaded again
+    assert made.builds["a"].loaded and made.builds["a"].working_for(768 * 768) == 11 * GB * 9 // 16
+
+
+def test_what_each_size_took_is_kept_across_a_restart_for_the_same_build_only(tmp_path):
+    """SDXL's server is started again with each agent restart; what 1024x1024 took is still known,
+    so a 768x768 picture is counted at its share at once."""
+    plan_path = str(tmp_path / "pytorch-plan.json")
+    made, _ = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    assert json.loads((tmp_path / "pytorch-plan.json.sizes.json").read_text())["builds"]["a"]["by_pixels"] == \
+        {str(1024 * 1024): 11 * GB}
+
+    again, machine = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    again.apply_plan(plan(a=entry("a", 18 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    machine.free = 18 * GB  # 10 GB beyond the reserve: 1024x1024's 11 GB would not fit, 768x768's 6.2 GB does
+    again.predict("a", MID, never_gone)
+
+    other, machine = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    other.apply_plan(plan(a=entry("a", 18 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True,
+                                  dtype="bfloat16")))
+    assert other.builds["a"].by_pixels == {}, "another build under the same name starts with nothing known"
+
+
+def test_a_sizes_file_that_cannot_be_read_is_nothing_known(tmp_path):
+    plan_path = tmp_path / "pytorch-plan.json"
+    (tmp_path / "pytorch-plan.json.sizes.json").write_text("{not json")
+    made, _ = server(plan_path=str(plan_path))
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB)))
+    assert made.builds["a"].by_pixels == {}
+
+
+def test_figures_kept_on_other_libraries_are_not_trusted(tmp_path):
+    """From review: an upgrade of PyTorch or diffusers may change what a picture takes."""
+    plan_path = str(tmp_path / "pytorch-plan.json")
+    made, _ = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    made.predict("a", BIG, never_gone)
+    upgraded, _ = server(available=40 * GB, reserve=8 * GB, plan_path=plan_path)
+    upgraded.stack = made.stack.replace("diffusers=", "diffusers=99.")
+    upgraded.apply_plan(plan(a=entry("a", 18 * GB, pinned=True, size=7 * GB, grows=11 * GB, scales=True)))
+    assert upgraded.builds["a"].by_pixels == {}
+
+
+@pytest.mark.parametrize("contents", [
+    '{"stack": "S", "builds": {"a": {"build": "B", "by_pixels": {"\u00b2": 5}}}}',
+    "[" * 100_000 + "]" * 100_000,
+    '{"stack": "S", "builds": {"a": {"build": "B", "by_pixels": {"589824": "6 GB"}}}}',
+])
+def test_a_damaged_sizes_file_costs_the_figures_never_the_plan(tmp_path, contents):
+    """From review: a key `int()` cannot read, or nesting too deep to parse, once escaped the read."""
+    plan_path = tmp_path / "pytorch-plan.json"
+    made, _ = server(plan_path=str(plan_path))
+    built = entry("a", 7 * GB, pinned=True, size=7 * GB)
+    (tmp_path / "pytorch-plan.json.sizes.json").write_text(
+        contents.replace('"S"', json.dumps(made.stack)).replace('"B"', json.dumps(pytorch_server._identity(built))))
+    made.apply_plan(plan(a=built))
+    assert made.builds["a"].loaded and made.builds["a"].by_pixels == {}
