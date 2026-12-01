@@ -189,12 +189,18 @@ def _from_list_entry(entry: Any, providers: tuple[str, ...]) -> Optional[dict[st
         return _media_price(entry, mode)
     if mode not in TOKEN_MODES:
         return None
-    return _price(_dollars(entry.get("input_cost_per_token"), True),
+    price = _price(_dollars(entry.get("input_cost_per_token"), True),
                   _dollars(entry.get("output_cost_per_token"), True),
                   _dollars(entry.get("cache_read_input_token_cost"), True)
                   if "cache_read_input_token_cost" in entry else None,
                   _dollars(entry.get("cache_creation_input_token_cost"), True)
                   if "cache_creation_input_token_cost" in entry else None)
+    if price is not None and "input_cost_per_audio_token" in entry:
+        # Sound heard, at its own price (D232): Gemini's chat models list it.
+        audio = _dollars(entry.get("input_cost_per_audio_token"), True)
+        if audio is not None:
+            price["audio_input"] = audio
+    return price
 
 
 async def _fetch(url: str, most: int = MAX_LIST_BYTES) -> bytes:

@@ -341,7 +341,16 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
     if counts is None or price is None or price.per_minute is not None:
         return {"cost_usd": assignment.hold.amount, "tokens_in": counts[0] if counts else None}
     prompt, cached, completion, *written = counts
-    return {"cost_usd": price.of(prompt, cached, completion, written[0] if written else 0), "tokens_in": prompt}
+    cost = price.of(prompt, cached, completion, written[0] if written else 0)
+    # Sound heard, where the answer counts it apart (Gemini's), at its own price (D232): the hold
+    # where the build names none — it counts the recording's bytes, far above its tokens.
+    audio_of = getattr(engine, "audio_tokens_in", None)
+    audio = audio_of(tail) if audio_of is not None else 0
+    if audio:
+        if price.audio_input is None:
+            return {"cost_usd": assignment.hold.amount, "tokens_in": prompt}
+        cost += audio * max(0.0, price.audio_input - (price.input or 0.0)) / 1e6
+    return {"cost_usd": cost, "tokens_in": prompt}
 
 
 def _out_of_money_for(state: RouterState, need: Need) -> Optional[dict[str, Any]]:
@@ -1912,8 +1921,13 @@ def create_app(
                                    stream=engine.is_streaming(path, body))
                                if own is not None else translate.Translation(path, lenient=lenient,
                                                                              default_max_tokens=default_max))
+                source = body
+                if own is not None and state.thinking_of(assignment.variant.tag) == "off":
+                    # The build's default, said in the app's format where the app said nothing
+                    # (D187): the engine's translation carries it (D232).
+                    source = with_thinking("openai-api", path, body, "off")
                 try:
-                    send_body = translation.request(body)
+                    send_body = translation.request(source)
                 except (translate.Unsupported, ValueError, TypeError, AttributeError) as exc:
                     await free(assignment, cost=0.0)
                     await record("rejected", status_code=400, reason="unsupported_feature")
@@ -2245,6 +2259,8 @@ def create_app(
                     left = rewriter.finish_stream()
                     if left:
                         yield left
+                    if getattr(rewriter, "errored", False):
+                        outcome = "stream_error"  # the provider's error, passed on (D232)
                 if whole is not None and translation is not None:
                     yield (translation.response(bytes(whole)) if upstream.status_code < 400
                            else translation.error(bytes(whole)))

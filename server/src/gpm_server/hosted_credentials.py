@@ -7,9 +7,11 @@ written only by the supervisor (from the console, write-once) and read by both; 
 still never call each other.
 
 A key is used in one order: the host's own `bearer_env` (or `basic_env`), when the file names one,
-always; else one typed into the console for that host, **only while the host's `base_url` is the
-one it was saved for** — so neither a changed file nor a live edit can steer a typed key to an
-address the admin key chose afterwards; else none, and the host waits for one.
+always; else one typed into the console for that host, **only while the host's address is on the
+server it was saved for** — the same scheme, host and port (D232; D171 bound it to the whole
+address) — so neither a changed file nor a live edit can steer a typed key to a server the admin key
+chose afterwards; else none, and the host waits for one. Another path on the same server — Google's
+native API beside its OpenAI-compatible one — is the same provider, and takes it.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -51,9 +54,39 @@ class HostedKeys(CredentialStore):
         super().check()
 
 
+def origin(url: str) -> str:
+    """A URL's server: its scheme, host and port, in one spelling — `https://Host:443/x` and
+    `https://host/y` are the same server."""
+    try:
+        parts = urlsplit(url or "")
+        port = parts.port
+    except ValueError:
+        return ""
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if not scheme or not host:
+        return ""
+    if host.count(":") > 1:
+        host = f"[{host}]"
+    default = {"https": 443, "http": 80}.get(scheme)
+    return f"{scheme}://{host}" + (f":{port}" if port is not None and port != default else "")
+
+
 def endpoint(host: HostConfig) -> dict[str, Any]:
-    """Where a host's typed key may be sent: its base URL as the file says it."""
-    return {"base_url": (host.transport.base_url or "").rstrip("/")}
+    """Where a host's typed key may be sent: the server its address is on (D232)."""
+    return {"origin": origin(host.transport.base_url or "")}
+
+
+def _bound(record: StoredCredential, host: HostConfig) -> bool:
+    """Whether a typed key may go where the host points now: the same server it was saved for — a
+    key saved before D232, bound to a whole address, is read by that address's server."""
+    here = origin(host.transport.base_url or "")
+    if not here:
+        return False
+    saved = record.endpoint
+    if "origin" in saved:
+        return saved == {"origin": here}
+    return set(saved) == {"base_url"} and origin(str(saved.get("base_url") or "")) == here
 
 
 def names_its_own(host: HostConfig) -> bool:
@@ -70,7 +103,7 @@ def stored(config: PoolConfig, host: HostConfig) -> Optional[StoredCredential]:
     except (OSError, ValueError, KeyError, CredentialStoreUnsafe) as exc:
         log.error("the key typed in for host %s cannot be read: %s", host.id, exc)
         return None
-    if record is None or not record.bound_to(endpoint(host)):
+    if record is None or not _bound(record, host):
         return None
     return record
 
@@ -124,7 +157,7 @@ def describe(config: PoolConfig, host: HostConfig) -> dict[str, Any]:
         record = None
     if record is None:
         return {"source": "missing", "variable": None, "can_type": True, "set_at": None}
-    if not record.bound_to(endpoint(host)):
+    if not _bound(record, host):
         return {"source": "withheld", "variable": None, "can_type": True, "set_at": record.set_at,
-                "detail": "the key was saved for another address; type it again for this one"}
+                "detail": "the key was saved for another server; type it again for this one"}
     return {"source": "stored", "variable": None, "can_type": True, "set_at": record.set_at}

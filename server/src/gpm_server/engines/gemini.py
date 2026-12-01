@@ -112,6 +112,18 @@ class GeminiHostedEngine(HostedOpenAIEngine):
         return prompt, cached, completion, 0
 
     @staticmethod
+    def audio_tokens_in(tail: bytes) -> int:
+        """The sound heard, in tokens (`promptTokensDetails`, modality AUDIO): billed at its own
+        price, dearer than text (D232)."""
+        metadata = _metadata(tail) or {}
+        total = 0
+        for d in metadata.get("promptTokensDetails") or []:
+            count = d.get("tokenCount") if isinstance(d, dict) and d.get("modality") == "AUDIO" else None
+            if isinstance(count, (int, float)) and not isinstance(count, bool) and count > 0:
+                total += int(count)
+        return total
+
+    @staticmethod
     def picture_usage(tail: bytes) -> Optional[dict[str, Any]]:
         metadata = _metadata(tail)
         return translate_gemini.picture_usage(metadata) if metadata is not None else None
