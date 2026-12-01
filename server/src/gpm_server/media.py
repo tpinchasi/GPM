@@ -34,6 +34,17 @@ MOST_TOKENS_PER_PICTURE_IN = 10_000
 #: What each partial picture a streamed picture asks for adds, in output image tokens (OpenAI's
 #: image generation guide).
 TOKENS_PER_PARTIAL_PICTURE = 100
+#: The most image tokens one picture made counts as where its build is priced by them: Gemini's
+#: largest, a 4K picture from gemini-3.1-flash-image (its pricing page, 2026-12-01) — so a price
+#: per picture given for a smaller size never holds a larger one short (D231).
+MOST_TOKENS_PER_PICTURE_OUT = 2520
+#: The thinking one picture may take, held at the price its thinking is charged at: Gemini's picture
+#: models think before they draw (unverified bound, D231).
+THINKING_PER_PICTURE = 4096
+#: The most tokens a picture sent in a chat request may count as, at least: a picture of a hundred
+#: bytes is still a tile or more to the provider (258 to 1 120 tokens at Gemini, up to 1 105 at
+#: OpenAI's high detail), which a hold counting bytes would miss.
+TOKENS_PER_PICTURE_SENT = 3000
 #: One dollar in xAI's ticks, where an answer states its cost in them.
 _TICKS_PER_DOLLAR = 1e10
 
@@ -53,13 +64,17 @@ def _per_million(count: Any, price: Optional[float]) -> float:
 
 
 def most_for_pictures(price: Any, pictures: int, prompt_characters: int, pictures_in: int = 0,
-                      partials: int = 0) -> float:
+                      partials: int = 0, thinks: bool = False) -> float:
     """The most a picture request may cost: each picture at the dearest, its prompt counted a
     token a character, each picture sent in at the most it could count as, and the partial
     pictures of a stream."""
     if price.plan:
         return 0.0
-    made = pictures * (price.per_image or 0.0)
+    one = max(price.per_image or 0.0, _per_million(MOST_TOKENS_PER_PICTURE_OUT, price.image_output))
+    made = pictures * one
+    if thinks:
+        # Thinking, held at what it is charged at (`picture_cost`): the text price, else the image's.
+        made += pictures * _per_million(THINKING_PER_PICTURE, price.output or price.image_output)
     made += pictures * partials * _per_million(TOKENS_PER_PARTIAL_PICTURE, price.image_output)
     prompt = _per_million(prompt_characters, max(price.input or 0.0, price.image_input or 0.0))
     one_in = max(price.per_image_in or 0.0, _per_million(MOST_TOKENS_PER_PICTURE_IN, price.image_input or price.input))
@@ -136,13 +151,16 @@ def pictures_in_answer(body: bytes) -> Optional[int]:
     return sum(1 for item in data if isinstance(item, dict) and ("b64_json" in item or "url" in item))
 
 
-def picture_cost(price: Any, answer: bytes, pictures_in: int = 0) -> Optional[float]:
+def picture_cost(price: Any, answer: bytes, pictures_in: int = 0,
+                 usage: Optional[dict[str, Any]] = None) -> Optional[float]:
     """What a picture answer cost: the provider's own figure; else its token counts at the image
     token prices; else its pictures at `per_image`. None where the answer says none of these —
-    the hold is then charged."""
+    the hold is then charged. `usage`, where given, is the answer's counts as its engine read them
+    from its provider's own format (OpenAI's image usage shape, D231)."""
     if price.plan:
         return 0.0
-    usage = last_usage(answer)
+    if usage is None:
+        usage = last_usage(answer)
     stated = stated_cost(usage)
     if stated is not None:
         return stated

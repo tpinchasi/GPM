@@ -316,7 +316,21 @@ def json_facts(path: str, body: bytes) -> RequestFacts:
         inputs=reader(fields) if reader is not None else frozenset(),
         stream=path in STREAMING_PATHS and bool(fields.get("stream", False)),
         wants_schema=isinstance(response_format, dict) and response_format.get("type") == "json_schema",
+        pictures_in=pictures_sent_in(fields) if kind == CHAT else 0,
     )
+
+
+def pictures_sent_in(fields: dict[str, Any]) -> int:
+    """How many pictures a chat request's messages carry: what its hold counts each of at a floor
+    (D231), since a provider bills a picture by its tiles, not its bytes."""
+    count = 0
+    for container in (fields.get("messages"), fields.get("input")):
+        for message in container if isinstance(container, list) else ():
+            content = message.get("content") if isinstance(message, dict) else None
+            for part in content if isinstance(content, list) else ():
+                if isinstance(part, dict) and part.get("type") in _IMAGE_PARTS:
+                    count += 1
+    return count
 
 
 # --- pictures and speech (S21): what their worst case is held from ---

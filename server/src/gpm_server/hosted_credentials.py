@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .config import HostConfig, PoolConfig, PoolSettings
+from .config import GEMINI_ENGINE, HostConfig, PoolConfig, PoolSettings
 from .credentials import CredentialStore, CredentialStoreUnsafe, StoredCredential
 from .transports import build_client
 
@@ -94,7 +94,18 @@ def keyed_client(config: PoolConfig, host: HostConfig, base_url: Optional[str] =
     record = stored(config, host)
     built = build_client(host.transport, settings or config.pool, base_url,
                          bearer=record.value if record is not None else None)
-    return built, (record.set_at if record is not None else None)
+    return keyed_as(host.engine, built), (record.set_at if record is not None else None)
+
+
+def keyed_as(engine: Optional[str], built: httpx.AsyncClient) -> httpx.AsyncClient:
+    """A client's key in the header its engine's provider reads: Google's native endpoints take it
+    in their own, never as a bearer (D231). Every client a hosted host's key is put in — its host's,
+    and the console's test of a key typed in — goes through here."""
+    if engine == GEMINI_ENGINE:
+        said = built.headers.pop("authorization", None)
+        if said and said.lower().startswith("bearer "):
+            built.headers["x-goog-api-key"] = said[len("bearer "):]
+    return built
 
 
 def describe(config: PoolConfig, host: HostConfig) -> dict[str, Any]:

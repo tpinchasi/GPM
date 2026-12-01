@@ -1,6 +1,6 @@
 [project]
 name = "gpm-server"
-version = "0.71.0"
+version = "0.72.0"
 description = "GPM router: serves GPU inference from a pool of hosts behind one URL, without an app knowing where the GPU runs."
 requires-python = ">=3.11"
 dependencies = [
@@ -30,6 +30,7 @@ vllm = "gpm_server.engines.vllm:VllmEngine"
 whisper-cpp = "gpm_server.engines.whisper_cpp:WhisperCppEngine"
 openai-api = "gpm_server.engines.hosted:HostedOpenAIEngine"
 anthropic-api = "gpm_server.engines.anthropic:AnthropicHostedEngine"
+gemini-api = "gpm_server.engines.gemini:GeminiHostedEngine"
 onnx = "gpm_server.engines.trained:OnnxEngine"
 container = "gpm_server.engines.trained:ContainerEngine"
 pytorch = "gpm_server.engines.trained:PytorchEngine"

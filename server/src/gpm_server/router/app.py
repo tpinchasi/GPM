@@ -91,6 +91,8 @@ _DROP_UPSTREAM = frozenset(
         "proxy-authenticate",
         # The pool's key, as Anthropic's SDK may send it: it never leaves the pool (S12).
         "x-api-key",
+        # An app's own Google key: never in place of the host's (D231).
+        "x-goog-api-key",
     }
 )
 
@@ -265,7 +267,7 @@ def _upstream_headers(request: Request) -> dict[str, str]:
     headers = {
         key: value
         for key, value in request.headers.items()
-        if key.lower() not in _DROP_UPSTREAM and not key.lower().startswith("x-gpm-")
+        if key.lower() not in _DROP_UPSTREAM and not key.lower().startswith(("x-gpm-", "x-goog-"))
     }
     # Identity encoding keeps the response bytes — and its Content-Length — exactly as the
     # engine produced them, which is what passthrough fidelity means.
@@ -298,16 +300,21 @@ _BYTES_PER_TOKEN = 3
 _AUDIO_BYTES_PER_S = 16_000
 
 
-def _worst_case(price: Any, request_bytes: int, most_out: int, facts: Optional[RequestFacts] = None) -> float:
+def _worst_case(price: Any, request_bytes: int, most_out: int, facts: Optional[RequestFacts] = None,
+                engine: Any = None) -> float:
     """What a hosted request could cost at most: its whole body as input, and all it may generate —
     or, for a picture or speech, what its kind is priced by (S21)."""
     if facts is not None and facts.kind == IMAGE:
-        return media.most_for_pictures(price, facts.pictures, facts.characters, facts.pictures_in, facts.partials)
+        # An engine whose picture models think before they draw holds their thinking too (D231).
+        return media.most_for_pictures(price, facts.pictures, facts.characters, facts.pictures_in, facts.partials,
+                                       thinks=bool(getattr(engine, "pictures_think", False)))
     if facts is not None and facts.kind == SPEECH:
         return media.speech_cost(price, facts.characters, facts.speed)
     if price.per_minute is not None:
         return price.per_minute * max(1.0, request_bytes / _AUDIO_BYTES_PER_S / 60)
-    return price.most_for_input(request_bytes // _BYTES_PER_TOKEN + 1) + price.of(0, 0, most_out)
+    # Each picture sent counts as at least a tile or more, however few its bytes (D231).
+    sent = facts.pictures_in * media.TOKENS_PER_PICTURE_SENT if facts is not None else 0
+    return price.most_for_input(request_bytes // _BYTES_PER_TOKEN + 1 + sent) + price.of(0, 0, most_out)
 
 
 def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str = "",
@@ -323,7 +330,10 @@ def _charge(state: RouterState, assignment: Assignment, tail: bytes, path: str =
         # A stream of several pictures may count each in its own event, and only the last is in the
         # tail: it is charged its hold.
         counted = facts.kind == IMAGE and not (facts.stream and facts.pictures > 1)
-        cost = media.picture_cost(price, tail, facts.pictures_in) if (price is not None and counted) else None
+        # An engine that translates reads its provider's own counts (D231).
+        read_usage = getattr(state.engine_of(assignment.host), "picture_usage", None)
+        cost = media.picture_cost(price, tail, facts.pictures_in, usage=read_usage(tail) if read_usage else None) \
+            if (price is not None and counted) else None
         return {"cost_usd": assignment.hold.amount if cost is None else cost, "tokens_in": None}
     engine = state.engine_of(assignment.host)
     counts = engine.counts(tail) if hasattr(engine, "counts") else None
@@ -366,6 +376,14 @@ def _out_of_money_for(state: RouterState, need: Need) -> Optional[dict[str, Any]
             "detail": (f"the hosted API {host.host_id!r}{others} that serves {need.model!r} is out of money since "
                        f"{since}: {message}. Nothing is sent to it until an operator adds credit and says so "
                        "(Money is back, on its card)")}
+
+
+def _translating(state: RouterState, path: str) -> frozenset[str]:
+    """The engines that serve this OpenAI path by translating it to their provider's own format
+    (D231) — never one that serves it natively."""
+    return frozenset(name for name, candidate in state.engines.items()
+                     if getattr(candidate, "translates", None) is not None and candidate.translates(path)
+                     and path not in candidate.inference_paths())
 
 
 def _provider_paths(state: RouterState, host: Any) -> Optional[dict[str, str]]:
@@ -1376,7 +1394,7 @@ def create_app(
                     f"workload {who.workload!r} has ended; its key no longer reaches anything. "
                     "Ask its operator for a new workload.",
                 )
-        if path not in state.paths() and translate.peer(path) not in state.paths():
+        if path not in state.paths() and translate.peer(path) not in state.paths() and not _translating(state, path):
             asked = openai_api.kind_of(path)
             if asked is not None:
                 # A path some engine serves, but none this pool runs (D147): what it asks for
@@ -1522,7 +1540,8 @@ def create_app(
                 price = state.price_of(variant.tag)
                 if price is None:
                     return None
-                return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out, facts))
+                return state.budgets.hold(spender, budget, _worst_case(price, body_size, most_out, facts,
+                                                                       state.engine_of(host)))
 
         # Untouched wherever a host speaks the request's format; translated to one that does not
         # only where everything the request carries can be carried (S12) — or the app asked for
@@ -1549,6 +1568,22 @@ def create_app(
                         f"and it carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
                         "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
                     )
+        # An engine whose provider speaks its own format and serves OpenAI's paths by translating
+        # them (Gemini's native API, D231): taken only where what the request carries can be carried.
+        for name in _translating(state, path) - native - translated:
+            candidate = state.engines[name]
+            missing = [] if lenient else (await asyncio.to_thread(candidate.unsupported, path, body)
+                                          if len(body) > _READ_OFF_LOOP_BYTES else candidate.unsupported(path, body))
+            if not missing:
+                translated = translated | {name}
+            elif not state.reachable_through(requested, facts.kind, native | translated):
+                await record("rejected", status_code=400, reason="unsupported_feature")
+                return _error(
+                    400, "bad_request", "unsupported_feature",
+                    f"{requested!r} is served here only by hosts that take this request in another format, "
+                    f"and it carries what that format cannot say: {'; '.join(missing)}. Remove it, or send "
+                    "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
+                )
         default_max = burst.reserve_max_tokens if burst is not None else translate.DEFAULT_MAX_TOKENS
 
         # A workload's serving plan (S19, D198) says when its stop-gap may be used and how soon a
@@ -1674,7 +1709,8 @@ def create_app(
                                 spender, budgets_of[source.budget_id],
                                 # The most a request naming none may generate is what a translation
                                 # writes for it: the largest of the sources' (`burst`'s, compiled).
-                                _worst_case(price, body_size, asked_out or burst.reserve_max_tokens, facts),
+                                _worst_case(price, body_size, asked_out or burst.reserve_max_tokens, facts,
+                                            state.engine_of(host)),
                                 budget_id=source.budget_id, total=total, route=f"{role}/{source.name}")
                             if held is not None:
                                 return held
@@ -1871,7 +1907,11 @@ def create_app(
             if path not in host_engine.inference_paths():
                 # A host that does not speak the request's format: translated on the way in, and
                 # its answer on the way out (S12). Checked before the host was chosen.
-                translation = translate.Translation(path, lenient=lenient, default_max_tokens=default_max)
+                own = getattr(host_engine, "translation", None)
+                translation = (own(path, assignment.variant.tag, lenient=lenient, default_max_tokens=default_max,
+                                   stream=engine.is_streaming(path, body))
+                               if own is not None else translate.Translation(path, lenient=lenient,
+                                                                             default_max_tokens=default_max))
                 try:
                     send_body = translation.request(body)
                 except (translate.Unsupported, ValueError, TypeError, AttributeError) as exc:
@@ -2225,6 +2265,11 @@ def create_app(
                     await upstream.aclose()
                     # Head and tail may overlap on a short answer; counts read each field once.
                     counted = bytes(head) + b"\n\n" + bytes(tail)
+                    final = getattr(rewriter, "final_tail", None)
+                    if final is not None:
+                        # A translation that read the stream's events whole says its last count
+                        # itself (D231): a final frame larger than the tail is never misread.
+                        counted = final()
                     reader, read_path = (host_engine, send_path) if translation is not None else (engine, path)
                     tokens_out, generate_ms = reader.usage(read_path, counted)
                     charged: dict[str, Any] = {}

@@ -487,12 +487,13 @@ def test_gemini_and_openai_are_chosen_by_name_and_say_where_their_key_comes_from
     from gpm_server.hosted_presets import preset, preset_for
 
     gemini, openai = preset("gemini"), preset("openai")
-    assert gemini.name == "Google Gemini" and gemini.engine == "openai-api" and not gemini.custom
-    assert gemini.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert gemini.name == "Google Gemini" and gemini.engine == "gemini-api" and not gemini.custom, \
+        "Google's own API (D231): its OpenAI-compatible layer cannot return Gemini's pictures"
+    assert gemini.base_url == "https://generativelanguage.googleapis.com/v1beta"
     assert "aistudio.google.com" in gemini.key_hint
     assert "ChatGPT" in openai.name and "subscription" in openai.key_hint
-    assert preset_for(gemini.base_url + "/", "openai-api") is gemini, "a trailing slash is the same address"
-    assert preset_for(gemini.base_url, "anthropic-api") is None, "the address and the format both match"
+    assert preset_for(gemini.base_url + "/", "gemini-api") is gemini, "a trailing slash is the same address"
+    assert preset_for(gemini.base_url, "openai-api") is None, "the address and the format both match"
 
 
 def test_a_hosted_host_says_whether_it_has_been_checked_yet(pool):
@@ -510,3 +511,20 @@ def test_a_new_host_is_checking_and_a_listed_id_is_offered_without_models_prefix
         assert page.js("hostedHealth({state: 'ready', checked: true, credential: {}}).label") == "serving"
         assert page.js("appName('models/gemini-3.5-flash-lite')") == "gemini-3.5-flash-lite"
         assert page.js("appName('provider-llama')") == "provider-llama"
+
+
+def test_the_console_tests_a_gemini_key_in_googles_header(pool):
+    """D231: the console's Test and Save send a typed key as Google's own header, never as a bearer —
+    which Google's native endpoints refuse."""
+    from fakes.fake_gemini_api import KEY as GEMINI_KEY
+    from fakes.fake_gemini_api import FakeGeminiApi
+
+    fake = FakeGeminiApi()
+    server = ServerHandle(fake.app, pool.loop)
+    try:
+        tested = api(pool, "POST", "/pool/hosted/test",
+                     json={"engine": "gemini-api", "base_url": f"{server.base_url}/v1beta", "credential": GEMINI_KEY}).json()
+        assert tested["ok"], tested
+        assert set(tested["models"]) == set(fake.models), "listed with the key in Google's header"
+    finally:
+        server.stop()

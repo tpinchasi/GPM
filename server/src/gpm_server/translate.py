@@ -163,8 +163,10 @@ def openai_to_anthropic_request(body: bytes, *, lenient: bool = False,
     if system:
         out["system"] = system
     out["messages"] = messages
-    limit = request.get("max_completion_tokens") or request.get("max_tokens")
-    out["max_tokens"] = limit if isinstance(limit, int) and limit > 0 else default_max_tokens
+    # The first of the two that is a positive whole number, as the router reads it for its hold (D166).
+    limits = [request.get(k) for k in ("max_completion_tokens", "max_tokens")]
+    out["max_tokens"] = next((v for v in limits if isinstance(v, int) and not isinstance(v, bool) and v > 0),
+                             default_max_tokens)
     for key in ("temperature", "top_p"):
         if request.get(key) is not None:
             out[key] = request[key]

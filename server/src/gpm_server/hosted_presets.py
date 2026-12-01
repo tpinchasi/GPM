@@ -13,7 +13,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Optional
 
-from .config import ANTHROPIC_ENGINE
+from .config import ANTHROPIC_ENGINE, GEMINI_ENGINE
 
 OPENAI_ENGINE = "openai-api"
 
@@ -60,10 +60,9 @@ PRESETS: tuple[HostedPreset, ...] = (
     HostedPreset("openai", "OpenAI (ChatGPT)", "https://api.openai.com/v1", OPENAI_ENGINE,
                  key_hint="An API key from platform.openai.com/api-keys (a ChatGPT subscription is not one).",
                  note="the GPT models behind ChatGPT; the API is paid separately from a ChatGPT plan"),
-    HostedPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
-                 OPENAI_ENGINE,
+    HostedPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", GEMINI_ENGINE,
                  key_hint="An API key from Google AI Studio, aistudio.google.com/apikey.",
-                 note="Gemini, through Google's OpenAI-compatible API"),
+                 note="Gemini, pictures included, through Google's own API; apps ask in OpenAI's format (D231)"),
     HostedPreset("groq", "Groq", "https://api.groq.com/openai/v1", OPENAI_ENGINE),
     HostedPreset("together", "Together AI", "https://api.together.xyz/v1", OPENAI_ENGINE),
     HostedPreset("ollama-cloud", "Ollama's cloud", "https://ollama.com/v1", OPENAI_ENGINE,
