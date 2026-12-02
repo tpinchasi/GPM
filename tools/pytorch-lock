@@ -95,15 +95,17 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     """One set. `release` is the engine version it installs as, where a version's set changes
     after a release carried it — the PyTorch version and a fourth number (`2.15.0.1`), so a
     machine upgrades to it as to a newer version (D240); `keep` pins libraries to the versions
-    given, so the change is only what was added."""
+    given — every package of the set it revises, which uv is asked for as pins — so the change is
+    only what was added."""
     if not V.VERSION.fullmatch(version):
         raise LockFailed(f"{version!r} is not a version of digits and dots, which the agent names a directory by")
     release = release or version
     if release != version and not re.fullmatch(re.escape(version) + r"\.[1-9]\d{0,3}", release):
         raise LockFailed(f"{release!r} is not {version} with a fourth number, as a set's revision is named")
     system, processor, accelerator, level = TARGETS[target]
-    keep = keep or {}
-    requirements = [f"torch=={version}", *(f"{name}=={keep[name]}" if name in keep else name for name in ALSO)]
+    keep = {V.normalized(name): pinned for name, pinned in (keep or {}).items()}
+    requirements = [f"torch=={version}", *(f"{name}=={pinned}" for name, pinned in sorted(keep.items()) if name != "torch"),
+                    *(name for name in ALSO if V.normalized(name) not in keep)]
     try:
         compiled = compile(requirements, python, system, processor, level, index, exclude_newer)
     except LockFailed as no:
@@ -143,14 +145,20 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
 
 
 def kept_versions(sets_dir: Path, version: str, python: str, target: str) -> dict[str, str]:
-    """The libraries' versions a PyTorch version's set for this Python and target holds — its own
-    release, the first — to pin a revised set to."""
+    """Every package the newest set of a PyTorch version for this Python and target holds, by its
+    pinned version — what a revised set is pinned to, so only what is added changes (D240)."""
     system, processor, accelerator, _ = TARGETS[target]
-    path = sets_dir / f"pytorch-{version}-py{python}-{system}-{processor}-{accelerator}.json"
-    if not path.is_file():
-        raise LockFailed(f"there is no set {path.name} to keep the versions of")
-    held = json.loads(path.read_text()).get("versions", {})
-    return {name: str(held[name]) for name in ALSO if name in held}
+    suffix = f"-py{python}-{system}-{processor}-{accelerator}.json"
+    found = []
+    for path in sets_dir.glob(f"pytorch-{version}*{suffix}"):
+        locked = json.loads(path.read_text())
+        if locked.get("torch") == version:
+            release = str(locked.get("release") or version)
+            found.append((tuple(int(part) for part in release.split(".")), path.name, locked))
+    if not found:
+        raise LockFailed(f"there is no set of PyTorch {version} for Python {python} on {target} to keep the versions of")
+    _, _, locked = max(found)
+    return {name: pinned for name, (pinned, _) in V.parse_compiled(locked["requirements"]).items()}
 
 
 def file_name(locked: dict[str, Any]) -> str:
@@ -171,6 +179,8 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     parser.add_argument("--keep-versions", action="store_true", help="pin each library to the version the "
                         "PyTorch version's sets already hold, so only what was added changes")
     args = parser.parse_args(argv)
+    if args.keep_versions and not args.release:
+        parser.error("--keep-versions makes a revised set: name its --release (the PyTorch version and a fourth number)")
     for python in args.python:
         if not re.fullmatch(r"3\.\d{1,2}", python):
             parser.error(f"{python!r} is not a Python minor version such as 3.12")
@@ -194,8 +204,16 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     except LockFailed as no:
         print(f"pytorch-lock: {no}", file=sys.stderr)
         return 1
-    # Written only once every set is made: a release never ships some of a version's sets.
+    # Written only once every set is made: a release never ships some of a version's sets. A set
+    # already carried is never written over with other pins: a machine that installed it would
+    # never take the change (D240) — a change is a revision, `--release`.
     args.out.mkdir(parents=True, exist_ok=True)
+    for locked in made:
+        path = args.out / file_name(locked)
+        if path.is_file() and json.loads(path.read_text()).get("requirements") != locked["requirements"]:
+            print(f"pytorch-lock: {path.name} is carried already with other pins; a change to it is a revision: "
+                  "--release with a fourth number", file=sys.stderr)
+            return 1
     for locked in made:
         path = args.out / file_name(locked)
         path.write_text(json.dumps(locked, indent=2) + "\n")

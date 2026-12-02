@@ -46,7 +46,14 @@ from . import facts as machine_facts
 from . import modelhub, pytorch_builds
 from . import platform as host_platform
 from .onnx_install import made_current
-from .pytorch_install import SERVER, program_in, server_argv, server_in, server_source
+from .pytorch_install import (
+    IMPORTS_TORCHVISION,
+    SERVER,
+    program_in,
+    server_argv,
+    server_in,
+    server_source,
+)
 from .settings import loopback_engine_url_problem
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
@@ -1016,7 +1023,7 @@ class InstalledServer:
                     return None
                 if not program.is_file():
                     return f"{program} is not there"
-                checked = await self.run([str(program), "-I", "-c", "import torch, diffusers, transformers, safetensors, PIL"],
+                checked = await self.run([str(program), "-I", "-c", IMPORTS_TORCHVISION],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

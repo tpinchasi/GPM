@@ -1138,6 +1138,11 @@ class Installer:
 
     def _latest_fresh(self) -> bool:
         checked = self.record.latest_checked_at
+        here = getattr(self.source, "latest_here", None)
+        if here is not None:
+            # A source whose versions the agent carries (D240) knows its latest without asking
+            # anyone: it is fresh while it is the same, and read again the moment it is not.
+            return checked is not None and self.record.latest == here()
         return checked is not None and self.clock() - checked < LATEST_EVERY_S
 
     def _latest_is_older(self) -> Optional[str]:

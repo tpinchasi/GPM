@@ -633,11 +633,16 @@ def test_the_class_file_is_of_the_locked_libraries():
     """The file is written by tools/pytorch-classes from the locked versions; a lock that moves
     diffusers or transformers without running it again is caught here."""
     shipped = pytorch_builds.library()
-    sets = sorted((ROOT / "agent" / "src" / "gpm_agent" / "pytorch_sets").glob("*.json"))
+    sets = [json.loads(p.read_text()) for p in sorted((ROOT / "agent" / "src" / "gpm_agent" / "pytorch_sets").glob("*.json"))]
     assert sets
-    for path in sets:
-        versions = json.loads(path.read_text())["versions"]
-        assert {k: versions[k] for k in ("diffusers", "transformers")} == shipped["libraries"], path.name
+    key = lambda s: tuple(int(n) for n in str(s.get("release") or s["torch"]).split("."))  # noqa: E731
+    newest = [s for s in sets if key(s) == max(map(key, sets))]
+    for locked in newest:
+        assert {k: locked["versions"].get(k) for k in ("diffusers", "transformers", "torchvision")} == \
+            shipped["libraries"], "D240: written from an engine of the newest release, torchvision included"
+    for locked in sets:
+        assert {k: locked["versions"][k] for k in ("diffusers", "transformers")} == \
+            {k: shipped["libraries"][k] for k in ("diffusers", "transformers")}
 
 
 def test_the_builds_the_pool_already_serves_are_still_accepted():
@@ -845,7 +850,8 @@ def test_the_tool_reads_each_class_by_what_it_is():
     }
     found = tool.describe(diffusers, transformers, text_to_image, modules,
                           {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"}, modular)
-    assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9"}
+    assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9",
+                                  "torchvision": tool.installed("torchvision")}
     assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"], "modular": {
         "DrawModularPipeline": {"blocks": "DrawBlocks", "inputs": ["height", "prompt"], "made": ["scheduler"],
                                 "steps": [step]}}}}, \
@@ -864,8 +870,8 @@ def test_the_tool_reads_each_class_by_what_it_is():
 
 def test_the_tool_refuses_libraries_other_than_the_locked_ones(monkeypatch, capsys):
     tool = classes_tool()
-    assert tool.locked_versions() == {(pytorch_builds.library()["libraries"]["diffusers"],
-                                       pytorch_builds.library()["libraries"]["transformers"])}
+    assert tool.locked_versions() == {tuple(pytorch_builds.library()["libraries"][k]
+                                            for k in ("diffusers", "transformers", "torchvision"))}
     diffusers, transformers, _, _ = stand_in_libraries()
     import sys
 

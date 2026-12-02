@@ -662,6 +662,8 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
                    for line in lines if "==" not in line), "one digest per pin: the one wheel it may take"
         assert {"torch", "diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece",
                 "protobuf", "pillow"} <= set(pins)
+        if locked.get("release", locked["torch"]) != locked["torch"]:
+            assert "torchvision" in pins, "D240: a revised set holds torchvision"
         assert not set(pins) & FORBIDDEN, path.name
         assert not [p for p in pins if "--index-url" in p or "--extra-index-url" in locked["requirements"]]
         assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
@@ -698,10 +700,16 @@ async def test_a_revised_set_is_a_newer_version_and_the_one_before_it_stays_for_
     assert (await mac.choose("2.15.0")).requirements == "# 2.15.0", "the version before, for a rollback"
     from gpm_agent.installs import older
     assert older("2.15.0", "2.15.0.1")
-    plain = pytorch_install.PytorchSet.from_json({"torch": "2.15.0", "python": "3.12", "system": "macos",
-                                                  "platform": "aarch64", "accelerator": "mps", "requirements": "",
-                                                  "size_bytes": 1})
-    assert plain.version == "2.15.0", "a set of no revision installs as its PyTorch version"
+    plain = {"torch": "2.15.0", "python": "3.12", "system": "macos", "platform": "aarch64", "accelerator": "mps",
+             "requirements": "", "size_bytes": 1}
+    assert pytorch_install.PytorchSet.from_json(plain).version == "2.15.0", "a set of no revision is its PyTorch version"
+    for bad in ("2.16.0", "2.15.0-1", "../2.15.0.1", "2.15.0.1.1"):
+        with pytest.raises(ValueError, match="fourth number"):
+            pytorch_install.PytorchSet.from_json({**plain, "release": bad})
+    assert mac.latest_here() == "2.15.0.1", "known without asking anyone, so never stale (from review)"
+    assert "import torchvision" in " ".join(pytorch_install.check_argv(pathlib.Path("/v"))) or \
+        "__import__('torchvision')" in pytorch_install.check_argv(pathlib.Path("/v"))[-1], \
+        "a version whose torchvision does not load is refused at its install"
 
 
 def test_the_installed_server_is_the_packages_own_and_runs_isolated():
@@ -768,17 +776,32 @@ def test_a_revised_set_is_named_by_its_release_and_keeps_the_versions_asked(tmp_
     """D240: a set changed after a release carried it installs as a newer engine version, and
     pins the libraries it already held."""
     compile, files, asked = stand_ins()
+    base = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
     (tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json").write_text(json.dumps(
-        {"versions": {"torch": "2.15.0", "diffusers": "0.43.0", "transformers": "5.24.1"}}))
+        {**base, "requirements": base["requirements"].replace("torchvision==0.29.2", "regex==2026.11.25")}))
     keep = TOOL.kept_versions(tmp_path, "2.15.0", "3.12", "macos-aarch64-mps")
-    assert keep == {"diffusers": "0.43.0", "transformers": "5.24.1"}
+    assert keep["diffusers"] == "0.43.0" and keep["regex"] == "2026.11.25", \
+        "every package the set holds, its dependencies' too: from review, they floated"
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release="2.15.0.1", keep=keep)
-    assert "diffusers==0.43.0" in asked[-1][0] and "transformers==5.24.1" in asked[-1][0] and "torchvision" in asked[-1][0]
+    asked_for = asked[-1][0]
+    assert {"diffusers==0.43.0", "transformers==5.24.1", "regex==2026.11.25", "torchvision"} <= set(asked_for)
     assert locked["torch"] == "2.15.0" and locked["release"] == "2.15.0.1"
     assert TOOL.file_name(locked) == "pytorch-2.15.0.1-py3.12-macos-aarch64-mps.json"
     for bad in ("2.15.1", "2.15.0-2", "2.15.0.0"):
         with pytest.raises(TOOL.LockFailed, match="fourth number"):
             TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release=bad)
+
+
+def test_the_tool_never_writes_over_a_carried_set_with_other_pins(tmp_path, capsys):
+    """From review: a run of the same version would have rewritten a set machines installed."""
+    compile, files, _ = stand_ins()
+    path = tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+    path.write_text(json.dumps({"torch": "2.15.0", "requirements": "torch==2.15.0 \\\n    --hash=sha256:00\n"}))
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-12-02T00:00:00Z") == 1
+    assert "a change to it is a revision" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        TOOL.main(["2.15.0", "--keep-versions", "--out", str(tmp_path)], compile=compile, files=files)
 
 
 @pytest.mark.parametrize("pulled_in", ["kernels", "bitsandbytes", "peft", "torchao", "optimum-quanto"])

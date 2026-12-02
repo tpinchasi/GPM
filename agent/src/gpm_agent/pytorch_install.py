@@ -19,6 +19,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -55,6 +56,9 @@ SETS_DIR = Path(__file__).parent / "pytorch_sets"
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
 IMPORTS = "import torch, diffusers, transformers, safetensors, PIL"
+#: And torchvision, where a set holds it (D240): imported so a version whose torchvision does not
+#: load beside its PyTorch is refused at its install, not at a build's first load.
+IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_spec('torchvision') and __import__('torchvision')"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -85,8 +89,17 @@ class PytorchSet:
             platform=str(data["platform"]), accelerator=str(data["accelerator"]),
             requirements=str(data["requirements"]), size_bytes=int(data["size_bytes"]),
             macos=str(data["macos"]) if data.get("macos") is not None else None,
-            release=str(data.get("release") or data["torch"]),
+            release=_release_of(data),
         )
+
+
+def _release_of(data: Mapping[str, Any]) -> str:
+    """A set's engine version: its PyTorch version, or that and a fourth number (D240) — any
+    other is no set."""
+    torch, release = str(data["torch"]), str(data.get("release") or data["torch"])
+    if release != torch and not re.fullmatch(re.escape(torch) + r"\.[1-9]\d{0,3}", release):
+        raise ValueError(f"a set's release {release!r} is not PyTorch {torch} with a fourth number")
+    return release
 
 
 def load_sets(sets_dir: Optional[Path] = None) -> list[PytorchSet]:
@@ -128,7 +141,7 @@ def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:
 
 
 def check_argv(venv: Path) -> list[str]:
-    return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS}; print('torch', torch.__version__)"]
+    return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS_TORCHVISION}; print('torch', torch.__version__)"]
 
 
 def _installs() -> Any:
@@ -205,6 +218,15 @@ class PytorchSource:
     @staticmethod
     def _release(version: str) -> Any:
         return _installs().Release(version=version, tag=f"v{version}", assets=())
+
+    def latest_here(self) -> Optional[str]:
+        """The newest version this agent carries a set for here, known without asking anyone (D240)."""
+        try:
+            self._refuse_the_machine()
+        except _installs().InstallRefused:
+            return None
+        found = self._mine()
+        return found[0].version if found else None
 
     async def latest(self, http: httpx.AsyncClient) -> Any:
         self._refuse_the_machine()

@@ -32,7 +32,7 @@ CLASSES_NAME = "pytorch_classes.json"
 
 #: The fields of a JSON file that name a class (D216 (3)), wherever in the file they are.
 CLASS_FIELDS = ("_class_name", "architectures", "tokenizer_class", "processor_class",
-                "image_processor_type", "feature_extractor_type")
+                "image_processor_type", "feature_extractor_type", "video_processor_type")
 #: Keys that are refused in any JSON file: code a library would import from the repository, and
 #: a quantiser's settings, which would load a quantiser's own library.
 REFUSED_KEYS = ("auto_map", "quantization_config")

@@ -751,7 +751,8 @@ def _stack() -> str:
     import platform
 
     found = []
-    for name in ("torch", "diffusers", "transformers"):
+    # torchvision too (D240): where it is installed, transformers' image processors are its.
+    for name in ("torch", "diffusers", "transformers", "torchvision"):
         try:
             found.append(f"{name}={importlib.metadata.version(name)}")
         except importlib.metadata.PackageNotFoundError:

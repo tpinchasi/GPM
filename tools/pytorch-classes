@@ -169,7 +169,8 @@ def describe(diffusers: Any, transformers: Any, text_to_image: Any,
                   "locked versions; never edited by hand. A build's pipeline must be one its task's registry "
                   "holds, every class its files name one of `classes`, and the files it fetches its task's "
                   "patterns and `tokenizer_files`."),
-        "libraries": {"diffusers": diffusers.__version__, "transformers": transformers.__version__},
+        "libraries": {"diffusers": diffusers.__version__, "transformers": transformers.__version__,
+                      "torchvision": installed("torchvision")},
         "tasks": {"text-to-image": {"pipelines": _named(text_to_image),
                                     "modular": modular_text_to_image(modular or {})}},
         "classes": {"diffusers": {n: _kind(diffusers_classes[n], diffusers_kinds) for n in _named(diffusers_classes)},
@@ -251,13 +252,33 @@ def modular_pipelines(diffusers: Any) -> dict[str, dict[str, Any]]:
     return found
 
 
-def locked_versions(sets_dir: Path = SETS_DIR) -> set[tuple[str, str]]:
-    """The (diffusers, transformers) versions of every set the agent carries."""
-    found = set()
-    for path in sorted(sets_dir.glob("*.json")):
-        versions = json.loads(path.read_text(encoding="utf-8")).get("versions", {})
-        found.add((versions.get("diffusers"), versions.get("transformers")))
-    return found
+#: The libraries whose versions decide what the file holds: torchvision too, without which
+#: transformers' video processors and faster image processors are not there (D240).
+DECIDING = ("diffusers", "transformers", "torchvision")
+
+
+def _release_key(release: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in release.split("."))
+
+
+def locked_versions(sets_dir: Path = SETS_DIR) -> set[tuple[Optional[str], ...]]:
+    """The deciding libraries' versions of the newest release's sets the agent carries — the
+    versions a machine installs as `latest`; one per Python, which must all agree."""
+    sets = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(sets_dir.glob("*.json"))]
+    if not sets:
+        return set()
+    newest = max(_release_key(str(s.get("release") or s["torch"])) for s in sets)
+    return {tuple(s.get("versions", {}).get(name) for name in DECIDING) for s in sets
+            if _release_key(str(s.get("release") or s["torch"])) == newest}
+
+
+def installed(name: str) -> Optional[str]:
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -266,11 +287,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     import diffusers
     import transformers
 
-    have = (diffusers.__version__, transformers.__version__)
+    have = tuple(installed(name) for name in DECIDING)
     locked = locked_versions()
     if locked != {have}:
-        print(f"pytorch-classes: this Python has diffusers {have[0]} and transformers {have[1]}; the locked "
-              f"sets hold {sorted(locked)}. Run it with an engine's Python of the locked versions.", file=sys.stderr)
+        said = ", ".join(f"{name} {version or 'absent'}" for name, version in zip(DECIDING, have, strict=True))
+        print(f"pytorch-classes: this Python has {said}; the newest locked sets hold {sorted(locked, key=str)}. Run it "
+              "with the Python of an engine of the newest locked release.", file=sys.stderr)
         return 1
     transformers.logging.set_verbosity_error()
     from diffusers.pipelines.auto_pipeline import AUTO_TEXT2IMAGE_PIPELINES_MAPPING
