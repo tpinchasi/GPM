@@ -3,13 +3,14 @@
 
 A version is a private Python environment with exactly the wheels of one set — PyTorch, the
 libraries the tasks load with (diffusers, transformers, safetensors, accelerate) and what their
-classes need (scipy, sentencepiece, protobuf, Pillow), never `kernels`, `bitsandbytes`, a quantiser
+classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kernels`, `bitsandbytes`, a quantiser
 or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
 GPM's release by `tools/pytorch-lock`; this release carries them for Apple-silicon Macs (PyTorch's
 Metal backend, MPS) only. An owner may instead give the agent a Python of their own
 (`engine_binary`) with those libraries in it.
 
-A version is named by its PyTorch version. Nothing is fetched before the machine is found able to
+A version is named by its PyTorch version, or that and a fourth number where its set was revised after
+a release carried it (D240). Nothing is fetched before the machine is found able to
 run it, from one index only (`--index-url`), every wheel checked against its digest.
 """
 
