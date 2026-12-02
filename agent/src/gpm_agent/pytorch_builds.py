@@ -460,7 +460,7 @@ def _modular_components(index: Any, spec: dict[str, Any], task: str, repository:
         kept[key] = [library, name, folder]
     drop = [step for step in registry["steps"] if set(step["components"]) & other]
     for step in drop:
-        if not set(step["gives"]) <= {"prompt"} or not set(step["requires_without"]) <= {"prompt"}:
+        if set(step["gives"]) != {"prompt"} or not set(step["requires_without"]) <= {"prompt"}:
             raise Refused(f"the step {shown(step['name'])} needs a component from another repository, and the "
                           "pipeline cannot draw from a prompt alone without it")
     if len(drop) > 1:
