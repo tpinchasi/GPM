@@ -481,6 +481,11 @@ def test_a_pipeline_with_a_safety_checker_and_feature_extractor_is_accepted():
     found = check_repository("text-to-image", files, texts)
     assert found.class_name == "StableDiffusionPipeline"
     assert "safety_checker/model.safetensors" in found.files and "safety_checker/pytorch_model.bin" not in found.files
+    # An older repository names its feature extractor by the name diffusers loads another class for.
+    index = json.loads(texts["model_index.json"])
+    index["feature_extractor"] = ["transformers", "CLIPFeatureExtractor"]
+    texts["model_index.json"] = json.dumps(index)
+    assert ("transformers", "CLIPFeatureExtractor") in check_repository("text-to-image", files, texts).components
 
 
 def test_pickle_only_weights_are_refused():
@@ -526,18 +531,30 @@ def test_an_unknown_component_class_is_refused():
     ("tokenizer/tokenizer_config.json", "image_processor_type"),
     ("tokenizer/tokenizer_config.json", "feature_extractor_type"),
 ])
-def test_a_class_off_the_list_in_any_named_field_is_refused(path, field):
+def test_a_generic_loader_in_any_named_field_is_refused(path, field):
     files, texts = unet_pipeline()
     loaded = json.loads(texts[path])
     loaded[field] = ["AutoModel"] if field == "architectures" else "AutoTokenizer"
-    refused(files, {**texts, path: json.dumps(loaded)}, "not on the task's list")
+    refused(files, {**texts, path: json.dumps(loaded)}, "generic loader")
+
+
+def test_a_class_name_the_libraries_do_not_ship_is_inert_and_let_through():
+    """D236: a field can make the libraries load only a class they ship; a name they do not ship
+    loads nothing."""
+    files, texts = unet_pipeline()
+    assert "RetiredFeatureExtractor" not in {c for names in pytorch_builds.library()["classes"].values() for c in names}
+    texts["tokenizer/tokenizer_config.json"] = json.dumps({"tokenizer_class": "CLIPTokenizer",
+                                                           "feature_extractor_type": "RetiredFeatureExtractor"})
+    assert check_repository("text-to-image", files, texts).class_name == "StableDiffusionXLPipeline"
 
 
 def test_repository_text_is_never_echoed_unless_it_is_a_plain_name():
     files, texts = unet_pipeline()
     texts["unet/config.json"] = json.dumps({"_class_name": "<script>alert(1)</script>"})
-    message = refused(files, texts, "not on the task's list")
-    assert "<script>" not in message and "a name not shown" in message
+    message = refused(files, texts, "is not a class name")
+    assert "<script>" not in message
+    texts["unet/config.json"] = json.dumps({"_class_name": "AutoModel"})
+    assert "AutoModel" in refused(files, texts, "generic loader")
 
 
 def test_a_json_file_naming_a_key_twice_is_refused():
@@ -579,12 +596,17 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
     (D216): held equal here, byte for byte, and each package reads its own."""
     server = ROOT / "server" / "src" / "gpm_server"
     agent = ROOT / "agent" / "src" / "gpm_agent"
-    for name in ("pytorch_tasks.json", "pytorch_builds.py"):
+    for name in ("pytorch_tasks.json", "pytorch_classes.json", "pytorch_builds.py"):
         assert (server / name).read_bytes() == (agent / name).read_bytes(), name
     from gpm_agent import pytorch_builds as agents_copy
 
     assert agents_copy.tasks() == pytorch_builds.tasks()
-    assert pytorch_builds.tasks() == json.loads((server / "pytorch_tasks.json").read_text())["tasks"]
+    own = json.loads((server / "pytorch_tasks.json").read_text())["tasks"]
+    assert set(pytorch_builds.tasks()) == set(own)
+    for name, task in pytorch_builds.tasks().items():
+        assert {k: v for k, v in task.items() if k not in ("pipelines", "classes", "files")} == \
+            {k: v for k, v in own[name].items() if k != "files"}
+        assert task["files"][:len(own[name]["files"])] == own[name]["files"]
 
 
 def test_the_list_is_well_formed():
@@ -593,9 +615,111 @@ def test_the_list_is_well_formed():
         assert task["roles"] and task["pipelines"] + task["models"], name
         every = [*task["pipelines"], *task["models"], *(c for names in task["classes"].values() for c in names)]
         assert all(pytorch_builds._IDENTIFIER.match(c) for c in every)
-        assert not [c for c in every if c.startswith("Auto") and c != "AutoencoderKL"], "never an Auto* class"
-        assert "DiffusionPipeline" not in every
-        assert not [p for p in task["files"] if p.endswith(pytorch_builds.PICKLE_SUFFIXES + pytorch_builds.CODE_SUFFIXES)]
+        assert not [c for c in every if pytorch_builds.NEVER.match(c)], "never a generic loader"
+        assert not [c for c in every if c.endswith("Mixin")], "never an abstract base"
+        never = pytorch_builds.PICKLE_SUFFIXES + pytorch_builds.CODE_SUFFIXES + pytorch_builds.OTHER_WEIGHTS + (".npy",)
+        assert not [p for p in task["files"] if p.lower().endswith(never)]
+        assert all(set(f) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") for f in task["files"]
+                   if "*" not in f), "a tokenizer's file is a plain name"
+        for encoder in task["in_turns"]["encoders"]:
+            assert encoder in task["classes"]["transformers"], "a class loaded in turns is one the libraries ship"
+        assert set(task["in_turns"]["pipelines"]) <= set(task["pipelines"])
+
+
+# --- what the libraries ship (D236) ---
+
+
+def test_the_class_file_is_of_the_locked_libraries():
+    """The file is written by tools/pytorch-classes from the locked versions; a lock that moves
+    diffusers or transformers without running it again is caught here."""
+    shipped = pytorch_builds.library()
+    sets = sorted((ROOT / "agent" / "src" / "gpm_agent" / "pytorch_sets").glob("*.json"))
+    assert sets
+    for path in sets:
+        versions = json.loads(path.read_text())["versions"]
+        assert {k: versions[k] for k in ("diffusers", "transformers")} == shipped["libraries"], path.name
+
+
+def test_the_builds_the_pool_already_serves_are_still_accepted():
+    """Every pipeline and class the hand-kept list held (D216 to D235) is in what the libraries ship —
+    `CLIPFeatureExtractor`, which transformers 5 no longer has, by diffusers' own table of renamed
+    classes, which loads `CLIPImageProcessor` in its place."""
+    task = pytorch_builds.tasks()["text-to-image"]
+    assert {"StableDiffusionPipeline", "StableDiffusionXLPipeline", "StableDiffusion3Pipeline",
+            "FluxPipeline"} <= set(task["pipelines"])
+    assert {"AutoencoderKL", "UNet2DConditionModel", "SD3Transformer2DModel", "FluxTransformer2DModel",
+            "EulerDiscreteScheduler", "FlowMatchEulerDiscreteScheduler"} <= set(task["classes"]["diffusers"])
+    assert {"CLIPTextModel", "CLIPTextModelWithProjection", "T5EncoderModel", "CLIPTokenizer", "CLIPTokenizerFast",
+            "T5Tokenizer", "T5TokenizerFast", "CLIPImageProcessor", "CLIPFeatureExtractor"} <= set(task["classes"]["transformers"])
+    assert not [c for c in task["classes"]["transformers"] if c.endswith("PreTrainedModel") or c.startswith("Base")], \
+        "no abstract base"
+    assert "StableDiffusionSafetyChecker" in task["classes"]["stable_diffusion"]
+    assert {"merges.txt", "spiece.model", "vocab.json", "tokenizer.json", "chat_template.jinja"} <= set(task["files"])
+
+
+def flux2_klein():
+    """Shaped like FLUX.2 [klein] 4B's repository (2026-12-02): a Qwen3 text encoder in shards, its
+    tokenizer with a chat template of its own, a single-file checkpoint at the root."""
+    files = {
+        "model_index.json": 446, "flux-2-klein-4b.safetensors": 7751105712, "LICENSE.md": 9584, "README.md": 9991,
+        "realism.jpg": 2855711, "scheduler/scheduler_config.json": 486, "text_encoder/config.json": 1536,
+        "text_encoder/generation_config.json": 214, "text_encoder/model-00001-of-00002.safetensors": 4967215360,
+        "text_encoder/model-00002-of-00002.safetensors": 3077766632, "text_encoder/model.safetensors.index.json": 32855,
+        "tokenizer/added_tokens.json": 707, "tokenizer/chat_template.jinja": 4168, "tokenizer/merges.txt": 1671853,
+        "tokenizer/special_tokens_map.json": 613, "tokenizer/tokenizer.json": 11422654,
+        "tokenizer/tokenizer_config.json": 5404, "tokenizer/vocab.json": 2776833, "transformer/config.json": 541,
+        "transformer/diffusion_pytorch_model.safetensors": 7751109744, "vae/config.json": 821,
+        "vae/diffusion_pytorch_model.safetensors": 168120878,
+    }
+    texts = {
+        "model_index.json": model_index("Flux2KleinPipeline", {
+            "is_distilled": True, "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+            "text_encoder": ["transformers", "Qwen3ForCausalLM"], "tokenizer": ["transformers", "Qwen2TokenizerFast"],
+            "transformer": ["diffusers", "Flux2Transformer2DModel"], "vae": ["diffusers", "AutoencoderKLFlux2"]}),
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "FlowMatchEulerDiscreteScheduler"}),
+        "text_encoder/config.json": json.dumps({"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3"}),
+        "text_encoder/generation_config.json": json.dumps({"bos_token_id": 151643}),
+        "text_encoder/model.safetensors.index.json": json.dumps({"weight_map": {
+            "a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}),
+        "tokenizer/added_tokens.json": json.dumps({"<think>": 151667}),
+        "tokenizer/special_tokens_map.json": json.dumps({"eos_token": "<|im_end|>"}),
+        "tokenizer/tokenizer.json": json.dumps({"model": {"type": "BPE"}}),
+        "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer"}),
+        "tokenizer/vocab.json": json.dumps({"a": 0}),
+        "transformer/config.json": json.dumps({"_class_name": "Flux2Transformer2DModel"}),
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderKLFlux2"}),
+    }
+    return files, texts
+
+
+def test_a_pipeline_the_libraries_register_is_accepted_with_no_change_to_gpm():
+    """D236: FLUX.2 [klein] was on no hand-kept list; diffusers registers it for text-to-image, and
+    its classes and its tokenizer's files are the libraries' own."""
+    files, texts = flux2_klein()
+    found = check_repository("text-to-image", files, texts)
+    assert found.class_name == "Flux2KleinPipeline"
+    assert "tokenizer/chat_template.jinja" in found.files, "its prompt is put in its chat template"
+    assert "flux-2-klein-4b.safetensors" not in found.files and "realism.jpg" not in found.files
+    assert found.components == (("diffusers", "AutoencoderKLFlux2"), ("diffusers", "FlowMatchEulerDiscreteScheduler"),
+                                ("diffusers", "Flux2Transformer2DModel"), ("transformers", "Qwen2TokenizerFast"),
+                                ("transformers", "Qwen3ForCausalLM"))
+    assert (found.encoders, found.encoder_bytes) == ((), 0), "not on the in-turns list"
+    assert found.size_bytes == sum(files[f] for f in found.files)
+
+
+def test_a_pipeline_diffusers_does_not_register_for_the_task_is_refused():
+    """A pipeline diffusers ships, but not as text-to-image (it needs a picture to start from)."""
+    files, texts = flux2_klein()
+    assert "FluxImg2ImgPipeline" not in pytorch_builds.tasks()["text-to-image"]["pipelines"]
+    components = {k: v for k, v in json.loads(texts["model_index.json"]).items() if not k.startswith("_")}
+    texts["model_index.json"] = model_index("FluxImg2ImgPipeline", components)
+    refused(files, texts, "on no task's list")
+
+
+def test_a_template_is_fetched_only_by_its_own_name():
+    files, texts = flux2_klein()
+    files["tokenizer/other.jinja"] = 100
+    assert "tokenizer/other.jinja" not in check_repository("text-to-image", files, texts).files
 
 
 # --- the text-to-image predict shape ---
@@ -630,3 +754,109 @@ def test_the_text_to_image_shape_is_the_live_check_servers():
         except ValueError:
             assert not ok, value
     assert set(shape["outputs"]) == {"image", "seed", "width", "height", "steps", "seconds"}
+
+
+# --- tools/pytorch-classes: what it reads of the libraries (D236) ---
+
+
+def classes_tool():
+    import importlib.machinery
+
+    path = ROOT / "tools" / "pytorch-classes"
+    loader = importlib.machinery.SourceFileLoader("pytorch_classes_tool", str(path))
+    spec = importlib.util.spec_from_loader("pytorch_classes_tool", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def stand_in_libraries():
+    """Two small libraries shaped like diffusers and transformers: classes found by what they are."""
+    import types
+
+    class ModelMixin: ...
+    class SchedulerMixin: ...
+    class DiffusionPipeline: ...
+    class UNetThing(ModelMixin): ...
+    class StepScheduler(SchedulerMixin): ...
+    class StepOutput: ...
+    class PreTrainedModel: ...
+    class PreTrainedTokenizerBase: ...
+    class ProcessorMixin: ...
+    class ImageProcessingMixin: ...
+    class FeatureExtractionMixin: ...
+
+    class DrawingPipeline(DiffusionPipeline): ...
+    class TextEncoder(PreTrainedModel): ...
+    class WordTokenizer(PreTrainedTokenizerBase):
+        vocab_files_names = {"vocab_file": "words.txt", "pickled": "words.pkl", "code": "load.py",
+                             "odd": "../escape.txt", "merges": "merges.txt"}
+    class PictureProcessor(ImageProcessingMixin): ...
+    class AutoModel(PreTrainedModel): ...
+    class TextPreTrainedModel(PreTrainedModel): ...
+    class Helper: ...
+    class SafetyChecker(PreTrainedModel): ...
+
+    def failing(name):
+        raise ImportError(name)
+
+    transformers = types.SimpleNamespace(
+        PreTrainedModel=PreTrainedModel, PreTrainedTokenizerBase=PreTrainedTokenizerBase, ProcessorMixin=ProcessorMixin,
+        ImageProcessingMixin=ImageProcessingMixin, FeatureExtractionMixin=FeatureExtractionMixin,
+        TextEncoder=TextEncoder, WordTokenizer=WordTokenizer, PictureProcessor=PictureProcessor, AutoModel=AutoModel,
+        Helper=Helper, WordTokenizerFast=WordTokenizer, TextPreTrainedModel=TextPreTrainedModel, __version__="9.9.9",
+        utils=types.SimpleNamespace(CHAT_TEMPLATE_FILE="chat_template.jinja"),
+        _class_to_module={n: "m" for n in ("TextEncoder", "WordTokenizer", "PictureProcessor", "AutoModel", "Helper",
+                                           "TextPreTrainedModel",
+                                           "PreTrainedModel", "TFTextEncoder", "NeedsAnotherLibrary")})
+
+    class Lazy(types.SimpleNamespace):
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            return failing(name)
+
+    transformers = Lazy(**vars(transformers))
+    diffusers = types.SimpleNamespace(
+        ModelMixin=ModelMixin, SchedulerMixin=SchedulerMixin, DiffusionPipeline=DiffusionPipeline, __version__="1.2.3",
+        UNetThing=UNetThing, StepScheduler=StepScheduler, StepOutput=StepOutput, attention_backend=lambda: None,
+        _import_structure={"models": ["UNetThing", "ModelMixin", "attention_backend", "Missing"],
+                           "schedulers": ["StepScheduler", "StepOutput"], "pipelines": ["DrawingPipeline"]})
+    modules = {"stable_diffusion": {"SafetyChecker": SafetyChecker, "DrawingPipeline": DrawingPipeline,
+                                    "Helper": Helper, "Renamed": SafetyChecker}}
+    return diffusers, transformers, [DrawingPipeline], modules
+
+
+def test_the_tool_reads_each_class_by_what_it_is():
+    tool = classes_tool()
+    diffusers, transformers, text_to_image, modules = stand_in_libraries()
+    found = tool.describe(diffusers, transformers, text_to_image, modules,
+                          {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"})
+    assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9"}
+    assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"]}}
+    assert found["classes"]["diffusers"] == {"StepScheduler": "scheduler", "UNetThing": "model"}, \
+        "models and schedulers by what they are"
+    assert found["classes"]["transformers"] == {"OldPictureExtractor": "image", "PictureProcessor": "image",
+                                                "TextEncoder": "model", "WordTokenizer": "vocab",
+                                                "WordTokenizerFast": "vocab"}, \
+        "no generic loader, no base, nothing that is not a model, tokenizer or processor; older names kept " \
+        "where the library, or diffusers' table, loads a listed class for them"
+    assert found["classes"]["stable_diffusion"] == {"SafetyChecker": "model"}, "a module's model, by its own name, no pipeline"
+    assert found["tokenizer_files"] == ["chat_template.jinja", "merges.txt", "words.txt"], \
+        "never a pickle, code or a path"
+
+
+def test_the_tool_refuses_libraries_other_than_the_locked_ones(monkeypatch, capsys):
+    tool = classes_tool()
+    assert tool.locked_versions() == {(pytorch_builds.library()["libraries"]["diffusers"],
+                                       pytorch_builds.library()["libraries"]["transformers"])}
+    diffusers, transformers, _, _ = stand_in_libraries()
+    import sys
+
+    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    written = []
+    monkeypatch.setattr(tool, "OUTPUTS", ())
+    monkeypatch.setattr(tool.Path, "write_text", lambda *a, **k: written.append(a))
+    assert tool.main([]) == 1
+    assert "locked sets hold" in capsys.readouterr().err and not written

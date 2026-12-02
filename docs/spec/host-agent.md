@@ -242,8 +242,9 @@ The agent runs `pytorch_server.py` with the interpreter of the version it instal
 `engine_binary`), isolated (`python -I`), on 127.0.0.1 at the engine URL's port, with one argument
 beside the port: its **plan**, a file in the agent's own state directory beside the models
 directory. The plan names each build to serve — its checked directory, its task, its precision and
-variant, the concrete pipeline class `model_index.json` names (checked), the classes and the input
-shape of its task from the agent's own `pytorch_tasks.json`, the memory it needs, and whether the
+variant, the concrete pipeline class `model_index.json` names (checked), the classes its
+`model_index.json` names (checked against what the libraries ship, D236), the input shape of its
+task from the agent's own `pytorch_tasks.json`, the memory it needs, and whether the
 pool holds it pinned — and the owner's reserve. The agent rewrites it as the set changes, and a
 hold rewrites it with an attempt number, so a build that failed is tried again only when the
 agent's backoff says (D163); the server reads it again within half a second, with no restart: a
@@ -261,14 +262,14 @@ either library is imported. It needs no token: it reads nothing from the hub. Ru
 Python (`engine_binary`), it looks — without importing anything — for the libraries no set may hold
 (D218: `kernels`, `bitsandbytes`, `peft`, a quantiser's) and, finding one, loads nothing and says why.
 
-**Loading** (D216 (3)): the task's concrete pipeline class only — refused if it is not on the
-task's list or is `DiffusionPipeline`, an `Auto*` class or `pipeline` — from the local directory,
+**Loading** (D216 (3), D236): the build's concrete pipeline class only — refused if it is not the
+one its plan names or is `DiffusionPipeline`, an `Auto*` class or `pipeline` — from the local directory,
 `use_safetensors=True`, `local_files_only=True`, `trust_remote_code=False`, in the build's
 precision and variant. Each transformers model component `model_index.json` names (the text
-encoders) is loaded first by its own listed class, with the same arguments and
+encoders) is loaded first by its own class, one its plan names, with the same arguments and
 `attn_implementation="sdpa"` — so a configuration cannot name another attention implementation,
 or a kernel to fetch — and handed to the pipeline; tokenizers and schedulers are the pipeline's to
-load, by the same listed classes. Then the pipeline is moved to the GPU whole: **nothing is ever
+load, by the same named classes. Then the pipeline is moved to the GPU whole: **nothing is ever
 offloaded** to the processor — on shared memory an offload keeps a second copy (the 2026-11-29
 check) — and no device map is asked for. Loaded means answered: one made-up input (one step, 256×256)
 is run before the build is served.
@@ -806,7 +807,7 @@ silent override in either direction.
 | **Install an engine, and switch its version** (§2.3) | Only where the machine's owner set `install_engines: true`. An engine name from the agent's own list and a version — never a URL, path or command; only from the engine's official repository, each file checked against its published digest and, where the platform has one, its pinned signature. Switched only when the pool asks, after draining the host; the previous version kept for going back |
 | **Receive a model file** (D182) | Only bytes with their sha256, kept under the models directory by that hash and only if it matches; refused below the disk floor. Never a name, path or URL |
 | **Run a container image** (D180) | Only an image by digest that a catalogued build names, only while the pool's `containers.enabled` is on, never where this machine's owner set `run_containers: never`; run narrowly (§2.1) |
-| **Serve a `pytorch` build** (D216, D215) | Only a catalogued build of a task on the list the agent's own release carries, its repository pinned to a commit. It runs no code from the pool or the hub by construction: only safetensors and the task's data files are fetched, never a pickle or a `.py`; the repository's JSON files are held to the task's rules before any weights move, and the fetched tree again before loading — a `.py`, a pickle or a link anywhere, any `auto_map` or `quantization_config` in any JSON file, a class off the task's list, or a file the task does not fetch refuses it; the server loads the task's concrete classes only — never an `Auto*` class or `pipeline()` — from the local directory, safetensors only, the hub offline, `trust_remote_code=False` passed explicitly and `TRUST_REMOTE_CODE` removed, diffusers' remote code switched off, `attn_implementation="sdpa"`. Only where the build fits the machine's memory (D215), refused with the numbers otherwise; never offloaded |
+| **Serve a `pytorch` build** (D216, D215) | Only a catalogued build of a task on the list the agent's own release carries, its repository pinned to a commit. It runs no code from the pool or the hub by construction: only safetensors and the task's data files are fetched, never a pickle or a `.py`; the repository's JSON files are held to the task's rules before any weights move, and the fetched tree again before loading — a `.py`, a pickle or a link anywhere, any `auto_map` or `quantization_config` in any JSON file, a pipeline or component class its libraries do not ship, a generic loader named in a class field of any JSON file, or a file the task does not fetch refuses it; the server loads the build's concrete classes only — those its libraries ship (D236), never an `Auto*` class or `pipeline()` — from the local directory, safetensors only, the hub offline, `trust_remote_code=False` passed explicitly and `TRUST_REMOTE_CODE` removed, diffusers' remote code switched off, `attn_implementation="sdpa"`. Only where the build fits the machine's memory (D215), refused with the numbers otherwise; never offloaded |
 
 | May not, ever | |
 |---|---|

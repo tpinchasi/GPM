@@ -497,6 +497,22 @@ def test_the_loader_refuses_a_class_off_the_tasks_list_or_a_factory(tmp_path, mo
         pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path), **change}, Runtime())
 
 
+def test_a_plan_naming_only_the_builds_own_classes_loads_those_and_no_other(tmp_path, monkeypatch):
+    """D236: the agent hands the server the build's pipeline and the pairs its model_index.json
+    names, not every class the libraries ship; the server loads by them and by nothing else."""
+    stand_in_libraries(monkeypatch, [])
+    (tmp_path / "model_index.json").write_text(json.dumps(INDEX))
+    own = {"pipelines": [INDEX["_class_name"]]}
+    for key, value in INDEX.items():
+        if not key.startswith("_") and isinstance(value, list) and value[0]:
+            own.setdefault(value[0], []).append(value[1])
+    assert len(own["transformers"]) < len(CLASSES["transformers"])
+    pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path), "classes": own}, Runtime())
+    narrowed = {**own, "transformers": [c for c in own["transformers"] if c != "CLIPTextModelWithProjection"]}
+    with pytest.raises(ModelFault, match="CLIPTextModelWithProjection is not one this task loads"):
+        pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path), "classes": narrowed}, Runtime())
+
+
 def test_the_loader_refuses_a_model_index_naming_another_pipeline_or_an_unlisted_encoder(tmp_path, monkeypatch):
     stand_in_libraries(monkeypatch, [])
     (tmp_path / "model_index.json").write_text(json.dumps({**INDEX, "_class_name": "DiffusionPipeline"}))

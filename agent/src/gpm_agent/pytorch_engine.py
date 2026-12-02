@@ -132,6 +132,15 @@ _SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_
 _WEIGHT_KEYS = {"hub", "revision", "include", "role"}
 
 
+def _own_classes(checked: pytorch_builds.Checked) -> dict[str, list[str]]:
+    """What the server may load for one build: its pipeline and the (library, class) pairs its
+    model_index.json names, each found on its libraries' lists by the check (D236) — not every
+    class the libraries ship."""
+    found: dict[str, list[str]] = {"pipelines": [checked.class_name]}
+    for library, name in checked.components:
+        found.setdefault(library, []).append(name)
+    return found
+
 def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     """One build's declarations, checked as data — a task and precision from closed lists, a
     repository id, a commit, patterns that only narrow the task's files, a number — never a path,
@@ -705,7 +714,8 @@ class PytorchFacts:
             builds[tag] = {
                 "path": str(directory), "task": spec["task"], "dtype": spec["dtype"], "variant": spec["variant"],
                 "pipeline": checked.class_name,
-                "classes": {"pipelines": list(task["pipelines"]), **{k: list(v) for k, v in task["classes"].items()}},
+                # The build's own classes, which its check found on its libraries' lists (D236).
+                "classes": _own_classes(checked),
                 "inputs": task["predict"]["inputs"],
                 "memory_bytes": int(need),
                 "pinned": residency == "pinned" and tag not in released,

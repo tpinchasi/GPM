@@ -1,4 +1,4 @@
-"""The checks a `pytorch` build's repository is held to (D216 (3), D217).
+"""The checks a `pytorch` build's repository is held to (D216 (3), D217, D236).
 
 Pure: given a repository's file list with sizes and the text of its JSON files — read by the
 caller, never fetched here — it decides the task from the repository's own classes, refuses
@@ -7,8 +7,10 @@ would fetch, and sums their size. The pool runs it when a build is added; the ma
 before it fetches the weights, and `check_tree` on the files it fetched before it loads them.
 
 This file is in both packages, the pool's and the agent's, byte for byte (the two depend on
-neither; a test holds them equal), as is what each task accepts, `pytorch_tasks.json` — read as
-the package's own resource, so it is found inside the archive the agent ships in too. A refusal
+neither; a test holds them equal), as are what each task is, `pytorch_tasks.json`, and what its
+libraries ship, `pytorch_classes.json` (written by `tools/pytorch-classes` from the locked
+versions, never by hand: D236) — each read as the package's own resource, so it is found inside
+the archive the agent ships in too. A refusal
 is said in fixed words: nothing read from the repository is echoed but a class name or a path
 that matches a plain pattern.
 """
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 TASKS_NAME = "pytorch_tasks.json"
+CLASSES_NAME = "pytorch_classes.json"
 
 #: The fields of a JSON file that name a class (D216 (3)), wherever in the file they are.
 CLASS_FIELDS = ("_class_name", "architectures", "tokenizer_class", "processor_class",
@@ -40,6 +43,9 @@ OTHER_WEIGHTS = (".msgpack", ".onnx", ".onnx_data", ".h5", ".gguf")
 #: The precision variants a build may name (D216 (2)).
 VARIANTS = ("fp16",)
 
+#: Never a class a build may name, whatever the libraries export: the generic loaders, which resolve
+#: a class from the repository's own words (D216 (3)).
+NEVER = re.compile(r"^(DiffusionPipeline|Auto(?!encoder)[A-Za-z0-9_]*|pipeline)$")
 #: A class name shown in a refusal: an identifier, nothing else.
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
 #: A path shown in a refusal: plain characters only.
@@ -75,28 +81,40 @@ class Checked:
     encoder_bytes: int = 0
     #: The components those files are in, by folder.
     encoders: tuple[str, ...] = ()
+    #: The (library, class) pairs model_index.json names for its components — what the machine's
+    #: server is told it may load for this build, and nothing more (D236).
+    components: tuple[tuple[str, str], ...] = ()
+
+
+def _resource(name: str) -> Any:
+    from importlib import resources
+
+    return json.loads(resources.files(__package__).joinpath(name).read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def library() -> dict[str, Any]:
+    """What the engine's libraries ship, as `tools/pytorch-classes` wrote it (D236)."""
+    return _resource(CLASSES_NAME)
 
 
 @lru_cache(maxsize=1)
 def tasks() -> dict[str, dict[str, Any]]:
-    """Each task's library, classes, file patterns, roles and predict shape."""
-    from importlib import resources
-
-    return json.loads(resources.files(__package__).joinpath(TASKS_NAME).read_text(encoding="utf-8"))["tasks"]
+    """Each task's library, roles, predict shape and the pipelines it may load in turns — and,
+    from what its libraries ship (D236), the pipelines and classes it accepts and the files it
+    fetches: its own patterns and the files the libraries' tokenizers read."""
+    shipped = library()
+    found = {}
+    for name, spec in _resource(TASKS_NAME)["tasks"].items():
+        registry = shipped["tasks"].get(name, {})
+        found[name] = {**spec, "pipelines": list(registry.get("pipelines", ())),
+                       "classes": {lib: list(names) for lib, names in shipped["classes"].items()},
+                       "files": [*spec["files"], *shipped["tokenizer_files"]]}
+    return found
 
 
 def task_names() -> tuple[str, ...]:
     return tuple(tasks())
-
-
-def allowed_classes(task: str) -> frozenset[str]:
-    """Every class name the task accepts in any field: its top-level classes and every
-    component's, each library's together."""
-    spec = tasks()[task]
-    found = set(spec["pipelines"]) | set(spec["models"])
-    for names in spec["classes"].values():
-        found |= set(names)
-    return frozenset(found)
 
 
 def shown(text: Any, pattern: re.Pattern[str] = _IDENTIFIER) -> str:
@@ -166,7 +184,7 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
 
     for path in sorted(p for p in chosen if p.endswith(".json")):
         parsed = _read(json_texts, path)
-        _check_classes(parsed, allowed_classes(task), path)
+        _check_classes(parsed, path)
         if _INDEX_FILE.match(path.rsplit("/", 1)[-1]):
             _shards_are_chosen(path, parsed, chosen)
     turns = spec.get("in_turns") or {}
@@ -176,8 +194,10 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
                                 if key in components and isinstance(value, list) and len(value) == 2
                                 and value[1] in turns.get("encoders", ())))
     encoder_bytes = sum(size for path, size in chosen.items() if path.split("/", 1)[0] in encoders)
+    pairs = tuple(sorted({(value[0], value[1]) for key, value in index.items()
+                          if key in components and isinstance(value, list) and len(value) == 2}))
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
-                   encoder_bytes=encoder_bytes, encoders=encoders)
+                   encoder_bytes=encoder_bytes, encoders=encoders, components=pairs)
 
 
 #: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.
@@ -236,7 +256,7 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
             # A list here is how a community pipeline is fetched and imported from the hub.
             raise Refused("model_index.json's _class_name is not one class name")
         for task, spec in tasks().items():
-            if name in spec["pipelines"]:
+            if name in spec["pipelines"] and not NEVER.match(name):
                 return task, name
         raise Refused(f"the pipeline {shown(name)} is on no task's list")
     if "config.json" in files:
@@ -292,7 +312,7 @@ def _components(index: dict[str, Any], spec: dict[str, Any], task: str) -> set[s
             continue
         if not isinstance(library, str) or not isinstance(name, str):
             raise Refused(f"model_index.json names the component {shown(key)} by an incomplete pair")
-        if name not in spec["classes"].get(library, ()):
+        if name not in spec["classes"].get(library, ()) or NEVER.match(name):
             raise Refused(f"the component class {shown(name)} of the library {shown(library)} is not on {task}'s list")
         if not _IDENTIFIER.match(key):
             raise Refused("model_index.json names a component folder that is not a plain name")
@@ -342,9 +362,12 @@ def _component_has_its_files(component: str, files: Mapping[str, int], chosen: M
         raise Refused(f"the component {component} has no safetensors weights; a pytorch build loads safetensors")
 
 
-def _check_classes(value: Any, allowed: frozenset[str], path: str) -> None:
+def _check_classes(value: Any, path: str) -> None:
     """Every key and class field of one JSON file, at any depth up to `MAX_DEPTH` — walked with a
-    stack of its own, so no file can exhaust the interpreter's."""
+    stack of its own, so no file can exhaust the interpreter's. A class field may name no generic
+    loader (D216 (3)); any other class it names, the libraries load only if they ship it, and every
+    class they ship but those is one a build may use (D236) — a name they do not ship, as an older
+    repository's `CLIPFeatureExtractor` under transformers 5, loads nothing."""
     stack = [(value, 0)]
     while stack:
         value, depth = stack.pop()
@@ -364,7 +387,9 @@ def _check_classes(value: Any, allowed: frozenset[str], path: str) -> None:
                 for name in names:
                     if not isinstance(name, str):
                         raise Refused(f"{shown(path, _PLAIN_PATH)}'s {key} is not a class name")
-                    if name not in allowed:
-                        raise Refused(f"{shown(path, _PLAIN_PATH)} names the class {shown(name)}, which is not "
-                                      "on the task's list")
+                    if not _IDENTIFIER.match(name):
+                        raise Refused(f"{shown(path, _PLAIN_PATH)}'s {key} is not a class name")
+                    if NEVER.match(name):
+                        raise Refused(f"{shown(path, _PLAIN_PATH)} names the class {shown(name)}, a generic "
+                                      "loader, which a pytorch build never uses")
             stack.append((item, depth + 1))

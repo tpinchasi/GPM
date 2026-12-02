@@ -339,7 +339,8 @@ class TorchRuntime:
 
 
 def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> Any:
-    """A text-to-image build, loaded on the device by the task's concrete classes only — without the
+    """A text-to-image build, loaded on the device by its own concrete classes only — those its plan
+    names, which the agent found among what the libraries ship (D236) — without the
     components named in `leave_out`, which the pipeline is given as None (D235)."""
     import diffusers
     import transformers

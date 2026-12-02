@@ -266,8 +266,10 @@ hosts:
 
 **What happens.** The agent reads the repository's JSON files at that commit and checks them
 before any weights move: a repository with Python files, pickle-only weights, custom code
-(`auto_map`), a quantised build (`quantization_config`) or a class not on the task's list is
-refused there, saying why. Then it fetches only the safetensors, JSON and tokenizer files the task
+(`auto_map`), a quantised build (`quantization_config`), a pipeline or class the engine's libraries
+do not ship, or a generic loader (`Auto*`) is refused there, saying why. Any pipeline diffusers
+registers for text to image is accepted (D236) — FLUX.1 and FLUX.2, Qwen-Image, Z-Image, Stable
+Diffusion and more — with no change to GPM. Then it fetches only the safetensors, JSON and tokenizer files the task
 takes — never `.bin`, `.pt`, `.ckpt`, `.pkl` or `.py` — checks the fetched files again, and starts
 its server, which loads the model offline, safetensors only, by the task's own classes.
 
