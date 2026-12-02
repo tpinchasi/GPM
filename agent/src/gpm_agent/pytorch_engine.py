@@ -657,7 +657,7 @@ class PytorchFacts:
                 yield progress
         texts = {p: (directory / p).read_bytes() for p in texts_wanted}
         checked = pytorch_builds.check_repository(spec["task"], sizes, texts, variant=spec["variant"],
-                                                  include=spec["include"])
+                                                  include=spec["include"], repository=spec["hub"])
         for path in set(texts_wanted) - set(checked.files):
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
         # A build that could never load here, not even on an empty machine, is refused before its
@@ -687,7 +687,7 @@ class PytorchFacts:
                 self._checked.clear()
             try:
                 self._checked[key] = pytorch_builds.check_tree(spec["task"], directory, variant=spec["variant"],
-                                                               include=spec["include"])
+                                                               include=spec["include"], repository=spec["hub"])
             except pytorch_builds.Refused as no:
                 self._checked[key] = f"its files on this machine were refused before loading: {no}"
             except OSError as exc:
@@ -780,6 +780,9 @@ class PytorchFacts:
             }
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
+            if checked.modular is not None:
+                # A modular pipeline (D239): its blocks, the steps left out and the components kept.
+                builds[tag]["modular"] = checked.modular
         self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
 

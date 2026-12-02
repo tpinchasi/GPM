@@ -1471,3 +1471,134 @@ def test_a_request_that_never_ran_a_turn_is_not_measured_by_the_last_one(tmp_pat
     with pytest.raises(BadInput):
         made.predict("flux", {"prompt": "x", "negative_prompt": "y", "width": 1024, "height": 1024}, never_gone)
     assert build.peak == 32 * GB, "refused before it drew: nothing measured"
+
+
+# --- a modular pipeline (D239) ---
+
+
+def stand_in_modular(monkeypatch, calls):
+    """Libraries shaped as diffusers' modular pipelines are: blocks of named steps, a pipeline made
+    from them that takes its components afterwards, inputs by name."""
+    class PreTrainedModel:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            calls.append((cls.__name__, path, kwargs))
+            return cls()
+
+    class Encoder(PreTrainedModel):
+        pass
+
+    class Processor:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            calls.append((cls.__name__, path, kwargs))
+            return cls()
+
+    class ModelMixin:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            calls.append((cls.__name__, path, kwargs))
+            return cls()
+
+    class Painter(ModelMixin):
+        pass
+
+    class Built:
+        def __init__(self, steps):
+            self.steps, self.given, self.moved, self.asked = steps, {}, [], []
+
+        def update_components(self, **components):
+            self.given.update(components)
+
+        def to(self, device):
+            self.moved.append(device)
+
+        def __call__(self, prompt, output, **kwargs):
+            self.asked.append({"prompt": prompt, "output": output, **kwargs})
+            return [Picture()]
+
+    class ModularPipelineBlocks:
+        pass
+
+    class DrawBlocks(ModularPipelineBlocks):
+        def __init__(self):
+            self.sub_blocks = {"upsample": "u", "encode": "e", "draw": "d"}
+            self.inputs = [types.SimpleNamespace(name="prompt", default=None),
+                           types.SimpleNamespace(name="num_inference_steps", default=16),
+                           types.SimpleNamespace(name="height", default=None),
+                           types.SimpleNamespace(name="width", default=None),
+                           types.SimpleNamespace(name="generator", default=None)]
+
+        def init_pipeline(self):
+            return Built(list(self.sub_blocks))
+
+    class DrawModularPipeline:
+        default_blocks_name = "DrawBlocks"
+
+    transformers = types.ModuleType("transformers")
+    transformers.PreTrainedModel, transformers.Encoder, transformers.Processor = PreTrainedModel, Encoder, Processor
+    diffusers = types.ModuleType("diffusers")
+    diffusers.ModelMixin, diffusers.Painter = ModelMixin, Painter
+    diffusers.DrawBlocks, diffusers.DrawModularPipeline = DrawBlocks, DrawModularPipeline
+    modular = types.ModuleType("diffusers.modular_pipelines")
+    modular.ModularPipelineBlocks = ModularPipelineBlocks
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setitem(sys.modules, "diffusers", diffusers)
+    monkeypatch.setitem(sys.modules, "diffusers.modular_pipelines", modular)
+
+
+def modular_entry(tmp_path):
+    (tmp_path / "modular_model_index.json").write_text(json.dumps(
+        {"_class_name": "DrawModularPipeline", "_blocks_class_name": "DrawBlocks"}))
+    return {**entry("m", GB), "path": str(tmp_path), "pipeline": "DrawModularPipeline", "dtype": "bfloat16",
+            "classes": {"pipelines": ["DrawModularPipeline"], "transformers": ["Encoder", "Processor"],
+                        "diffusers": ["Painter"]},
+            "modular": {"blocks": "DrawBlocks", "drop": ["upsample"], "components": {
+                "text_encoder": ["transformers", "Encoder", "text_encoder"],
+                "tokenizer": ["transformers", "Processor", "text_encoder"],
+                "transformer": ["diffusers", "Painter", "transformer"]}}}
+
+
+def test_a_modular_build_is_made_from_its_blocks_without_the_steps_left_out_and_its_own_components(tmp_path, monkeypatch):
+    calls = []
+    stand_in_modular(monkeypatch, calls)
+    made = pytorch_server.load_build(modular_entry(tmp_path), Runtime())
+    built = made.pipeline
+    assert built.steps == ["encode", "draw"], "the step that needs another repository is left out"
+    assert set(built.given) == {"text_encoder", "tokenizer", "transformer"} and built.moved == ["mps"]
+    by_name = {name: (path, kwargs) for name, path, kwargs in calls}
+    assert by_name["Encoder"] == (str(tmp_path / "text_encoder"), {
+        "dtype": "bfloat16", "use_safetensors": True, "local_files_only": True, "trust_remote_code": False,
+        "attn_implementation": "sdpa"})
+    assert by_name["Painter"] == (str(tmp_path / "transformer"),
+                                  {"torch_dtype": "bfloat16", "use_safetensors": True, "local_files_only": True})
+    assert by_name["Processor"] == (str(tmp_path / "text_encoder"), {"local_files_only": True, "trust_remote_code": False})
+    answer = pytorch_server.text_to_image(made, {"prompt": "a plane", "width": 64, "height": 48, "seed": 1},
+                                          Runtime(), lambda: None)
+    assert answer["steps"] == 16, "its blocks' own default steps, said back"
+    assert built.asked[-1]["output"] == "images" and built.asked[-1]["width"] == 64
+    with pytest.raises(pytorch_server.BadInput, match="guidance"):
+        pytorch_server.text_to_image(made, {"prompt": "x", "guidance": 2.0}, Runtime(), lambda: None)
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    (lambda e: e["modular"].update(blocks="OtherBlocks"), "not the ones"),
+    (lambda e: e["modular"].update(drop=["nonesuch"]), "do not have"),
+    (lambda e: e["modular"]["components"].update(text_encoder=["transformers", "AutoModel", "text_encoder"]),
+     "not one this task loads"),
+    (lambda e: e["classes"].update(transformers=["Processor"]), "Encoder is not one this task loads"),
+])
+def test_a_modular_build_is_refused_by_the_server_unless_its_plan_holds(tmp_path, monkeypatch, change, said):
+    stand_in_modular(monkeypatch, [])
+    planned = modular_entry(tmp_path)
+    change(planned)
+    with pytest.raises(ModelFault, match=said):
+        pytorch_server.load_build(planned, Runtime())
+
+
+def test_the_server_refuses_a_modular_plan_of_other_than_plain_names(tmp_path):
+    planned = modular_entry(tmp_path)
+    pytorch_server._checked_entry("m", planned)
+    planned["modular"]["components"]["vae"] = ["diffusers", "Painter", "../vae"]
+    with pytest.raises(ModelFault, match="plain names"):
+        pytorch_server._checked_entry("m", planned)

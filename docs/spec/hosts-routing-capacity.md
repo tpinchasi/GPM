@@ -734,6 +734,17 @@ catalog:
     `feature_extractor_type` anywhere. Any other name there is let through: the libraries load only
     a class they ship, and one they do not ship loads nothing.
 
+  **A modular pipeline** (D239) is read from `modular_model_index.json` where there is no
+  `model_index.json`: its `_class_name` on the task's modular list (pipelines whose blocks give
+  pictures from a prompt alone), its `_blocks_class_name` the one diffusers builds it from. The check
+  is told the build's repository: a component the index names from it (and no other commit) is kept —
+  a plain folder, a class the libraries ship, of the build's variant — and one from another repository
+  is left out, never fetched, with the one step that needs it, where that step only rewrites the
+  prompt and the pipeline without it still needs a prompt alone; every component a remaining step
+  needs must be kept or made by the library, and a kept one no remaining step needs is not fetched.
+  Otherwise the build is refused. An index carrying settings of its own is refused. The files chosen
+  are the kept components' folders' and the index.
+
   The files chosen are those in the folders `model_index.json` names, plus `model_index.json`,
   whose names match the task's patterns (`*.safetensors`, `*.json`) or are a file the libraries'
   tokenizers read (`merges.txt`, `spiece.model`, `tokenizer.model`, `vocab.txt`,

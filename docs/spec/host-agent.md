@@ -292,6 +292,16 @@ The agent keeps it by the build's directory and precision in its state directory
 and reports it as measured (`models_loaded_sizes`); the pool keeps the most by commit and sends it
 back. A figure the server could not read is never reported as measured.
 
+**A modular pipeline** (D239): the plan names its blocks, the steps left out and each component kept
+(its library, class and folder). The server makes the blocks diffusers builds its pipeline class from,
+takes out those steps, makes the pipeline from them with no repository, and loads each kept component
+from its folder by its own class — models in the build's precision, safetensors only, local files
+only, `trust_remote_code=False`, `attn_implementation="sdpa"`; tokenizers and processors from their
+files — then moves it to the GPU whole. A request's steps, size, guidance and negative prompt go to the
+blocks by the names they take (one they do not take is refused), and what it does not say is the
+blocks' own default. Modular
+pipelines call back after no step, so a request is stopped only between pictures.
+
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
 encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder

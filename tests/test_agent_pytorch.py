@@ -1159,3 +1159,51 @@ async def test_a_header_is_read_from_the_hub_only_as_it_should_be(answer):
         assert pytorch_builds.loaded_bytes(found, "float16") == 8, "the file read from its start, only so far"
     else:
         assert found is None
+
+
+# --- a modular pipeline from one repository (D239) ---
+
+
+def modular_repository() -> dict[str, bytes]:
+    """A modular pipeline's repository, its upsampler another repository's, its weights stand-ins."""
+    def entry(library, name, folder, repository=REPO):
+        return [library, name, {"pretrained_model_name_or_path": repository, "revision": None, "subfolder": folder,
+                                "type_hint": [library, name], "variant": None}]
+
+    index = {"_blocks_class_name": "Flux3DistilledAutoBlocks", "_class_name": "Flux3DistilledModularPipeline",
+             "text_encoder": entry("transformers", "Qwen3VLForConditionalGeneration", "text_encoder"),
+             "tokenizer": entry("transformers", "Qwen3VLProcessor", "text_encoder"),
+             "transformer": entry("diffusers", "Flux3Transformer2DModel", "transformer"),
+             "vae": entry("diffusers", "AutoencoderKLFlux2", "vae"),
+             "prompt_upsampler": entry("transformers", "Qwen3_5ForConditionalGeneration", "", "owner/upsampler"),
+             "prompt_upsampler_processor": entry("transformers", "AutoProcessor", "", "owner/upsampler")}
+    return {
+        "modular_model_index.json": json.dumps(index).encode(), "model.safetensors": b"w" * 50,
+        "text_encoder/config.json": json.dumps({"architectures": ["Qwen3VLForConditionalGeneration"]}).encode(),
+        "text_encoder/model.safetensors": b"t" * 30, "text_encoder/tokenizer.json": b"{}",
+        "text_encoder/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer"}).encode(),
+        "transformer/config.json": json.dumps({"_class_name": "Flux3Transformer2DModel"}).encode(),
+        "transformer/diffusion_pytorch_model.safetensors": b"x" * 40,
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderKLFlux2"}).encode(),
+        "vae/diffusion_pytorch_model.safetensors": b"v" * 10,
+    }
+
+
+async def test_a_modular_pipeline_is_fetched_without_another_repositorys_parts_and_planned_by_its_blocks(tmp_path):
+    hub = Hub(modular_repository())
+    engine = engine_for(tmp_path, hub, spec={**SPEC, "dtype": "bfloat16"})
+    await pull(engine)
+    assert "model.safetensors" not in hub.fetched(), "nothing at the root"
+    assert not [r for r in hub.seen if "upsampler" in str(r.url)], "the other repository is never asked"
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["pipeline"] == "Flux3DistilledModularPipeline"
+    assert build["modular"] == {"blocks": "Flux3DistilledAutoBlocks", "drop": ["prompt_upsampler"], "components": {
+        "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration", "text_encoder"],
+        "tokenizer": ["transformers", "Qwen3VLProcessor", "text_encoder"],
+        "transformer": ["diffusers", "Flux3Transformer2DModel", "transformer"],
+        "vae": ["diffusers", "AutoencoderKLFlux2", "vae"]}}
+    assert build["classes"] == {"pipelines": ["Flux3DistilledModularPipeline"],
+                                "diffusers": ["AutoencoderKLFlux2", "Flux3Transformer2DModel"],
+                                "transformers": ["Qwen3VLForConditionalGeneration", "Qwen3VLProcessor"]}

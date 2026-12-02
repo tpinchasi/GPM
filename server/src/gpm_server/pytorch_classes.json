@@ -2644,6 +2644,1892 @@
  },
  "tasks": {
   "text-to-image": {
+   "modular": {
+    "AnimaModularPipeline": {
+     "blocks": "AnimaAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "strength",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "t5_tokenizer",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_qwen_attention_mask",
+        "negative_qwen_prompt_embeds",
+        "negative_t5_attention_mask",
+        "negative_t5_input_ids",
+        "qwen_attention_mask",
+        "qwen_prompt_embeds",
+        "t5_attention_mask",
+        "t5_input_ids"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "qwen_attention_mask",
+        "qwen_prompt_embeds",
+        "t5_attention_mask",
+        "t5_input_ids"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "height",
+        "image_latents",
+        "width"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "text_conditioner",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_latents",
+        "latents",
+        "negative_prompt_embeds",
+        "num_inference_steps",
+        "padding_mask",
+        "prompt_embeds",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "ErnieImageModularPipeline": {
+     "blocks": "ErnieImageAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "latents",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "pe_system_prompt",
+      "pe_temperature",
+      "pe_top_p",
+      "prompt",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor",
+      "pachifier"
+     ],
+     "steps": [
+      {
+       "components": [
+        "pe",
+        "pe_tokenizer"
+       ],
+       "gives": [
+        "height",
+        "prompt",
+        "width"
+       ],
+       "name": "prompt_enhancer",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "height",
+        "latents",
+        "negative_text_bth",
+        "negative_text_lens",
+        "num_inference_steps",
+        "text_bth",
+        "text_lens",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "pachifier",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2KleinBaseModularPipeline": {
+     "blocks": "Flux2KleinBaseAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_txt_ids",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2KleinModularPipeline": {
+     "blocks": "Flux2KleinAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2ModularPipeline": {
+     "blocks": "Flux2AutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux3DistilledModularPipeline": {
+     "blocks": "Flux3DistilledAutoBlocks",
+     "inputs": [
+      "boxes",
+      "generator",
+      "height",
+      "image",
+      "image_cond_latents",
+      "latents",
+      "max_new_tokens",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "reference_crop",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor",
+      "scheduler"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_cond_latents",
+        "reference_crop"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_cond_hidden_states",
+        "image_cond_ids",
+        "image_cond_latents",
+        "img_ids",
+        "latents",
+        "noise_pred",
+        "num_inference_steps",
+        "prompt_embeds",
+        "reference_crop",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux3ModularPipeline": {
+     "blocks": "Flux3AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "boxes",
+      "generator",
+      "height",
+      "image",
+      "image_cond_latents",
+      "latents",
+      "max_new_tokens",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "reference_crop",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor",
+      "scheduler"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_cond_latents",
+        "reference_crop"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_cond_hidden_states",
+        "image_cond_ids",
+        "image_cond_latents",
+        "img_ids",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_txt_ids",
+        "noise_pred",
+        "num_inference_steps",
+        "prompt_embeds",
+        "reference_crop",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "FluxKontextModularPipeline": {
+     "blocks": "FluxKontextAutoBlocks",
+     "inputs": [
+      "_auto_resize",
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_area",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "sigmas",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "height",
+        "image_height",
+        "image_width",
+        "img_ids",
+        "latents",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "FluxModularPipeline": {
+     "blocks": "FluxAutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "resized_image",
+      "sigmas",
+      "strength",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "image_height",
+        "image_width",
+        "img_ids",
+        "initial_noise",
+        "latents",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Ideogram4ModularPipeline": {
+     "blocks": "Ideogram4AutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_schedule",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "mu",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_upsampling",
+      "prompt_upsampling_temperature",
+      "std",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_enhancer_head",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsample",
+       "requires_without": [
+        "height",
+        "prompt",
+        "width"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "text_features",
+        "text_lengths"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer",
+        "unconditional_transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "gw",
+        "indicator",
+        "latents",
+        "negative_indicator",
+        "negative_position_ids",
+        "negative_prompt_embeds",
+        "negative_segment_ids",
+        "num_image_tokens",
+        "position_ids",
+        "prompt_embeds",
+        "segment_ids",
+        "text_features",
+        "text_lengths",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Krea2ModularPipeline": {
+     "blocks": "Krea2AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_seq_len",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "position_ids",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "Krea2TurboModularPipeline": {
+     "blocks": "Krea2TurboAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_seq_len",
+        "latents",
+        "position_ids",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "MiniMaxH3ImageModularPipeline": {
+     "blocks": "MiniMaxH3ImageBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "latents",
+      "min_generation_area",
+      "output_type",
+      "prompt",
+      "reference_images",
+      "reference_latents",
+      "reference_noise",
+      "vision_images",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "reference_images",
+        "vision_images"
+       ],
+       "name": "before_encode",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "vae"
+       ],
+       "gives": [
+        "reference_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "height",
+        "image_indices",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_reference_rows",
+        "output_height",
+        "output_width",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "PH3ImageModularPipeline": {
+     "blocks": "PH3ImageBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "condition_latents",
+      "generator",
+      "height",
+      "image",
+      "latents",
+      "max_new_tokens",
+      "output_type",
+      "prompt",
+      "reference_images",
+      "sigmas",
+      "vision_images",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "height",
+        "reference_images",
+        "vision_images",
+        "width"
+       ],
+       "name": "before_encode",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_connector",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "vae"
+       ],
+       "gives": [
+        "condition_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "audio_scheduler",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "audio_indices",
+        "audio_latents",
+        "audio_noise_pred",
+        "audio_timesteps",
+        "condition_rows",
+        "height",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_audio_latents",
+        "num_condition_audio_rows",
+        "num_condition_video_rows",
+        "num_latent_frames",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "video_indices",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "QwenImage21ModularPipeline": {
+     "blocks": "QwenImage21AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_resolution",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "use_kv_cache",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor",
+        "processor",
+        "text_encoder"
+       ],
+       "gives": [
+        "image_pad_mask",
+        "negative_image_pad_mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "resized_image"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image",
+        "resized_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_pad_mask",
+        "image_width",
+        "img_shapes",
+        "latents",
+        "negative_image_pad_mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "num_inference_steps",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "QwenImage21TurboModularPipeline": {
+     "blocks": "QwenImage21TurboAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_resolution",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "use_kv_cache",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor",
+        "processor",
+        "text_encoder"
+       ],
+       "gives": [
+        "image_pad_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "resized_image"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image",
+        "resized_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_pad_mask",
+        "image_width",
+        "img_shapes",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "QwenImageModularPipeline": {
+     "blocks": "QwenImageAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "control_guidance_end",
+      "control_guidance_start",
+      "control_image",
+      "control_image_latents",
+      "controlnet_conditioning_scale",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "mask_image",
+      "mask_overlay_kwargs",
+      "max_sequence_length",
+      "negative_prompt",
+      "negative_prompt_embeds",
+      "negative_prompt_embeds_mask",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "padding_mask_crop",
+      "processed_mask_image",
+      "prompt",
+      "prompt_embeds",
+      "prompt_embeds_mask",
+      "sigmas",
+      "strength",
+      "width"
+     ],
+     "made": [
+      "control_image_processor",
+      "guider",
+      "image_mask_processor",
+      "image_processor",
+      "pachifier"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_mask_processor",
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "mask_overlay_kwargs",
+        "processed_image",
+        "processed_mask_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "control_image_processor",
+        "controlnet",
+        "vae"
+       ],
+       "gives": [
+        "control_image_latents"
+       ],
+       "name": "controlnet_vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "controlnet",
+        "guider",
+        "pachifier",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "control_image_latents",
+        "controlnet_keep",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_width",
+        "img_shapes",
+        "initial_noise",
+        "latents",
+        "mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "num_inference_steps",
+        "processed_mask_image",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_mask_processor",
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "StableDiffusion3ModularPipeline": {
+     "blocks": "StableDiffusion3AutoBlocks",
+     "inputs": [
+      "clip_skip",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "mu",
+      "negative_prompt",
+      "negative_prompt_2",
+      "negative_prompt_3",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "prompt_3",
+      "sigmas",
+      "strength",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "text_encoder_3",
+        "tokenizer",
+        "tokenizer_2",
+        "tokenizer_3"
+       ],
+       "gives": [
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_height",
+        "image_width",
+        "initial_noise",
+        "latents",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "StableDiffusionXLModularPipeline": {
+     "blocks": "StableDiffusionXLAutoBlocks",
+     "inputs": [
+      "aesthetic_score",
+      "clip_skip",
+      "conditioning_scale",
+      "control_guidance_end",
+      "control_guidance_start",
+      "control_image",
+      "control_mode",
+      "controlnet_cond",
+      "controlnet_conditioning_scale",
+      "controlnet_keep",
+      "crops_coords",
+      "crops_coords_top_left",
+      "cross_attention_kwargs",
+      "denoising_end",
+      "denoising_start",
+      "dtype",
+      "eta",
+      "generator",
+      "guess_mode",
+      "height",
+      "image",
+      "image_latents",
+      "ip_adapter_embeds",
+      "ip_adapter_image",
+      "latents",
+      "mask",
+      "mask_image",
+      "masked_image_latents",
+      "negative_aesthetic_score",
+      "negative_crops_coords_top_left",
+      "negative_ip_adapter_embeds",
+      "negative_original_size",
+      "negative_prompt",
+      "negative_prompt_2",
+      "negative_target_size",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "original_size",
+      "output_type",
+      "padding_mask_crop",
+      "preprocess_kwargs",
+      "prompt",
+      "prompt_2",
+      "sigmas",
+      "strength",
+      "target_size",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "control_image_processor",
+      "feature_extractor",
+      "guider",
+      "image_processor",
+      "mask_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "feature_extractor",
+        "guider",
+        "image_encoder",
+        "unet"
+       ],
+       "gives": [
+        "ip_adapter_embeds",
+        "negative_ip_adapter_embeds"
+       ],
+       "name": "ip_adapter",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "mask_processor",
+        "vae"
+       ],
+       "gives": [
+        "crops_coords",
+        "image_latents",
+        "mask",
+        "masked_image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "control_image_processor",
+        "controlnet",
+        "guider",
+        "scheduler",
+        "unet",
+        "vae"
+       ],
+       "gives": [
+        "add_time_ids",
+        "batch_size",
+        "conditioning_scale",
+        "control_guidance_end",
+        "control_guidance_start",
+        "control_type",
+        "control_type_idx",
+        "controlnet_cond",
+        "controlnet_keep",
+        "dtype",
+        "guess_mode",
+        "ip_adapter_embeds",
+        "latent_timestep",
+        "latents",
+        "negative_add_time_ids",
+        "negative_ip_adapter_embeds",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "noise",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timestep_cond",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    }
+   },
    "pipelines": [
     "AuraFlowPipeline",
     "ChromaPipeline",

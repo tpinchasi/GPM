@@ -65,6 +65,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Collection, Optional
 
@@ -491,8 +492,90 @@ class InTurns:
         return answer
 
 
+class ModularDrawing:
+    """A modular pipeline built for one build (D239), called as a pipeline is: what a request asks
+    goes to the blocks by the name they take it by, and anything they do not take is refused."""
+
+    def __init__(self, pipeline: Any, inputs: dict[str, Any]) -> None:
+        self.pipeline = pipeline
+        #: The inputs its blocks take, each with its default.
+        self.inputs = inputs
+        steps = inputs.get("num_inference_steps")
+        #: The steps it draws in when a request names none: its blocks' own default.
+        self.default_steps: Optional[int] = steps if isinstance(steps, int) else None
+
+    def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
+                 height: Optional[int] = None, guidance_scale: Optional[float] = None,
+                 negative_prompt: Optional[str] = None, generator: Any = None) -> Any:
+        asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+                 "guidance_scale": guidance_scale, "negative_prompt": negative_prompt, "generator": generator}
+        given = {name: value for name, value in asked.items() if value is not None}
+        for name in given:
+            if name not in self.inputs:
+                raise BadInput(f"this build takes no {name}")
+        images = self.pipeline(prompt=prompt, output="images", **given)
+        return types.SimpleNamespace(images=list(images) if isinstance(images, (list, tuple)) else [images])
+
+
+def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
+    """A modular pipeline (D239): built from the blocks its plan names — the library's own for its
+    pipeline class — without the steps that need another repository's components, and given its
+    own components, each loaded here from its folder by its own class, from the local directory,
+    safetensors only, no code."""
+    import diffusers
+    import transformers
+    from diffusers.modular_pipelines import ModularPipelineBlocks
+
+    plan, name, allowed = entry["modular"], entry["pipeline"], entry["classes"]
+    pipeline_class = getattr(diffusers, name, None)
+    if name not in allowed.get("pipelines", ()) or _NEVER.match(name) or not isinstance(pipeline_class, type):
+        raise ModelFault(f"the pipeline class {name} is not one this task loads")
+    blocks_class = getattr(diffusers, plan["blocks"], None)
+    if (not isinstance(blocks_class, type) or not issubclass(blocks_class, ModularPipelineBlocks)
+            or getattr(pipeline_class, "default_blocks_name", None) != plan["blocks"]):
+        raise ModelFault(f"the blocks {plan['blocks']} are not the ones {name} is built from")
+    with open(os.path.join(entry["path"], "modular_model_index.json"), encoding="utf-8") as handle:
+        index = json.load(handle)
+    if index.get("_class_name") != name or index.get("_blocks_class_name") != plan["blocks"]:
+        raise ModelFault("modular_model_index.json names another pipeline than the one checked")
+    blocks = blocks_class()
+    for step in plan["drop"]:
+        if step not in blocks.sub_blocks:
+            raise ModelFault(f"the plan leaves out a step the blocks do not have: {step}")
+        blocks.sub_blocks.pop(step)
+    pipeline = blocks.init_pipeline()
+    dtype = runtime.dtype(entry["dtype"])
+    variant = entry.get("variant")
+    components: dict[str, Any] = {}
+    for key, (library, class_name, folder) in plan["components"].items():
+        if library not in ("diffusers", "transformers") or class_name not in allowed.get(library, ()) \
+                or _NEVER.match(class_name) or not _IDENTIFIER.match(folder):
+            raise ModelFault(f"the component class {class_name} is not one this task loads")
+        model_class = getattr(diffusers if library == "diffusers" else transformers, class_name, None)
+        if not isinstance(model_class, type):
+            raise ModelFault(f"the component class {class_name} is not one this task loads")
+        where = os.path.join(entry["path"], folder)
+        if library == "transformers" and issubclass(model_class, transformers.PreTrainedModel):
+            components[key] = model_class.from_pretrained(
+                where, dtype=dtype, use_safetensors=True, local_files_only=True, trust_remote_code=False,
+                attn_implementation="sdpa", **({"variant": variant} if variant else {}))
+        elif library == "diffusers" and issubclass(model_class, diffusers.ModelMixin):
+            components[key] = model_class.from_pretrained(
+                where, torch_dtype=dtype, use_safetensors=True, local_files_only=True,
+                **({"variant": variant} if variant else {}))
+        else:  # a tokenizer, processor or scheduler: read from its files, no weights
+            components[key] = model_class.from_pretrained(where, local_files_only=True, trust_remote_code=False)
+    pipeline.update_components(**components)
+    pipeline.to(runtime.device)
+    inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
+    return ModularDrawing(pipeline, inputs)
+
+
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
-    """A build as its plan says: in turns where the agent planned it so (D235), else whole."""
+    """A build as its plan says: a modular pipeline (D239), in turns where the agent planned it so
+    (D235), else whole."""
+    if entry.get("modular"):
+        return load_modular(entry, runtime)
     if entry.get("turns"):
         return InTurns(entry, runtime)
     return load_pipeline(entry, runtime)
@@ -642,6 +725,17 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: not a pipeline class this server loads")
     if not isinstance(entry.get("memory_bytes"), int) or entry["memory_bytes"] <= 0:
         raise ModelFault(f"{tag}: the plan says no memory it needs")
+    modular = entry.get("modular")
+    if modular is not None:
+        components = modular.get("components") if isinstance(modular, dict) else None
+        if (not isinstance(modular, dict) or not isinstance(modular.get("blocks"), str)
+                or not _IDENTIFIER.match(modular["blocks"]) or not isinstance(modular.get("drop"), list)
+                or not all(isinstance(k, str) and _IDENTIFIER.match(k) for k in modular["drop"])
+                or not isinstance(components, dict)
+                or not all(isinstance(k, str) and _IDENTIFIER.match(k) and isinstance(v, list) and len(v) == 3
+                           and all(isinstance(x, str) and _IDENTIFIER.match(x) for x in v)
+                           for k, v in components.items())):
+            raise ModelFault(f"{tag}: the plan names a modular pipeline by something other than plain names")
     turns = entry.get("turns")
     if turns is not None and (not isinstance(turns, list) or not turns
                               or not all(isinstance(k, str) and _IDENTIFIER.match(k) for k in turns)):
