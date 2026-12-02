@@ -25,7 +25,9 @@ an extra one), one `--exclude-newer` time for the run — and each pin's one whe
 tag order and checked against uv's digests. This tool borrows onnx-lock's and vllm-lock's own
 functions for that.
 
-Standalone: the standard library and `uv` on PATH. It reads PyPI and installs nothing.
+Standalone: the standard library and `uv` on PATH. It reads PyPI and installs nothing. Where a run
+moves diffusers or transformers, run `tools/pytorch-classes` with an engine of the new versions
+after it (D236): what the engine accepts is read from them, and a test refuses the old file.
 """
 
 from __future__ import annotations

@@ -294,7 +294,7 @@ async def test_a_fetch_refuses_a_revision_that_is_not_a_commit():
     (lambda d: (d / "vae" / "config.json").write_text(json.dumps({"_class_name": "AutoencoderKL",
                                                                   "auto_map": {"a": "b.C"}})), "custom code"),
     (lambda d: (d / "tokenizer" / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "AutoTokenizer"})),
-     "not on the task's list"),
+     "generic loader"),
     (lambda d: (d / "unet" / "weights.pt").write_bytes(b"x"), "unpickling"),
     (lambda d: (d / "extra.npy").write_bytes(b"x"), "not one of the files the task fetches"),
     (lambda d: (d / "vae" / "link.json").symlink_to("/etc/hosts"), "a link"),
@@ -332,7 +332,11 @@ async def test_the_plan_says_the_builds_classes_inputs_memory_and_residency(tmp_
     build = plan["builds"][TAG]
     assert plan["reserve_bytes"] == 6 * GB
     assert build["pipeline"] == "StableDiffusionXLPipeline" and build["pinned"] is True
-    assert build["classes"]["pipelines"] == pytorch_builds.tasks()["text-to-image"]["pipelines"]
+    # Only the build's own classes, as its model_index.json names them (D236).
+    index = json.loads((pathlib.Path(build["path"]) / "model_index.json").read_text())
+    own = sorted({(v[0], v[1]) for k, v in index.items() if not k.startswith("_") and isinstance(v, list) and v[0]})
+    assert build["classes"]["pipelines"] == ["StableDiffusionXLPipeline"]
+    assert sorted((lib, name) for lib, names in build["classes"].items() if lib != "pipelines" for name in names) == own
     assert build["inputs"] == pytorch_builds.tasks()["text-to-image"]["predict"]["inputs"]
     size = sum(f.stat().st_size for f in pathlib.Path(build["path"]).rglob("*") if f.is_file() and not f.name.startswith("."))
     assert build["memory_bytes"] == pytorch_engine.memory_estimate_bytes(size), "nothing better known: D207's estimate"

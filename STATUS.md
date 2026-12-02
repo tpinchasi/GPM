@@ -73,7 +73,15 @@ balance is counted down from (a typed balance can be older than the retention).
   dad, the child asleep); the plane from behind did not in four tries — the tail fin drawn at the
   front, then, with the prompt spelling out the anatomy, three seeds seen from the front, one with
   an extra plane and one with four engines. Gemini drew the plane from behind correctly from the
-  first, shorter wording.
+  first, shorter wording. FLUX.1-schnell was then removed from the Mac (2026-12-02, owner's word).
+- **D236 built on `feat/flux2-klein`** (owner, 2026-12-02: a model must not need code): a `pytorch`
+  build is accepted by what the locked diffusers and transformers ship — `pytorch_classes.json`,
+  written by `tools/pytorch-classes`, 56 text-to-image pipelines — not by hand-kept lists. gpm-agent
+  0.32.0, gpm-server 0.75.0. **Checked through the pool** on the branch: FLUX.2 [klein] 4B added by a
+  catalog entry alone (`flux2-klein` on `mac-pytorch`), 17.0 GB held, 25.7 GB at a 1024² picture, 47 s
+  with its load and 29 s after, beside the pool's other engines. Both of the owner's pictures right:
+  the dad an adult, and **the plane seen from behind** — the first local model to draw it.
+- **CI: docs-only pull requests skip the jobs that test code** (#147).
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -262,6 +270,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-02 | **D236** on the owner's "any model i use, i need to adjust the code? this is not acceptable": what a `pytorch` build may be is read from the locked libraries by a tool, not kept by hand. FLUX.2 [klein] 4B through the pool by a catalog entry alone: both pictures right, the plane from behind at last (29 s). The independent review found diffusers' renamed `CLIPFeatureExtractor`, the chat-template risk unnamed and D216's processor clause dropped silently: all fixed. CI: docs-only pull requests skip the tests (#147). FLUX.1-schnell removed from the Mac. |
 | 2026-12-02 | **D235 checked through the pool** (pictures drawn 2026-12-01): FLUX.1-schnell's two pictures and three more seeds of the plane drawn on `~/gpm-pool` (24.75 GB held, 7.71 GB a 1024² picture, 80–132 s); the bedtime picture right, the plane from behind never. SpaceGarage stopped and left stopped at the owner's word. Recorded (docs only). |
 | 2026-12-01 | FLUX.1-schnell run by hand on the Mac (the pool stopped): two processes, encoders then image model, peak 33.0 GB, 55 s a 1024² picture; the owner's prompts made more precise (the dad an adult, the plane from behind). **D235** on the owner's "build it": a build too large whole but not in its halves is loaded in turns. gpm-agent 0.31.0, gpm-server 0.74.0. |
 | 2026-12-01 | **D233 merged (#143)**, the pool restarted on it: the 768² SDXL pictures were refused at the load (whole 18.9 GB, 18.3–18.7 GB to spare). **D234** on the owner's "+ 2": a load for a known size needs what the build holds plus that size's figure, kept across restarts. gpm-agent 0.30.0. |

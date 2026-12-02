@@ -1,62 +1,16 @@
 {
-  "about": "The tasks of the engine pytorch (D216): for each, its library, the classes it accepts, the files it fetches, the roles of its repositories and its predict shape. Each task is a decision. The agent's package carries the same file, held equal by a test; neither the pool nor the hub can widen it.",
+  "about": "The tasks of the engine pytorch (D216): for each, its library, the files it fetches beside the tokenizers' own, the roles of its repositories, the pipelines it may load in turns and its predict shape. Each task is a decision. Which pipelines and classes it accepts is what its libraries ship, read from pytorch_classes.json (D236). The agent's package carries the same files, held equal by a test; neither the pool nor the hub can widen them.",
   "tasks": {
     "text-to-image": {
       "library": "diffusers",
       "roles": ["main"],
-      "pipelines": [
-        "StableDiffusionPipeline",
-        "StableDiffusionXLPipeline",
-        "StableDiffusion3Pipeline",
-        "FluxPipeline"
-      ],
       "models": [],
       "in_turns": {
         "about": "Pipelines a machine may load in turns where the whole would never fit it (D235): the image model held, the text encoders (these classes) loaded for each prompt and freed before drawing.",
         "pipelines": ["FluxPipeline"],
         "encoders": ["CLIPTextModel", "CLIPTextModelWithProjection", "T5EncoderModel"]
       },
-      "classes": {
-        "diffusers": [
-          "AutoencoderKL",
-          "UNet2DConditionModel",
-          "SD3Transformer2DModel",
-          "FluxTransformer2DModel",
-          "DDIMScheduler",
-          "DDPMScheduler",
-          "PNDMScheduler",
-          "EulerDiscreteScheduler",
-          "EulerAncestralDiscreteScheduler",
-          "HeunDiscreteScheduler",
-          "KDPM2DiscreteScheduler",
-          "KDPM2AncestralDiscreteScheduler",
-          "DPMSolverMultistepScheduler",
-          "DPMSolverSinglestepScheduler",
-          "DEISMultistepScheduler",
-          "UniPCMultistepScheduler",
-          "LCMScheduler",
-          "TCDScheduler",
-          "EDMEulerScheduler",
-          "EDMDPMSolverMultistepScheduler",
-          "FlowMatchEulerDiscreteScheduler",
-          "FlowMatchHeunDiscreteScheduler"
-        ],
-        "transformers": [
-          "CLIPTextModel",
-          "CLIPTextModelWithProjection",
-          "T5EncoderModel",
-          "CLIPTokenizer",
-          "CLIPTokenizerFast",
-          "T5Tokenizer",
-          "T5TokenizerFast",
-          "CLIPImageProcessor",
-          "CLIPFeatureExtractor"
-        ],
-        "stable_diffusion": [
-          "StableDiffusionSafetyChecker"
-        ]
-      },
-      "files": ["*.safetensors", "*.json", "merges.txt", "spiece.model"],
+      "files": ["*.safetensors", "*.json"],
       "predict": {
         "inputs": {
           "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 4000},

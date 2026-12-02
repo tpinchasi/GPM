@@ -150,14 +150,17 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       the run began, or none if any fails — including a resolution that pulls in `kernels`,
       `bitsandbytes`, `peft` or a quantiser, which it refuses. Read its summary (each set's diffusers
       and transformers versions and size) before committing `agent/src/gpm_agent/pytorch_sets/`, and
-      remove the sets of a version no longer supported.
+      remove the sets of a version no longer supported. **Where diffusers or transformers moved**, run
+      `tools/pytorch-classes` with the Python of an engine of the new versions (D236): it rewrites
+      `pytorch_classes.json` in both packages from what the libraries ship, and a test refuses the
+      file until it is run.
 
 - [ ] **Wheels with each GitHub release:** `uv build --package gpm-server --wheel`, and the same for
       `gpm-client` and `gpm-agent`, into an empty `dist/`; attach the three wheels to the release with
       a `SHA256SUMS` file. An installer that cannot build from source — an embeddable Python, whose
       isolated build cannot find `hatchling` — installs them as they are. Check each wheel holds
       what the package needs at run time: the console's static files, the agent's `vllm_sets/`, `onnx_sets/`,
-      `pytorch_sets/`, `pytorch_tasks.json` and `pytorch_server.py`.
+      `pytorch_sets/`, `pytorch_tasks.json`, `pytorch_classes.json` and `pytorch_server.py`.
 
 ## 4. Deliberately not promised at first release
 

@@ -693,8 +693,13 @@ catalog:
 
 - **`task`** is one of the engine's tasks, a closed list both packages carry
   (`pytorch_tasks.json`, the agent's copy the authority, the pool's held equal by a test). Each task
-  fixes its library, the classes it accepts, the files it fetches, the roles of its repositories and
-  its predict shape; a task is added by a decision and a release.
+  fixes its library, its file patterns, the roles of its repositories, the pipelines it may load in
+  turns and its predict shape; a task is added by a decision and a release. **What a task accepts is
+  what its locked libraries ship** (D236): `pytorch_classes.json`, in both packages, written by
+  `tools/pytorch-classes` from the locked diffusers and transformers and never by hand — the
+  pipelines diffusers registers for the task, the model, scheduler, tokenizer and processor classes
+  the two libraries export, and the files their tokenizers read. A model those libraries run needs
+  only a catalog entry; a newer library is taken by locking it and running the tool again.
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part
   a repository is, from the task's roles; unset, `main`. Text to image takes one repository
@@ -712,21 +717,27 @@ catalog:
   build is added. The agent runs the same code (the file is in both packages, byte for byte) on the
   repository's JSON files before it fetches any weights, and on the fetched tree before anything
   loads (host-agent §2.1). It reads pipelines' repositories: the task is the one whose
-  list holds `model_index.json`'s `_class_name`, and it must be the build's `task`. Refused, in fixed
-  words:
+  registry holds `model_index.json`'s `_class_name`, and it must be the build's `task`. Refused, in
+  fixed words:
   - any `.py` file in the repository;
   - a component whose weights are pickles only, or in another framework's format only;
   - an `adapter_config.json` in a component (it names another model to load);
   - any `auto_map` or `quantization_config`, at any depth of any JSON file chosen; a JSON key named
     twice; a JSON file over 16 MB or nested deeper than 64 levels;
-  - a class not on the task's list in `_class_name`, the (library, class) pairs of
-    `model_index.json` (`[null, null]` is an optional component left out), `architectures`,
-    `tokenizer_class`, `processor_class`, `image_processor_type` or `feature_extractor_type`; a
-    list-valued `_class_name`.
+  - a pipeline the task's registry does not hold, or a list-valued `_class_name`;
+  - a (library, class) pair of `model_index.json` that is not among the classes the libraries ship
+    (`[null, null]` is an optional component left out): diffusers' models and schedulers,
+    transformers' models, tokenizers and processors, or a model or tokenizer of one of diffusers'
+    pipeline modules (`["stable_diffusion", "StableDiffusionSafetyChecker"]`);
+  - a generic loader — `DiffusionPipeline`, `pipeline`, an `Auto*` class but `Autoencoder*` — named
+    in `_class_name`, `architectures`, `tokenizer_class`, `processor_class`, `image_processor_type` or
+    `feature_extractor_type` anywhere. Any other name there is let through: the libraries load only
+    a class they ship, and one they do not ship loads nothing.
 
   The files chosen are those in the folders `model_index.json` names, plus `model_index.json`,
-  whose names match the task's patterns (`*.safetensors`, `*.json` and named tokenizer files — for
-  text to image `merges.txt` and `spiece.model`). Weights and shards' indexes are taken of the
+  whose names match the task's patterns (`*.safetensors`, `*.json`) or are a file the libraries'
+  tokenizers read (`merges.txt`, `spiece.model`, `tokenizer.model`, `vocab.txt`,
+  `chat_template.jinja` and the rest of `tokenizer_files`). Weights and shards' indexes are taken of the
   build's variant only: with `variant: fp16`, only `*.fp16.safetensors` (and their shards, and
   `*.safetensors.index.fp16.json`); without, only those of no variant. Then `include` narrows them:
   a pattern of it matching none is refused, and so is one that leaves out anything but weights, a
