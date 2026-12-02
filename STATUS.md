@@ -22,9 +22,8 @@ Workloads give an app its own key, latency target and budget; trained models (ON
 container images) are served on `POST /v1/predict`. The console and the control API manage all of
 it. Stories S1, S2 and S4–S19 are built; S20 (the pool's own `pytorch` engine) has stages 1 and 2
 merged (#127, #128: an Apple-silicon Mac serves hub models on its GPU), and its memory fix D220 (#129).
-`main` is at gpm-server 0.66.0, gpm-client 0.14.0, gpm-agent 0.28.0 with D221 (an installed engine's
-server kept the agent's own, #130) and D222 (a request short of memory waits for it to settle),
-unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)).
+`main` is at gpm-server 0.74.0, gpm-client 0.15.0, gpm-agent 0.31.0 (since D221–D235 and S21–S22;
+see Next actions), unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)).
 
 **In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
 
@@ -40,19 +39,21 @@ balance is counted down from (a typed balance can be older than the retention).
 
 **Running on the owner's laptop:**
 - **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), hosts
-  `mac-gemma`, `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (SDXL base 1.0 fp16 on the
-  `pytorch` engine, `on_demand`; its agent's `reserve_memory_gb` is 6, the owner's choice), `anthropic`
+  `mac-gemma`, `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (SDXL base 1.0 fp16 and
+  FLUX.1-schnell bf16 on the `pytorch` engine, `on_demand`, FLUX in turns (D235); its agent's
+  `reserve_memory_gb` is 6, the owner's choice), `anthropic`, `gemini`, `openai`
   and `ollama-cloud`, the two-engine rented config (profiles `chat` on Ollama, `images` in a container;
-  Vast, RunPod and Verda on; no lease open); on gpm-server 0.66.0 / gpm-agent 0.27.0 since 2026-11-30
-  (D221 restarted its PyTorch server on its own, as designed). Started and stopped by its own `start.sh` /
+  Vast, RunPod and Verda on; no lease open); on main 256ef2b (gpm-server 0.74.0 / gpm-agent 0.31.0)
+  since 2026-12-01. Started and stopped by its own `start.sh` /
   `stop.sh`; nothing starts it at login.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
-  running again since 2026-11-21. It is not this repository's code; its console lacks everything
+  **stopped since 2026-12-01 at the owner's word** and left stopped (its launchd jobs booted out) to
+  give FLUX room. It is not this repository's code; its console lacks everything
   since 0.37.4.
 
 ## Next actions, in order
 
-- **S22 (#139) and D232 (#140) merged**; `~/gpm-pool` on main 6bb1cfa (gpm-server 0.73.0) with the Gemini host
+- **S22 (#139) and D232 (#140) merged**; `~/gpm-pool` (then on main 6bb1cfa, gpm-server 0.73.0) with the Gemini host
   moved to the native `gemini-api` engine, its key kept. **The owner's two `gemini-3-pro-image` pictures
   passed** (2026-12-01): a bedtime story and a plane over a sunset sea, 1024², $0.138 and $0.137 —
   each charged exactly Google's counts; one earlier try met Google's `503` "high demand", passed on
@@ -63,8 +64,16 @@ balance is counted down from (a typed balance can be older than the retention).
   for its picture's size. After the restart SDXL's cold load still asked for its whole 18.9 GB with
   18.3 GB to spare; with more memory free later both 768² pictures went through (80 s and 68 s; 768²
   took 6.79 GB, 0.43 GB more than D233's estimate). **D234** (gpm-agent 0.30.0) counts a load for the
-  size asked. **To do:** restart `~/gpm-pool` on 0.30.0; its first SDXL load still needs the whole
-  18.9 GB (nothing measured on it yet), and after that a cold load for 768² needs about 14 GB.
+  size asked. **D235** (#145, gpm-agent 0.31.0, gpm-server 0.74.0) loads FLUX.1-schnell in turns;
+  `~/gpm-pool` runs on it. SDXL's first cold load there still asks for its whole 18.9 GB (nothing
+  measured on it yet); after that a cold load for 768² needs about 14 GB. **FLUX through the pool**
+  (2026-12-01, Verified facts): it holds 24.75 GB and a 1024² picture 7.71 GB more; 131–132 s from
+  a cold load, 80–89 s after, with the machine's other engines
+  stopped and the reserve at 2 GB for the run. The bedtime picture matched the prompt (an adult
+  dad, the child asleep); the plane from behind did not in four tries — the tail fin drawn at the
+  front, then, with the prompt spelling out the anatomy, three seeds seen from the front, one with
+  an extra plane and one with four engines. Gemini drew the plane from behind correctly from the
+  first, shorter wording.
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -253,6 +262,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-02 | **D235 checked through the pool** (pictures drawn 2026-12-01): FLUX.1-schnell's two pictures and three more seeds of the plane drawn on `~/gpm-pool` (24.75 GB held, 7.71 GB a 1024² picture, 80–132 s); the bedtime picture right, the plane from behind never. SpaceGarage stopped and left stopped at the owner's word. Recorded (docs only). |
 | 2026-12-01 | FLUX.1-schnell run by hand on the Mac (the pool stopped): two processes, encoders then image model, peak 33.0 GB, 55 s a 1024² picture; the owner's prompts made more precise (the dad an adult, the plane from behind). **D235** on the owner's "build it": a build too large whole but not in its halves is loaded in turns. gpm-agent 0.31.0, gpm-server 0.74.0. |
 | 2026-12-01 | **D233 merged (#143)**, the pool restarted on it: the 768² SDXL pictures were refused at the load (whole 18.9 GB, 18.3–18.7 GB to spare). **D234** on the owner's "+ 2": a load for a known size needs what the build holds plus that size's figure, kept across restarts. gpm-agent 0.30.0. |
 | 2026-12-01 | **D233** on the owner's word, "fix the memory check for smaller pictures": a `pytorch` request is counted for its picture's size (smaller than one seen: scaled down by pixels), recorded only from a finished, guided picture drawn alone, kept across a restart beside the plan. The independent review found the cancelled-request and guidance cases; both fixed. gpm-agent 0.29.0. |
