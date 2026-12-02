@@ -213,7 +213,8 @@ def test_everything_written_is_owner_only():
 
 def test_the_deliberate_non_goals_are_in_user_facing_documentation():
     """Spec: 'Each is stated in user-facing documentation, not only here.' The one that matters
-    most is that a rented host's operator can read everything sent to it."""
+    most is that a rented host's operator can read everything sent to it. CI counts the two
+    documents read here as code, so a pull request changing only them still runs this."""
     root = pathlib.Path(__file__).resolve().parents[1]
     for name in ("SECURITY.md", "docs/quickstart-renting.md"):
         text = (root / name).read_text().lower()

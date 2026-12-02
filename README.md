@@ -216,7 +216,9 @@ that moves under them — load that climbs and stops, machines that come and go,
 mid-answer, a provider that goes quiet, a supervisor restarted under traffic. It is the merge
 gate for a change to renting, allocation or recovery: CI runs it on a pull request that carries
 the `simulation` label, and on every supported Python weekly and on request. Every pull request
-gets the default suite, lint, the version check, the secret scan and the dependency audit.
+gets the default suite, lint, the version check, the secret scan and the dependency audit;
+one that changes only documentation gets the secret scan and the version check (and the simulation,
+if labelled).
 
 ## Layout
 

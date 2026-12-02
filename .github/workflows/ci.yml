@@ -6,6 +6,8 @@ name: CI
 # - every pull request: the default suite on one Python, lint, the version check, the secret
 #   scan, the dependency audit, and the no-spending guard — about five minutes — and on Windows,
 #   the tests written to hold on every system;
+# - a pull request that changes only documentation: the secret scan and the version check alone,
+#   and the simulation if it is labelled (see `changes` below);
 # - a pull request labelled `simulation`: the whole-pool simulation as well — the gate for a
 #   change to the supervisor's renting, allocation or recovery, which is where a long run finds
 #   what a unit test cannot;
@@ -33,10 +35,49 @@ permissions:
   pull-requests: read
 
 jobs:
+  changes:
+    # Whether a pull request changes anything but documentation. The jobs that test the code
+    # skip one that changes only Markdown files and what is under docs/; the secret scan still
+    # runs, because a key pasted into a document is published too. A document something reads
+    # counts as code: SECURITY.md and docs/quickstart-renting.md (tests/test_threat_model.py),
+    # and the two packages' READMEs (their pyproject's `readme`, read when they are built). A
+    # new test that reads a document must add it to the list below by hand. A move is read as a
+    # deletion and an addition, so a file moved into docs/ still counts where it came from. The
+    # weekly and on-request runs always test everything.
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: look
+        name: does this change anything but documentation
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # The checkout is the pull request merged into its base: its first parent is the base.
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          code=false
+          [ -z "$changed" ] && code=true
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              SECURITY.md|docs/quickstart-renting.md|client/README.md|agent/README.md) code=true ;;
+              *.md|docs/*) ;;
+              *) code=true ;;
+            esac
+          done <<< "$changed"
+          echo "$changed"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   tests:
     # The whole default suite runs with no GPU and no cloud account — that is the point of the
     # fake provider and the fake engine, and CI is where it stays true. One Python per pull
     # request; every supported one on the weekly run.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -55,6 +96,8 @@ jobs:
     # embeddable Python, with no console under pythonw, and the agent on the owner's own PC
     # (D154, D163). Windows minutes cost twice Linux's, so this runs the tests written to hold on
     # every system — processes, the pool's secrets, the agent on Windows — not the whole suite.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -111,6 +154,8 @@ jobs:
           fi
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,6 +168,8 @@ jobs:
   no-spending-in-ci:
     # A test that could reach a real provider must not exist in the default suite. If this job
     # ever fails, something that can spend money became reachable without an opt-in marker.
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -172,6 +219,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   dependencies:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
