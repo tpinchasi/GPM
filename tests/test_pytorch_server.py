@@ -585,8 +585,9 @@ def test_the_server_refuses_in_words(http, body, status, said):
 
 def test_the_server_refuses_a_body_too_large_and_a_path_it_does_not_serve(http):
     assert http.post("/v1/predict", content=b"{" + b" " * (pytorch_server.MAX_BODY + 1) + b"}",
-                     headers={"Content-Type": "application/json"}).status_code == 413
-    assert http.get("/v1/other").status_code == 404
+                     headers={"Content-Type": "application/json", "Connection": "close"}).status_code == 413
+    # The server closes the connection after a body it would not read; a new one asks the next.
+    assert http.get("/v1/other", headers={"Connection": "close"}).status_code == 404
 
 
 # --- found in review ---
