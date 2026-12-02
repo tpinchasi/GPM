@@ -653,7 +653,7 @@ FORBIDDEN = {"kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "to
 def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_and_no_quantiser():
     for path in sorted((ROOT / "agent/src/gpm_agent/pytorch_sets").glob("*.json")):
         locked = json.loads(path.read_text())
-        assert path.name == f"pytorch-{locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
+        assert path.name == f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
         assert locked["index"] == "https://pypi.org/simple" and locked["macos"] == "14.0"
         lines = [line for line in locked["requirements"].splitlines() if line.strip()]
         pins = [line.split("==")[0] for line in lines if "==" in line]
@@ -680,6 +680,28 @@ async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_i
     intel = pytorch_install.PytorchSource(Target(MACOS, "x86_64"), python="3.12")
     with pytest.raises(InstallRefused, match="not on macos x86_64"):
         await intel.latest(None)
+
+
+async def test_a_revised_set_is_a_newer_version_and_the_one_before_it_stays_for_a_rollback():
+    """D240: a set changed after a release carried it — torchvision added — installs as its
+    PyTorch version and a fourth number, so a machine running the first moves to it as to an
+    upgrade, staged beside it, and may go back."""
+    def a_set(release):
+        return pytorch_install.PytorchSet(torch="2.15.0", python="3.12", system="macos", platform="aarch64",
+                                          accelerator="mps", requirements=f"# {release}", size_bytes=1, macos="14.0",
+                                          release=release)
+
+    mac = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", sets=[a_set("2.15.0"), a_set("2.15.0.1")],
+                                        macos=lambda: "15.1")
+    assert (await mac.latest(None)).version == "2.15.0.1"
+    assert (await mac.choose("2.15.0.1")).requirements == "# 2.15.0.1"
+    assert (await mac.choose("2.15.0")).requirements == "# 2.15.0", "the version before, for a rollback"
+    from gpm_agent.installs import older
+    assert older("2.15.0", "2.15.0.1")
+    plain = pytorch_install.PytorchSet.from_json({"torch": "2.15.0", "python": "3.12", "system": "macos",
+                                                  "platform": "aarch64", "accelerator": "mps", "requirements": "",
+                                                  "size_bytes": 1})
+    assert plain.version == "2.15.0", "a set of no revision installs as its PyTorch version"
 
 
 def test_the_installed_server_is_the_packages_own_and_runs_isolated():
@@ -717,6 +739,7 @@ def stand_ins(extra=()):
         ("sentencepiece", "0.2.3"): "sentencepiece-0.2.3-cp312-cp312-macosx_11_0_arm64.whl",
         ("protobuf", "7.36.2"): "protobuf-7.36.2-cp310-abi3-macosx_11_0_universal2.whl",
         ("pillow", "13.0.0"): "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
+        ("torchvision", "0.29.2"): "torchvision-0.29.2-cp312-cp312-macosx_11_0_arm64.whl",
         **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
     }
     asked = []
@@ -736,8 +759,26 @@ def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     compile, files, asked = stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
     assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
-    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 9 and locked["size_bytes"] == 9 * 10**8
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 10 and locked["size_bytes"] == 10 * 10**8
+    assert locked["versions"]["torchvision"] == "0.29.2" and locked["release"] == "2.15.0"
     assert TOOL.file_name(locked) == "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+
+
+def test_a_revised_set_is_named_by_its_release_and_keeps_the_versions_asked(tmp_path):
+    """D240: a set changed after a release carried it installs as a newer engine version, and
+    pins the libraries it already held."""
+    compile, files, asked = stand_ins()
+    (tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json").write_text(json.dumps(
+        {"versions": {"torch": "2.15.0", "diffusers": "0.43.0", "transformers": "5.24.1"}}))
+    keep = TOOL.kept_versions(tmp_path, "2.15.0", "3.12", "macos-aarch64-mps")
+    assert keep == {"diffusers": "0.43.0", "transformers": "5.24.1"}
+    locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release="2.15.0.1", keep=keep)
+    assert "diffusers==0.43.0" in asked[-1][0] and "transformers==5.24.1" in asked[-1][0] and "torchvision" in asked[-1][0]
+    assert locked["torch"] == "2.15.0" and locked["release"] == "2.15.0.1"
+    assert TOOL.file_name(locked) == "pytorch-2.15.0.1-py3.12-macos-aarch64-mps.json"
+    for bad in ("2.15.1", "2.15.0-2", "2.15.0.0"):
+        with pytest.raises(TOOL.LockFailed, match="fourth number"):
+            TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release=bad)
 
 
 @pytest.mark.parametrize("pulled_in", ["kernels", "bitsandbytes", "peft", "torchao", "optimum-quanto"])
