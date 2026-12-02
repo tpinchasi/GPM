@@ -86,7 +86,8 @@ balance is counted down from (a typed balance can be older than the retention).
   merged (#148); **D237** (FLUX.2 [klein] in turns) and **D238** (weights counted as they load; the
   pool sends no stored-size estimate for `pytorch` builds) merged (#149); **D239** (a modular pipeline
   from its own repository's components) and **D240** (torchvision in the set; a revised set is a newer
-  version, 2.15.0.1) on `feat/flux3-modular` — the Mac's engine runs 2.15.0.1. Pictures through the
+  version, 2.15.0.1) merged (#150). `~/gpm-pool` runs main 3b063a9 (gpm-server 0.77.0, gpm-agent
+  0.35.0); the Mac's engine runs PyTorch 2.15.0.1, 2.15.0 kept for a rollback. Pictures through the
   pool, the owner's two prompts (`…/scratchpad/pictures-app/*-zimage.png`, `*-flux2-9b.png`,
   `*-flux3.png`): **all three draw the plane from behind**, and the bedtime picture right —
   Z-Image-Turbo (106 s, 29.6 GB peak), FLUX.2 [klein] 9B in turns (82 s, 27.8 GB), FLUX 3 Image Klein
