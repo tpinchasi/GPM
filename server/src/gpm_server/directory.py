@@ -394,7 +394,9 @@ def build_memory_bytes(database: Database, engine: str, tag: str, digest: Option
     """What one build of `engine` needs loaded, in bytes, as the pool says it to the agent
     (D215 (2)): what a host measured that very build (its digest) to take loaded; else D207's
     estimate from its files' size — the catalog's `size_gb`, or what a host measured them to be;
-    else None, and the agent estimates from the files it fetched by the same rule."""
+    else None, and the agent estimates from the files it fetched by the same rule. For a `pytorch`
+    build the files' stored size is not used: its agent counts them as they load in its precision
+    (D238), which a float32 file loaded in bfloat16 halves."""
     from .sizing import memory_estimate_bytes
 
     rows = database.query(
@@ -404,7 +406,8 @@ def build_memory_bytes(database: Database, engine: str, tag: str, digest: Option
     memory = next((r["memory_gb"] for r in rows if r["memory_gb"]), None)
     if memory:
         return round(float(memory) * 1e9)
-    size = size_gb or next((r["disk_gb"] for r in rows if r["disk_gb"]), None)
+    stored = None if engine == "pytorch" else next((r["disk_gb"] for r in rows if r["disk_gb"]), None)
+    size = size_gb or stored
     return memory_estimate_bytes(float(size) * 1e9) if size else None
 
 

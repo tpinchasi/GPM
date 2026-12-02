@@ -69,8 +69,8 @@ def test_the_catalogs_size_gives_d207s_estimate(database):
 
 def test_a_hosts_measurement_of_that_very_commit_is_sent_in_place_of_the_estimate(database):
     measured(database, COMMIT)
-    assert figures(database, config())["drawer"]["memory_bytes"] == memory_estimate_bytes(6.5e9), \
-        "its files measured on a machine: the estimate from their size"
+    assert "memory_bytes" not in figures(database, config())["drawer"], \
+        "D238: its files' stored size is not sent; the agent counts them as they load"
     measured(database, COMMIT, memory_bytes=8_200_000_000)
     assert figures(database, config({**DRAWER, "size_gb": 6.5}))["drawer"]["memory_bytes"] == 8_200_000_000
 
