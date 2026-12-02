@@ -1271,3 +1271,10 @@ async def test_a_modular_pipeline_is_fetched_without_another_repositorys_parts_a
     assert build["classes"] == {"pipelines": ["Flux3DistilledModularPipeline"],
                                 "diffusers": ["AutoencoderKLFlux2", "Flux3Transformer2DModel"],
                                 "transformers": ["Qwen3VLForConditionalGeneration", "Qwen3VLProcessor"]}
+
+
+def test_the_servers_own_import_check_is_the_installs():
+    """A literal there (the agent runs only literal argument lists), held to the install's (D240)."""
+    source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
+    joined = source.replace('"\n                                          "', "")
+    assert pytorch_install.IMPORTS_TORCHVISION in joined

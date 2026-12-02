@@ -47,7 +47,6 @@ from . import modelhub, pytorch_builds
 from . import platform as host_platform
 from .onnx_install import made_current
 from .pytorch_install import (
-    IMPORTS_TORCHVISION,
     SERVER,
     program_in,
     server_argv,
@@ -1023,7 +1022,9 @@ class InstalledServer:
                     return None
                 if not program.is_file():
                     return f"{program} is not there"
-                checked = await self.run([str(program), "-I", "-c", IMPORTS_TORCHVISION],
+                checked = await self.run([str(program), "-I", "-c",
+                                          "import torch, diffusers, transformers, safetensors, PIL; import importlib.util; "
+                                          "importlib.util.find_spec('torchvision') and __import__('torchvision')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"
