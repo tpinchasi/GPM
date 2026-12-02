@@ -308,6 +308,8 @@
    "AltCLIPTextModel": "model",
    "AltCLIPVisionModel": "model",
    "Apertus1p5ForConditionalGeneration": "model",
+   "Apertus1p5ImageProcessor": "image",
+   "Apertus1p5ImageProcessorFast": "image",
    "Apertus1p5Model": "model",
    "Apertus1p5Processor": "processor",
    "Apertus1p5TextForCausalLM": "model",
@@ -323,6 +325,7 @@
    "ArceeModel": "model",
    "AriaForConditionalGeneration": "model",
    "AriaImageProcessor": "image",
+   "AriaImageProcessorFast": "image",
    "AriaImageProcessorPil": "image",
    "AriaModel": "model",
    "AriaProcessor": "processor",
@@ -366,6 +369,7 @@
    "BeitForMaskedImageModeling": "model",
    "BeitForSemanticSegmentation": "model",
    "BeitImageProcessor": "image",
+   "BeitImageProcessorFast": "image",
    "BeitImageProcessorPil": "image",
    "BeitModel": "model",
    "BertForMaskedLM": "model",
@@ -412,6 +416,7 @@
    "BitBackbone": "model",
    "BitForImageClassification": "model",
    "BitImageProcessor": "image",
+   "BitImageProcessorFast": "image",
    "BitImageProcessorPil": "image",
    "BitModel": "model",
    "BitNetForCausalLM": "model",
@@ -438,6 +443,7 @@
    "BlipForImageTextRetrieval": "model",
    "BlipForQuestionAnswering": "model",
    "BlipImageProcessor": "image",
+   "BlipImageProcessorFast": "image",
    "BlipImageProcessorPil": "image",
    "BlipModel": "model",
    "BlipProcessor": "processor",
@@ -456,6 +462,7 @@
    "BridgeTowerForImageAndTextRetrieval": "model",
    "BridgeTowerForMaskedLM": "model",
    "BridgeTowerImageProcessor": "image",
+   "BridgeTowerImageProcessorFast": "image",
    "BridgeTowerImageProcessorPil": "image",
    "BridgeTowerModel": "model",
    "BridgeTowerProcessor": "processor",
@@ -467,9 +474,12 @@
    "ByT5Tokenizer": "vocab",
    "ByT5TokenizerFast": "vocab",
    "CHMv2ForDepthEstimation": "model",
+   "CHMv2ImageProcessor": "image",
+   "CHMv2ImageProcessorFast": "image",
    "CLIPFeatureExtractor": "image",
    "CLIPForImageClassification": "model",
    "CLIPImageProcessor": "image",
+   "CLIPImageProcessorFast": "image",
    "CLIPImageProcessorPil": "image",
    "CLIPModel": "model",
    "CLIPProcessor": "processor",
@@ -510,11 +520,13 @@
    "CanineTokenizerFast": "vocab",
    "ChameleonForConditionalGeneration": "model",
    "ChameleonImageProcessor": "image",
+   "ChameleonImageProcessorFast": "image",
    "ChameleonImageProcessorPil": "image",
    "ChameleonModel": "model",
    "ChameleonProcessor": "processor",
    "ChameleonVQVAE": "model",
    "ChineseCLIPImageProcessor": "image",
+   "ChineseCLIPImageProcessorFast": "image",
    "ChineseCLIPImageProcessorPil": "image",
    "ChineseCLIPModel": "model",
    "ChineseCLIPProcessor": "processor",
@@ -547,6 +559,8 @@
    "Cohere2MoeForCausalLM": "model",
    "Cohere2MoeModel": "model",
    "Cohere2VisionForConditionalGeneration": "model",
+   "Cohere2VisionImageProcessor": "image",
+   "Cohere2VisionImageProcessorFast": "image",
    "Cohere2VisionModel": "model",
    "Cohere2VisionProcessor": "processor",
    "CohereAsrFeatureExtractor": "features",
@@ -556,11 +570,13 @@
    "CohereCompassForCausalLM": "model",
    "CohereCompassForConditionalGeneration": "model",
    "CohereCompassImageProcessor": "image",
+   "CohereCompassImageProcessorFast": "image",
    "CohereCompassImageProcessorPil": "image",
    "CohereCompassModel": "model",
    "CohereCompassProcessor": "processor",
    "CohereCompassTextForSequenceClassification": "model",
    "CohereCompassTextModel": "model",
+   "CohereCompassVideoProcessor": "image",
    "CohereCompassVisionModel": "model",
    "CohereForCausalLM": "model",
    "CohereModel": "model",
@@ -575,6 +591,7 @@
    "ConditionalDetrForObjectDetection": "model",
    "ConditionalDetrForSegmentation": "model",
    "ConditionalDetrImageProcessor": "image",
+   "ConditionalDetrImageProcessorFast": "image",
    "ConditionalDetrImageProcessorPil": "image",
    "ConditionalDetrModel": "model",
    "ConvBertForMaskedLM": "model",
@@ -588,6 +605,7 @@
    "ConvNextBackbone": "model",
    "ConvNextForImageClassification": "model",
    "ConvNextImageProcessor": "image",
+   "ConvNextImageProcessorFast": "image",
    "ConvNextImageProcessorPil": "image",
    "ConvNextModel": "model",
    "ConvNextV2Backbone": "model",
@@ -595,10 +613,12 @@
    "ConvNextV2Model": "model",
    "Cosmos3EdgeForConditionalGeneration": "model",
    "Cosmos3EdgeImageProcessor": "image",
+   "Cosmos3EdgeImageProcessorFast": "image",
    "Cosmos3EdgeImageProcessorPil": "image",
    "Cosmos3EdgeModel": "model",
    "Cosmos3EdgeProcessor": "processor",
    "Cosmos3EdgeTextModel": "model",
+   "Cosmos3EdgeVideoProcessor": "image",
    "Cosmos3EdgeVisionModel": "model",
    "Cosmos3OmniForConditionalGeneration": "model",
    "Cosmos3OmniModel": "model",
@@ -622,6 +642,8 @@
    "DINOv3ConvNextBackbone": "model",
    "DINOv3ConvNextModel": "model",
    "DINOv3ViTBackbone": "model",
+   "DINOv3ViTImageProcessor": "image",
+   "DINOv3ViTImageProcessorFast": "image",
    "DINOv3ViTModel": "model",
    "DPRContextEncoder": "model",
    "DPRContextEncoderTokenizer": "vocab",
@@ -638,6 +660,7 @@
    "DPTForDepthEstimation": "model",
    "DPTForSemanticSegmentation": "model",
    "DPTImageProcessor": "image",
+   "DPTImageProcessorFast": "image",
    "DPTImageProcessorPil": "image",
    "DPTModel": "model",
    "DabDetrForObjectDetection": "model",
@@ -680,6 +703,7 @@
    "DecisionTransformerModel": "model",
    "DeepseekOcr2ForConditionalGeneration": "model",
    "DeepseekOcr2ImageProcessor": "image",
+   "DeepseekOcr2ImageProcessorFast": "image",
    "DeepseekOcr2ImageProcessorPil": "image",
    "DeepseekOcr2Model": "model",
    "DeepseekOcr2Processor": "processor",
@@ -699,31 +723,38 @@
    "DeepseekVLForConditionalGeneration": "model",
    "DeepseekVLHybridForConditionalGeneration": "model",
    "DeepseekVLHybridImageProcessor": "image",
+   "DeepseekVLHybridImageProcessorFast": "image",
    "DeepseekVLHybridImageProcessorPil": "image",
    "DeepseekVLHybridModel": "model",
    "DeepseekVLHybridProcessor": "processor",
    "DeepseekVLImageProcessor": "image",
+   "DeepseekVLImageProcessorFast": "image",
    "DeepseekVLImageProcessorPil": "image",
    "DeepseekVLModel": "model",
    "DeepseekVLProcessor": "processor",
    "DeformableDetrForObjectDetection": "model",
    "DeformableDetrImageProcessor": "image",
+   "DeformableDetrImageProcessorFast": "image",
    "DeformableDetrImageProcessorPil": "image",
    "DeformableDetrModel": "model",
    "DeiTForImageClassification": "model",
    "DeiTForImageClassificationWithTeacher": "model",
    "DeiTForMaskedImageModeling": "model",
    "DeiTImageProcessor": "image",
+   "DeiTImageProcessorFast": "image",
    "DeiTImageProcessorPil": "image",
    "DeiTModel": "model",
    "Deimv2ForObjectDetection": "model",
    "Deimv2Model": "model",
    "DepthAnythingForDepthEstimation": "model",
    "DepthProForDepthEstimation": "model",
+   "DepthProImageProcessor": "image",
+   "DepthProImageProcessorFast": "image",
    "DepthProModel": "model",
    "DetrForObjectDetection": "model",
    "DetrForSegmentation": "model",
    "DetrImageProcessor": "image",
+   "DetrImageProcessorFast": "image",
    "DetrImageProcessorPil": "image",
    "DetrModel": "model",
    "DiaFeatureExtractor": "features",
@@ -763,6 +794,7 @@
    "DogeForSequenceClassification": "model",
    "DogeModel": "model",
    "DonutImageProcessor": "image",
+   "DonutImageProcessorFast": "image",
    "DonutImageProcessorPil": "image",
    "DonutProcessor": "processor",
    "DonutSwinForImageClassification": "model",
@@ -784,10 +816,12 @@
    "EdgeTamVisionModel": "model",
    "EfficientLoFTRForKeypointMatching": "model",
    "EfficientLoFTRImageProcessor": "image",
+   "EfficientLoFTRImageProcessorFast": "image",
    "EfficientLoFTRImageProcessorPil": "image",
    "EfficientLoFTRModel": "model",
    "EfficientNetForImageClassification": "model",
    "EfficientNetImageProcessor": "image",
+   "EfficientNetImageProcessorFast": "image",
    "EfficientNetImageProcessorPil": "image",
    "EfficientNetModel": "model",
    "ElectraForCausalLM": "model",
@@ -801,6 +835,7 @@
    "EmbeddingGemma2Model": "model",
    "EmbeddingGemma2Processor": "processor",
    "EmbeddingGemma2TextModel": "model",
+   "EmbeddingGemma2VideoProcessor": "image",
    "Emu3ForCausalLM": "model",
    "Emu3ForConditionalGeneration": "model",
    "Emu3ImageProcessor": "image",
@@ -815,6 +850,7 @@
    "EomtDinov3ForUniversalSegmentation": "model",
    "EomtForUniversalSegmentation": "model",
    "EomtImageProcessor": "image",
+   "EomtImageProcessorFast": "image",
    "EomtImageProcessorPil": "image",
    "Ernie4_5ForCausalLM": "model",
    "Ernie4_5Model": "model",
@@ -822,13 +858,16 @@
    "Ernie4_5_MoeModel": "model",
    "Ernie4_5_VLMoeForConditionalGeneration": "model",
    "Ernie4_5_VLMoeImageProcessor": "image",
+   "Ernie4_5_VLMoeImageProcessorFast": "image",
    "Ernie4_5_VLMoeImageProcessorPil": "image",
    "Ernie4_5_VLMoeModel": "model",
    "Ernie4_5_VLMoeProcessor": "processor",
    "Ernie4_5_VLMoeTextModel": "model",
+   "Ernie4_5_VLMoeVideoProcessor": "image",
    "Ernie4_5_VLMoeVisionTransformerPretrainedModel": "model",
    "Ernie4_5_VL_MoeForConditionalGeneration": "model",
    "Ernie4_5_VL_MoeImageProcessor": "image",
+   "Ernie4_5_VL_MoeImageProcessorFast": "image",
    "Ernie4_5_VL_MoeImageProcessorPil": "image",
    "Ernie4_5_VL_MoeModel": "model",
    "Ernie4_5_VL_MoeTextModel": "model",
@@ -917,6 +956,7 @@
    "FlavaImageCodebook": "model",
    "FlavaImageModel": "model",
    "FlavaImageProcessor": "image",
+   "FlavaImageProcessorFast": "image",
    "FlavaImageProcessorPil": "image",
    "FlavaModel": "model",
    "FlavaMultimodalModel": "model",
@@ -950,11 +990,13 @@
    "FunnelTokenizerFast": "vocab",
    "FuyuForCausalLM": "model",
    "FuyuImageProcessor": "image",
+   "FuyuImageProcessorFast": "image",
    "FuyuImageProcessorPil": "image",
    "FuyuModel": "model",
    "FuyuProcessor": "processor",
    "GLPNForDepthEstimation": "model",
    "GLPNImageProcessor": "image",
+   "GLPNImageProcessorFast": "image",
    "GLPNImageProcessorPil": "image",
    "GLPNModel": "model",
    "GPT2DoubleHeadsModel": "model",
@@ -999,6 +1041,7 @@
    "Gemma3ForConditionalGeneration": "model",
    "Gemma3ForSequenceClassification": "model",
    "Gemma3ImageProcessor": "image",
+   "Gemma3ImageProcessorFast": "image",
    "Gemma3ImageProcessorPil": "image",
    "Gemma3Model": "model",
    "Gemma3Processor": "processor",
@@ -1017,6 +1060,7 @@
    "Gemma4ForCausalLM": "model",
    "Gemma4ForConditionalGeneration": "model",
    "Gemma4ImageProcessor": "image",
+   "Gemma4ImageProcessorFast": "image",
    "Gemma4ImageProcessorPil": "image",
    "Gemma4Model": "model",
    "Gemma4Processor": "processor",
@@ -1025,9 +1069,13 @@
    "Gemma4UnifiedAudioFeatureExtractor": "features",
    "Gemma4UnifiedForCausalLM": "model",
    "Gemma4UnifiedForConditionalGeneration": "model",
+   "Gemma4UnifiedImageProcessor": "image",
+   "Gemma4UnifiedImageProcessorFast": "image",
    "Gemma4UnifiedModel": "model",
    "Gemma4UnifiedProcessor": "processor",
    "Gemma4UnifiedTextModel": "model",
+   "Gemma4UnifiedVideoProcessor": "image",
+   "Gemma4VideoProcessor": "image",
    "Gemma4VisionModel": "model",
    "GemmaForCausalLM": "model",
    "GemmaForSequenceClassification": "model",
@@ -1041,9 +1089,11 @@
    "GitVisionModel": "model",
    "Glm46VForConditionalGeneration": "model",
    "Glm46VImageProcessor": "image",
+   "Glm46VImageProcessorFast": "image",
    "Glm46VImageProcessorPil": "image",
    "Glm46VModel": "model",
    "Glm46VProcessor": "processor",
+   "Glm46VVideoProcessor": "image",
    "Glm4ForCausalLM": "model",
    "Glm4ForSequenceClassification": "model",
    "Glm4ForTokenClassification": "model",
@@ -1054,6 +1104,7 @@
    "Glm4MoeModel": "model",
    "Glm4vForConditionalGeneration": "model",
    "Glm4vImageProcessor": "image",
+   "Glm4vImageProcessorFast": "image",
    "Glm4vImageProcessorPil": "image",
    "Glm4vModel": "model",
    "Glm4vMoeForConditionalGeneration": "model",
@@ -1062,13 +1113,16 @@
    "Glm4vMoeVisionModel": "model",
    "Glm4vProcessor": "processor",
    "Glm4vTextModel": "model",
+   "Glm4vVideoProcessor": "image",
    "Glm4vVisionModel": "model",
    "Glm5NextForConditionalGeneration": "model",
    "Glm5NextImageProcessor": "image",
+   "Glm5NextImageProcessorFast": "image",
    "Glm5NextImageProcessorPil": "image",
    "Glm5NextModel": "model",
    "Glm5NextProcessor": "processor",
    "Glm5NextTextModel": "model",
+   "Glm5NextVideoProcessor": "image",
    "Glm5NextVisionModel": "model",
    "GlmAsrEncoder": "model",
    "GlmAsrForConditionalGeneration": "model",
@@ -1079,6 +1133,7 @@
    "GlmForTokenClassification": "model",
    "GlmImageForConditionalGeneration": "model",
    "GlmImageImageProcessor": "image",
+   "GlmImageImageProcessorFast": "image",
    "GlmImageImageProcessorPil": "image",
    "GlmImageModel": "model",
    "GlmImageProcessor": "processor",
@@ -1094,9 +1149,12 @@
    "GlmOcrTextModel": "model",
    "GlmOcrVisionModel": "model",
    "GlmgaImageProcessor": "image",
+   "GlmgaImageProcessorFast": "image",
    "GlmgaImageProcessorPil": "image",
+   "GlmgaVideoProcessor": "image",
    "GotOcr2ForConditionalGeneration": "model",
    "GotOcr2ImageProcessor": "image",
+   "GotOcr2ImageProcessorFast": "image",
    "GotOcr2ImageProcessorPil": "image",
    "GotOcr2Model": "model",
    "GotOcr2Processor": "processor",
@@ -1112,6 +1170,7 @@
    "Granite4VisionTextModel": "model",
    "GraniteDoclingForConditionalGeneration": "model",
    "GraniteDoclingImageProcessor": "image",
+   "GraniteDoclingImageProcessorFast": "image",
    "GraniteDoclingImageProcessorPil": "image",
    "GraniteDoclingModel": "model",
    "GraniteDoclingProcessor": "processor",
@@ -1142,6 +1201,7 @@
    "GraniteSpeechProcessor": "processor",
    "GroundingDinoForObjectDetection": "model",
    "GroundingDinoImageProcessor": "image",
+   "GroundingDinoImageProcessorFast": "image",
    "GroundingDinoImageProcessorPil": "image",
    "GroundingDinoModel": "model",
    "GroundingDinoProcessor": "processor",
@@ -1160,10 +1220,12 @@
    "HYV4Model": "model",
    "HYV4VLForConditionalGeneration": "model",
    "HYV4VLImageProcessor": "image",
+   "HYV4VLImageProcessorFast": "image",
    "HYV4VLImageProcessorPil": "image",
    "HYV4VLModel": "model",
    "HYV4VLProcessor": "processor",
    "HYV4VLTextModel": "model",
+   "HYV4VLVideoProcessor": "image",
    "HYV4VLVisionModel": "model",
    "HeliumForCausalLM": "model",
    "HeliumForSequenceClassification": "model",
@@ -1191,6 +1253,7 @@
    "HunYuanMoEV1Model": "model",
    "HunYuanVLForConditionalGeneration": "model",
    "HunYuanVLImageProcessor": "image",
+   "HunYuanVLImageProcessorFast": "image",
    "HunYuanVLImageProcessorPil": "image",
    "HunYuanVLModel": "model",
    "HunYuanVLProcessor": "processor",
@@ -1211,29 +1274,35 @@
    "IJepaModel": "model",
    "Idefics2ForConditionalGeneration": "model",
    "Idefics2ImageProcessor": "image",
+   "Idefics2ImageProcessorFast": "image",
    "Idefics2ImageProcessorPil": "image",
    "Idefics2Model": "model",
    "Idefics2Processor": "processor",
    "Idefics3ForConditionalGeneration": "model",
    "Idefics3ImageProcessor": "image",
+   "Idefics3ImageProcessorFast": "image",
    "Idefics3ImageProcessorPil": "image",
    "Idefics3Model": "model",
    "Idefics3Processor": "processor",
    "Idefics3VisionTransformer": "model",
    "IdeficsForVisionText2Text": "model",
    "IdeficsImageProcessor": "image",
+   "IdeficsImageProcessorFast": "image",
    "IdeficsImageProcessorPil": "image",
    "IdeficsModel": "model",
    "IdeficsProcessor": "processor",
    "ImageGPTForCausalImageModeling": "model",
    "ImageGPTForImageClassification": "model",
    "ImageGPTImageProcessor": "image",
+   "ImageGPTImageProcessorFast": "image",
    "ImageGPTImageProcessorPil": "image",
    "ImageGPTModel": "model",
    "InformerForPrediction": "model",
    "InformerModel": "model",
    "Inkling2ForCausalLM": "model",
    "Inkling2ForConditionalGeneration": "model",
+   "Inkling2ImageProcessor": "image",
+   "Inkling2ImageProcessorFast": "image",
    "Inkling2LoopForCausalLM": "model",
    "Inkling2LoopForConditionalGeneration": "model",
    "Inkling2LoopModel": "model",
@@ -1246,6 +1315,8 @@
    "InklingFeatureExtractor": "features",
    "InklingForCausalLM": "model",
    "InklingForConditionalGeneration": "model",
+   "InklingImageProcessor": "image",
+   "InklingImageProcessorFast": "image",
    "InklingModel": "model",
    "InklingProcessor": "processor",
    "InklingTextModel": "model",
@@ -1258,11 +1329,13 @@
    "InstructBlipVideoModel": "model",
    "InstructBlipVideoProcessor": "processor",
    "InstructBlipVideoQFormerModel": "model",
+   "InstructBlipVideoVideoProcessor": "image",
    "InstructBlipVideoVisionModel": "model",
    "InstructBlipVisionModel": "model",
    "InternVLForConditionalGeneration": "model",
    "InternVLModel": "model",
    "InternVLProcessor": "processor",
+   "InternVLVideoProcessor": "image",
    "InternVLVisionModel": "model",
    "Jais2ForCausalLM": "model",
    "Jais2Model": "model",
@@ -1271,6 +1344,7 @@
    "JambaModel": "model",
    "JanusForConditionalGeneration": "model",
    "JanusImageProcessor": "image",
+   "JanusImageProcessorFast": "image",
    "JanusImageProcessorPil": "image",
    "JanusModel": "model",
    "JanusProcessor": "processor",
@@ -1288,8 +1362,11 @@
    "KimiLinearForCausalLM": "model",
    "KimiLinearModel": "model",
    "Kimi_K25ForConditionalGeneration": "model",
+   "Kimi_K25ImageProcessor": "image",
+   "Kimi_K25ImageProcessorFast": "image",
    "Kimi_K25Model": "model",
    "Kimi_K25Processor": "processor",
+   "Kimi_K25VideoProcessor": "image",
    "Kimi_K25VisionModel": "model",
    "Kolibri1ForCausalLM": "model",
    "Kolibri1Model": "model",
@@ -1298,6 +1375,7 @@
    "Kosmos2Processor": "processor",
    "Kosmos2_5ForConditionalGeneration": "model",
    "Kosmos2_5ImageProcessor": "image",
+   "Kosmos2_5ImageProcessorFast": "image",
    "Kosmos2_5ImageProcessorPil": "image",
    "Kosmos2_5Model": "model",
    "Kosmos2_5Processor": "processor",
@@ -1327,6 +1405,7 @@
    "LayoutLMv2ForSequenceClassification": "model",
    "LayoutLMv2ForTokenClassification": "model",
    "LayoutLMv2ImageProcessor": "image",
+   "LayoutLMv2ImageProcessorFast": "image",
    "LayoutLMv2ImageProcessorPil": "image",
    "LayoutLMv2Model": "model",
    "LayoutLMv2Processor": "processor",
@@ -1336,6 +1415,7 @@
    "LayoutLMv3ForSequenceClassification": "model",
    "LayoutLMv3ForTokenClassification": "model",
    "LayoutLMv3ImageProcessor": "image",
+   "LayoutLMv3ImageProcessorFast": "image",
    "LayoutLMv3ImageProcessorPil": "image",
    "LayoutLMv3Model": "model",
    "LayoutLMv3Processor": "processor",
@@ -1347,6 +1427,7 @@
    "LevitForImageClassification": "model",
    "LevitForImageClassificationWithTeacher": "model",
    "LevitImageProcessor": "image",
+   "LevitImageProcessorFast": "image",
    "LevitImageProcessorPil": "image",
    "LevitModel": "model",
    "Lfm2ForCausalLM": "model",
@@ -1354,6 +1435,8 @@
    "Lfm2MoeForCausalLM": "model",
    "Lfm2MoeModel": "model",
    "Lfm2VlForConditionalGeneration": "model",
+   "Lfm2VlImageProcessor": "image",
+   "Lfm2VlImageProcessorFast": "image",
    "Lfm2VlModel": "model",
    "Lfm2VlProcessor": "processor",
    "Lfm3ForCausalLM": "model",
@@ -1364,6 +1447,7 @@
    "Lfm3VlVisionModel": "model",
    "LightGlueForKeypointMatching": "model",
    "LightGlueImageProcessor": "image",
+   "LightGlueImageProcessorFast": "image",
    "LightGlueImageProcessorPil": "image",
    "LightOnOcrForConditionalGeneration": "model",
    "LightOnOcrModel": "model",
@@ -1374,6 +1458,8 @@
    "LiltModel": "model",
    "Llama4ForCausalLM": "model",
    "Llama4ForConditionalGeneration": "model",
+   "Llama4ImageProcessor": "image",
+   "Llama4ImageProcessorFast": "image",
    "Llama4Processor": "processor",
    "Llama4TextModel": "model",
    "Llama4VisionModel": "model",
@@ -1386,21 +1472,26 @@
    "LlamaTokenizerFast": "vocab",
    "LlavaForConditionalGeneration": "model",
    "LlavaImageProcessor": "image",
+   "LlavaImageProcessorFast": "image",
    "LlavaImageProcessorPil": "image",
    "LlavaModel": "model",
    "LlavaNextForConditionalGeneration": "model",
    "LlavaNextImageProcessor": "image",
+   "LlavaNextImageProcessorFast": "image",
    "LlavaNextImageProcessorPil": "image",
    "LlavaNextModel": "model",
    "LlavaNextProcessor": "processor",
    "LlavaNextVideoForConditionalGeneration": "model",
    "LlavaNextVideoModel": "model",
    "LlavaNextVideoProcessor": "processor",
+   "LlavaNextVideoVideoProcessor": "image",
    "LlavaOnevisionForConditionalGeneration": "model",
    "LlavaOnevisionImageProcessor": "image",
+   "LlavaOnevisionImageProcessorFast": "image",
    "LlavaOnevisionImageProcessorPil": "image",
    "LlavaOnevisionModel": "model",
    "LlavaOnevisionProcessor": "processor",
+   "LlavaOnevisionVideoProcessor": "image",
    "LlavaProcessor": "processor",
    "LongT5EncoderModel": "model",
    "LongT5ForConditionalGeneration": "model",
@@ -1481,10 +1572,12 @@
    "MarkupLMTokenizerFast": "vocab",
    "Mask2FormerForUniversalSegmentation": "model",
    "Mask2FormerImageProcessor": "image",
+   "Mask2FormerImageProcessorFast": "image",
    "Mask2FormerImageProcessorPil": "image",
    "Mask2FormerModel": "model",
    "MaskFormerForInstanceSegmentation": "model",
    "MaskFormerImageProcessor": "image",
+   "MaskFormerImageProcessorFast": "image",
    "MaskFormerImageProcessorPil": "image",
    "MaskFormerModel": "model",
    "MaskFormerSwinBackbone": "model",
@@ -1520,14 +1613,19 @@
    "MiniCPM3ForSequenceClassification": "model",
    "MiniCPM3Model": "model",
    "MiniCPMOcrForConditionalGeneration": "model",
+   "MiniCPMOcrImageProcessor": "image",
+   "MiniCPMOcrImageProcessorFast": "image",
    "MiniCPMOcrModel": "model",
    "MiniCPMOcrProcessor": "processor",
+   "MiniCPMOcrVideoProcessor": "image",
    "MiniCPMOcrVisionModel": "model",
    "MiniCPMV4_6ForConditionalGeneration": "model",
    "MiniCPMV4_6ImageProcessor": "image",
+   "MiniCPMV4_6ImageProcessorFast": "image",
    "MiniCPMV4_6ImageProcessorPil": "image",
    "MiniCPMV4_6Model": "model",
    "MiniCPMV4_6Processor": "processor",
+   "MiniCPMV4_6VideoProcessor": "image",
    "MiniCPMV4_7ForConditionalGeneration": "model",
    "MiniCPMV4_7Model": "model",
    "MiniCPMV4_7Processor": "processor",
@@ -1540,9 +1638,12 @@
    "MiniMaxM2Model": "model",
    "MiniMaxM3SparseForConditionalGeneration": "model",
    "MiniMaxM3VLForCausalLM": "model",
+   "MiniMaxM3VLImageProcessor": "image",
+   "MiniMaxM3VLImageProcessorFast": "image",
    "MiniMaxM3VLModel": "model",
    "MiniMaxM3VLProcessor": "processor",
    "MiniMaxM3VLTextModel": "model",
+   "MiniMaxM3VLVideoProcessor": "image",
    "MiniMaxM3VLVisionModel": "model",
    "MiniMaxModel": "model",
    "Ministral3ForCausalLM": "model",
@@ -1577,6 +1678,7 @@
    "MllamaForCausalLM": "model",
    "MllamaForConditionalGeneration": "model",
    "MllamaImageProcessor": "image",
+   "MllamaImageProcessorFast": "image",
    "MllamaImageProcessorPil": "image",
    "MllamaModel": "model",
    "MllamaProcessor": "processor",
@@ -1594,16 +1696,19 @@
    "MobileBertTokenizerFast": "vocab",
    "MobileNetV1ForImageClassification": "model",
    "MobileNetV1ImageProcessor": "image",
+   "MobileNetV1ImageProcessorFast": "image",
    "MobileNetV1ImageProcessorPil": "image",
    "MobileNetV1Model": "model",
    "MobileNetV2ForImageClassification": "model",
    "MobileNetV2ForSemanticSegmentation": "model",
    "MobileNetV2ImageProcessor": "image",
+   "MobileNetV2ImageProcessorFast": "image",
    "MobileNetV2ImageProcessorPil": "image",
    "MobileNetV2Model": "model",
    "MobileViTForImageClassification": "model",
    "MobileViTForSemanticSegmentation": "model",
    "MobileViTImageProcessor": "image",
+   "MobileViTImageProcessorFast": "image",
    "MobileViTImageProcessorPil": "image",
    "MobileViTModel": "model",
    "MobileViTV2ForImageClassification": "model",
@@ -1624,9 +1729,12 @@
    "ModernVBertModel": "model",
    "Molmo2Adapter": "model",
    "Molmo2ForConditionalGeneration": "model",
+   "Molmo2ImageProcessor": "image",
+   "Molmo2ImageProcessorFast": "image",
    "Molmo2Model": "model",
    "Molmo2Processor": "processor",
    "Molmo2TextModel": "model",
+   "Molmo2VideoProcessor": "image",
    "Molmo2VisionModel": "model",
    "MoonshineForConditionalGeneration": "model",
    "MoonshineModel": "model",
@@ -1654,9 +1762,12 @@
    "MraModel": "model",
    "MuseGlimmerAssistantModel": "model",
    "MuseGlimmerForConditionalGeneration": "model",
+   "MuseGlimmerImageProcessor": "image",
+   "MuseGlimmerImageProcessorFast": "image",
    "MuseGlimmerModel": "model",
    "MuseGlimmerProcessor": "processor",
    "MuseGlimmerTextModel": "model",
+   "MuseGlimmerVideoProcessor": "image",
    "MuseGlimmerVisionModel": "model",
    "MuseSparkAudioModel": "model",
    "MuseSparkFeatureExtractor": "features",
@@ -1707,10 +1818,15 @@
    "NemotronHForCausalLM": "model",
    "NemotronHModel": "model",
    "NemotronH_Omni_Reasoning_V3": "model",
+   "NemotronH_Omni_Reasoning_V3ImageProcessor": "image",
+   "NemotronH_Omni_Reasoning_V3ImageProcessorFast": "image",
    "NemotronH_Omni_Reasoning_V3Processor": "processor",
+   "NemotronH_Omni_Reasoning_V3VideoProcessor": "image",
    "NemotronModel": "model",
    "NeoMMEForMaskedLM": "model",
    "NeoMMEForRetrieval": "model",
+   "NeoMMEImageProcessor": "image",
+   "NeoMMEImageProcessorFast": "image",
    "NeoMMEModel": "model",
    "NeoMMEProcessor": "processor",
    "NeuCodecModel": "model",
@@ -1723,6 +1839,7 @@
    "NomicBertForTokenClassification": "model",
    "NomicBertModel": "model",
    "NougatImageProcessor": "image",
+   "NougatImageProcessorFast": "image",
    "NougatImageProcessorPil": "image",
    "NougatProcessor": "processor",
    "NougatTokenizer": "vocab",
@@ -1751,6 +1868,7 @@
    "OlmoeForCausalLM": "model",
    "OlmoeModel": "model",
    "OmDetTurboForObjectDetection": "model",
+   "OmDetTurboProcessor": "processor",
    "OmniASRAudioModel": "model",
    "OmniASRCTCModel": "model",
    "OmniASRCTCProcessor": "processor",
@@ -1761,6 +1879,7 @@
    "OmniASRProcessor": "processor",
    "OneFormerForUniversalSegmentation": "model",
    "OneFormerImageProcessor": "image",
+   "OneFormerImageProcessorFast": "image",
    "OneFormerImageProcessorPil": "image",
    "OneFormerModel": "model",
    "OneFormerProcessor": "processor",
@@ -1774,11 +1893,13 @@
    "OpenAIPrivacyFilterModel": "model",
    "Ovis2ForConditionalGeneration": "model",
    "Ovis2ImageProcessor": "image",
+   "Ovis2ImageProcessorFast": "image",
    "Ovis2ImageProcessorPil": "image",
    "Ovis2Model": "model",
    "Ovis2Processor": "processor",
    "OwlViTForObjectDetection": "model",
    "OwlViTImageProcessor": "image",
+   "OwlViTImageProcessorFast": "image",
    "OwlViTImageProcessorPil": "image",
    "OwlViTModel": "model",
    "OwlViTProcessor": "processor",
@@ -1786,12 +1907,15 @@
    "OwlViTVisionModel": "model",
    "Owlv2ForObjectDetection": "model",
    "Owlv2ImageProcessor": "image",
+   "Owlv2ImageProcessorFast": "image",
    "Owlv2ImageProcessorPil": "image",
    "Owlv2Model": "model",
    "Owlv2Processor": "processor",
    "Owlv2TextModel": "model",
    "Owlv2VisionModel": "model",
    "PI0ForConditionalGeneration": "model",
+   "PI0ImageProcessor": "image",
+   "PI0ImageProcessorFast": "image",
    "PI0Model": "model",
    "PI0Processor": "processor",
    "PLBartForCausalLM": "model",
@@ -1801,22 +1925,33 @@
    "PLBartTokenizer": "vocab",
    "PLBartTokenizerFast": "vocab",
    "PPChart2TableImageProcessor": "image",
+   "PPChart2TableImageProcessorFast": "image",
    "PPChart2TableImageProcessorPil": "image",
    "PPChart2TableProcessor": "processor",
    "PPDocLayoutV2ForObjectDetection": "model",
+   "PPDocLayoutV2ImageProcessor": "image",
+   "PPDocLayoutV2ImageProcessorFast": "image",
    "PPDocLayoutV2Model": "model",
    "PPDocLayoutV2ReadingOrder": "model",
    "PPDocLayoutV3ForObjectDetection": "model",
+   "PPDocLayoutV3ImageProcessor": "image",
+   "PPDocLayoutV3ImageProcessorFast": "image",
    "PPDocLayoutV3Model": "model",
    "PPDocLayoutV4ForObjectDetection": "model",
+   "PPDocLayoutV4ImageProcessor": "image",
+   "PPDocLayoutV4ImageProcessorFast": "image",
    "PPDocLayoutV4Model": "model",
    "PPFormulaNetForConditionalGeneration": "model",
+   "PPFormulaNetImageProcessor": "image",
+   "PPFormulaNetImageProcessorFast": "image",
    "PPFormulaNetModel": "model",
    "PPFormulaNetProcessor": "processor",
    "PPFormulaNetTextModel": "model",
    "PPFormulaNetVisionModel": "model",
    "PPLCNetBackbone": "model",
    "PPLCNetForImageClassification": "model",
+   "PPLCNetImageProcessor": "image",
+   "PPLCNetImageProcessorFast": "image",
    "PPLCNetV3Backbone": "model",
    "PPLCNetV4Backbone": "model",
    "PPOCRV5MobileDetForObjectDetection": "model",
@@ -1825,9 +1960,13 @@
    "PPOCRV5MobileRecForTextRecognition": "model",
    "PPOCRV5MobileRecModel": "model",
    "PPOCRV5ServerDetForObjectDetection": "model",
+   "PPOCRV5ServerDetImageProcessor": "image",
+   "PPOCRV5ServerDetImageProcessorFast": "image",
    "PPOCRV5ServerDetModel": "model",
    "PPOCRV5ServerRecEncoderWithSVTR": "model",
    "PPOCRV5ServerRecForTextRecognition": "model",
+   "PPOCRV5ServerRecImageProcessor": "image",
+   "PPOCRV5ServerRecImageProcessorFast": "image",
    "PPOCRV5ServerRecModel": "model",
    "PPOCRV6MediumDetForObjectDetection": "model",
    "PPOCRV6MediumDetModel": "model",
@@ -1835,12 +1974,15 @@
    "PPOCRV6SmallDetModel": "model",
    "PPOCRV6SmallRecEncoderWithSVTR": "model",
    "PPOCRV6SmallRecForTextRecognition": "model",
+   "PPOCRV6SmallRecImageProcessor": "image",
+   "PPOCRV6SmallRecImageProcessorFast": "image",
    "PPOCRV6SmallRecModel": "model",
    "PPOCRV6TinyRecForTextRecognition": "model",
    "PPOCRV6TinyRecModel": "model",
    "PaddleOCRTextModel": "model",
    "PaddleOCRVLForConditionalGeneration": "model",
    "PaddleOCRVLImageProcessor": "image",
+   "PaddleOCRVLImageProcessorFast": "image",
    "PaddleOCRVLImageProcessorPil": "image",
    "PaddleOCRVLModel": "model",
    "PaddleOCRVLProcessor": "processor",
@@ -1878,6 +2020,7 @@
    "PeVideoEncoder": "model",
    "PeVideoModel": "model",
    "PeVideoProcessor": "processor",
+   "PeVideoVideoProcessor": "image",
    "PegasusForCausalLM": "model",
    "PegasusForConditionalGeneration": "model",
    "PegasusModel": "model",
@@ -1893,13 +2036,17 @@
    "PerceiverForOpticalFlow": "model",
    "PerceiverForSequenceClassification": "model",
    "PerceiverImageProcessor": "image",
+   "PerceiverImageProcessorFast": "image",
    "PerceiverImageProcessorPil": "image",
    "PerceiverModel": "model",
    "PerceiverTokenizer": "vocab",
    "PerceiverTokenizerFast": "vocab",
    "PerceptionLMForConditionalGeneration": "model",
+   "PerceptionLMImageProcessor": "image",
+   "PerceptionLMImageProcessorFast": "image",
    "PerceptionLMModel": "model",
    "PerceptionLMProcessor": "processor",
+   "PerceptionLMVideoProcessor": "image",
    "PersimmonForCausalLM": "model",
    "PersimmonForSequenceClassification": "model",
    "PersimmonForTokenClassification": "model",
@@ -1911,6 +2058,8 @@
    "Phi4MultimodalAudioModel": "model",
    "Phi4MultimodalFeatureExtractor": "features",
    "Phi4MultimodalForCausalLM": "model",
+   "Phi4MultimodalImageProcessor": "image",
+   "Phi4MultimodalImageProcessorFast": "image",
    "Phi4MultimodalModel": "model",
    "Phi4MultimodalProcessor": "processor",
    "Phi4MultimodalVisionModel": "model",
@@ -1926,6 +2075,7 @@
    "PilBackend": "image",
    "Pix2StructForConditionalGeneration": "model",
    "Pix2StructImageProcessor": "image",
+   "Pix2StructImageProcessorFast": "image",
    "Pix2StructImageProcessorPil": "image",
    "Pix2StructProcessor": "processor",
    "Pix2StructTextModel": "model",
@@ -1933,7 +2083,9 @@
    "PixioBackbone": "model",
    "PixioModel": "model",
    "PixtralImageProcessor": "image",
+   "PixtralImageProcessorFast": "image",
    "PixtralImageProcessorPil": "image",
+   "PixtralProcessor": "processor",
    "PixtralVisionModel": "model",
    "PocketTTSAudioTokenizerDecoderModel": "model",
    "PocketTTSAudioTokenizerEncoderModel": "model",
@@ -1944,6 +2096,7 @@
    "PocketTTSProcessor": "processor",
    "PoolFormerForImageClassification": "model",
    "PoolFormerImageProcessor": "image",
+   "PoolFormerImageProcessorFast": "image",
    "PoolFormerImageProcessorPil": "image",
    "PoolFormerModel": "model",
    "Pop2PianoForConditionalGeneration": "model",
@@ -1953,6 +2106,7 @@
    "PretrainedFSMTModel": "model",
    "PromptDepthAnythingForDepthEstimation": "model",
    "PromptDepthAnythingImageProcessor": "image",
+   "PromptDepthAnythingImageProcessorFast": "image",
    "PromptDepthAnythingImageProcessorPil": "image",
    "ProphetNetDecoder": "model",
    "ProphetNetEncoder": "model",
@@ -1963,6 +2117,7 @@
    "ProphetNetTokenizerFast": "vocab",
    "PvtForImageClassification": "model",
    "PvtImageProcessor": "image",
+   "PvtImageProcessorFast": "image",
    "PvtImageProcessorPil": "image",
    "PvtModel": "model",
    "PvtV2Backbone": "model",
@@ -1991,10 +2146,12 @@
    "Qwen2TokenizerFast": "vocab",
    "Qwen2VLForConditionalGeneration": "model",
    "Qwen2VLImageProcessor": "image",
+   "Qwen2VLImageProcessorFast": "image",
    "Qwen2VLImageProcessorPil": "image",
    "Qwen2VLModel": "model",
    "Qwen2VLProcessor": "processor",
    "Qwen2VLTextModel": "model",
+   "Qwen2VLVideoProcessor": "image",
    "Qwen2_5OmniForConditionalGeneration": "model",
    "Qwen2_5OmniPreTrainedModelForConditionalGeneration": "model",
    "Qwen2_5OmniProcessor": "processor",
@@ -2053,6 +2210,7 @@
    "Qwen3VLMoeVisionModel": "model",
    "Qwen3VLProcessor": "processor",
    "Qwen3VLTextModel": "model",
+   "Qwen3VLVideoProcessor": "image",
    "Qwen3VLVisionModel": "model",
    "Qwen3_5ForCausalLM": "model",
    "Qwen3_5ForConditionalGeneration": "model",
@@ -2076,6 +2234,7 @@
    "Qwen4ExpVisionModel": "model",
    "RTDetrForObjectDetection": "model",
    "RTDetrImageProcessor": "image",
+   "RTDetrImageProcessorFast": "image",
    "RTDetrImageProcessorPil": "image",
    "RTDetrModel": "model",
    "RTDetrResNetBackbone": "model",
@@ -2111,6 +2270,8 @@
    "RfDetrDinov2Backbone": "model",
    "RfDetrForInstanceSegmentation": "model",
    "RfDetrForObjectDetection": "model",
+   "RfDetrImageProcessor": "image",
+   "RfDetrImageProcessorFast": "image",
    "RfDetrModel": "model",
    "RoCBertForCausalLM": "model",
    "RoCBertForMaskedLM": "model",
@@ -2157,16 +2318,23 @@
    "SEWModel": "model",
    "SLANeXtBackbone": "model",
    "SLANeXtForTableRecognition": "model",
+   "SLANeXtImageProcessor": "image",
+   "SLANeXtImageProcessorFast": "image",
    "SLANeXtSLAHead": "model",
    "SLANetBackbone": "model",
    "SLANetForTableRecognition": "model",
    "SLANetSLAHead": "model",
    "Sam2HieraDetModel": "model",
+   "Sam2ImageProcessor": "image",
+   "Sam2ImageProcessorFast": "image",
    "Sam2Model": "model",
    "Sam2Processor": "processor",
    "Sam2VideoModel": "model",
    "Sam2VideoProcessor": "processor",
+   "Sam2VideoVideoProcessor": "image",
    "Sam2VisionModel": "model",
+   "Sam3ImageProcessor": "image",
+   "Sam3ImageProcessorFast": "image",
    "Sam3LiteTextModel": "model",
    "Sam3LiteTextTextModel": "model",
    "Sam3Model": "model",
@@ -2177,11 +2345,13 @@
    "Sam3TrackerVideoProcessor": "processor",
    "Sam3ViTModel": "model",
    "Sam3VideoModel": "model",
+   "Sam3VideoProcessor": "processor",
    "Sam3VisionModel": "model",
    "SamHQModel": "model",
    "SamHQProcessor": "processor",
    "SamHQVisionModel": "model",
    "SamImageProcessor": "image",
+   "SamImageProcessorFast": "image",
    "SamImageProcessorPil": "image",
    "SamModel": "model",
    "SamProcessor": "processor",
@@ -2192,6 +2362,8 @@
    "Sapiens2ForPointmapEstimation": "model",
    "Sapiens2ForPoseEstimation": "model",
    "Sapiens2ForSemanticSegmentation": "model",
+   "Sapiens2ImageProcessor": "image",
+   "Sapiens2ImageProcessorFast": "image",
    "Sapiens2Model": "model",
    "SeamlessM4TCodeHifiGan": "model",
    "SeamlessM4TFeatureExtractor": "features",
@@ -2217,11 +2389,13 @@
    "SeedOssModel": "model",
    "SegGptForImageSegmentation": "model",
    "SegGptImageProcessor": "image",
+   "SegGptImageProcessorFast": "image",
    "SegGptImageProcessorPil": "image",
    "SegGptModel": "model",
    "SegformerForImageClassification": "model",
    "SegformerForSemanticSegmentation": "model",
    "SegformerImageProcessor": "image",
+   "SegformerImageProcessorFast": "image",
    "SegformerImageProcessorPil": "image",
    "SegformerModel": "model",
    "SentencePieceBackend": "vocab",
@@ -2230,6 +2404,7 @@
    "ShieldGemma2Processor": "processor",
    "Siglip2ForImageClassification": "model",
    "Siglip2ImageProcessor": "image",
+   "Siglip2ImageProcessorFast": "image",
    "Siglip2ImageProcessorPil": "image",
    "Siglip2Model": "model",
    "Siglip2Processor": "processor",
@@ -2239,6 +2414,7 @@
    "Siglip2VisionModel": "model",
    "SiglipForImageClassification": "model",
    "SiglipImageProcessor": "image",
+   "SiglipImageProcessorFast": "image",
    "SiglipImageProcessorPil": "image",
    "SiglipModel": "model",
    "SiglipProcessor": "processor",
@@ -2253,9 +2429,11 @@
    "SmolLM3Model": "model",
    "SmolVLMForConditionalGeneration": "model",
    "SmolVLMImageProcessor": "image",
+   "SmolVLMImageProcessorFast": "image",
    "SmolVLMImageProcessorPil": "image",
    "SmolVLMModel": "model",
    "SmolVLMProcessor": "processor",
+   "SmolVLMVideoProcessor": "image",
    "SmolVLMVisionTransformer": "model",
    "SolarOpenForCausalLM": "model",
    "SolarOpenModel": "model",
@@ -2297,20 +2475,25 @@
    "Starcoder2ForTokenClassification": "model",
    "Starcoder2Model": "model",
    "Step3p7ForConditionalGeneration": "model",
+   "Step3p7ImageProcessor": "image",
+   "Step3p7ImageProcessorFast": "image",
    "Step3p7Model": "model",
    "Step3p7Processor": "processor",
    "Step3p7TextModel": "model",
    "Step3p7VisionModel": "model",
    "SuperGlueForKeypointMatching": "model",
    "SuperGlueImageProcessor": "image",
+   "SuperGlueImageProcessorFast": "image",
    "SuperGlueImageProcessorPil": "image",
    "SuperPointForKeypointDetection": "model",
    "SuperPointImageProcessor": "image",
+   "SuperPointImageProcessorFast": "image",
    "SuperPointImageProcessorPil": "image",
    "SwiftFormerForImageClassification": "model",
    "SwiftFormerModel": "model",
    "Swin2SRForImageSuperResolution": "model",
    "Swin2SRImageProcessor": "image",
+   "Swin2SRImageProcessorFast": "image",
    "Swin2SRImageProcessorPil": "image",
    "Swin2SRModel": "model",
    "SwinBackbone": "model",
@@ -2353,6 +2536,7 @@
    "TextNetBackbone": "model",
    "TextNetForImageClassification": "model",
    "TextNetImageProcessor": "image",
+   "TextNetImageProcessorFast": "image",
    "TextNetImageProcessorPil": "image",
    "TextNetModel": "model",
    "TimeSeriesTransformerForPrediction": "model",
@@ -2363,6 +2547,7 @@
    "TimesFmModelForPrediction": "model",
    "TimesformerForVideoClassification": "model",
    "TimesformerModel": "model",
+   "TimesformerVideoProcessor": "image",
    "TimmBackbone": "model",
    "TimmWrapperForImageClassification": "model",
    "TimmWrapperModel": "model",
@@ -2370,6 +2555,10 @@
    "Tipsv2DptForDepthEstimation": "model",
    "Tipsv2DptForNormalEstimation": "model",
    "Tipsv2DptForSemanticSegmentation": "model",
+   "Tipsv2DptImageProcessor": "image",
+   "Tipsv2DptImageProcessorFast": "image",
+   "Tipsv2ImageProcessor": "image",
+   "Tipsv2ImageProcessorFast": "image",
    "Tipsv2Model": "model",
    "Tipsv2Processor": "processor",
    "Tipsv2TextModel": "model",
@@ -2378,10 +2567,12 @@
    "Tipsv2VisionBackbone": "model",
    "Tipsv2VisionModel": "model",
    "TokenizersBackend": "vocab",
+   "TorchvisionBackend": "image",
    "TrOCRForCausalLM": "model",
    "TrOCRProcessor": "processor",
    "TvpForVideoGrounding": "model",
    "TvpImageProcessor": "image",
+   "TvpImageProcessorFast": "image",
    "TvpImageProcessorPil": "image",
    "TvpModel": "model",
    "TvpProcessor": "processor",
@@ -2393,6 +2584,8 @@
    "UMT5Model": "model",
    "UVDocBackbone": "model",
    "UVDocBridge": "model",
+   "UVDocImageProcessor": "image",
+   "UVDocImageProcessorFast": "image",
    "UVDocModel": "model",
    "UdopEncoderModel": "model",
    "UdopForConditionalGeneration": "model",
@@ -2403,6 +2596,8 @@
    "UltraVBertForMaskedLM": "model",
    "UltraVBertForSequenceClassification": "model",
    "UltraVBertForTokenClassification": "model",
+   "UltraVBertImageProcessor": "image",
+   "UltraVBertImageProcessorFast": "image",
    "UltraVBertModel": "model",
    "UltrabertForMaskedLM": "model",
    "UltrabertForQuestionAnswering": "model",
@@ -2422,6 +2617,8 @@
    "UnivNetFeatureExtractor": "features",
    "UnivNetModel": "model",
    "UnlimitedOcrForConditionalGeneration": "model",
+   "UnlimitedOcrImageProcessor": "image",
+   "UnlimitedOcrImageProcessorFast": "image",
    "UnlimitedOcrModel": "model",
    "UnlimitedOcrProcessor": "processor",
    "UnlimitedOcrTextModel": "model",
@@ -2429,11 +2626,13 @@
    "UperNetForSemanticSegmentation": "model",
    "VJEPA2ForVideoClassification": "model",
    "VJEPA2Model": "model",
+   "VJEPA2VideoProcessor": "image",
    "VaultGemmaForCausalLM": "model",
    "VaultGemmaModel": "model",
    "ViTForImageClassification": "model",
    "ViTForMaskedImageModeling": "model",
    "ViTImageProcessor": "image",
+   "ViTImageProcessorFast": "image",
    "ViTImageProcessorPil": "image",
    "ViTMAEForPreTraining": "model",
    "ViTMAEModel": "model",
@@ -2452,20 +2651,25 @@
    "VibeVoiceProcessor": "processor",
    "VideoLlama3ForConditionalGeneration": "model",
    "VideoLlama3ImageProcessor": "image",
+   "VideoLlama3ImageProcessorFast": "image",
    "VideoLlama3ImageProcessorPil": "image",
    "VideoLlama3Model": "model",
    "VideoLlama3Processor": "processor",
+   "VideoLlama3VideoProcessor": "image",
    "VideoLlama3VisionModel": "model",
    "VideoLlavaForConditionalGeneration": "model",
    "VideoLlavaImageProcessor": "image",
    "VideoLlavaImageProcessorFast": "image",
    "VideoLlavaModel": "model",
    "VideoLlavaProcessor": "processor",
+   "VideoLlavaVideoProcessor": "image",
    "VideoMAEForPreTraining": "model",
    "VideoMAEForVideoClassification": "model",
    "VideoMAEImageProcessor": "image",
+   "VideoMAEImageProcessorFast": "image",
    "VideoMAEImageProcessorPil": "image",
    "VideoMAEModel": "model",
+   "VideoMAEVideoProcessor": "image",
    "VideoPrismClipModel": "model",
    "VideoPrismForVideoClassification": "model",
    "VideoPrismProcessor": "processor",
@@ -2475,12 +2679,14 @@
    "VideoPrismVideoModel": "model",
    "VideoPrismVisionModel": "model",
    "VideomtForUniversalSegmentation": "model",
+   "VideomtVideoProcessor": "image",
    "ViltForImageAndTextRetrieval": "model",
    "ViltForImagesAndTextClassification": "model",
    "ViltForMaskedLM": "model",
    "ViltForQuestionAnswering": "model",
    "ViltForTokenClassification": "model",
    "ViltImageProcessor": "image",
+   "ViltImageProcessorFast": "image",
    "ViltImageProcessorPil": "image",
    "ViltModel": "model",
    "ViltProcessor": "processor",
@@ -2499,10 +2705,12 @@
    "VitDetModel": "model",
    "VitMatteForImageMatting": "model",
    "VitMatteImageProcessor": "image",
+   "VitMatteImageProcessorFast": "image",
    "VitMatteImageProcessorPil": "image",
    "VitPoseBackbone": "model",
    "VitPoseForPoseEstimation": "model",
    "VitPoseImageProcessor": "image",
+   "VitPoseImageProcessorFast": "image",
    "VitPoseImageProcessorPil": "image",
    "VitsModel": "model",
    "VitsTokenizer": "vocab",
@@ -2511,6 +2719,7 @@
    "VivitImageProcessor": "image",
    "VivitImageProcessorFast": "image",
    "VivitModel": "model",
+   "VivitVideoProcessor": "image",
    "VoxtralEncoder": "model",
    "VoxtralForConditionalGeneration": "model",
    "VoxtralModel": "model",
@@ -2613,6 +2822,7 @@
    "XmodModel": "model",
    "YolosForObjectDetection": "model",
    "YolosImageProcessor": "image",
+   "YolosImageProcessorFast": "image",
    "YolosImageProcessorPil": "image",
    "YolosModel": "model",
    "YosoForMaskedLM": "model",
@@ -2633,6 +2843,7 @@
    "ZayaModel": "model",
    "ZoeDepthForDepthEstimation": "model",
    "ZoeDepthImageProcessor": "image",
+   "ZoeDepthImageProcessorFast": "image",
    "ZoeDepthImageProcessorPil": "image",
    "xLSTMForCausalLM": "model",
    "xLSTMModel": "model"
@@ -2640,10 +2851,1897 @@
  },
  "libraries": {
   "diffusers": "0.43.0",
+  "torchvision": "0.29.2",
   "transformers": "5.24.1"
  },
  "tasks": {
   "text-to-image": {
+   "modular": {
+    "AnimaModularPipeline": {
+     "blocks": "AnimaAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "strength",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "t5_tokenizer",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_qwen_attention_mask",
+        "negative_qwen_prompt_embeds",
+        "negative_t5_attention_mask",
+        "negative_t5_input_ids",
+        "qwen_attention_mask",
+        "qwen_prompt_embeds",
+        "t5_attention_mask",
+        "t5_input_ids"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "qwen_attention_mask",
+        "qwen_prompt_embeds",
+        "t5_attention_mask",
+        "t5_input_ids"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "height",
+        "image_latents",
+        "width"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "text_conditioner",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_latents",
+        "latents",
+        "negative_prompt_embeds",
+        "num_inference_steps",
+        "padding_mask",
+        "prompt_embeds",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "ErnieImageModularPipeline": {
+     "blocks": "ErnieImageAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "latents",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "pe_system_prompt",
+      "pe_temperature",
+      "pe_top_p",
+      "prompt",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor",
+      "pachifier"
+     ],
+     "steps": [
+      {
+       "components": [
+        "pe",
+        "pe_tokenizer"
+       ],
+       "gives": [
+        "height",
+        "prompt",
+        "width"
+       ],
+       "name": "prompt_enhancer",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "height",
+        "latents",
+        "negative_text_bth",
+        "negative_text_lens",
+        "num_inference_steps",
+        "text_bth",
+        "text_lens",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "pachifier",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2KleinBaseModularPipeline": {
+     "blocks": "Flux2KleinBaseAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_txt_ids",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2KleinModularPipeline": {
+     "blocks": "Flux2KleinAutoBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux2ModularPipeline": {
+     "blocks": "Flux2AutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latent_ids",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "image_latent_ids",
+        "image_latents",
+        "latent_ids",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux3DistilledModularPipeline": {
+     "blocks": "Flux3DistilledAutoBlocks",
+     "inputs": [
+      "boxes",
+      "generator",
+      "height",
+      "image",
+      "image_cond_latents",
+      "latents",
+      "max_new_tokens",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "reference_crop",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor",
+      "scheduler"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_cond_latents",
+        "reference_crop"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_cond_hidden_states",
+        "image_cond_ids",
+        "image_cond_latents",
+        "img_ids",
+        "latents",
+        "noise_pred",
+        "num_inference_steps",
+        "prompt_embeds",
+        "reference_crop",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Flux3ModularPipeline": {
+     "blocks": "Flux3AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "boxes",
+      "generator",
+      "height",
+      "image",
+      "image_cond_latents",
+      "latents",
+      "max_new_tokens",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "reference_crop",
+      "sigmas",
+      "text_encoder_out_layers",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor",
+      "scheduler"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "condition_images",
+        "image_cond_latents",
+        "reference_crop"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_cond_hidden_states",
+        "image_cond_ids",
+        "image_cond_latents",
+        "img_ids",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_txt_ids",
+        "noise_pred",
+        "num_inference_steps",
+        "prompt_embeds",
+        "reference_crop",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "FluxKontextModularPipeline": {
+     "blocks": "FluxKontextAutoBlocks",
+     "inputs": [
+      "_auto_resize",
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_area",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "sigmas",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "height",
+        "image_height",
+        "image_width",
+        "img_ids",
+        "latents",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "FluxModularPipeline": {
+     "blocks": "FluxAutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_scale",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "resized_image",
+      "sigmas",
+      "strength",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "guidance",
+        "image_height",
+        "image_width",
+        "img_ids",
+        "initial_noise",
+        "latents",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps",
+        "txt_ids"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Ideogram4ModularPipeline": {
+     "blocks": "Ideogram4AutoBlocks",
+     "inputs": [
+      "generator",
+      "guidance_schedule",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "mu",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_upsampling",
+      "prompt_upsampling_temperature",
+      "std",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "prompt_enhancer_head",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsample",
+       "requires_without": [
+        "height",
+        "prompt",
+        "width"
+       ]
+      },
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "text_features",
+        "text_lengths"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer",
+        "unconditional_transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "gw",
+        "indicator",
+        "latents",
+        "negative_indicator",
+        "negative_position_ids",
+        "negative_prompt_embeds",
+        "negative_segment_ids",
+        "num_image_tokens",
+        "position_ids",
+        "prompt_embeds",
+        "segment_ids",
+        "text_features",
+        "text_lengths",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "Krea2ModularPipeline": {
+     "blocks": "Krea2AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_seq_len",
+        "latents",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "position_ids",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "Krea2TurboModularPipeline": {
+     "blocks": "Krea2TurboAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "latents",
+      "max_sequence_length",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_seq_len",
+        "latents",
+        "position_ids",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "MiniMaxH3ImageModularPipeline": {
+     "blocks": "MiniMaxH3ImageBlocks",
+     "inputs": [
+      "generator",
+      "height",
+      "image",
+      "latents",
+      "min_generation_area",
+      "output_type",
+      "prompt",
+      "reference_images",
+      "reference_latents",
+      "reference_noise",
+      "vision_images",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "reference_images",
+        "vision_images"
+       ],
+       "name": "before_encode",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "vae"
+       ],
+       "gives": [
+        "reference_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "height",
+        "image_indices",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_reference_rows",
+        "output_height",
+        "output_width",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "PH3ImageModularPipeline": {
+     "blocks": "PH3ImageBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "condition_latents",
+      "generator",
+      "height",
+      "image",
+      "latents",
+      "max_new_tokens",
+      "output_type",
+      "prompt",
+      "reference_images",
+      "sigmas",
+      "vision_images",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor"
+       ],
+       "gives": [
+        "height",
+        "reference_images",
+        "vision_images",
+        "width"
+       ],
+       "name": "before_encode",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "prompt_upsampler",
+        "prompt_upsampler_processor"
+       ],
+       "gives": [
+        "prompt"
+       ],
+       "name": "prompt_upsampler",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "processor",
+        "text_connector",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "prompt_embeds",
+        "text_token_tags"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "prompt_embeds",
+        "text_token_tags"
+       ]
+      },
+      {
+       "components": [
+        "vae"
+       ],
+       "gives": [
+        "condition_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "audio_scheduler",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "audio_indices",
+        "audio_latents",
+        "audio_noise_pred",
+        "audio_timesteps",
+        "condition_rows",
+        "height",
+        "latent_height",
+        "latent_width",
+        "latents",
+        "noise_pred",
+        "num_audio_latents",
+        "num_condition_audio_rows",
+        "num_condition_video_rows",
+        "num_latent_frames",
+        "position_ids",
+        "row_timestep_plan",
+        "text_indices",
+        "timesteps",
+        "token_tags",
+        "video_indices",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "QwenImage21ModularPipeline": {
+     "blocks": "QwenImage21AutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "negative_prompt",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_resolution",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "use_kv_cache",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor",
+        "processor",
+        "text_encoder"
+       ],
+       "gives": [
+        "image_pad_mask",
+        "negative_image_pad_mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "resized_image"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image",
+        "resized_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_pad_mask",
+        "image_width",
+        "img_shapes",
+        "latents",
+        "negative_image_pad_mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "num_inference_steps",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "QwenImage21TurboModularPipeline": {
+     "blocks": "QwenImage21TurboAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_resolution",
+      "output_type",
+      "prompt",
+      "sigmas",
+      "use_kv_cache",
+      "width"
+     ],
+     "made": [
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "image_processor",
+        "processor",
+        "text_encoder"
+       ],
+       "gives": [
+        "image_pad_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "resized_image"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image",
+        "resized_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_pad_mask",
+        "image_width",
+        "img_shapes",
+        "latents",
+        "num_inference_steps",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents",
+        "prompt"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "prompt"
+       ]
+      }
+     ]
+    },
+    "QwenImageModularPipeline": {
+     "blocks": "QwenImageAutoBlocks",
+     "inputs": [
+      "attention_kwargs",
+      "control_guidance_end",
+      "control_guidance_start",
+      "control_image",
+      "control_image_latents",
+      "controlnet_conditioning_scale",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "latents",
+      "mask_image",
+      "mask_overlay_kwargs",
+      "max_sequence_length",
+      "negative_prompt",
+      "negative_prompt_embeds",
+      "negative_prompt_embeds_mask",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "padding_mask_crop",
+      "processed_mask_image",
+      "prompt",
+      "prompt_embeds",
+      "prompt_embeds_mask",
+      "sigmas",
+      "strength",
+      "width"
+     ],
+     "made": [
+      "control_image_processor",
+      "guider",
+      "image_mask_processor",
+      "image_processor",
+      "pachifier"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "tokenizer"
+       ],
+       "gives": [
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "prompt_embeds",
+        "prompt_embeds_mask"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_mask_processor",
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "mask_overlay_kwargs",
+        "processed_image",
+        "processed_mask_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "control_image_processor",
+        "controlnet",
+        "vae"
+       ],
+       "gives": [
+        "control_image_latents"
+       ],
+       "name": "controlnet_vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "controlnet",
+        "guider",
+        "pachifier",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "control_image_latents",
+        "controlnet_keep",
+        "dtype",
+        "height",
+        "image_height",
+        "image_latents",
+        "image_width",
+        "img_shapes",
+        "initial_noise",
+        "latents",
+        "mask",
+        "negative_prompt_embeds",
+        "negative_prompt_embeds_mask",
+        "num_inference_steps",
+        "processed_mask_image",
+        "prompt_embeds",
+        "prompt_embeds_mask",
+        "timesteps",
+        "width"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_mask_processor",
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "StableDiffusion3ModularPipeline": {
+     "blocks": "StableDiffusion3AutoBlocks",
+     "inputs": [
+      "clip_skip",
+      "generator",
+      "height",
+      "image",
+      "image_latents",
+      "joint_attention_kwargs",
+      "latents",
+      "max_sequence_length",
+      "mu",
+      "negative_prompt",
+      "negative_prompt_2",
+      "negative_prompt_3",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "output_type",
+      "prompt",
+      "prompt_2",
+      "prompt_3",
+      "sigmas",
+      "strength",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "image_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "text_encoder_3",
+        "tokenizer",
+        "tokenizer_2",
+        "tokenizer_3"
+       ],
+       "gives": [
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "image_latents",
+        "processed_image"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "batch_size",
+        "dtype",
+        "image_height",
+        "image_width",
+        "initial_noise",
+        "latents",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    },
+    "StableDiffusionXLModularPipeline": {
+     "blocks": "StableDiffusionXLAutoBlocks",
+     "inputs": [
+      "aesthetic_score",
+      "clip_skip",
+      "conditioning_scale",
+      "control_guidance_end",
+      "control_guidance_start",
+      "control_image",
+      "control_mode",
+      "controlnet_cond",
+      "controlnet_conditioning_scale",
+      "controlnet_keep",
+      "crops_coords",
+      "crops_coords_top_left",
+      "cross_attention_kwargs",
+      "denoising_end",
+      "denoising_start",
+      "dtype",
+      "eta",
+      "generator",
+      "guess_mode",
+      "height",
+      "image",
+      "image_latents",
+      "ip_adapter_embeds",
+      "ip_adapter_image",
+      "latents",
+      "mask",
+      "mask_image",
+      "masked_image_latents",
+      "negative_aesthetic_score",
+      "negative_crops_coords_top_left",
+      "negative_ip_adapter_embeds",
+      "negative_original_size",
+      "negative_prompt",
+      "negative_prompt_2",
+      "negative_target_size",
+      "num_images_per_prompt",
+      "num_inference_steps",
+      "original_size",
+      "output_type",
+      "padding_mask_crop",
+      "preprocess_kwargs",
+      "prompt",
+      "prompt_2",
+      "sigmas",
+      "strength",
+      "target_size",
+      "timesteps",
+      "width"
+     ],
+     "made": [
+      "control_image_processor",
+      "feature_extractor",
+      "guider",
+      "image_processor",
+      "mask_processor"
+     ],
+     "steps": [
+      {
+       "components": [
+        "guider",
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "pooled_prompt_embeds",
+        "prompt_embeds"
+       ],
+       "name": "text_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "feature_extractor",
+        "guider",
+        "image_encoder",
+        "unet"
+       ],
+       "gives": [
+        "ip_adapter_embeds",
+        "negative_ip_adapter_embeds"
+       ],
+       "name": "ip_adapter",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "image_processor",
+        "mask_processor",
+        "vae"
+       ],
+       "gives": [
+        "crops_coords",
+        "image_latents",
+        "mask",
+        "masked_image_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": []
+      },
+      {
+       "components": [
+        "control_image_processor",
+        "controlnet",
+        "guider",
+        "scheduler",
+        "unet",
+        "vae"
+       ],
+       "gives": [
+        "add_time_ids",
+        "batch_size",
+        "conditioning_scale",
+        "control_guidance_end",
+        "control_guidance_start",
+        "control_type",
+        "control_type_idx",
+        "controlnet_cond",
+        "controlnet_keep",
+        "dtype",
+        "guess_mode",
+        "ip_adapter_embeds",
+        "latent_timestep",
+        "latents",
+        "negative_add_time_ids",
+        "negative_ip_adapter_embeds",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "noise",
+        "num_inference_steps",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "timestep_cond",
+        "timesteps"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "latents"
+       ]
+      },
+      {
+       "components": [
+        "image_processor",
+        "vae"
+       ],
+       "gives": [
+        "images"
+       ],
+       "name": "decode",
+       "requires_without": []
+      }
+     ]
+    }
+   },
    "pipelines": [
     "AuraFlowPipeline",
     "ChromaPipeline",

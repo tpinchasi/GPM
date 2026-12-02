@@ -81,7 +81,21 @@ balance is counted down from (a typed balance can be older than the retention).
   catalog entry alone (`flux2-klein` on `mac-pytorch`), 17.0 GB held, 25.7 GB at a 1024² picture, 47 s
   with its load and 29 s after, beside the pool's other engines. Both of the owner's pictures right:
   the dad an adult, and **the plane seen from behind** — the first local model to draw it.
-- **CI: docs-only pull requests skip the jobs that test code** (#147).
+- **CI: docs-only pull requests skip the jobs that test code** (#147, merged).
+- **Image models by catalog entry alone** (2026-12-02, owner away, all approved beforehand): D236
+  merged (#148); **D237** (FLUX.2 [klein] in turns) and **D238** (weights counted as they load; the
+  pool sends no stored-size estimate for `pytorch` builds) merged (#149); **D239** (a modular pipeline
+  from its own repository's components) and **D240** (torchvision in the set; a revised set is a newer
+  version, 2.15.0.1) on `feat/flux3-modular` — the Mac's engine runs 2.15.0.1. Pictures through the
+  pool, the owner's two prompts (`…/scratchpad/pictures-app/*-zimage.png`, `*-flux2-9b.png`,
+  `*-flux3.png`): **all three draw the plane from behind**, and the bedtime picture right —
+  Z-Image-Turbo (106 s, 29.6 GB peak), FLUX.2 [klein] 9B in turns (82 s, 27.8 GB), FLUX 3 Image Klein
+  (131 s, 29.4 GB; its engines drawn on top of the wings). The 9B was removed after its test for disk,
+  as approved; FLUX.2 [klein] 4B, Z-Image-Turbo and FLUX 3 stay on `mac-pytorch` with SDXL.
+  **Found, not fixed:** OpenAI's picture path carries no `guidance` (Z-Image-Turbo needs 0: use
+  `/v1/predict`); a `.DS_Store` Finder wrote into `provider-credentials/` stopped the supervisor
+  (permissions fixed by hand; the check should pass a file the system writes); the pool cannot tell a
+  build that needs torchvision from one that does not.
 - **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
   each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
   builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
@@ -270,6 +284,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-02 | **D237–D240 built, reviewed and checked live** while the owner was away (approvals given beforehand): FLUX.2 [klein] 9B in turns, Z-Image-Turbo by its loaded size, FLUX 3 Image Klein as a modular pipeline with torchvision (PyTorch 2.15.0.1). Each drew the plane from behind. #149 merged; a CI race in a server test fixed. |
 | 2026-12-02 | **D236** on the owner's "any model i use, i need to adjust the code? this is not acceptable": what a `pytorch` build may be is read from the locked libraries by a tool, not kept by hand. FLUX.2 [klein] 4B through the pool by a catalog entry alone: both pictures right, the plane from behind at last (29 s). The independent review found diffusers' renamed `CLIPFeatureExtractor`, the chat-template risk unnamed and D216's processor clause dropped silently: all fixed. CI: docs-only pull requests skip the tests (#147). FLUX.1-schnell removed from the Mac. |
 | 2026-12-02 | **D235 checked through the pool** (pictures drawn 2026-12-01): FLUX.1-schnell's two pictures and three more seeds of the plane drawn on `~/gpm-pool` (24.75 GB held, 7.71 GB a 1024² picture, 80–132 s); the bedtime picture right, the plane from behind never. SpaceGarage stopped and left stopped at the owner's word. Recorded (docs only). |
 | 2026-12-01 | FLUX.1-schnell run by hand on the Mac (the pool stopped): two processes, encoders then image model, peak 33.0 GB, 55 s a 1024² picture; the owner's prompts made more precise (the dad an adult, the plane from behind). **D235** on the owner's "build it": a build too large whole but not in its halves is loaded in turns. gpm-agent 0.31.0, gpm-server 0.74.0. |

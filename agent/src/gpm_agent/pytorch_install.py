@@ -3,13 +3,14 @@
 
 A version is a private Python environment with exactly the wheels of one set — PyTorch, the
 libraries the tasks load with (diffusers, transformers, safetensors, accelerate) and what their
-classes need (scipy, sentencepiece, protobuf, Pillow), never `kernels`, `bitsandbytes`, a quantiser
+classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kernels`, `bitsandbytes`, a quantiser
 or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
 GPM's release by `tools/pytorch-lock`; this release carries them for Apple-silicon Macs (PyTorch's
 Metal backend, MPS) only. An owner may instead give the agent a Python of their own
 (`engine_binary`) with those libraries in it.
 
-A version is named by its PyTorch version. Nothing is fetched before the machine is found able to
+A version is named by its PyTorch version, or that and a fourth number where its set was revised after
+a release carried it (D240). Nothing is fetched before the machine is found able to
 run it, from one index only (`--index-url`), every wheel checked against its digest.
 """
 
@@ -19,6 +20,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -55,6 +57,9 @@ SETS_DIR = Path(__file__).parent / "pytorch_sets"
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
 IMPORTS = "import torch, diffusers, transformers, safetensors, PIL"
+#: And torchvision, where a set holds it (D240): imported so a version whose torchvision does not
+#: load beside its PyTorch is refused at its install, not at a build's first load.
+IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_spec('torchvision') and __import__('torchvision')"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -70,6 +75,13 @@ class PytorchSet:
     requirements: str
     size_bytes: int
     macos: Optional[str] = None
+    #: The engine version it installs as: its PyTorch version, or that and a fourth number where
+    #: the set was revised after a release carried it (D240) — so a machine upgrades to it.
+    release: str = ""
+
+    @property
+    def version(self) -> str:
+        return self.release or self.torch
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "PytorchSet":
@@ -78,7 +90,17 @@ class PytorchSet:
             platform=str(data["platform"]), accelerator=str(data["accelerator"]),
             requirements=str(data["requirements"]), size_bytes=int(data["size_bytes"]),
             macos=str(data["macos"]) if data.get("macos") is not None else None,
+            release=_release_of(data),
         )
+
+
+def _release_of(data: Mapping[str, Any]) -> str:
+    """A set's engine version: its PyTorch version, or that and a fourth number (D240) — any
+    other is no set."""
+    torch, release = str(data["torch"]), str(data.get("release") or data["torch"])
+    if release != torch and not re.fullmatch(re.escape(torch) + r"\.[1-9]\d{0,3}", release):
+        raise ValueError(f"a set's release {release!r} is not PyTorch {torch} with a fourth number")
+    return release
 
 
 def load_sets(sets_dir: Optional[Path] = None) -> list[PytorchSet]:
@@ -120,7 +142,7 @@ def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:
 
 
 def check_argv(venv: Path) -> list[str]:
-    return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS}; print('torch', torch.__version__)"]
+    return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS_TORCHVISION}; print('torch', torch.__version__)"]
 
 
 def _installs() -> Any:
@@ -171,7 +193,7 @@ class PytorchSource:
         version_key = _installs().version_key
         chosen = [s for s in self._carried()
                   if s.python == self.python and s.system == self.system and s.platform == self.processor]
-        return sorted(chosen, key=lambda s: version_key(s.torch), reverse=True)
+        return sorted(chosen, key=lambda s: version_key(s.version), reverse=True)
 
     def _refuse_the_machine(self) -> None:
         """This release's sets are for Apple-silicon Macs: anywhere else, said so — never a set of
@@ -187,7 +209,7 @@ class PytorchSource:
     def _no_set(self, version: Optional[str]) -> str:
         here = f"Python {self.python} on {self.system} {self.processor}"
         carried = self._carried()
-        if version is not None and not any(s.torch == version for s in carried):
+        if version is not None and not any(s.version == version for s in carried):
             return f"PyTorch {version} is not a version this agent carries a locked set for"
         if version is not None:
             return f"PyTorch {version} has no locked set for {here}"
@@ -198,25 +220,34 @@ class PytorchSource:
     def _release(version: str) -> Any:
         return _installs().Release(version=version, tag=f"v{version}", assets=())
 
+    def latest_here(self) -> Optional[str]:
+        """The newest version this agent carries a set for here, known without asking anyone (D240)."""
+        try:
+            self._refuse_the_machine()
+        except _installs().InstallRefused:
+            return None
+        found = self._mine()
+        return found[0].version if found else None
+
     async def latest(self, http: httpx.AsyncClient) -> Any:
         self._refuse_the_machine()
         found = self._mine()
         if not found:
             raise _installs().InstallRefused(self._no_set(None))
-        return self._release(found[0].torch)
+        return self._release(found[0].version)
 
     async def release(self, http: httpx.AsyncClient, version: str) -> Any:
         installs = _installs()
         if not installs.VERSION.fullmatch(version):
             raise installs.InstallRefused(f"{version!r} is not a version")
         self._refuse_the_machine()
-        if not any(s.torch == version for s in self._mine()):
+        if not any(s.version == version for s in self._mine()):
             raise installs.InstallRefused(self._no_set(version))
         return self._release(version)
 
     async def choose(self, version: str) -> PytorchSet:
         """The set this machine takes for `version`, or why none."""
-        candidates = [s for s in self._mine() if s.torch == version]
+        candidates = [s for s in self._mine() if s.version == version]
         if not candidates:
             raise _installs().InstallRefused(self._no_set(version))
         locked = candidates[0]
@@ -284,5 +315,5 @@ class PytorchSource:
                                  timeout_s=CHECK_TIMEOUT_S, log=log)
         if checked.code != 0:
             raise refused(f"PyTorch {version}, installed, does not import: {_last_words(checked)}; nothing of it is kept")
-        if f"torch {version}" not in checked.output:
+        if f"torch {locked.torch}" not in checked.output:
             raise refused(f"PyTorch {version}, installed, says it is another version ({_last_words(checked)})")

@@ -26,11 +26,13 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 TASKS_NAME = "pytorch_tasks.json"
+#: The index a modular pipeline's repository has in place of model_index.json (D239).
+MODULAR_INDEX = "modular_model_index.json"
 CLASSES_NAME = "pytorch_classes.json"
 
 #: The fields of a JSON file that name a class (D216 (3)), wherever in the file they are.
 CLASS_FIELDS = ("_class_name", "architectures", "tokenizer_class", "processor_class",
-                "image_processor_type", "feature_extractor_type")
+                "image_processor_type", "feature_extractor_type", "video_processor_type")
 #: Keys that are refused in any JSON file: code a library would import from the repository, and
 #: a quantiser's settings, which would load a quantiser's own library.
 REFUSED_KEYS = ("auto_map", "quantization_config")
@@ -86,6 +88,10 @@ class Checked:
     components: tuple[tuple[str, str], ...] = ()
     #: Each chosen file and its size, so what it takes loaded can be counted file by file (D238).
     file_sizes: tuple[tuple[str, int], ...] = ()
+    #: For a modular pipeline (D239): the blocks it is built from, the steps left out because they
+    #: need a component from another repository, and each component kept — its library, class and
+    #: folder. None for a pipeline of model_index.json.
+    modular: Optional[dict[str, Any]] = dataclasses.field(default=None, compare=False)
 
 
 def _resource(name: str) -> Any:
@@ -110,6 +116,7 @@ def tasks() -> dict[str, dict[str, Any]]:
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
         registry = shipped["tasks"].get(name, {})
         found[name] = {**spec, "pipelines": list(registry.get("pipelines", ())),
+                       "modular": dict(registry.get("modular", {})),
                        "classes": {lib: list(names) for lib, names in shipped["classes"].items()},
                        "files": [*spec["files"], *shipped["tokenizer_files"]]}
     return found
@@ -132,12 +139,14 @@ def widens(pattern: str) -> bool:
 
 
 def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[str, str | bytes], *,
-                     variant: Optional[str] = None, include: Optional[list[str]] = None) -> Checked:
+                     variant: Optional[str] = None, include: Optional[list[str]] = None,
+                     repository: Optional[str] = None) -> Checked:
     """Hold one repository to the task's rules and choose what a machine fetches.
 
     `files` maps each file's path in the repository to its size in bytes; `json_texts` the text of
     JSON files, by path — every JSON file among the chosen ones must be there, as the machine
-    reads every JSON file it fetched. Raises `Refused` saying why."""
+    reads every JSON file it fetched. `repository` is the build's own hub repository, which tells
+    a modular pipeline's own components from another's (D239). Raises `Refused` saying why."""
     if task not in tasks():
         raise Refused("the task is not on the engine's list")
     if variant is not None and variant not in VARIANTS:
@@ -149,10 +158,17 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     found, class_name = task_of(files, json_texts)
     if found != task:
         raise Refused(f"the repository's classes are of the task {found}, not {task}")
-    if "model_index.json" not in files:
-        raise Refused("the check reads a pipeline's repository (model_index.json) only")
-    index = _read(json_texts, "model_index.json")
-    components = _components(index, spec, task)
+    modular = None
+    if "model_index.json" in files:
+        index_name = "model_index.json"
+        index = _read(json_texts, index_name)
+        components = _components(index, spec, task)
+    elif MODULAR_INDEX in files:
+        index_name = MODULAR_INDEX
+        index = _read(json_texts, index_name)
+        components, modular = _modular_components(index, spec, task, repository, variant)
+    else:
+        raise Refused("the check reads a pipeline's repository (model_index.json or modular_model_index.json) only")
 
     # What the task takes: the files of the folders model_index.json names, by the task's
     # patterns, of the build's variant — then narrowed by `include`, which never adds one.
@@ -160,7 +176,7 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     for path, size in files.items():
         folder, _, name = path.rpartition("/")
         top = path.split("/", 1)[0]
-        if path != "model_index.json" and (not folder or top not in components):
+        if path != index_name and (not folder or top not in components):
             continue  # a file of no component: a single-file checkpoint, a picture, documentation
         if not any(fnmatch.fnmatchcase(name, pattern) for pattern in spec["files"]):
             continue
@@ -176,8 +192,8 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     for pattern in include or []:
         if not any(fnmatch.fnmatchcase(path, pattern) for path in chosen):
             raise Refused(f"the include pattern {shown(pattern, _PLAIN_PATTERN)} matches no file the task fetches")
-    if "model_index.json" not in chosen:
-        raise Refused("the files chosen leave out model_index.json")
+    if index_name not in chosen:
+        raise Refused(f"the files chosen leave out {index_name}")
     for component in sorted(components):
         _component_has_its_files(component, files, chosen, variant)
     for path in sorted(set(taken) - set(chosen)):
@@ -196,11 +212,14 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
                                 if key in components and isinstance(value, list) and len(value) == 2
                                 and value[1] in turns.get("encoders", ())))
     encoder_bytes = sum(size for path, size in chosen.items() if path.split("/", 1)[0] in encoders)
-    pairs = tuple(sorted({(value[0], value[1]) for key, value in index.items()
-                          if key in components and isinstance(value, list) and len(value) == 2}))
+    if modular is not None:
+        pairs = tuple(sorted({(library, name) for library, name, _ in modular["components"].values()}))
+    else:
+        pairs = tuple(sorted({(value[0], value[1]) for key, value in index.items()
+                              if key in components and isinstance(value, list) and len(value) == 2}))
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
                    encoder_bytes=encoder_bytes, encoders=encoders, components=pairs,
-                   file_sizes=tuple(sorted(chosen.items())))
+                   file_sizes=tuple(sorted(chosen.items())), modular=modular)
 
 
 # --- what weights take loaded (D238) ---
@@ -274,7 +293,7 @@ OS_LITTER = (".DS_Store",)
 
 
 def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
-               include: Optional[list[str]] = None) -> Checked:
+               include: Optional[list[str]] = None, repository: Optional[str] = None) -> Checked:
     """Hold the files fetched to `root` to the task's rules again, on the machine, before they are
     loaded (D216 (3)): every file is listed — a link, a `.py` or a pickle refused wherever it is —
     **every** JSON file is read, and the tree must be exactly the files `check_repository` would
@@ -305,7 +324,7 @@ def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
             if size > MAX_JSON_BYTES:
                 raise Refused(f"{shown(relative, _PLAIN_PATH)} is larger than a JSON file the check reads")
             texts[relative] = path.read_bytes()
-    checked = check_repository(task, files, texts, variant=variant, include=include)
+    checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
     extra = sorted(set(files) - set(checked.files))
     if extra:
         raise Refused(f"{shown(extra[0], _PLAIN_PATH)} is not one of the files the task fetches")
@@ -326,6 +345,15 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
             if name in spec["pipelines"] and not NEVER.match(name):
                 return task, name
         raise Refused(f"the pipeline {shown(name)} is on no task's list")
+    if MODULAR_INDEX in files:
+        index = _read(json_texts, MODULAR_INDEX)
+        name = index.get("_class_name") if isinstance(index, dict) else None
+        if not isinstance(name, str):
+            raise Refused(f"{MODULAR_INDEX}'s _class_name is not one class name")
+        for task, spec in tasks().items():
+            if name in spec["modular"] and not NEVER.match(name):
+                return task, name
+        raise Refused(f"the modular pipeline {shown(name)} is on no task's list")
     if "config.json" in files:
         config = _read(json_texts, "config.json")
         names = config.get("architectures") if isinstance(config, dict) else None
@@ -385,6 +413,66 @@ def _components(index: dict[str, Any], spec: dict[str, Any], task: str) -> set[s
             raise Refused("model_index.json names a component folder that is not a plain name")
         found.add(key)
     return found
+
+
+def _modular_components(index: Any, spec: dict[str, Any], task: str, repository: Optional[str],
+                        variant: Optional[str]) -> tuple[set[str], dict[str, Any]]:
+    """A modular pipeline's components (D239): those its index says come from the build's own
+    repository — a plain folder of it, a class the libraries ship — are kept; one from another
+    repository is left out, never fetched, and so is the one step of the pipeline that needs it,
+    where that step only rewrites the prompt and the pipeline, without it, still needs nothing but
+    a prompt. Every component a remaining step needs must be one kept or one the library makes
+    itself; a kept component no remaining step needs is not fetched. Otherwise the build is
+    refused: its own components cannot draw a picture from a prompt."""
+    if not isinstance(index, dict):
+        raise Refused(f"{MODULAR_INDEX} is not an object")
+    registry = spec["modular"][index["_class_name"]]
+    if index.get("_blocks_class_name") != registry["blocks"]:
+        raise Refused(f"{MODULAR_INDEX} names other blocks than its pipeline is built from")
+    if not isinstance(repository, str):
+        raise Refused("a modular pipeline's own components are told by its repository, which the check was not told")
+    kept: dict[str, list[str]] = {}
+    other: set[str] = set()
+    for key, value in index.items():
+        if key.startswith("_"):
+            continue
+        if not _IDENTIFIER.match(key):
+            raise Refused(f"{MODULAR_INDEX} names a component that is not a plain name")
+        if not (isinstance(value, list) and len(value) == 3 and isinstance(value[2], dict)):
+            raise Refused(f"{MODULAR_INDEX} names the component {shown(key)} by an incomplete entry")
+        library, name, where = value
+        if library is None and name is None:
+            continue
+        source = where.get("pretrained_model_name_or_path")
+        if not isinstance(source, str) or source.lower() != repository.lower() or where.get("revision") is not None:
+            other.add(key)  # another repository's, or another commit's: never fetched
+            continue
+        folder, hint = where.get("subfolder"), where.get("type_hint")
+        if not isinstance(folder, str) or not _IDENTIFIER.match(folder):
+            raise Refused(f"{MODULAR_INDEX} names a component folder that is not a plain name")
+        if hint is not None and hint != [library, name]:
+            raise Refused(f"{MODULAR_INDEX} names the component {shown(key)} by two classes")
+        if where.get("variant") not in (None, variant):
+            raise Refused(f"{MODULAR_INDEX} names the component {shown(key)} of another variant than the build's")
+        if not isinstance(library, str) or not isinstance(name, str) or name not in spec["classes"].get(library, ()) \
+                or NEVER.match(name):
+            raise Refused(f"the component class {shown(name)} of the library {shown(library)} is not on {task}'s list")
+        kept[key] = [library, name, folder]
+    drop = [step for step in registry["steps"] if set(step["components"]) & other]
+    for step in drop:
+        if set(step["gives"]) != {"prompt"} or not set(step["requires_without"]) <= {"prompt"}:
+            raise Refused(f"the step {shown(step['name'])} needs a component from another repository, and the "
+                          "pipeline cannot draw from a prompt alone without it")
+    if len(drop) > 1:
+        raise Refused("more than one step of the pipeline needs a component from another repository")
+    needed = {c for step in registry["steps"] if step not in drop for c in step["components"]}
+    missing = sorted(needed - set(kept) - set(registry["made"]))
+    if missing:
+        raise Refused(f"the pipeline needs the component {shown(missing[0])}, which its index does not give from its "
+                      "own repository")
+    kept = {key: value for key, value in kept.items() if key in needed}
+    return ({folder for _, _, folder in kept.values()},
+            {"blocks": registry["blocks"], "drop": [step["name"] for step in drop], "components": kept})
 
 
 def _variant_of(name: str) -> Optional[str]:

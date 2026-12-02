@@ -292,6 +292,16 @@ The agent keeps it by the build's directory and precision in its state directory
 and reports it as measured (`models_loaded_sizes`); the pool keeps the most by commit and sends it
 back. A figure the server could not read is never reported as measured.
 
+**A modular pipeline** (D239): the plan names its blocks, the steps left out and each component kept
+(its library, class and folder). The server makes the blocks diffusers builds its pipeline class from,
+takes out those steps, makes the pipeline from them with no repository, and loads each kept component
+from its folder by its own class — models in the build's precision, safetensors only, local files
+only, `trust_remote_code=False`, `attn_implementation="sdpa"`; tokenizers and processors from their
+files — then moves it to the GPU whole. A request's steps, size, guidance and negative prompt go to the
+blocks by the names they take (one they do not take is refused), and what it does not say is the
+blocks' own default. Modular
+pipelines call back after no step, so a request is stopped only between pictures.
+
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
 encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder
@@ -515,17 +525,19 @@ serving and starts the new program with it, with the same arguments and uploads 
 
 **`pytorch`** (an Apple-silicon Mac, D216, D218) is installed as ONNX Runtime's and vLLM's are: a
 private Python environment per version under `<engines>/pytorch/<port>/<version>/`, a version
-named by its PyTorch version, filled only from that version's locked set for the agent's Python
+named by its PyTorch version — or, where its set was revised after a release carried it, that and a
+fourth number (`2.15.0.1`, D240), which a machine moves to as to a newer version — filled only from that version's locked set for the agent's Python
 (3.11–3.14) — every wheel pinned with its sha256, one wheel to a pin, resolved from PyPI alone
 (`tools/pytorch-lock`, run by GPM's release) — with `pip install --require-hashes --only-binary
 :all: --no-deps --isolated`, from one index (`--index-url`; `GPM_PYPI_INDEX` as for vLLM), and the
 pool's own server copied beside it. A set holds PyTorch, diffusers, transformers, safetensors and
-accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow — with what
+accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow, and
+torchvision (transformers' video processors, which some text processors hold, D240) — with what
 those depend on; **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. A version is kept only if its interpreter imports torch,
 diffusers, transformers, safetensors and Pillow and says the version. It is refused, saying why,
 before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is
-the newest PyTorch the agent has a set for.
+the newest version the agent has a set for.
 
 **The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
 PyTorch's): before the agent starts it, the version's copy is made the same as the server file the

@@ -46,7 +46,13 @@ from . import facts as machine_facts
 from . import modelhub, pytorch_builds
 from . import platform as host_platform
 from .onnx_install import made_current
-from .pytorch_install import SERVER, program_in, server_argv, server_in, server_source
+from .pytorch_install import (
+    SERVER,
+    program_in,
+    server_argv,
+    server_in,
+    server_source,
+)
 from .settings import loopback_engine_url_problem
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
@@ -657,7 +663,7 @@ class PytorchFacts:
                 yield progress
         texts = {p: (directory / p).read_bytes() for p in texts_wanted}
         checked = pytorch_builds.check_repository(spec["task"], sizes, texts, variant=spec["variant"],
-                                                  include=spec["include"])
+                                                  include=spec["include"], repository=spec["hub"])
         for path in set(texts_wanted) - set(checked.files):
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
         # A build that could never load here, not even on an empty machine, is refused before its
@@ -687,7 +693,7 @@ class PytorchFacts:
                 self._checked.clear()
             try:
                 self._checked[key] = pytorch_builds.check_tree(spec["task"], directory, variant=spec["variant"],
-                                                               include=spec["include"])
+                                                               include=spec["include"], repository=spec["hub"])
             except pytorch_builds.Refused as no:
                 self._checked[key] = f"its files on this machine were refused before loading: {no}"
             except OSError as exc:
@@ -780,6 +786,9 @@ class PytorchFacts:
             }
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
+            if checked.modular is not None:
+                # A modular pipeline (D239): its blocks, the steps left out and the components kept.
+                builds[tag]["modular"] = checked.modular
         self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
 
@@ -1013,7 +1022,9 @@ class InstalledServer:
                     return None
                 if not program.is_file():
                     return f"{program} is not there"
-                checked = await self.run([str(program), "-I", "-c", "import torch, diffusers, transformers, safetensors, PIL"],
+                checked = await self.run([str(program), "-I", "-c",
+                                          "import torch, diffusers, transformers, safetensors, PIL; import importlib.util; "
+                                          "importlib.util.find_spec('torchvision') and __import__('torchvision')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

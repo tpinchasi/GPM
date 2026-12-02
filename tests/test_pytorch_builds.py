@@ -604,7 +604,7 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
     own = json.loads((server / "pytorch_tasks.json").read_text())["tasks"]
     assert set(pytorch_builds.tasks()) == set(own)
     for name, task in pytorch_builds.tasks().items():
-        assert {k: v for k, v in task.items() if k not in ("pipelines", "classes", "files")} == \
+        assert {k: v for k, v in task.items() if k not in ("pipelines", "classes", "files", "modular")} == \
             {k: v for k, v in own[name].items() if k != "files"}
         assert task["files"][:len(own[name]["files"])] == own[name]["files"]
 
@@ -633,11 +633,16 @@ def test_the_class_file_is_of_the_locked_libraries():
     """The file is written by tools/pytorch-classes from the locked versions; a lock that moves
     diffusers or transformers without running it again is caught here."""
     shipped = pytorch_builds.library()
-    sets = sorted((ROOT / "agent" / "src" / "gpm_agent" / "pytorch_sets").glob("*.json"))
+    sets = [json.loads(p.read_text()) for p in sorted((ROOT / "agent" / "src" / "gpm_agent" / "pytorch_sets").glob("*.json"))]
     assert sets
-    for path in sets:
-        versions = json.loads(path.read_text())["versions"]
-        assert {k: versions[k] for k in ("diffusers", "transformers")} == shipped["libraries"], path.name
+    key = lambda s: tuple(int(n) for n in str(s.get("release") or s["torch"]).split("."))  # noqa: E731
+    newest = [s for s in sets if key(s) == max(map(key, sets))]
+    for locked in newest:
+        assert {k: locked["versions"].get(k) for k in ("diffusers", "transformers", "torchvision")} == \
+            shipped["libraries"], "D240: written from an engine of the newest release, torchvision included"
+    for locked in sets:
+        assert {k: locked["versions"][k] for k in ("diffusers", "transformers")} == \
+            {k: shipped["libraries"][k] for k in ("diffusers", "transformers")}
 
 
 def test_the_builds_the_pool_already_serves_are_still_accepted():
@@ -832,10 +837,25 @@ def stand_in_libraries():
 def test_the_tool_reads_each_class_by_what_it_is():
     tool = classes_tool()
     diffusers, transformers, text_to_image, modules = stand_in_libraries()
+    step = {"name": "encode", "components": ["text_encoder"], "gives": ["prompt_embeds"], "requires_without": []}
+    modular = {
+        "DrawModularPipeline": {"blocks": "DrawBlocks", "outputs": ["images"], "inputs": ["prompt", "height"],
+                                "required": ["prompt"], "made": ["scheduler"], "steps": [step]},
+        "FilmModularPipeline": {"blocks": "FilmBlocks", "outputs": ["videos"], "inputs": ["prompt"],
+                                "required": [], "steps": [step]},
+        "EditModularPipeline": {"blocks": "EditBlocks", "outputs": ["images"], "inputs": ["prompt", "image"],
+                                "required": ["image", "prompt"], "steps": [step]},
+        "SilentModularPipeline": {"blocks": "SilentBlocks", "outputs": ["images"], "inputs": ["image"],
+                                  "required": [], "steps": [step]},
+    }
     found = tool.describe(diffusers, transformers, text_to_image, modules,
-                          {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"})
-    assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9"}
-    assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"]}}
+                          {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"}, modular)
+    assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9",
+                                  "torchvision": tool.installed("torchvision")}
+    assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"], "modular": {
+        "DrawModularPipeline": {"blocks": "DrawBlocks", "inputs": ["height", "prompt"], "made": ["scheduler"],
+                                "steps": [step]}}}}, \
+        "D239: a modular pipeline that gives pictures from a prompt alone; not one of film, nor one that needs a picture"
     assert found["classes"]["diffusers"] == {"StepScheduler": "scheduler", "UNetThing": "model"}, \
         "models and schedulers by what they are"
     assert found["classes"]["transformers"] == {"OldPictureExtractor": "image", "PictureProcessor": "image",
@@ -850,8 +870,8 @@ def test_the_tool_reads_each_class_by_what_it_is():
 
 def test_the_tool_refuses_libraries_other_than_the_locked_ones(monkeypatch, capsys):
     tool = classes_tool()
-    assert tool.locked_versions() == {(pytorch_builds.library()["libraries"]["diffusers"],
-                                       pytorch_builds.library()["libraries"]["transformers"])}
+    assert tool.locked_versions() == {tuple(pytorch_builds.library()["libraries"][k]
+                                            for k in ("diffusers", "transformers", "torchvision"))}
     diffusers, transformers, _, _ = stand_in_libraries()
     import sys
 
@@ -896,3 +916,160 @@ def test_a_headers_length_is_bounded():
 def test_a_file_whose_header_was_not_read_counts_at_the_most_it_may_take():
     assert pytorch_builds.stored_bound(1000, "bfloat16") == 1000 and pytorch_builds.stored_bound(1000, "float16") == 1000
     assert pytorch_builds.stored_bound(1000, "float32") == 2000, "half-precision files widen in float32"
+
+
+# --- a modular pipeline from one repository (D239) ---
+
+FLUX3 = "black-forest-labs/flux-3-image-klein"
+
+
+def flux3():
+    """Shaped like FLUX 3 Image Klein's repository (2026-12-02): a modular index whose prompt
+    upsampler is another repository's, a whole-model checkpoint and quantised variants at the root."""
+    def entry(library, name, folder, repository=FLUX3):
+        return [library, name, {"pretrained_model_name_or_path": repository, "revision": None, "subfolder": folder,
+                                "type_hint": [library, name], "variant": None}]
+
+    files = {
+        "modular_model_index.json": 2115, "model.safetensors": 11097404512, "ae.safetensors": 336211292,
+        "config.json": 828, "manifest.json": 582, "README.md": 14807, "teaser.jpg": 3075038,
+        "variants/fp8r/model.safetensors": 6270949144, "variants/fp8r/config.json": 830,
+        "text_encoder/config.json": 1505, "text_encoder/chat_template.json": 5502, "text_encoder/merges.txt": 1671839,
+        "text_encoder/model-00001-of-00002.safetensors": 4967229296,
+        "text_encoder/model-00002-of-00002.safetensors": 3908490048,
+        "text_encoder/model.safetensors.index.json": 64742, "text_encoder/preprocessor_config.json": 390,
+        "text_encoder/tokenizer.json": 7032403, "text_encoder/tokenizer_config.json": 10868,
+        "text_encoder/video_preprocessor_config.json": 385, "text_encoder/vocab.json": 2776833,
+        "transformer/config.json": 436, "transformer/diffusion_pytorch_model-00001-of-00002.safetensors": 9907529352,
+        "transformer/diffusion_pytorch_model-00002-of-00002.safetensors": 1189878064,
+        "transformer/diffusion_pytorch_model.safetensors.index.json": 37951,
+        "vae/config.json": 808, "vae/diffusion_pytorch_model.safetensors": 336213556,
+    }
+    index = {"_blocks_class_name": "Flux3DistilledAutoBlocks", "_class_name": "Flux3DistilledModularPipeline",
+             "_diffusers_version": "0.41.0.dev0",
+             "text_encoder": entry("transformers", "Qwen3VLForConditionalGeneration", "text_encoder"),
+             "tokenizer": entry("transformers", "Qwen3VLProcessor", "text_encoder"),
+             "transformer": entry("diffusers", "Flux3Transformer2DModel", "transformer"),
+             "vae": entry("diffusers", "AutoencoderKLFlux2", "vae"),
+             "prompt_upsampler": entry("transformers", "Qwen3_5ForConditionalGeneration", "", FLUX3 + "-pup"),
+             "prompt_upsampler_processor": entry("transformers", "AutoProcessor", "", FLUX3 + "-pup")}
+    texts = {
+        "modular_model_index.json": json.dumps(index), "config.json": json.dumps({"x": 1}),
+        "manifest.json": json.dumps({"x": 1}), "variants/fp8r/config.json": json.dumps({"x": 1}),
+        "text_encoder/config.json": json.dumps({"architectures": ["Qwen3VLForConditionalGeneration"]}),
+        "text_encoder/chat_template.json": json.dumps({"chat_template": "{{ messages }}"}),
+        "text_encoder/model.safetensors.index.json": json.dumps({"weight_map": {
+            "a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}),
+        "text_encoder/preprocessor_config.json": json.dumps({"image_processor_type": "Qwen2VLImageProcessorFast"}),
+        "text_encoder/tokenizer.json": json.dumps({"model": {"type": "BPE"}}),
+        "text_encoder/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer",
+                                                          "processor_class": "Qwen3VLProcessor"}),
+        "text_encoder/video_preprocessor_config.json": json.dumps({"processor_class": "Qwen3VLProcessor"}),
+        "text_encoder/vocab.json": json.dumps({"a": 0}),
+        "transformer/config.json": json.dumps({"_class_name": "Flux3Transformer2DModel"}),
+        "transformer/diffusion_pytorch_model.safetensors.index.json": json.dumps({"weight_map": {
+            "a": "diffusion_pytorch_model-00001-of-00002.safetensors",
+            "b": "diffusion_pytorch_model-00002-of-00002.safetensors"}}),
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderKLFlux2"}),
+    }
+    return files, texts, index
+
+
+def test_a_modular_pipeline_keeps_its_own_components_and_leaves_out_another_repositorys_step():
+    """D239: FLUX 3's prompt upsampler is another repository's; it is never fetched, and its step,
+    which only rewrites the prompt, is left out."""
+    files, texts, _ = flux3()
+    assert "Flux3DistilledModularPipeline" in pytorch_builds.tasks()["text-to-image"]["modular"]
+    found = check_repository("text-to-image", files, texts, repository=FLUX3)
+    assert found.class_name == "Flux3DistilledModularPipeline"
+    assert found.modular == {"blocks": "Flux3DistilledAutoBlocks", "drop": ["prompt_upsampler"], "components": {
+        "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration", "text_encoder"],
+        "tokenizer": ["transformers", "Qwen3VLProcessor", "text_encoder"],
+        "transformer": ["diffusers", "Flux3Transformer2DModel", "transformer"],
+        "vae": ["diffusers", "AutoencoderKLFlux2", "vae"]}}
+    assert "modular_model_index.json" in found.files
+    assert not [f for f in found.files if "/" not in f and f != "modular_model_index.json"], "nothing at the root"
+    assert not [f for f in found.files if f.startswith("variants/")], "no quantised variant"
+    assert {"text_encoder/tokenizer.json", "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+            "vae/diffusion_pytorch_model.safetensors"} <= set(found.files)
+    assert ("transformers", "AutoProcessor") not in found.components and found.size_bytes < 21 * 10**9
+
+
+def test_a_modular_pipeline_is_refused_where_its_own_components_cannot_draw():
+    files, texts, index = flux3()
+    with pytest.raises(Refused, match="repository, which the check was not told"):
+        check_repository("text-to-image", files, texts)
+    own = json.loads(json.dumps(index))
+    own["text_encoder"][2]["pretrained_model_name_or_path"] = "someone/else"
+    with pytest.raises(Refused, match="step text_encoder needs a component from another repository"):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(own)}, repository=FLUX3)
+    own = json.loads(json.dumps(index))
+    own["tokenizer"] = ["transformers", "AutoProcessor", {**own["tokenizer"][2], "type_hint": ["transformers", "AutoProcessor"]}]
+    with pytest.raises(Refused, match="component class AutoProcessor"):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(own)}, repository=FLUX3)
+    own = {**index, "_blocks_class_name": "Flux3AutoBlocks"}
+    with pytest.raises(Refused, match="other blocks"):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(own)}, repository=FLUX3)
+    own = json.loads(json.dumps(index))
+    own["vae"][2]["subfolder"] = "../vae"
+    with pytest.raises(Refused, match="not a plain name"):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(own)}, repository=FLUX3)
+    own = {**index, "_class_name": "Wan22ModularPipeline"}
+    with pytest.raises(Refused, match="on no task's list"):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(own)}, repository=FLUX3)
+
+
+def refused_modular(index, said, repository=FLUX3, **change):
+    files, texts, _ = flux3()
+    with pytest.raises(Refused, match=said):
+        check_repository("text-to-image", files, {**texts, "modular_model_index.json": json.dumps(index)},
+                         repository=repository, **change)
+
+
+def test_a_modular_pipeline_whose_own_parts_cannot_draw_from_a_prompt_alone_is_refused():
+    """From review: a text encoder from the base repository, as a modular fine-tune points to it,
+    gives what the blocks also take — but then nothing would encode the prompt."""
+    qwen = {"_blocks_class_name": "QwenImageAutoBlocks", "_class_name": "QwenImageModularPipeline",
+            "text_encoder": ["transformers", "Qwen2_5_VLForConditionalGeneration",
+                             {"pretrained_model_name_or_path": "Qwen/Qwen-Image", "revision": None,
+                              "subfolder": "text_encoder", "type_hint": None, "variant": None}],
+            "transformer": ["diffusers", "QwenImageTransformer2DModel",
+                            {"pretrained_model_name_or_path": FLUX3, "revision": None, "subfolder": "transformer",
+                             "type_hint": None, "variant": None}],
+            "vae": ["diffusers", "AutoencoderKLQwenImage",
+                    {"pretrained_model_name_or_path": FLUX3, "revision": None, "subfolder": "vae",
+                     "type_hint": None, "variant": None}]}
+    refused_modular(qwen, "cannot draw from a prompt alone")
+
+
+def test_a_modular_pipeline_is_told_its_own_parts_by_the_repository_whatever_its_case_and_no_other_commit():
+    files, texts, index = flux3()
+    assert check_repository("text-to-image", files, texts, repository=FLUX3.upper()).modular["drop"] == ["prompt_upsampler"]
+    other = json.loads(json.dumps(index))
+    other["transformer"][2]["revision"] = "0123456789abcdef0123456789abcdef01234567"
+    refused_modular(other, "step denoise needs a component from another repository")
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    (lambda i: i["vae"][2].update(variant="fp16"), "of another variant"),
+    (lambda i: i["vae"][2].update(type_hint=["diffusers", "AutoencoderKL"]), "by two classes"),
+    (lambda i: i.update(vae=[None, None, {}]), "needs the component vae"),
+    (lambda i: i.update(is_distilled=True), "incomplete entry"),
+])
+def test_a_modular_index_is_held_to_its_own_words(change, said):
+    _, _, index = flux3()
+    index = json.loads(json.dumps(index))
+    change(index)
+    refused_modular(index, said)
+
+
+def test_a_component_of_its_own_no_remaining_step_needs_is_not_fetched():
+    files, texts, index = flux3()
+    index = json.loads(json.dumps(index))
+    index["spare"] = ["diffusers", "AutoencoderKL", {"pretrained_model_name_or_path": FLUX3, "revision": None,
+                                                     "subfolder": "spare", "type_hint": None, "variant": None}]
+    files = {**files, "spare/config.json": 100, "spare/diffusion_pytorch_model.safetensors": 10**9}
+    texts = {**texts, "spare/config.json": json.dumps({"_class_name": "AutoencoderKL"}),
+             "modular_model_index.json": json.dumps(index)}
+    found = check_repository("text-to-image", files, texts, repository=FLUX3)
+    assert "spare" not in found.modular["components"] and not [f for f in found.files if f.startswith("spare/")]

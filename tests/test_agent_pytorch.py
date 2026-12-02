@@ -653,7 +653,7 @@ FORBIDDEN = {"kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "to
 def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_and_no_quantiser():
     for path in sorted((ROOT / "agent/src/gpm_agent/pytorch_sets").glob("*.json")):
         locked = json.loads(path.read_text())
-        assert path.name == f"pytorch-{locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
+        assert path.name == f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
         assert locked["index"] == "https://pypi.org/simple" and locked["macos"] == "14.0"
         lines = [line for line in locked["requirements"].splitlines() if line.strip()]
         pins = [line.split("==")[0] for line in lines if "==" in line]
@@ -662,6 +662,8 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
                    for line in lines if "==" not in line), "one digest per pin: the one wheel it may take"
         assert {"torch", "diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece",
                 "protobuf", "pillow"} <= set(pins)
+        if locked.get("release", locked["torch"]) != locked["torch"]:
+            assert "torchvision" in pins, "D240: a revised set holds torchvision"
         assert not set(pins) & FORBIDDEN, path.name
         assert not [p for p in pins if "--index-url" in p or "--extra-index-url" in locked["requirements"]]
         assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
@@ -680,6 +682,34 @@ async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_i
     intel = pytorch_install.PytorchSource(Target(MACOS, "x86_64"), python="3.12")
     with pytest.raises(InstallRefused, match="not on macos x86_64"):
         await intel.latest(None)
+
+
+async def test_a_revised_set_is_a_newer_version_and_the_one_before_it_stays_for_a_rollback():
+    """D240: a set changed after a release carried it — torchvision added — installs as its
+    PyTorch version and a fourth number, so a machine running the first moves to it as to an
+    upgrade, staged beside it, and may go back."""
+    def a_set(release):
+        return pytorch_install.PytorchSet(torch="2.15.0", python="3.12", system="macos", platform="aarch64",
+                                          accelerator="mps", requirements=f"# {release}", size_bytes=1, macos="14.0",
+                                          release=release)
+
+    mac = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", sets=[a_set("2.15.0"), a_set("2.15.0.1")],
+                                        macos=lambda: "15.1")
+    assert (await mac.latest(None)).version == "2.15.0.1"
+    assert (await mac.choose("2.15.0.1")).requirements == "# 2.15.0.1"
+    assert (await mac.choose("2.15.0")).requirements == "# 2.15.0", "the version before, for a rollback"
+    from gpm_agent.installs import older
+    assert older("2.15.0", "2.15.0.1")
+    plain = {"torch": "2.15.0", "python": "3.12", "system": "macos", "platform": "aarch64", "accelerator": "mps",
+             "requirements": "", "size_bytes": 1}
+    assert pytorch_install.PytorchSet.from_json(plain).version == "2.15.0", "a set of no revision is its PyTorch version"
+    for bad in ("2.16.0", "2.15.0-1", "../2.15.0.1", "2.15.0.1.1"):
+        with pytest.raises(ValueError, match="fourth number"):
+            pytorch_install.PytorchSet.from_json({**plain, "release": bad})
+    assert mac.latest_here() == "2.15.0.1", "known without asking anyone, so never stale (from review)"
+    assert "import torchvision" in " ".join(pytorch_install.check_argv(pathlib.Path("/v"))) or \
+        "__import__('torchvision')" in pytorch_install.check_argv(pathlib.Path("/v"))[-1], \
+        "a version whose torchvision does not load is refused at its install"
 
 
 def test_the_installed_server_is_the_packages_own_and_runs_isolated():
@@ -717,6 +747,7 @@ def stand_ins(extra=()):
         ("sentencepiece", "0.2.3"): "sentencepiece-0.2.3-cp312-cp312-macosx_11_0_arm64.whl",
         ("protobuf", "7.36.2"): "protobuf-7.36.2-cp310-abi3-macosx_11_0_universal2.whl",
         ("pillow", "13.0.0"): "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
+        ("torchvision", "0.29.2"): "torchvision-0.29.2-cp312-cp312-macosx_11_0_arm64.whl",
         **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
     }
     asked = []
@@ -736,8 +767,41 @@ def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     compile, files, asked = stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
     assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
-    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 9 and locked["size_bytes"] == 9 * 10**8
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 10 and locked["size_bytes"] == 10 * 10**8
+    assert locked["versions"]["torchvision"] == "0.29.2" and locked["release"] == "2.15.0"
     assert TOOL.file_name(locked) == "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+
+
+def test_a_revised_set_is_named_by_its_release_and_keeps_the_versions_asked(tmp_path):
+    """D240: a set changed after a release carried it installs as a newer engine version, and
+    pins the libraries it already held."""
+    compile, files, asked = stand_ins()
+    base = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
+    (tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json").write_text(json.dumps(
+        {**base, "requirements": base["requirements"].replace("torchvision==0.29.2", "regex==2026.11.25")}))
+    keep = TOOL.kept_versions(tmp_path, "2.15.0", "3.12", "macos-aarch64-mps")
+    assert keep["diffusers"] == "0.43.0" and keep["regex"] == "2026.11.25", \
+        "every package the set holds, its dependencies' too: from review, they floated"
+    locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release="2.15.0.1", keep=keep)
+    asked_for = asked[-1][0]
+    assert {"diffusers==0.43.0", "transformers==5.24.1", "regex==2026.11.25", "torchvision"} <= set(asked_for)
+    assert locked["torch"] == "2.15.0" and locked["release"] == "2.15.0.1"
+    assert TOOL.file_name(locked) == "pytorch-2.15.0.1-py3.12-macos-aarch64-mps.json"
+    for bad in ("2.15.1", "2.15.0-2", "2.15.0.0"):
+        with pytest.raises(TOOL.LockFailed, match="fourth number"):
+            TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release=bad)
+
+
+def test_the_tool_never_writes_over_a_carried_set_with_other_pins(tmp_path, capsys):
+    """From review: a run of the same version would have rewritten a set machines installed."""
+    compile, files, _ = stand_ins()
+    path = tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+    path.write_text(json.dumps({"torch": "2.15.0", "requirements": "torch==2.15.0 \\\n    --hash=sha256:00\n"}))
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-12-02T00:00:00Z") == 1
+    assert "a change to it is a revision" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        TOOL.main(["2.15.0", "--keep-versions", "--out", str(tmp_path)], compile=compile, files=files)
 
 
 @pytest.mark.parametrize("pulled_in", ["kernels", "bitsandbytes", "peft", "torchao", "optimum-quanto"])
@@ -1159,3 +1223,58 @@ async def test_a_header_is_read_from_the_hub_only_as_it_should_be(answer):
         assert pytorch_builds.loaded_bytes(found, "float16") == 8, "the file read from its start, only so far"
     else:
         assert found is None
+
+
+# --- a modular pipeline from one repository (D239) ---
+
+
+def modular_repository() -> dict[str, bytes]:
+    """A modular pipeline's repository, its upsampler another repository's, its weights stand-ins."""
+    def entry(library, name, folder, repository=REPO):
+        return [library, name, {"pretrained_model_name_or_path": repository, "revision": None, "subfolder": folder,
+                                "type_hint": [library, name], "variant": None}]
+
+    index = {"_blocks_class_name": "Flux3DistilledAutoBlocks", "_class_name": "Flux3DistilledModularPipeline",
+             "text_encoder": entry("transformers", "Qwen3VLForConditionalGeneration", "text_encoder"),
+             "tokenizer": entry("transformers", "Qwen3VLProcessor", "text_encoder"),
+             "transformer": entry("diffusers", "Flux3Transformer2DModel", "transformer"),
+             "vae": entry("diffusers", "AutoencoderKLFlux2", "vae"),
+             "prompt_upsampler": entry("transformers", "Qwen3_5ForConditionalGeneration", "", "owner/upsampler"),
+             "prompt_upsampler_processor": entry("transformers", "AutoProcessor", "", "owner/upsampler")}
+    return {
+        "modular_model_index.json": json.dumps(index).encode(), "model.safetensors": b"w" * 50,
+        "text_encoder/config.json": json.dumps({"architectures": ["Qwen3VLForConditionalGeneration"]}).encode(),
+        "text_encoder/model.safetensors": b"t" * 30, "text_encoder/tokenizer.json": b"{}",
+        "text_encoder/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer"}).encode(),
+        "transformer/config.json": json.dumps({"_class_name": "Flux3Transformer2DModel"}).encode(),
+        "transformer/diffusion_pytorch_model.safetensors": b"x" * 40,
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderKLFlux2"}).encode(),
+        "vae/diffusion_pytorch_model.safetensors": b"v" * 10,
+    }
+
+
+async def test_a_modular_pipeline_is_fetched_without_another_repositorys_parts_and_planned_by_its_blocks(tmp_path):
+    hub = Hub(modular_repository())
+    engine = engine_for(tmp_path, hub, spec={**SPEC, "dtype": "bfloat16"})
+    await pull(engine)
+    assert "model.safetensors" not in hub.fetched(), "nothing at the root"
+    assert not [r for r in hub.seen if "upsampler" in str(r.url)], "the other repository is never asked"
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["pipeline"] == "Flux3DistilledModularPipeline"
+    assert build["modular"] == {"blocks": "Flux3DistilledAutoBlocks", "drop": ["prompt_upsampler"], "components": {
+        "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration", "text_encoder"],
+        "tokenizer": ["transformers", "Qwen3VLProcessor", "text_encoder"],
+        "transformer": ["diffusers", "Flux3Transformer2DModel", "transformer"],
+        "vae": ["diffusers", "AutoencoderKLFlux2", "vae"]}}
+    assert build["classes"] == {"pipelines": ["Flux3DistilledModularPipeline"],
+                                "diffusers": ["AutoencoderKLFlux2", "Flux3Transformer2DModel"],
+                                "transformers": ["Qwen3VLForConditionalGeneration", "Qwen3VLProcessor"]}
+
+
+def test_the_servers_own_import_check_is_the_installs():
+    """A literal there (the agent runs only literal argument lists), held to the install's (D240)."""
+    source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
+    joined = source.replace('"\n                                          "', "")
+    assert pytorch_install.IMPORTS_TORCHVISION in joined

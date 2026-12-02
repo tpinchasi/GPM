@@ -67,8 +67,12 @@ TARGETS = {
 }
 #: What a set asks of PyPI beside PyTorch itself (D218): the tasks' libraries, and what their
 #: classes need — scipy for the schedulers' beta sigmas, sentencepiece and protobuf for the T5
-#: tokenizer, Pillow for pictures. Unpinned: the resolution of the run decides, and is written.
-ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow")
+#: tokenizer, Pillow for pictures — and torchvision, PyTorch's own, which transformers' video
+#: processors need even where a text processor holds one beside its tokenizer (FLUX 3's, D240).
+#: Unpinned: the resolution of the run decides, and is written — or `--keep-versions` pins each to
+#: the version the version's sets already hold.
+ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow",
+        "torchvision")
 #: Projects no set may hold, whatever pulls them in: code fetched from the hub at run time
 #: (`kernels`), quantisers' libraries — a quantised build is out of scope and loads one — and
 #: adapters (`peft`), which load a second model's weights by a name in a file.
@@ -86,11 +90,22 @@ def forbidden_in(pins: dict[str, Any]) -> list[str]:
 
 def lock(version: str, python: str, target: str, *, compile: Callable[..., str] = ONNX.uv_compile_for,
          files: Callable[[str, str], list[dict[str, Any]]] = V.pypi_files, index: str = V.INDEX,
-         exclude_newer: Optional[str] = None, workers: int = 8) -> dict[str, Any]:
+         exclude_newer: Optional[str] = None, workers: int = 8, release: Optional[str] = None,
+         keep: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """One set. `release` is the engine version it installs as, where a version's set changes
+    after a release carried it — the PyTorch version and a fourth number (`2.15.0.1`), so a
+    machine upgrades to it as to a newer version (D240); `keep` pins libraries to the versions
+    given — every package of the set it revises, which uv is asked for as pins — so the change is
+    only what was added."""
     if not V.VERSION.fullmatch(version):
         raise LockFailed(f"{version!r} is not a version of digits and dots, which the agent names a directory by")
+    release = release or version
+    if release != version and not re.fullmatch(re.escape(version) + r"\.[1-9]\d{0,3}", release):
+        raise LockFailed(f"{release!r} is not {version} with a fourth number, as a set's revision is named")
     system, processor, accelerator, level = TARGETS[target]
-    requirements = [f"torch=={version}", *ALSO]
+    keep = {V.normalized(name): pinned for name, pinned in (keep or {}).items()}
+    requirements = [f"torch=={version}", *(f"{name}=={pinned}" for name, pinned in sorted(keep.items()) if name != "torch"),
+                    *(name for name in ALSO if V.normalized(name) not in keep)]
     try:
         compiled = compile(requirements, python, system, processor, level, index, exclude_newer)
     except LockFailed as no:
@@ -121,7 +136,7 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
         chosen.append((name, pinned, wheel["sha256"]))
         size += wheel["size"]
     return {
-        "torch": version, "python": python, "system": system, "platform": processor, "accelerator": accelerator,
+        "torch": version, "release": release, "python": python, "system": system, "platform": processor, "accelerator": accelerator,
         "macos": level, "index": index, "wheels": len(chosen), "size_bytes": size,
         # The versions of what the tasks load with, for the record and the agent's facts.
         "versions": {name: pins[V.normalized(name)][0] for name in ("torch", *ALSO)},
@@ -129,8 +144,25 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     }
 
 
+def kept_versions(sets_dir: Path, version: str, python: str, target: str) -> dict[str, str]:
+    """Every package the newest set of a PyTorch version for this Python and target holds, by its
+    pinned version — what a revised set is pinned to, so only what is added changes (D240)."""
+    system, processor, accelerator, _ = TARGETS[target]
+    suffix = f"-py{python}-{system}-{processor}-{accelerator}.json"
+    found = []
+    for path in sets_dir.glob(f"pytorch-{version}*{suffix}"):
+        locked = json.loads(path.read_text())
+        if locked.get("torch") == version:
+            release = str(locked.get("release") or version)
+            found.append((tuple(int(part) for part in release.split(".")), path.name, locked))
+    if not found:
+        raise LockFailed(f"there is no set of PyTorch {version} for Python {python} on {target} to keep the versions of")
+    _, _, locked = max(found)
+    return {name: pinned for name, (pinned, _) in V.parse_compiled(locked["requirements"]).items()}
+
+
 def file_name(locked: dict[str, Any]) -> str:
-    return (f"pytorch-{locked['torch']}-py{locked['python']}-"
+    return (f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-"
             f"{locked['system']}-{locked['platform']}-{locked['accelerator']}.json")
 
 
@@ -142,7 +174,13 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     parser.add_argument("--python", nargs="+", default=list(PYTHONS))
     parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
     parser.add_argument("--out", type=Path, default=SETS_DIR)
+    parser.add_argument("--release", help="the engine version the sets install as, for a revised set: the "
+                        "PyTorch version and a fourth number (2.15.0.1) (D240)")
+    parser.add_argument("--keep-versions", action="store_true", help="pin each library to the version the "
+                        "PyTorch version's sets already hold, so only what was added changes")
     args = parser.parse_args(argv)
+    if args.keep_versions and not args.release:
+        parser.error("--keep-versions makes a revised set: name its --release (the PyTorch version and a fourth number)")
     for python in args.python:
         if not re.fullmatch(r"3\.\d{1,2}", python):
             parser.error(f"{python!r} is not a Python minor version such as 3.12")
@@ -160,12 +198,22 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     try:
         for target in args.target:
             for python in args.python:
-                made.append(lock(args.version, python, target, compile=compile, files=cached, exclude_newer=moment))
+                keep = kept_versions(args.out, args.version, python, target) if args.keep_versions else None
+                made.append(lock(args.version, python, target, compile=compile, files=cached, exclude_newer=moment,
+                                 release=args.release, keep=keep))
     except LockFailed as no:
         print(f"pytorch-lock: {no}", file=sys.stderr)
         return 1
-    # Written only once every set is made: a release never ships some of a version's sets.
+    # Written only once every set is made: a release never ships some of a version's sets. A set
+    # already carried is never written over with other pins: a machine that installed it would
+    # never take the change (D240) — a change is a revision, `--release`.
     args.out.mkdir(parents=True, exist_ok=True)
+    for locked in made:
+        path = args.out / file_name(locked)
+        if path.is_file() and json.loads(path.read_text()).get("requirements") != locked["requirements"]:
+            print(f"pytorch-lock: {path.name} is carried already with other pins; a change to it is a revision: "
+                  "--release with a fourth number", file=sys.stderr)
+            return 1
     for locked in made:
         path = args.out / file_name(locked)
         path.write_text(json.dumps(locked, indent=2) + "\n")

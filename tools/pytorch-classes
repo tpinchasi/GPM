@@ -59,9 +59,30 @@ def _kind(value: type, kinds: Mapping[str, type]) -> str:
     return next(word for word, base in kinds.items() if issubclass(value, base))
 
 
+def modular_text_to_image(modular: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Of diffusers' modular pipelines, as `modular_pipelines` reads their blocks, those that are
+    text to image (D239): their blocks give `images`, take a `prompt`, and need nothing a caller
+    must give but it. For each, its blocks class, the inputs its blocks take, and its steps in
+    order — each step's name, the components it needs, what it gives the steps after it and what a
+    caller must give were it left out — and the components the library makes itself (`made`)."""
+    found = {}
+    for name, blocks in sorted(modular.items()):
+        if not (IDENTIFIER.match(name) and IDENTIFIER.match(str(blocks.get("blocks", "")))):
+            continue
+        if "images" in blocks["outputs"] and "prompt" in blocks["inputs"] and set(blocks["required"]) <= {"prompt"}:
+            found[name] = {"blocks": blocks["blocks"], "inputs": sorted(blocks["inputs"]),
+                           "made": sorted(blocks.get("made", ())),
+                           "steps": [{"name": step["name"], "components": sorted(step["components"]),
+                                      "gives": sorted(step["gives"]),
+                                      "requires_without": sorted(step.get("requires_without", ()))}
+                                     for step in blocks["steps"]]}
+    return found
+
+
 def describe(diffusers: Any, transformers: Any, text_to_image: Any,
              pipeline_modules: Mapping[str, Mapping[str, Any]],
-             renamed: Optional[Mapping[str, Optional[str]]] = None) -> dict[str, Any]:
+             renamed: Optional[Mapping[str, Optional[str]]] = None,
+             modular: Optional[Mapping[str, Mapping[str, Any]]] = None) -> dict[str, Any]:
     """What the two libraries ship, as names: pure over the two modules, diffusers' registry of
     text-to-image pipelines (`text_to_image`, its classes) and what each of diffusers' pipeline
     modules exports (`pipeline_modules`, by module name), so a test can hand it stand-ins. A
@@ -148,8 +169,10 @@ def describe(diffusers: Any, transformers: Any, text_to_image: Any,
                   "locked versions; never edited by hand. A build's pipeline must be one its task's registry "
                   "holds, every class its files name one of `classes`, and the files it fetches its task's "
                   "patterns and `tokenizer_files`."),
-        "libraries": {"diffusers": diffusers.__version__, "transformers": transformers.__version__},
-        "tasks": {"text-to-image": {"pipelines": _named(text_to_image)}},
+        "libraries": {"diffusers": diffusers.__version__, "transformers": transformers.__version__,
+                      "torchvision": installed("torchvision")},
+        "tasks": {"text-to-image": {"pipelines": _named(text_to_image),
+                                    "modular": modular_text_to_image(modular or {})}},
         "classes": {"diffusers": {n: _kind(diffusers_classes[n], diffusers_kinds) for n in _named(diffusers_classes)},
                     "transformers": {n: _kind(found[n], transformers_kinds) for n in _named(found)},
                     **modules},
@@ -187,13 +210,75 @@ def pipeline_modules(diffusers: Any) -> dict[str, dict[str, Any]]:
     return found
 
 
-def locked_versions(sets_dir: Path = SETS_DIR) -> set[tuple[str, str]]:
-    """The (diffusers, transformers) versions of every set the agent carries."""
-    found = set()
-    for path in sorted(sets_dir.glob("*.json")):
-        versions = json.loads(path.read_text(encoding="utf-8")).get("versions", {})
-        found.add((versions.get("diffusers"), versions.get("transformers")))
+def _required(blocks: Any) -> list[str]:
+    """What a caller must give a modular pipeline's blocks: the inputs they require that no step of
+    theirs gives."""
+    given = {o.name for step in blocks.sub_blocks.values() for o in step.intermediate_outputs}
+    return sorted(i.name for i in blocks.inputs if i.required and i.name and i.name not in given)
+
+
+def modular_pipelines(diffusers: Any) -> dict[str, dict[str, Any]]:
+    """Each of diffusers' modular pipelines with the blocks it is built from by default, read from
+    those blocks — made here, with no weights and no hub: what they take and give, what a caller
+    must give, and their steps (D239)."""
+    from diffusers.modular_pipelines import ModularPipeline
+
+    found: dict[str, dict[str, Any]] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for name in sorted(diffusers._import_structure.get("modular_pipelines", ())):
+            try:
+                pipeline = getattr(diffusers, name)
+                if not (isinstance(pipeline, type) and issubclass(pipeline, ModularPipeline)
+                        and pipeline is not ModularPipeline and getattr(pipeline, "default_blocks_name", None)):
+                    continue
+                blocks = getattr(diffusers, pipeline.default_blocks_name)()
+            except Exception as error:
+                print(f"pytorch-classes: left out the modular pipeline {name}: {type(error).__name__}", file=sys.stderr)
+                continue
+            steps = []
+            for step_name, step in blocks.sub_blocks.items():
+                # What a caller must give were this step left out: the blocks made again without it.
+                without = getattr(diffusers, pipeline.default_blocks_name)()
+                without.sub_blocks.pop(step_name)
+                steps.append({"name": step_name, "components": [c.name for c in step.expected_components],
+                              "gives": [o.name for o in step.intermediate_outputs],
+                              "requires_without": _required(without)})
+            found[name] = {"blocks": pipeline.default_blocks_name, "outputs": [o.name for o in blocks.outputs],
+                           "inputs": [i.name for i in blocks.inputs if i.name], "required": _required(blocks),
+                           "made": [c.name for c in blocks.expected_components
+                                    if c.default_creation_method == "from_config"],
+                           "steps": steps}
     return found
+
+
+#: The libraries whose versions decide what the file holds: torchvision too, without which
+#: transformers' video processors and faster image processors are not there (D240).
+DECIDING = ("diffusers", "transformers", "torchvision")
+
+
+def _release_key(release: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in release.split("."))
+
+
+def locked_versions(sets_dir: Path = SETS_DIR) -> set[tuple[Optional[str], ...]]:
+    """The deciding libraries' versions of the newest release's sets the agent carries — the
+    versions a machine installs as `latest`; one per Python, which must all agree."""
+    sets = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(sets_dir.glob("*.json"))]
+    if not sets:
+        return set()
+    newest = max(_release_key(str(s.get("release") or s["torch"])) for s in sets)
+    return {tuple(s.get("versions", {}).get(name) for name in DECIDING) for s in sets
+            if _release_key(str(s.get("release") or s["torch"])) == newest}
+
+
+def installed(name: str) -> Optional[str]:
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -202,11 +287,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     import diffusers
     import transformers
 
-    have = (diffusers.__version__, transformers.__version__)
+    have = tuple(installed(name) for name in DECIDING)
     locked = locked_versions()
     if locked != {have}:
-        print(f"pytorch-classes: this Python has diffusers {have[0]} and transformers {have[1]}; the locked "
-              f"sets hold {sorted(locked)}. Run it with an engine's Python of the locked versions.", file=sys.stderr)
+        said = ", ".join(f"{name} {version or 'absent'}" for name, version in zip(DECIDING, have, strict=True))
+        print(f"pytorch-classes: this Python has {said}; the newest locked sets hold {sorted(locked, key=str)}. Run it "
+              "with the Python of an engine of the newest locked release.", file=sys.stderr)
         return 1
     transformers.logging.set_verbosity_error()
     from diffusers.pipelines.auto_pipeline import AUTO_TEXT2IMAGE_PIPELINES_MAPPING
@@ -215,7 +301,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     renamed = {old: deprecation_utils._maybe_remap_transformers_class(old)
                for old in deprecation_utils._TRANSFORMERS_CLASS_REMAPPING}
     modules = pipeline_modules(diffusers)
-    described = describe(diffusers, transformers, AUTO_TEXT2IMAGE_PIPELINES_MAPPING.values(), modules, renamed)
+    described = describe(diffusers, transformers, AUTO_TEXT2IMAGE_PIPELINES_MAPPING.values(), modules, renamed,
+                         modular_pipelines(diffusers))
     text = json.dumps(described, indent=1, sort_keys=True) + "\n"
     for path in OUTPUTS:
         path.write_text(text, encoding="utf-8")
