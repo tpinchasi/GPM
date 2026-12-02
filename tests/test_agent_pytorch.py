@@ -85,7 +85,13 @@ class Hub:
         url, path = request.url, request.url.path
         if url.host == "storage.example":
             body = self.files.get(path.lstrip("/"))
-            return httpx.Response(200, content=body) if body is not None else httpx.Response(404)
+            if body is None:
+                return httpx.Response(404)
+            asked = request.headers.get("range", "")
+            if asked.startswith("bytes=") and asked.count("-") == 1 and asked.split("-")[1]:
+                start, end = (int(n) for n in asked[len("bytes="):].split("-"))
+                return httpx.Response(206, content=body[start:end + 1])
+            return httpx.Response(200, content=body)
         if path == "/api/whoami-v2":
             return httpx.Response(200, json=self.whoami)
         if path == f"/api/models/{REPO}/tree/{self.commit}":
@@ -105,6 +111,9 @@ class Hub:
         found = set()
         for request in self.seen:
             path = request.url.path
+            asked = request.headers.get("range", "")
+            if asked.startswith("bytes=") and asked.split("-")[-1]:
+                continue  # a header's few bytes, read to size the build (D238), not the file
             if request.url.host == "storage.example":
                 found.add(path.lstrip("/"))
             elif "/resolve/" in path and not path.split("/resolve/", 1)[1].split("/", 1)[1].endswith(".safetensors"):
@@ -983,3 +992,170 @@ def test_the_plan_names_a_build_in_turns_by_its_text_encoders(tmp_path, monkeypa
     monkeypatch.setattr(engine, "_tree_checked",
                         lambda tag, spec, directory: checked(int(6.9 * GB), name="StableDiffusionXLPipeline"))
     assert "turns" not in engine._plan()["builds"][TAG]
+
+
+# --- a build sized at the precision it loads in (D238) ---
+
+
+def safetensors_file(tensors: dict, data: int = 16) -> bytes:
+    """A safetensors file's start: its header's length, the header naming each tensor's type and
+    shape, and a few bytes standing in for the tensors."""
+    header = json.dumps({"__metadata__": {"format": "pt"},
+                         **{name: {"dtype": kind, "shape": shape, "data_offsets": [0, 0]}
+                            for name, (kind, shape) in tensors.items()}}).encode()
+    return len(header).to_bytes(8, "little") + header + b"\0" * data
+
+
+UNET = "unet/diffusion_pytorch_model.safetensors"
+
+
+def stored_in_float32(stored=int(30 * GB)):
+    """A UNet pipeline whose UNet is stored in float32 — 30 GB of it — and loads in float16."""
+    files = {**repository()}
+    for name in [n for n in files if n.endswith(".safetensors") or n.endswith(".bin")]:
+        del files[name]
+    files[UNET] = safetensors_file({"weight": ("F32", [stored // 4]), "steps": ("I64", [10])})
+    files["text_encoder/model.safetensors"] = b"not a header at all"
+    files["vae/diffusion_pytorch_model.safetensors"] = safetensors_file({"weight": ("F16", [1000])})
+    sizes = {**{p: len(b) for p, b in files.items()}, UNET: stored}
+    return files, sizes
+
+
+async def test_a_build_stored_in_float32_is_sized_at_the_precision_it_loads_in_before_its_weights_move(tmp_path):
+    """Z-Image-Turbo's transformer is 24.6 GB stored in float32 and 12.3 GB loaded in bfloat16: sized
+    by its stored bytes it was refused before download on a 48 GB Mac that runs it."""
+    files, sizes = stored_in_float32()
+    hub = Hub(files)
+    engine = engine_for(tmp_path, hub, reserve_memory_gb=6)
+    spec = engine.specs[TAG]
+    directory = tmp_path / "models" / directory_name(spec)
+    checked = pytorch_builds.Checked(task="text-to-image", class_name="StableDiffusionXLPipeline",
+                                     files=tuple(sorted(sizes)), size_bytes=sum(sizes.values()),
+                                     file_sizes=tuple(sorted(sizes.items())))
+    stored = pytorch_engine.memory_estimate_bytes(sum(sizes.values()))
+    assert engine._never_fits(stored) is not None, "by its stored bytes it could never fit"
+    async with httpx.AsyncClient(transport=hub.transport()) as c:
+        await engine._remote_loaded(c, spec, directory, checked)
+    loaded = {path: found for path, (found, _) in engine._loaded[(directory.name, "float16")].items()}
+    assert loaded[UNET] == (30 * GB // 4) * 2 + 10 * 8, "floats at float16, the rest at their own type"
+    assert loaded["vae/diffusion_pytorch_model.safetensors"] == 2000
+    assert loaded["text_encoder/model.safetensors"] is None, "a header not read is counted at the file's size"
+    size, _ = engine._loaded_sizes(spec, directory, checked)
+    assert size == sum(sizes.values()) - sizes[UNET] - sizes["vae/diffusion_pytorch_model.safetensors"] \
+        + loaded[UNET] + 2000
+    assert engine._never_fits(engine._planned(spec, directory, checked)[0]) is None, "it fits as it loads"
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}, "only headers were read"
+    assert all(r.headers.get("range", "").startswith("bytes=") for r in hub.seen if r.url.host == "storage.example")
+
+
+def test_a_fetched_build_is_sized_from_the_headers_of_its_own_files(tmp_path):
+    files, sizes = stored_in_float32(stored=4000)
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    spec = engine.specs[TAG]
+    directory = tmp_path / "models" / directory_name(spec)
+    for path, body in files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(body)
+    sizes = {p: len(b) for p, b in files.items()}
+    checked = pytorch_builds.Checked(task="text-to-image", class_name="StableDiffusionXLPipeline",
+                                     files=tuple(sorted(sizes)), size_bytes=sum(sizes.values()),
+                                     file_sizes=tuple(sorted(sizes.items())))
+    size, _ = engine._loaded_sizes(spec, directory, checked)
+    assert size == sum(sizes.values()) - sizes[UNET] - sizes["vae/diffusion_pytorch_model.safetensors"] \
+        + (1000 * 2 + 80) + 2000
+
+
+async def test_a_header_the_hub_will_not_give_in_a_range_counts_the_file_at_its_size(tmp_path):
+    files, sizes = stored_in_float32()
+    hub = Hub(files)
+    hub.answer = lambda request, plain=hub.answer: (
+        httpx.Response(416) if request.headers.get("range") else plain(request))
+    engine = engine_for(tmp_path, hub)
+    spec = engine.specs[TAG]
+    directory = tmp_path / "models" / directory_name(spec)
+    checked = pytorch_builds.Checked(task="text-to-image", class_name="StableDiffusionXLPipeline",
+                                     files=tuple(sorted(sizes)), size_bytes=sum(sizes.values()),
+                                     file_sizes=tuple(sorted(sizes.items())))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub.answer)) as c:
+        await engine._remote_loaded(c, spec, directory, checked)
+    assert engine._loaded_sizes(spec, directory, checked)[0] == sum(sizes.values())
+
+
+def test_two_precisions_of_one_directory_are_each_counted_at_their_own(tmp_path):
+    """From review: builds that choose the same files share a directory, whatever their precision."""
+    files, sizes = stored_in_float32(stored=4000)
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    half = engine.specs[TAG]
+    full = {**half, "dtype": "float32"}
+    directory = tmp_path / "models" / directory_name(half)
+    assert directory_name(full) == directory_name(half)
+    for path, body in files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(body)
+    sizes = {p: len(b) for p, b in files.items()}
+    checked = pytorch_builds.Checked(task="text-to-image", class_name="StableDiffusionXLPipeline",
+                                     files=tuple(sorted(sizes)), size_bytes=sum(sizes.values()),
+                                     file_sizes=tuple(sorted(sizes.items())))
+    at_half = engine._loaded_sizes(half, directory, checked)[0]
+    at_full = engine._loaded_sizes(full, directory, checked)[0]
+    unread = sizes["text_encoder/model.safetensors"]
+    assert at_full - at_half == (1000 * 2) + (1000 * 2) + unread, \
+        "each floating tensor twice as large, and a file not read counted at twice its size in float32"
+
+
+async def test_a_file_on_this_machine_is_sized_by_its_own_header_over_the_hubs(tmp_path):
+    files, sizes = stored_in_float32(stored=4000)
+    hub = Hub(files)
+    engine = engine_for(tmp_path, hub)
+    spec = engine.specs[TAG]
+    directory = tmp_path / "models" / directory_name(spec)
+    checked = pytorch_builds.Checked(task="text-to-image", class_name="StableDiffusionXLPipeline",
+                                     files=tuple(sorted(sizes)), size_bytes=sum(sizes.values()),
+                                     file_sizes=tuple(sorted({**sizes}.items())))
+    async with httpx.AsyncClient(transport=hub.transport()) as c:
+        await engine._remote_loaded(c, spec, directory, checked)
+    (directory / UNET).parent.mkdir(parents=True, exist_ok=True)
+    (directory / UNET).write_bytes(safetensors_file({"weight": ("F32", [10])}))
+    engine._loaded_sizes(spec, directory, checked)
+    assert engine._loaded[(directory.name, "float16")][UNET] == (20, True)
+
+
+async def test_the_pull_sizes_a_float32_build_by_its_headers_before_it_decides(tmp_path, monkeypatch):
+    """From review: the order in the fetch — headers read, then the never-fits check."""
+    files, _ = stored_in_float32(stored=4000)
+    hub = Hub(files)
+    engine = engine_for(tmp_path, hub)
+    asked = []
+
+    def never_fits(need):
+        asked.append(need)
+        return "stopped here by the test"
+
+    monkeypatch.setattr(engine, "_never_fits", never_fits)
+    with pytest.raises(Exception, match="stopped here by the test"):
+        await pull(engine)
+    headers = {path: found for path, (found, _) in
+               engine._loaded[(directory_name(engine.specs[TAG]), "float16")].items()}
+    assert headers[UNET] == 1000 * 2 + 80
+    assert asked and asked[-1] < pytorch_engine.memory_estimate_bytes(sum(len(b) for b in files.values())) + GB
+
+
+@pytest.mark.parametrize("answer", ["ignores", "short", "too long"])
+async def test_a_header_is_read_from_the_hub_only_as_it_should_be(answer):
+    body = safetensors_file({"w": ("F32", [4])})
+    if answer == "too long":
+        body = (pytorch_builds.MAX_HEADER_BYTES + 1).to_bytes(8, "little") + body[8:]
+
+    def hub(request):
+        asked = request.headers.get("range", "")
+        if answer == "ignores":
+            return httpx.Response(200, content=body)
+        start, end = (int(n) for n in asked[len("bytes="):].split("-"))
+        return httpx.Response(206, content=body[start:end + 1][: (4 if answer == "short" and start else None)])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub)) as c:
+        found = await modelhub.safetensors_header("owner/drawer", UNET, client=c, revision=COMMIT)
+    if answer == "ignores":
+        assert pytorch_builds.loaded_bytes(found, "float16") == 8, "the file read from its start, only so far"
+    else:
+        assert found is None

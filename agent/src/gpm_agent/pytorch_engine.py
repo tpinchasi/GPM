@@ -132,6 +132,20 @@ _SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_
 _WEIGHT_KEYS = {"hub", "revision", "include", "role"}
 
 
+def _local_loaded(path: Path, dtype: str) -> Optional[int]:
+    """What one safetensors file on this machine takes loaded in `dtype`, from its header (D238);
+    None where the file or its header cannot be read."""
+    try:
+        with path.open("rb") as handle:
+            length = pytorch_builds.header_length(handle.read(8))
+            if length is None:
+                return None
+            header = handle.read(length)
+    except OSError:
+        return None
+    return pytorch_builds.loaded_bytes(header, dtype) if len(header) == length else None
+
+
 def _own_classes(checked: pytorch_builds.Checked) -> dict[str, list[str]]:
     """What the server may load for one build: its pipeline and the (library, class) pairs its
     model_index.json names, each found on its libraries' lists by the check (D236) — not every
@@ -235,6 +249,11 @@ class PytorchFacts:
         self._written: Optional[bytes] = None
         #: The tree check's outcome per directory and completion marker, and why a build was refused.
         self._checked: dict[tuple[str, ...], Any] = {}
+        #: What each weights file of a build takes loaded in its precision (D238), by its weights
+        #: directory and precision — builds of one directory may load in different ones — then
+        #: path: what it takes (None: its header was not read) and whether that was read from the
+        #: file on this machine, which is preferred to the hub's once it is here.
+        self._loaded: dict[tuple[str, str], dict[str, tuple[Optional[int], bool]]] = {}
         self._refusals: dict[str, str] = {}
         #: The builds the last plan loads in turns (D235): their peaks are kept and reported apart.
         self._in_turns: set[str] = set()
@@ -386,17 +405,54 @@ class PytorchFacts:
         could, it is held without its encoders and needs the larger of the two — decided from its
         files and the budget alone, never from a figure measured in either way, so it does not
         change with one."""
-        whole = self._need(spec, directory, checked.size_bytes)
-        if not checked.encoder_bytes or self._never_fits(memory_estimate_bytes(checked.size_bytes)) is None:
+        size, encoders = self._loaded_sizes(spec, directory, checked)
+        whole = self._need(spec, directory, size)
+        if not checked.encoder_bytes or self._never_fits(memory_estimate_bytes(size)) is None:
             return whole, False
-        image = memory_estimate_bytes(checked.size_bytes - checked.encoder_bytes)
+        image = memory_estimate_bytes(size - encoders)
         # The image half is the one held and measured by picture size (D233): a pipeline whose text
         # half is the larger is not taken in turns.
-        if image < memory_estimate_bytes(checked.encoder_bytes) or self._never_fits(image) is not None:
+        if image < memory_estimate_bytes(encoders) or self._never_fits(image) is not None:
             return whole, False
         # Never the pool's figure, which is the whole build's (D215 (2)): the estimate of its image
         # half, or what this machine measured it to need in turns, under a key of its own.
         return max(image, self._measured().get(turns_key(directory.name, spec["dtype"]), 0)), True
+
+    def _loaded_sizes(self, spec: dict[str, Any], directory: Path, checked: pytorch_builds.Checked) -> tuple[int, int]:
+        """What a build's files take loaded in its precision, and of that its text encoders' (D238):
+        each weights file by its header — the file's own on this machine once it is here, else the
+        hub's read before the weights moved — and any file whose header was not read at the most it
+        may take (`stored_bound`). A file stored in float32 and loaded in bfloat16 counts half."""
+        if not checked.file_sizes:
+            return checked.size_bytes, checked.encoder_bytes
+        dtype = spec["dtype"]
+        known = self._loaded.setdefault((directory.name, dtype), {})
+        for path, _size in checked.file_sizes:
+            if path.endswith(".safetensors") and not known.get(path, (None, False))[1] and (directory / path).is_file():
+                known[path] = (_local_loaded(directory / path, dtype), True)
+        total = encoders = 0
+        for path, stored in checked.file_sizes:
+            found = known.get(path, (None, False))[0] if path.endswith(".safetensors") else stored
+            counted = found if found is not None else pytorch_builds.stored_bound(stored, dtype)
+            total += counted
+            if path.split("/", 1)[0] in checked.encoders:
+                encoders += counted
+        return total, encoders
+
+    async def _remote_loaded(self, hub: httpx.AsyncClient, spec: dict[str, Any], directory: Path,
+                             checked: pytorch_builds.Checked) -> None:
+        """Each chosen weights file's header read from the hub at the build's commit, before any
+        weights move (D238) — a file whose header the hub does not give is counted at the most it may
+        take."""
+        known = self._loaded.setdefault((directory.name, spec["dtype"]), {})
+        for path in checked.files:
+            if not path.endswith(".safetensors") or path in known:
+                continue
+            try:
+                header = await modelhub.safetensors_header(spec["hub"], path, client=hub, revision=spec["revision"])
+            except (httpx.HTTPError, httpx.InvalidURL, modelhub.HubRefused):
+                header = None
+            known[path] = (pytorch_builds.loaded_bytes(header, spec["dtype"]) if header is not None else None, False)
 
     def _need(self, spec: dict[str, Any], directory: Path, size: int) -> int:
         """The memory a build needs loaded (D215 (2), D219 (4), D220): the pool's figure, else D207's
@@ -605,7 +661,9 @@ class PytorchFacts:
         for path in set(texts_wanted) - set(checked.files):
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
         # A build that could never load here, not even on an empty machine, is refused before its
-        # weights move: by the pool's figure, else D207's estimate from the files chosen (D220).
+        # weights move: by the pool's figure, else D207's estimate from the files chosen (D220), each
+        # counted at what it takes loaded in the build's precision, from its header (D238).
+        await self._remote_loaded(hub, spec, directory, checked)
         never = await asyncio.to_thread(lambda: self._never_fits(self._planned(spec, directory, checked)[0]))
         if never is not None:
             raise _refused(never)

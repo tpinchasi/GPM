@@ -84,6 +84,8 @@ class Checked:
     #: The (library, class) pairs model_index.json names for its components — what the machine's
     #: server is told it may load for this build, and nothing more (D236).
     components: tuple[tuple[str, str], ...] = ()
+    #: Each chosen file and its size, so what it takes loaded can be counted file by file (D238).
+    file_sizes: tuple[tuple[str, int], ...] = ()
 
 
 def _resource(name: str) -> Any:
@@ -197,7 +199,72 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     pairs = tuple(sorted({(value[0], value[1]) for key, value in index.items()
                           if key in components and isinstance(value, list) and len(value) == 2}))
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
-                   encoder_bytes=encoder_bytes, encoders=encoders, components=pairs)
+                   encoder_bytes=encoder_bytes, encoders=encoders, components=pairs,
+                   file_sizes=tuple(sorted(chosen.items())))
+
+
+# --- what weights take loaded (D238) ---
+
+#: The bytes one element of each safetensors type takes.
+_ELEMENT_BYTES = {"BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "I16": 2, "U16": 2, "F16": 2,
+                  "BF16": 2, "I32": 4, "U32": 4, "F32": 4, "I64": 8, "U64": 8, "F64": 8}
+#: The floating types: the libraries load these in the build's precision.
+_FLOATING = frozenset({"F8_E4M3", "F8_E5M2", "F16", "BF16", "F32", "F64"})
+#: The bytes an element takes in each precision a build may name.
+PRECISION_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4}
+#: The longest header read: the check's bound on any JSON file of a repository. A real header is
+#: kilobytes to a few megabytes; a file whose header is longer counts at its stored size.
+MAX_HEADER_BYTES = MAX_JSON_BYTES
+#: The most tensors one header is read for.
+MAX_TENSORS = 1_000_000
+
+
+def stored_bound(stored: int, dtype: str) -> int:
+    """What a file whose header was not read may take loaded, at the most: its stored size, or
+    twice it for a build loaded in float32, whose half-precision files widen."""
+    return stored * (2 if PRECISION_BYTES.get(dtype, 2) > 2 else 1)
+
+
+def header_length(first: bytes) -> Optional[int]:
+    """The length of a safetensors file's JSON header, from its first eight bytes — None where it
+    is not one this reads."""
+    if len(first) != 8:
+        return None
+    length = int.from_bytes(first, "little")
+    return length if 0 < length <= MAX_HEADER_BYTES else None
+
+
+def loaded_bytes(header: bytes | str, dtype: str) -> Optional[int]:
+    """What a safetensors file's tensors take loaded in a build's precision (D238): each floating
+    tensor at that precision, as the libraries cast it, every other at its own type — so a file
+    stored in float32 and loaded in bfloat16 counts half its size. The modules a library keeps in
+    float32 whatever the precision (`_keep_in_fp32_modules`: T5's feed-forward output in float16,
+    a few norms) are counted at the precision too, within D207's working space. None where the
+    header is not one this reads: the caller then counts the file as `stored_bound` says."""
+    if dtype not in PRECISION_BYTES:
+        return None
+    try:
+        parsed = json.loads(header)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or len(parsed) > MAX_TENSORS:
+        return None
+    total = 0
+    for name, tensor in parsed.items():
+        if name == "__metadata__":
+            continue
+        if not isinstance(tensor, dict):
+            return None
+        kind, shape = tensor.get("dtype"), tensor.get("shape")
+        if kind not in _ELEMENT_BYTES or not isinstance(shape, list) or len(shape) > 16:
+            return None
+        elements = 1
+        for size in shape:
+            if type(size) is not int or size < 0:
+                return None
+            elements *= size
+        total += elements * (PRECISION_BYTES[dtype] if kind in _FLOATING else _ELEMENT_BYTES[kind])
+    return total
 
 
 #: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.

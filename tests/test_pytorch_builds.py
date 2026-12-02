@@ -703,7 +703,9 @@ def test_a_pipeline_the_libraries_register_is_accepted_with_no_change_to_gpm():
     assert found.components == (("diffusers", "AutoencoderKLFlux2"), ("diffusers", "FlowMatchEulerDiscreteScheduler"),
                                 ("diffusers", "Flux2Transformer2DModel"), ("transformers", "Qwen2TokenizerFast"),
                                 ("transformers", "Qwen3ForCausalLM"))
-    assert (found.encoders, found.encoder_bytes) == ((), 0), "not on the in-turns list"
+    # D237: on the in-turns list, its Qwen3 text encoder counted apart.
+    assert found.encoders == ("text_encoder",)
+    assert found.encoder_bytes == sum(files[f] for f in found.files if f.startswith("text_encoder/"))
     assert found.size_bytes == sum(files[f] for f in found.files)
 
 
@@ -860,3 +862,37 @@ def test_the_tool_refuses_libraries_other_than_the_locked_ones(monkeypatch, caps
     monkeypatch.setattr(tool.Path, "write_text", lambda *a, **k: written.append(a))
     assert tool.main([]) == 1
     assert "locked sets hold" in capsys.readouterr().err and not written
+
+
+# --- what weights take loaded (D238) ---
+
+
+def test_a_header_is_counted_at_the_precision_the_build_loads_in():
+    header = json.dumps({"__metadata__": {"format": "pt"}, "a": {"dtype": "F32", "shape": [10, 10], "data_offsets": [0, 400]},
+                         "b": {"dtype": "I64", "shape": [3], "data_offsets": [400, 424]},
+                         "c": {"dtype": "BF16", "shape": [], "data_offsets": [424, 426]}})
+    assert pytorch_builds.loaded_bytes(header, "bfloat16") == 100 * 2 + 3 * 8 + 2
+    assert pytorch_builds.loaded_bytes(header, "float32") == 100 * 4 + 3 * 8 + 4, "a smaller type is widened too"
+    assert pytorch_builds.loaded_bytes(header, "int8") is None
+
+
+@pytest.mark.parametrize("header", [
+    "not json", "[]", json.dumps({"a": "F32"}), json.dumps({"a": {"dtype": "F99", "shape": [1]}}),
+    json.dumps({"a": {"dtype": "F32", "shape": [-1]}}), json.dumps({"a": {"dtype": "F32", "shape": [1.5]}}),
+    json.dumps({"a": {"dtype": "F32", "shape": [True]}}), json.dumps({"a": {"dtype": "F32", "shape": [1] * 17}}),
+])
+def test_a_header_this_does_not_read_counts_for_nothing_here(header):
+    """The caller then counts the file at the most it may take (`stored_bound`)."""
+    assert pytorch_builds.loaded_bytes(header, "bfloat16") is None
+
+
+def test_a_headers_length_is_bounded():
+    assert pytorch_builds.header_length((1234).to_bytes(8, "little")) == 1234
+    assert pytorch_builds.header_length((0).to_bytes(8, "little")) is None
+    assert pytorch_builds.header_length((pytorch_builds.MAX_HEADER_BYTES + 1).to_bytes(8, "little")) is None
+    assert pytorch_builds.header_length(b"short") is None
+
+
+def test_a_file_whose_header_was_not_read_counts_at_the_most_it_may_take():
+    assert pytorch_builds.stored_bound(1000, "bfloat16") == 1000 and pytorch_builds.stored_bound(1000, "float16") == 1000
+    assert pytorch_builds.stored_bound(1000, "float32") == 2000, "half-precision files widen in float32"
