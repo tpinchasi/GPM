@@ -364,6 +364,41 @@ async def fetch(
             await client.aclose()
 
 
+async def _first_bytes(client: httpx.AsyncClient, url: str, start: int, count: int) -> Optional[bytes]:
+    """`count` bytes of a file from `start`, by a range request — read no further even where the
+    server sends more; None where it does not answer with them."""
+    response = await _send(client, url, headers={"Range": f"bytes={start}-{start + count - 1}"}, stream=True,
+                           timeout=60)
+    async with contextlib.aclosing(response):
+        if response.status_code == 206:
+            skip = 0
+        elif response.status_code == 200:
+            skip = start  # the range was ignored: the file from its start
+        else:
+            return None
+        found = bytearray()
+        async for chunk in response.aiter_bytes(_CHUNK):
+            found += chunk
+            if len(found) >= skip + count:
+                break
+    found = bytes(found[skip:skip + count])
+    return found if len(found) == count else None
+
+
+async def safetensors_header(repo: str, path: str, *, client: httpx.AsyncClient, revision: str) -> Optional[bytes]:
+    """The JSON header a safetensors file starts with, at a commit — what its tensors are, never
+    the tensors (D238): its first eight bytes say the header's length, and a second range reads
+    the header. None where the hub does not answer so, or the length is not one a header has."""
+    from .pytorch_builds import header_length
+
+    url = f"{_endpoint()}/{repo}/resolve/{checked_revision(revision)}/{path}"
+    first = await _first_bytes(client, url, 0, 8)
+    length = header_length(first) if first is not None else None
+    if length is None:
+        return None
+    return await _first_bytes(client, url, 8, length)
+
+
 async def _one_file(
     client: httpx.AsyncClient, repo: str, entry: RemoteFile, target: Path, already: int, revision: str = MAIN,
 ) -> AsyncIterator[int]:

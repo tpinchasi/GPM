@@ -276,7 +276,13 @@ is run before the build is served.
 
 **A build's figure** (D215 (2), D219 (4), D220): the pool's figure from the *set models* body (§7),
 else D207's estimate from its files — weights plus a tenth plus 3 GiB, the pool's own rule — or the
-most this machine saw it need, where that is more. The most it was seen to need is its load and
+most this machine saw it need, where that is more. **The weights are counted as they load** (D238): each
+safetensors file by its header — every floating tensor at the build's precision, every other at its own
+type — read from the hub at the build's commit by two range requests of its first bytes (a header of
+at most 16 MB) before any weights move, and from the file on the machine once it is there; kept by
+directory and precision. A file whose header is not read so counts at its stored size, twice that for a
+build loaded in float32. A transformer stored in float32 and loaded in bfloat16 counts half. Modules a
+library keeps in float32 (`_keep_in_fp32_modules`) are counted at the precision, inside the 3 GiB. The most it was seen to need is its load and
 warm-up, or any request's peak, whichever is more: after each, the server reads Metal's
 driver-allocated memory (after a synchronize, its cache included) before it empties the cache, and
 the growth over what the process held before is the peak; what the build holds idle is read after
@@ -294,7 +300,10 @@ the pool's whole figure, and not reported to the pool). The server holds its ima
 it drops it, loads the text half alone, encodes the prompt with nothing recorded for gradients, frees it,
 loads the image half again and draws from the embeddings. A request's peak is the most the process held at
 any point of a turn that began with its image half held and ran to its end. A build in turns takes no
-`negative_prompt`.
+`negative_prompt`; what a request does not say is left to the pipeline's own defaults. The pipelines on the list are FLUX.1 (`FluxPipeline`: CLIP and T5 encoders) and FLUX.2
+[klein] (`Flux2KleinPipeline`: a Qwen3 encoder, its prompt in its chat template, encoded from the layers
+and at the length its pipeline's own call says; the empty prompt encoded too where the build is not
+distilled, which guides with it) (D237).
 
 **Its fit check** (D215 (1), (3), the server's share; D220): before a build loads, its figure must
 fit both what is left of the budget — the working set Metal recommends for the process

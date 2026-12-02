@@ -585,8 +585,9 @@ def test_the_server_refuses_in_words(http, body, status, said):
 
 def test_the_server_refuses_a_body_too_large_and_a_path_it_does_not_serve(http):
     assert http.post("/v1/predict", content=b"{" + b" " * (pytorch_server.MAX_BODY + 1) + b"}",
-                     headers={"Content-Type": "application/json"}).status_code == 413
-    assert http.get("/v1/other").status_code == 404
+                     headers={"Content-Type": "application/json", "Connection": "close"}).status_code == 413
+    # The server closes the connection after a body it would not read; a new one asks the next.
+    assert http.get("/v1/other", headers={"Connection": "close"}).status_code == 404
 
 
 # --- found in review ---
@@ -1260,8 +1261,9 @@ class Drawing:
     def __init__(self, runtime, grows):
         self.runtime, self.grows, self.calls = runtime, grows, []
 
-    def __call__(self, **kwargs):
-        self.calls.append(kwargs)
+    def __call__(self, num_inference_steps=28, **kwargs):
+        """Its own default steps, as Flux's call has."""
+        self.calls.append({**kwargs, "num_inference_steps": num_inference_steps})
         self.runtime.allocated_now += self.grows
         self.runtime.cache += self.grows
         if kwargs.get("callback_on_step_end"):
@@ -1344,6 +1346,9 @@ def test_a_build_in_turns_refuses_what_its_turns_do_not_take(tmp_path):
         pytorch_server.text_to_image(made, {"prompt": "x", "negative_prompt": "y"}, runtime, lambda: None)
     answer = pytorch_server.text_to_image(made, {"prompt": "x"}, runtime, lambda: None)
     assert answer["steps"] == 28, "the pipeline's own default steps, said back"
+    drawn = made.image.calls[-1]
+    assert drawn["num_inference_steps"] == 28 and "guidance_scale" not in drawn, \
+        "D237: what the request did not say is left to the pipeline's own defaults, as whole"
 
 
 def test_only_a_pipeline_the_server_encodes_apart_and_encoders_the_build_has_are_taken_in_turns(tmp_path):
@@ -1356,6 +1361,36 @@ def test_only_a_pipeline_the_server_encodes_apart_and_encoders_the_build_has_are
     for bad in ([], "text_encoder", ["../x"]):
         with pytest.raises(ModelFault, match="component names"):
             pytorch_server._checked_entry("flux", {**flux_entry(tmp_path), "turns": bad})
+
+
+class Flux2KleinText:
+    """FLUX.2 [klein]'s text half, shaped as its pipeline is: its call's defaults say how it encodes."""
+
+    def __init__(self, distilled):
+        self.config = types.SimpleNamespace(is_distilled=distilled)
+        self.asked = []
+
+    def __call__(self, prompt=None, prompt_embeds=None, negative_prompt_embeds=None, max_sequence_length=512,
+                 text_encoder_out_layers=(9, 18, 27)):
+        raise AssertionError("the text half never draws")
+
+    def encode_prompt(self, prompt, max_sequence_length, text_encoder_out_layers):
+        self.asked.append((prompt, max_sequence_length, text_encoder_out_layers))
+        return (f"embeds:{prompt}", "ids")
+
+
+def test_flux2_klein_is_encoded_at_its_own_settings_and_guided_by_the_empty_prompt_only_when_not_distilled():
+    """D237: as its own pipeline would encode it, so the picture is the one it would draw whole."""
+    distilled = Flux2KleinText(distilled=True)
+    found = pytorch_server.ENCODERS["Flux2KleinPipeline"](distilled, "a plane")
+    assert found == {"prompt_embeds": "embeds:a plane", "max_sequence_length": 512,
+                     "text_encoder_out_layers": (9, 18, 27)}
+    assert distilled.asked == [("a plane", 512, (9, 18, 27))]
+    base = Flux2KleinText(distilled=False)
+    found = pytorch_server.ENCODERS["Flux2KleinPipeline"](base, "a plane")
+    assert found["negative_prompt_embeds"] == "embeds:" and [a[0] for a in base.asked] == ["a plane", ""]
+    accepts = inspect.signature(Flux2KleinText.__call__).parameters
+    assert set(found) <= set(accepts), "everything encoded is something the drawing takes"
 
 
 def test_every_pipeline_the_task_may_load_in_turns_has_its_encoding_here():

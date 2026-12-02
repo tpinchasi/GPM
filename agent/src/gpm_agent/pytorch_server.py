@@ -390,9 +390,25 @@ def _encode_flux(pipeline: Any, prompt: str) -> dict[str, Any]:
     return {"prompt_embeds": embeds, "pooled_prompt_embeds": pooled, "max_sequence_length": length}
 
 
+def _encode_flux2_klein(pipeline: Any, prompt: str) -> dict[str, Any]:
+    """FLUX.2 [klein]'s prompt, put in its chat template and encoded as its own pipeline encodes it,
+    at its own longest sequence and from its own layers — and the empty prompt's too where the
+    build is not distilled, since it guides with that one (D237)."""
+    parameters = inspect.signature(type(pipeline).__call__).parameters
+    length = parameters["max_sequence_length"].default
+    layers = parameters["text_encoder_out_layers"].default
+    embeds, _ = pipeline.encode_prompt(prompt=prompt, max_sequence_length=length, text_encoder_out_layers=layers)
+    found = {"prompt_embeds": embeds, "max_sequence_length": length, "text_encoder_out_layers": layers}
+    if not getattr(pipeline.config, "is_distilled", False):
+        found["negative_prompt_embeds"], _ = pipeline.encode_prompt(
+            prompt="", max_sequence_length=length, text_encoder_out_layers=layers)
+    return found
+
+
 #: How each pipeline that may be loaded in turns encodes a prompt apart from drawing (D235). Each
-#: one is a decision; the task's `in_turns` list names no pipeline missing here, held by a test.
-ENCODERS: dict[str, Callable[[Any, str], dict[str, Any]]] = {"FluxPipeline": _encode_flux}
+#: family is a decision; the task's `in_turns` list names no pipeline missing here, held by a test.
+ENCODERS: dict[str, Callable[[Any, str], dict[str, Any]]] = {"FluxPipeline": _encode_flux,
+                                                              "Flux2KleinPipeline": _encode_flux2_klein}
 
 
 def _index(entry: dict[str, Any]) -> dict[str, Any]:
@@ -427,6 +443,9 @@ class InTurns:
         self.reached = 0
         self.whole_turn = False
         self.image: Any = self.load(entry, runtime, leave_out=self.text)
+        #: The steps the pipeline draws in when a request names none: its own call's default.
+        steps = inspect.signature(type(self.image).__call__).parameters.get("num_inference_steps")
+        self.default_steps: Optional[int] = steps.default if steps is not None and isinstance(steps.default, int) else None
 
     def taken(self) -> Optional[int]:
         """The last turn's highest point, once — None where it is not one to measure."""
@@ -437,9 +456,11 @@ class InTurns:
     def _held(self) -> int:
         return int(self.runtime.allocated() or 0) if self.runtime is not None else 0
 
-    def __call__(self, prompt: str, num_inference_steps: int = 28, width: Optional[int] = None,
-                 height: Optional[int] = None, guidance_scale: float = 3.5, generator: Any = None,
+    def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
+                 height: Optional[int] = None, guidance_scale: Optional[float] = None, generator: Any = None,
                  callback_on_step_end: Any = None) -> Any:
+        """A picture drawn by the image half from the encoded prompt — what the request did not say
+        left to the pipeline's own defaults, as it would draw whole (D237)."""
         began_held = self.image is not None
         self.reached, self.whole_turn = self._held(), False
         self.image = None
@@ -498,7 +519,7 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     steps = kwargs.get("num_inference_steps")
     if steps is None and "num_inference_steps" in accepts:
         default = accepts["num_inference_steps"].default
-        steps = default if isinstance(default, int) else None
+        steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     started = time.monotonic()
     image = pipeline(**kwargs).images[0]
     seconds = time.monotonic() - started
