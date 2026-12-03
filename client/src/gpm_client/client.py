@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import hashlib
 import logging
 import mimetypes
 import os
@@ -46,6 +47,12 @@ class Reply:
     #: The model asked for, where the workload's plan let a substitute answer (`X-GPM-Substituted-For`,
     #: D202); None where the model asked for answered.
     substituted_for: Optional[str] = None
+    #: Whether the pool gave an answer it had kept for this session rather than asking a host
+    #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
+    cached: bool = False
+    #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
+    #: None where the call named no session, or a hosted API answered.
+    affinity: Optional[str] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
 
@@ -61,6 +68,12 @@ class Transcript:
     cost_usd: Optional[float] = None
     route: Optional[str] = None
     substituted_for: Optional[str] = None
+    #: Whether the pool gave an answer it had kept for this session rather than asking a host
+    #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
+    cached: bool = False
+    #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
+    #: None where the call named no session, or a hosted API answered.
+    affinity: Optional[str] = None
     raw: Union[dict, str] = dataclasses.field(default_factory=dict, repr=False)
 
 
@@ -89,6 +102,8 @@ class Ranking(list):
         cost_usd: Optional[float] = None,
         route: Optional[str] = None,
         substituted_for: Optional[str] = None,
+        cached: bool = False,
+        affinity: Optional[str] = None,
         raw: Optional[dict] = None,
     ):
         super().__init__(ranked)
@@ -99,6 +114,8 @@ class Ranking(list):
         self.cost_usd = cost_usd
         self.route = route
         self.substituted_for = substituted_for
+        self.cached = cached
+        self.affinity = affinity
         self.raw = raw if raw is not None else {}
 
 
@@ -117,6 +134,12 @@ class Prediction:
     #: `steady/rented`, `until_ready/shared`, `when_full/hosted`, ...; None from an older pool.
     route: Optional[str] = None
     substituted_for: Optional[str] = None
+    #: Whether the pool gave an answer it had kept for this session rather than asking a host
+    #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
+    cached: bool = False
+    #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
+    #: None where the call named no session, or a hosted API answered.
+    affinity: Optional[str] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
     def __getitem__(self, name: str) -> Any:
@@ -137,6 +160,12 @@ class Pictures:
     cost_usd: Optional[float] = None
     route: Optional[str] = None
     substituted_for: Optional[str] = None
+    #: Whether the pool gave an answer it had kept for this session rather than asking a host
+    #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
+    cached: bool = False
+    #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
+    #: None where the call named no session, or a hosted API answered.
+    affinity: Optional[str] = None
     links_left: Optional[str] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
@@ -154,6 +183,12 @@ class Speech:
     cost_usd: Optional[float] = None
     route: Optional[str] = None
     substituted_for: Optional[str] = None
+    #: Whether the pool gave an answer it had kept for this session rather than asking a host
+    #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
+    cached: bool = False
+    #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
+    #: None where the call named no session, or a hosted API answered.
+    affinity: Optional[str] = None
 
 
 #: The two request shapes a pool can speak, and where each keeps its paths and its answer.
@@ -237,6 +272,8 @@ def _facts(response: httpx.Response, model: Optional[str] = None) -> dict[str, A
         "cost_usd": _float_or_none(response.headers.get("X-GPM-Cost-USD")),
         "route": response.headers.get("X-GPM-Route"),
         "substituted_for": response.headers.get("X-GPM-Substituted-For"),
+        "cached": response.headers.get("X-GPM-Cache") == "hit",
+        "affinity": response.headers.get("X-GPM-Affinity"),
     }
 
 
@@ -388,6 +425,82 @@ def _predict_body(model: str, inputs: dict) -> dict:
 def _prediction_from_response(response: httpx.Response) -> Prediction:
     data = response.json()
     return Prediction(outputs=dict(data.get("outputs") or {}), raw=data, **_facts(response, data.get("model")))
+
+
+#: What an app says of the pool's answer cache on one call (`X-GPM-Cache`, D245).
+CACHE_USE, CACHE_OFF = "use", "off"
+
+
+def _cache_header(cache: Optional[str]) -> dict[str, str]:
+    """`cache="use"`: keep this call's answer for its session though its kind is not kept by
+    itself — a chat answer the app knows to be the same each time. `cache="off"`: keep nothing of
+    this call, and give it nothing kept. None: as the pool keeps by itself."""
+    if cache is None:
+        return {}
+    if cache not in (CACHE_USE, CACHE_OFF):
+        raise ValueError(f'cache is "{CACHE_USE}", "{CACHE_OFF}" or left out, not {cache!r}')
+    return {"X-GPM-Cache": cache}
+
+
+def _one_or_many(images: Any) -> list:
+    """`images` as a list of pictures: one picture given alone — bytes of any kind, a path, an
+    open file — is a list of one, never read as a list of its own bytes or characters."""
+    if isinstance(images, (bytes, bytearray, memoryview, str, Path)) or hasattr(images, "read"):
+        return [images]
+    return list(images)
+
+
+def _bytes_of(picture: Any) -> bytes:
+    """A picture's bytes: a path's file, an open file's content, or the bytes. An open file that
+    can be put back where it was, is — so that reading it here does not leave it at its end for
+    whoever reads it next."""
+    if isinstance(picture, (str, Path)):
+        return Path(picture).read_bytes()
+    if hasattr(picture, "read"):
+        seekable = hasattr(picture, "seek") and hasattr(picture, "tell")
+        at = picture.tell() if seekable else None
+        data = picture.read()
+        if at is not None:
+            picture.seek(at)
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("a picture's file must be opened in binary mode ('rb')")
+        return bytes(data)
+    if isinstance(picture, (bytes, bytearray, memoryview)):
+        return bytes(picture)
+    raise TypeError(f"a picture is bytes, a path or an open binary file, not {type(picture).__name__}")
+
+
+def picture_seed(prompt: str, images: Iterable[Any] = (), variation: int = 0) -> int:
+    """The seed a repeatable picture is drawn from: a number worked out from what is asked — the
+    words, the pictures it is drawn from, and which variation of it — and from nothing else. The
+    same request therefore has the same seed wherever and whenever it is made, with nothing to
+    remember; another variation number is another picture of the same request, as repeatable."""
+    if isinstance(variation, bool) or not isinstance(variation, int) or not 0 <= variation < 2**32:
+        raise ValueError("variation is a whole number, 0 or more")
+    digest = hashlib.sha256(b"gpm repeatable picture v1\0")
+    said = prompt.encode("utf-8", "surrogateescape")
+    digest.update(len(said).to_bytes(8, "big") + said + variation.to_bytes(8, "big"))
+    for picture in _one_or_many(images):
+        digest.update(hashlib.sha256(_bytes_of(picture)).digest())
+    return int.from_bytes(digest.digest()[:8], "big") & (2**63 - 1)
+
+
+def _repeatable(extra: dict, prompt: str, images: Iterable[Any], repeatable: bool, variation: int) -> tuple[dict, list]:
+    """`extra` with the seed of a repeatable picture, and the pictures as they are sent: an open
+    file as its bytes — read once, here — and a path still a path, so that it is sent under the
+    type its name says. A seed of the caller's own is the caller's: the two are not both said."""
+    pictures = [_bytes_of(picture) if hasattr(picture, "read") or isinstance(picture, memoryview) else picture
+                for picture in _one_or_many(images)]
+    for picture in pictures:
+        if not isinstance(picture, (bytes, bytearray, str, Path)):
+            raise TypeError(f"a picture is bytes, a path or an open binary file, not {type(picture).__name__}")
+    if not repeatable:
+        if variation:
+            raise ValueError("variation is of a repeatable picture: say repeatable=True")
+        return extra, pictures
+    if "seed" in extra:
+        raise ValueError("repeatable=True works the seed out from the request; give `seed` or `repeatable`, not both")
+    return {**extra, "seed": picture_seed(prompt, pictures, variation)}, pictures
 
 
 def _images_body(model: str, prompt: str, n: int, size: Optional[str], extra: dict) -> dict[str, Any]:
@@ -600,7 +713,7 @@ class PoolClient:
         tools: Optional[list[dict]] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
         **kwargs: Any,
     ) -> Reply:
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
@@ -609,14 +722,14 @@ class PoolClient:
         if tools is not None:
             body["tools"] = tools
         body.update(kwargs)
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(self._paths["chat"], json=body, headers=headers)
         return _reply_from_response(response)
 
     def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
-                    priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> list[list[float]]:
+                    priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(self._paths["embed"], json=body, headers=headers)
         return _embeddings_of(response.json())
 
@@ -633,7 +746,7 @@ class PoolClient:
         read_timeout_s: Optional[float] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Transcript:
         """A recording turned into text. `file` is a path, bytes or a binary file object.
 
@@ -646,7 +759,7 @@ class PoolClient:
             model, file, language=language, prompt=prompt,
             response_format=response_format, temperature=temperature,
         )
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
         response = self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
@@ -661,47 +774,56 @@ class PoolClient:
         session_id: Optional[str] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Ranking:
         """`documents` ranked against `query`, best first, with the facts of the call."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         body = _rerank_body(model, query, documents, top_n)
         response = self._client.post(_RERANK_PATH, json=body, headers=headers)
         return _ranking_from_response(response)
 
     def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
-                      priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> Prediction:
+                      priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> Prediction:
         """A trained model's answer to `inputs` — named as its build declares them; a picture as
         bytes (D178). `prediction["label"]` reads one output."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
         return _prediction_from_response(response)
 
     def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
                session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
-               substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+               substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False, variation: int = 0,
+               **extra: Any) -> Pictures:
         """Pictures made from `prompt` (S21), as bytes: by a hosted picture model, or the pool's own
         text-to-image build. `extra` goes in the request as the provider names it (`quality`, ...).
-        What it cost is `cost_usd`: each picture was held at its model's dearest before it went."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        What it cost is `cost_usd`: each picture was held at its model's dearest before it went.
+        `repeatable=True`: the same call gives the same picture again — drawn from a seed worked out
+        from the request (`picture_seed`), and, with `session_id`, given again from what the pool
+        kept (`cached`). `variation=1, 2, ...`: another picture of the same request, as repeatable.
+        For the pool's own picture builds, which draw from a `seed`: a hosted picture API may
+        refuse one or pass it over."""
+        extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra), headers=headers)
         return _pictures_from_response(response)
 
     def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
                    size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
-                   keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+                   keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False,
+                   variation: int = 0, **extra: Any) -> Pictures:
         """Pictures made from `images` — each bytes or a path, sent inside the request — and
         `prompt` (S21)."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        extra, images = _repeatable(extra, prompt, images, repeatable, variation)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
         response = self._client.post(_EDIT_PATH, json=body, headers=headers)
         return _pictures_from_response(response)
 
     def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3", speed: Optional[float] = None,
                session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
-               substitute: Optional[bool] = None, **extra: Any) -> Speech:
+               substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Speech:
         """`text` spoken (S21): the audio bytes in `format`."""
-        headers = self._headers(session_id, priority, keep_on, substitute)
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
                                      headers=headers)
         return _speech_from_response(response)
@@ -713,8 +835,9 @@ class PoolClient:
         return _realtime(self.base_url, self.api_key, model)
 
     def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
-                 substitute: Optional[bool] = None) -> dict[str, str]:
+                 substitute: Optional[bool] = None, cache: Optional[str] = None) -> dict[str, str]:
         headers = {"X-GPM-Session": session_id} if session_id else {}
+        headers.update(_cache_header(cache))
         options = {**self._options, **_options(priority, keep_on, substitute)}
         if substitute is True:
             options.pop("substitute", None)  # this call allows what the client refuses
@@ -800,7 +923,7 @@ class AsyncPoolClient:
         tools: Optional[list[dict]] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
         **kwargs: Any,
     ) -> Reply:
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": False}
@@ -809,14 +932,14 @@ class AsyncPoolClient:
         if tools is not None:
             body["tools"] = tools
         body.update(kwargs)
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(self._paths["chat"], json=body, headers=headers)
         return _reply_from_response(response)
 
     async def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
-                    priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> list[list[float]]:
+                    priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(self._paths["embed"], json=body, headers=headers)
         return _embeddings_of(response.json())
 
@@ -833,14 +956,14 @@ class AsyncPoolClient:
         read_timeout_s: Optional[float] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Transcript:
         """See `PoolClient.transcribe`."""
         upload = _transcription_upload(
             model, file, language=language, prompt=prompt,
             response_format=response_format, temperature=temperature,
         )
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
         response = await self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
@@ -855,44 +978,48 @@ class AsyncPoolClient:
         session_id: Optional[str] = None,
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
-        substitute: Optional[bool] = None,
+        substitute: Optional[bool] = None, cache: Optional[str] = None,
     ) -> Ranking:
         """See `PoolClient.rerank`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         body = _rerank_body(model, query, documents, top_n)
         response = await self._client.post(_RERANK_PATH, json=body, headers=headers)
         return _ranking_from_response(response)
 
     async def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
-                      priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> Prediction:
+                      priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> Prediction:
         """See `PoolClient.predict`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
         return _prediction_from_response(response)
 
     async def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
                      session_id: Optional[str] = None, priority: Optional[str] = None, keep_on: Optional[str] = None,
-                     substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+                     substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False, variation: int = 0,
+               **extra: Any) -> Pictures:
         """See `PoolClient.images`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra),
                                            headers=headers)
         return _pictures_from_response(response)
 
     async def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
                          size: Optional[str] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
-                         keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Pictures:
+                         keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, repeatable: bool = False,
+                   variation: int = 0, **extra: Any) -> Pictures:
         """See `PoolClient.edit_image`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        extra, images = _repeatable(extra, prompt, images, repeatable, variation)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
         response = await self._client.post(_EDIT_PATH, json=body, headers=headers)
         return _pictures_from_response(response)
 
     async def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3",
                      speed: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
-                     keep_on: Optional[str] = None, substitute: Optional[bool] = None, **extra: Any) -> Speech:
+                     keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Speech:
         """See `PoolClient.speech`."""
-        headers = await self._headers(session_id, priority, keep_on, substitute)
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
                                            headers=headers)
         return _speech_from_response(response)
@@ -902,8 +1029,9 @@ class AsyncPoolClient:
         return _realtime(self.base_url, self.api_key, model)
 
     async def _headers(self, session_id: Optional[str], priority: Optional[str], keep_on: Optional[str],
-                 substitute: Optional[bool] = None) -> dict[str, str]:
+                 substitute: Optional[bool] = None, cache: Optional[str] = None) -> dict[str, str]:
         headers = {"X-GPM-Session": session_id} if session_id else {}
+        headers.update(_cache_header(cache))
         options = {**self._options, **_options(priority, keep_on, substitute)}
         if substitute is True:
             options.pop("substitute", None)  # this call allows what the client refuses

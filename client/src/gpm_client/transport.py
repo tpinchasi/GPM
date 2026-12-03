@@ -26,12 +26,20 @@ def _parse_503(response: httpx.Response) -> tuple[Optional[str], Optional[float]
         body = response.json()
     except ValueError:
         body = {}
+    body = body if isinstance(body, dict) else {}
     reason = body.get("reason")
     retry_after = body.get("retry_after_s")
     if retry_after is None:
         header = response.headers.get("Retry-After")
         retry_after = float(header) if header else None
-    return reason, retry_after, body.get("detail")
+    detail = body.get("detail")
+    said = body.get("error")
+    if isinstance(said, dict):
+        # An engine's own refusal, in the shape OpenAI's format gives an error: its type is the
+        # reason and its message the words — a build that does not fit the machine now, say.
+        reason = reason or (said.get("type") if isinstance(said.get("type"), str) else None)
+        detail = detail or (said.get("message") if isinstance(said.get("message"), str) else None)
+    return reason, retry_after, detail
 
 
 def _parse_error(response: httpx.Response) -> tuple[Optional[str], Optional[str]]:
@@ -39,7 +47,13 @@ def _parse_error(response: httpx.Response) -> tuple[Optional[str], Optional[str]
         body = response.json()
     except ValueError:
         return None, None
-    return body.get("reason"), body.get("detail") or body.get("error")
+    if not isinstance(body, dict):
+        return None, None
+    said = body.get("error")
+    if isinstance(said, dict):  # OpenAI's error shape, as an engine or a translated refusal gives it
+        return (body.get("reason") or (said.get("type") if isinstance(said.get("type"), str) else None),
+                body.get("detail") or (said.get("message") if isinstance(said.get("message"), str) else None))
+    return body.get("reason"), body.get("detail") or said
 
 
 def _read_timed_out(request: httpx.Request) -> PoolRequestError:

@@ -56,8 +56,8 @@ def test_the_same_request_of_a_session_is_answered_once_by_a_host_and_then_from_
                                 headers={"X-GPM-Session": "talk-a", "content-type": "application/json"})
         assert reordered.headers["X-GPM-Cache"] == "hit"
         assert embed(client, "goodbye").headers["X-GPM-Cache"] == "miss" and asked(pool) == 2
-        row = pool.request_log(10)[0] if pool.request_log(10)[0]["reason"] == "answer_cache" else \
-            next(r for r in pool.request_log(10) if r["reason"] == "answer_cache")
+        # Read once: the log is written just after each answer, and a row may land between two readings.
+        row = next(r for r in pool.wait_for_log(4) if r["reason"] == "answer_cache")
         assert row["outcome"] == "ok" and row["host_id"] is None and row["session_id"] == "talk-a" and row["kind"] == "embed"
 
 
