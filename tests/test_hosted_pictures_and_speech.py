@@ -585,3 +585,66 @@ def test_a_form_edits_text_fields_are_held_to_the_inline_rule(monkeypatch, provi
                       data={"model": "picture", "prompt": "x", "image_url": "https://elsewhere.example/a.png"})
         assert linked.status_code == 400 and linked.json()["reason"] == "media_not_inline"
         assert fake.seen == []
+
+
+# --- a picture drawn from pictures sent in, by the pool's own build (D242) ---
+
+DATA_URL = "data:image/png;base64,iVBORw0KGgo="
+
+
+def edit(pool, headers=None, **body):
+    return post(pool, "/v1/images/edits", headers=headers,
+                json={"model": "drawing", "prompt": "the same lighthouse, at night", **body})
+
+
+def test_a_json_edit_is_drawn_by_the_pools_own_build_from_the_pictures_sent_in(monkeypatch):
+    with drawing_pool(monkeypatch) as pool:
+        ready(pool)
+        answered = edit(pool, images=[{"image_url": DATA_URL}, {"image_url": {"url": DATA_URL}}], size="512x512",
+                        input_fidelity="high")
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["data"] == [{"b64_json": "iVBORw0KGgo="}]
+        assert answered.headers["x-gpm-translated"] == "/v1/predict -> /v1/images/edits"
+        path, sent = pool.engines["mac"].fake.received[-1]
+        assert path == "/v1/predict"
+        assert sent == {"model": "drawer", "inputs": {"prompt": "the same lighthouse, at night", "width": 512,
+                                                      "height": 512, "images": ["iVBORw0KGgo=", "iVBORw0KGgo="]}}
+        assert logged(pool, "drawing")[0]["kind"] == "image"
+
+
+def test_an_edit_a_build_cannot_draw_from_is_refused_by_name(monkeypatch):
+    with drawing_pool(monkeypatch) as pool:
+        ready(pool)
+        before = len(pool.engines["mac"].fake.received)
+        masked = edit(pool, images=[{"image_url": DATA_URL}], mask={"image_url": DATA_URL})
+        assert masked.status_code == 400 and "mask" in masked.json()["detail"]
+        none = edit(pool)
+        assert none.status_code == 400 and "no pictures to draw from" in none.json()["detail"]
+        form = post(pool, "/v1/images/edits", data={"model": "drawing", "prompt": "x"},
+                    files={"image[]": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png")})
+        assert form.status_code == 400 and "send the edit as JSON" in form.json()["detail"]
+        # Never dropped, even when the app allows drops: fewer pictures, or no mask, draw another picture.
+        for extra in ({"mask": {"image_url": DATA_URL}}, {"image": DATA_URL}, {"input_references": [{"image_url": DATA_URL}]}):
+            kept = edit(pool, images=[{"image_url": DATA_URL}], headers={"X-GPM-Unsupported": "drop"}, **extra)
+            assert kept.status_code == 400 and next(iter(extra)) in kept.text, kept.text
+        other = edit(pool, images=[{"image_url": DATA_URL}], style="vivid", headers={"X-GPM-Unsupported": "drop"})
+        assert other.status_code == 200 and "style" in other.headers["x-gpm-dropped"]
+        assert len(pool.engines["mac"].fake.received) == before + 1
+
+
+def test_a_picture_named_by_a_link_is_never_fetched_for_a_build(monkeypatch):
+    import json
+
+    from gpm_server import translate
+
+    with drawing_pool(monkeypatch) as pool:
+        ready(pool)
+        linked = edit(pool, images=[{"image_url": "https://example.com/a.png"}], headers={"X-GPM-Unsupported": "drop"})
+        assert linked.status_code == 400, linked.text
+        assert pool.engines["mac"].fake.received == []
+    # The router refuses it as it reads the request; the translation refuses it of its own too.
+    for picture in ("https://example.com/a.png", {"file_id": "file-1"}, "data:image/png,not-base64"):
+        body = json.dumps({"model": "m", "prompt": "p", "images": [{"image_url": picture} if isinstance(picture, str) else picture]})
+        with pytest.raises(translate.Unsupported, match="not sent inside the request"):
+            translate.images_to_predict_request(body.encode(), lenient=True, edit=True)
+        assert translate.unsupported("/v1/images/edits", body.encode())

@@ -10,6 +10,10 @@
         "pipelines": ["FluxPipeline", "Flux2KleinPipeline"],
         "encoders": ["CLIPTextModel", "CLIPTextModelWithProjection", "T5EncoderModel", "Qwen3ForCausalLM"]
       },
+      "reference_pictures": {
+        "about": "Pipelines whose `image` is pictures to draw from beside the prompt (D242): read in the library's own source, each a decision. Others name by `image` a picture to start from, a control picture or a batch, and are given none.",
+        "pipelines": ["Flux3DistilledModularPipeline", "Flux3ModularPipeline"]
+      },
       "files": ["*.safetensors", "*.json"],
       "predict": {
         "inputs": {
@@ -19,7 +23,8 @@
           "width": {"type": "integer", "min": 64, "max": 2048, "multiple_of": 16},
           "height": {"type": "integer", "min": 64, "max": 2048, "multiple_of": 16},
           "guidance": {"type": "number", "min": 0, "max": 50},
-          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807}
+          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807},
+          "images": {"type": "pictures", "max": 4, "max_bytes": 4194304}
         },
         "outputs": {
           "image": "base64 png",

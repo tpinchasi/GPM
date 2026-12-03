@@ -28,7 +28,8 @@
   browser can send requests to `127.0.0.1`. The app key is refused here, and every named app key (D193) with it.
 - **Try a model** (D241) sends one request **as an app**, from the operator's browser straight to
   the router: a model of the set, what to ask of it (the kinds its builds serve — chat, a picture,
-  a transcription, speech, predict, embeddings, ranking), that kind's inputs, and an app key typed
+  a transcription, speech, predict, embeddings, ranking), that kind's inputs — for a picture, also
+  pictures to draw from, which are then sent inside a JSON request on `/v1/images/edits` (D242) — and an app key typed
   into the page. The answer is drawn by what it says of itself — a picture, a sound or text, by
   its content type and by what its JSON carries — with the status, the seconds and the pool's
   `X-GPM-*` headers. It is a real request, counted and charged as that key's app. The app key is

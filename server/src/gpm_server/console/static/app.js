@@ -6976,7 +6976,8 @@ function tryForm(status) {
     refill(inputs,
       kind === "chat" ? text("prompt", "What to ask", { rows: 4 })
       : kind === "image" ? [text("prompt", "What to draw", { rows: 4 }),
-          el("div", { class: "form-grid" }, text("size", "Size", { value: "1024x1024" }))]
+          el("div", { class: "form-grid" }, text("size", "Size", { value: "1024x1024" }),
+            text("pictures", "Pictures to draw from (optional)", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true }))]
       : kind === "transcribe" ? el("div", { class: "form-grid" },
           text("file", "A recording", { type: "file", accept: "audio/*,video/*" }),
           text("language", "Its language (optional)", { placeholder: "en" }))
@@ -7003,13 +7004,29 @@ function tryForm(status) {
     value: tryDraft.key, oninput: () => { tryDraft.key = key.value; } });
   drawKinds();
 
-  // The request an app would send for this kind: its path, its body, and the body's type.
-  const request = () => {
+  // A chosen file as the `data:` address an app sends a picture in.
+  const asDataUrl = (file) => new Promise((done, failed) => {
+    const reader = new FileReader();
+    reader.onload = () => done(reader.result);
+    reader.onerror = () => failed(new Error(`${file.name} could not be read.`));
+    reader.readAsDataURL(file);
+  });
+
+  // The request an app would send for this kind: its body, the body's type, and its path where
+  // what was chosen changes it — a picture drawn from pictures is asked on the edit path (D242).
+  const request = async () => {
     const model = tryDraft.model;
     const value = (name) => (fields[name]?.value || "").trim();
     switch (tryDraft.kind) {
       case "chat": return { json: { model, messages: [{ role: "user", content: value("prompt") }], stream: false } };
-      case "image": return { json: { model, prompt: value("prompt"), ...(value("size") ? { size: value("size") } : {}) } };
+      case "image": {
+        const json = { model, prompt: value("prompt"), ...(value("size") ? { size: value("size") } : {}) };
+        const chosen = [...(fields.pictures?.files || [])];
+        if (!chosen.length) return { json };
+        const images = [];
+        for (const file of chosen) images.push({ image_url: await asDataUrl(file) });
+        return { json: { ...json, images }, path: "/v1/images/edits" };
+      }
       case "speech": return { json: { model, input: value("prompt"), ...(value("voice") ? { voice: value("voice") } : {}) } };
       case "embed": return { json: { model, input: value("prompt") } };
       case "rerank": return { json: { model, query: value("query"), documents: value("documents").split("\n").map((d) => d.trim()).filter(Boolean) } };
@@ -7030,16 +7047,18 @@ function tryForm(status) {
   send.onclick = async () => {
     for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);  // the answer before this one
     let asked;
+    send.disabled = true;  // before anything is awaited: a chosen picture is read first
     try {
       if (!tryDraft.key.trim()) throw new Error("Type an app key first: the request is sent as that app's.");
       // The admin key is never sent to the router, not even by a slip of the hand.
       if (tryDraft.key.trim() === ADMIN_KEY) throw new Error("That is the admin key. Type an app key: the router takes no other, and the admin key is never sent to it.");
-      asked = request();
+      asked = await request();
     } catch (error) {
       refill(answer, el("p", { class: "error" }, error.message));
+      send.disabled = false;
       return;
     }
-    const path = TRY_KINDS[tryDraft.kind].path;
+    const path = asked.path || TRY_KINDS[tryDraft.kind].path;
     const leaving = new AbortController();
     tryDraft.asking = leaving;
     send.disabled = true;

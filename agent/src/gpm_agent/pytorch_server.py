@@ -71,10 +71,25 @@ from typing import Any, Callable, Collection, Optional
 
 log = logging.getLogger("gpm-pytorch-server")
 
-#: The most a request body may hold: a prompt and a few numbers.
-MAX_BODY = 1024 * 1024
+#: The most a request body may hold: a prompt, a few numbers, and the reference pictures a request
+#: may send (D242) — four of 4 MB each, as base64 — under the pool's own default for a request.
+MAX_BODY = 24 * 1024 * 1024
 #: Text an input's shape leaves unbounded is held to this.
 MAX_TEXT = 4000
+#: Reference pictures (D242). How many one request may send and the bytes of each, where the
+#: task's shape names neither; the formats read; the most pixels a file may declare before any of
+#: it is decoded; and the most pixels one is handed to a pipeline with — a larger one is scaled
+#: down here, so what a request may take is known before it runs.
+PICTURES_MOST = 4
+PICTURE_BYTES = 4 * 1024 * 1024
+PICTURE_FORMATS = ("PNG", "JPEG", "WEBP")
+PICTURE_DECLARED_PIXELS = 16_000_000
+#: The longest a picture's side may be to its shortest: beyond it a picture scaled to a count of
+#: pixels keeps a side no scaling shortens.
+PICTURE_SIDES_RATIO = 8
+REFERENCE_PIXELS = 1024 * 1024
+#: The grid a pipeline pads a reference picture to: what it is counted at.
+REFERENCE_GRID = 16
 #: How long one request may run, waiting for its build's worker and its load included.
 DEADLINE_S = 600.0
 #: How long a request that does not fit waits for the machine's figure to settle before it is
@@ -158,11 +173,69 @@ def harden_environment(environ: Any = None) -> None:
 # --- inputs (the task's shape, D216 (4)) ---
 
 
+def read_picture(data: Any, name: str, most_bytes: int) -> Any:
+    """One reference picture (D242), from base64 to an RGB image of at most `REFERENCE_PIXELS`:
+    its length held before it is decoded, its format one of three read by name, its declared size
+    held before its pixels are read, turned as its camera says, flattened onto white."""
+    if not isinstance(data, str) or not data or len(data) > (most_bytes + 2) // 3 * 4:
+        raise BadInput(f"each of {name} is a picture as base64, of at most {most_bytes // (1024 * 1024)} MB")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise BadInput(f"each of {name} is a picture as base64") from None
+    from PIL import Image, ImageOps
+
+    try:
+        picture = Image.open(io.BytesIO(raw), formats=PICTURE_FORMATS)
+        width, height = picture.size
+        if width < 1 or height < 1 or width * height > PICTURE_DECLARED_PIXELS:
+            raise BadInput(f"each of {name} is a picture of at most {PICTURE_DECLARED_PIXELS // 1_000_000} megapixels")
+        if max(width, height) > PICTURE_SIDES_RATIO * min(width, height):
+            raise BadInput(f"each of {name} is a picture no more than {PICTURE_SIDES_RATIO} times as long as it is wide")
+        if getattr(picture, "n_frames", 1) != 1:
+            raise BadInput(f"each of {name} is one still picture")
+        if width * height > REFERENCE_PIXELS:
+            # A JPEG is decoded at a half, a quarter or an eighth where that still holds the size it
+            # is scaled to: less held while it is read.
+            scale = (REFERENCE_PIXELS / (width * height)) ** 0.5
+            picture.draft("RGB", (int(width * scale) + 1, int(height * scale) + 1))
+        picture.load()
+        picture = ImageOps.exif_transpose(picture)
+        if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
+            picture = picture.convert("RGBA")
+            flat = Image.new("RGB", picture.size, (255, 255, 255))
+            flat.paste(picture, mask=picture.getchannel("A"))
+            picture = flat
+        else:
+            picture = picture.convert("RGB")
+        width, height = picture.size
+        if width * height > REFERENCE_PIXELS:
+            scale = (REFERENCE_PIXELS / (width * height)) ** 0.5
+            picture = picture.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.LANCZOS)
+        if picture.width * picture.height > REFERENCE_PIXELS:
+            raise BadInput(f"each of {name} is a PNG, JPEG or WebP picture")
+    except BadInput:
+        raise
+    except Exception:  # noqa: BLE001 — whatever a file that is not a picture makes a decoder say
+        raise BadInput(f"each of {name} is a PNG, JPEG or WebP picture") from None
+    return picture
+
+
+def reference_pixels(pictures: Any) -> int:
+    """What reference pictures are counted at (D242): each one's pixels on the grid a pipeline
+    pads it to."""
+    def up(side: int) -> int:
+        return -(-side // REFERENCE_GRID) * REFERENCE_GRID
+
+    return sum(up(p.width) * up(p.height) for p in pictures or ())
+
+
 def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
     """`inputs` held to the task's shape: each a declared name, of its type, within its bounds;
     the required ones there; anything else refused."""
     if not isinstance(inputs, dict):
         raise BadInput("`inputs` is an object of the task's input names to their values")
+    read: dict[str, Any] = {}
     unknown = sorted(set(inputs) - set(shape))
     if unknown:
         raise BadInput(f"inputs this task does not take: {', '.join(str(u)[:40] for u in unknown[:10])}")
@@ -186,9 +259,14 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
             step = rule.get("multiple_of")
             if step and value % step:
                 raise BadInput(f"{name} is a multiple of {step}")
+        elif kind == "pictures":
+            most = int(rule.get("max") or PICTURES_MOST)
+            if not isinstance(value, list) or not 1 <= len(value) <= most:
+                raise BadInput(f"{name} is a list of 1 to {most} pictures, each as base64")
+            read[name] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES)) for item in value]
         else:
             raise ModelFault(f"the task's shape declares {name!r} of a type this server does not read")
-    return {name: value for name, value in inputs.items() if value is not None}
+    return {name: read.get(name, value) for name, value in inputs.items() if value is not None}
 
 
 # --- memory (D215) ---
@@ -506,13 +584,14 @@ class ModularDrawing:
 
     def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
                  height: Optional[int] = None, guidance_scale: Optional[float] = None,
-                 negative_prompt: Optional[str] = None, generator: Any = None) -> Any:
+                 negative_prompt: Optional[str] = None, generator: Any = None, image: Any = None) -> Any:
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
-                 "guidance_scale": guidance_scale, "negative_prompt": negative_prompt, "generator": generator}
+                 "guidance_scale": guidance_scale, "negative_prompt": negative_prompt, "generator": generator,
+                 "image": image}
         given = {name: value for name, value in asked.items() if value is not None}
         for name in given:
             if name not in self.inputs:
-                raise BadInput(f"this build takes no {name}")
+                raise BadInput(f"this build takes no {'reference pictures' if name == 'image' else name}")
         images = self.pipeline(prompt=prompt, output="images", **given)
         return types.SimpleNamespace(images=list(images) if isinstance(images, (list, tuple)) else [images])
 
@@ -593,6 +672,11 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             if name not in accepts:
                 raise BadInput(f"this build takes no {said}")
             kwargs[name] = inputs[said]
+    if inputs.get("images"):
+        # Reference pictures (D242), under the one name the library's pipelines take them by.
+        if "image" not in accepts:
+            raise BadInput("this build takes no reference pictures")
+        kwargs["image"] = list(inputs["images"])
     if "callback_on_step_end" in accepts:
         def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
             step()
@@ -656,6 +740,10 @@ class Build:
         #: took beyond what the build holds — one that answered, ran alone and with guidance (D233).
         #: Kept across an unload, as `peak` is, and across a restart in the server's sizes file.
         self.by_pixels: dict[int, int] = {}
+        #: What a request with reference pictures took, by the pixels of its picture and its
+        #: references together (D242) — kept apart from `by_pixels`, which is a picture's alone, and
+        #: for this run of the server only.
+        self.by_total: dict[int, int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
         self.known_held = 0
@@ -694,6 +782,17 @@ class Build:
     def working(self) -> int:
         """What a request may take beyond what it holds idle: its figure less that."""
         return max(self.figure - self.held, 0) if self.loaded else 0
+
+    def working_with(self, pixels: Optional[int], references: int) -> int:
+        """`working_for`, for a request that sends reference pictures of `references` pixels (D242)."""
+        if not self.loaded:
+            return 0
+        # A picture of as many pixels takes at least what a picture and its references of that
+        # many together do: the same to attend over, and more to decode. So both are what was seen.
+        seen = dict(self.by_pixels)
+        for total, took in self.by_total.items():
+            seen[total] = max(took, seen.get(total, 0))
+        return max(_sized_with(seen, self.working, pixels, references), _sized(self.by_pixels, self.working, pixels))
 
     def working_for(self, pixels: Optional[int]) -> int:
         """What a request for a picture of `pixels` may take beyond what the build holds (D233):
@@ -776,9 +875,40 @@ def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
     return min(whole, max(scaled, smaller))
 
 
+def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], references: int) -> int:
+    """What a request may take beyond what its build holds where it sends reference pictures of
+    `references` pixels in all (D242): they are read by the same model beside the picture it draws,
+    so the request is counted as one picture of both together. Within the sizes seen, that is
+    `_sized`. Past the largest seen — or where none was, past a picture of `REFERENCE_PIXELS`, taken
+    as what the whole figure is for — it grows with the square of the pixels, as attention over all
+    of them does, and so may be more than the whole figure. `by_pixels` here is every size seen:
+    pictures alone, and pictures with their references by the pixels of both."""
+    if references <= 0:
+        return _sized(by_pixels, whole, pixels)
+    largest = max(by_pixels, default=0)
+    if pixels is not None and pixels > 0 and pixels + references <= largest:
+        return _sized(by_pixels, whole, pixels + references)
+    basis = max(largest, pixels or 0, REFERENCE_PIXELS if not largest else 0)
+    total = (pixels if pixels is not None and pixels > 0 else basis) + references
+    grown = -(-max(whole, by_pixels.get(largest, 0)) * total * total // (basis * basis))
+    return max(grown, _sized(by_pixels, whole, pixels))  # never less than the picture alone is counted at
+
+
 def _identity(entry: dict[str, Any]) -> str:
-    """A digest of what makes a build the one it is, loaded the way it is (`_same_build`'s fields)."""
-    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes")}
+    """A digest of what makes a build the one it is, loaded the way it is: every field but whether
+    it is pinned, the memory it is said to need, and what a request may ask of it (its `inputs`,
+    whether it takes reference pictures) — none of which changes what a picture takes."""
+    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes", "inputs", "reference_pictures")}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _identity_before(entry: dict[str, Any]) -> str:
+    """The digest a server before D242 kept a build's figures under: its `inputs` counted in, as
+    they then were. Read so that an upgrade does not forget what a machine measured — a machine
+    that fits a build only by those figures could not load it again to measure them."""
+    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes", "reference_pictures")}
+    if isinstance(kept.get("inputs"), dict):
+        kept["inputs"] = {k: v for k, v in kept["inputs"].items() if k != "images"}
     return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -916,7 +1046,7 @@ class Server:
         """What a build's picture sizes took in an earlier run of this server, and what it held and
         its load took (D234) — only where the build is the same one, loaded the same way."""
         record = kept.get(tag)
-        if not isinstance(record, dict) or record.get("build") != _identity(entry):
+        if not isinstance(record, dict) or record.get("build") not in (_identity(entry), _identity_before(entry)):
             return {}, 0, 0
         known: dict[int, int] = {}
         if isinstance(record.get("by_pixels"), dict):
@@ -1143,7 +1273,22 @@ class Server:
             checked = checked_inputs(inputs, build.entry.get("inputs") or {})
             size = _size(checked)
             pixels = size[0] * size[1] if size else None
-            self.ensure_loaded(build, wait_s=deadline - self.clock(), pixels=pixels)
+            references = reference_pixels(checked.get("images"))
+            if references and not build.entry.get("reference_pictures"):
+                # Said before the build is loaded or its memory counted: a refusal of the request
+                # itself, never a "not now" (D242).
+                raise BadInput("this build takes no reference pictures")
+            if references and pixels is None:
+                # No size named: counted as the largest picture seen, or a megapixel where that is
+                # less — what a pipeline draws when it is told none, or its reference's own size.
+                pixels = max(max(build.by_pixels, default=0), REFERENCE_PIXELS)
+                named = False
+            else:
+                named = True
+            # Loaded for the picture and its references together: a size not named, or the two past
+            # every size seen, is the whole figure there (D234).
+            self.ensure_loaded(build, wait_s=deadline - self.clock(),
+                               pixels=pixels + references if pixels is not None and named else None)
             if not build.worker.acquire(timeout=max(0.0, deadline - self.clock())):
                 raise Cancelled("the deadline passed while the build's worker was busy")
             try:
@@ -1155,7 +1300,8 @@ class Server:
                     if gone():
                         raise Cancelled("the caller went")
 
-                began, before, answered = self._start_request(build, gone, deadline, size), None, False
+                began, before, answered = self._start_request(build, gone, deadline, size, references,
+                                                              pixels if references else None), None, False
                 try:
                     if isinstance(build.pipeline, InTurns):
                         build.pipeline.taken()  # a turn's reading is this request's only if it runs one
@@ -1164,8 +1310,12 @@ class Server:
                     answered = True
                     return answer
                 finally:
-                    # Only a whole picture, drawn with guidance, says what its size takes (D233).
-                    self._end_request(build, began, before, pixels if answered and _guided(checked) else None)
+                    # Only a whole picture, drawn with guidance and from words alone, says what its
+                    # size takes (D233): one drawn beside reference pictures took more than its size.
+                    whole = answered and _guided(checked)
+                    self._end_request(build, began, before, pixels if whole and not references else None,
+                                      pixels + references if whole and references else None,
+                                      counts=whole or not references)
             finally:
                 build.last_used = self.clock()
                 build.worker.release()
@@ -1176,7 +1326,8 @@ class Server:
 
     def _start_request(self, build: Build, gone: Callable[[], bool] = lambda: False,
                        deadline: Optional[float] = None,
-                       size: Optional[tuple[int, int]] = None) -> tuple[bool, int]:
+                       size: Optional[tuple[int, int]] = None, references: int = 0,
+                       counted: Optional[int] = None) -> tuple[bool, int]:
         """Before a request runs: the machine must have available, beyond the reserve and what
         requests running in other builds may take, what this one needs beyond what its build
         holds idle — else `does_not_fit`, with the numbers, rather than run it into swap (D220). A
@@ -1188,7 +1339,7 @@ class Server:
         the machine's count of available memory lags what a load or a request just gave back. The
         caller going, or the request's deadline, ends the wait; nothing is unloaded meanwhile."""
         now = self.clock()
-        pixels = size[0] * size[1] if size else None
+        pixels = counted if counted is not None else size[0] * size[1] if size else None
         # Just refused after a whole wait: the ones queued behind it are not made to wait again.
         until = now if now < build.short_until else now + self.settle_s
         if deadline is not None:
@@ -1196,7 +1347,7 @@ class Server:
         while True:
             available = self.available()
             with self._state:
-                need = build.working_for(pixels)
+                need = build.working_with(pixels, references)
                 others = sum(b.working for b in self._loaded() if b is not build and b.running)
                 if not (need > 0 and available is not None and need > available - self.reserve - others):
                     build.running = True
@@ -1207,7 +1358,8 @@ class Server:
                 if until > now:
                     build.short_until = self.clock() + SETTLED_SHORT_S
                 running = f", {gb(others)} kept for requests running in other builds" if others else ""
-                sized = f" for a {size[0]}x{size[1]} picture" if size and need < build.working else ""
+                sized = (f" for a {size[0]}x{size[1]} picture" if size and need < build.working else "") + \
+                    (f" with its reference pictures ({references / 1e6:.2f} megapixels)" if references else "")
                 raise DoesNotFit(
                     f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds{sized}; "
                     f"the machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
@@ -1215,7 +1367,7 @@ class Server:
             self.sleep(SETTLE_POLL_S)
 
     def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int],
-                     pixels: Optional[int] = None) -> None:
+                     pixels: Optional[int] = None, total: Optional[int] = None, counts: bool = True) -> None:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's
         figure where it is more, and what its picture's size takes (D233); the cache goes back to
         the machine (D220)."""
@@ -1226,10 +1378,17 @@ class Server:
         alone = self._end(began)
         if alone and build.loaded and build.measured and before is not None and after is not None:
             took = max(after - before, 0)
-            build.peak = max(build.peak, build.held + took)
+            if counts:
+                # Not a request with reference pictures that failed or ran unguided: it is counted
+                # by the square of its pixels from the whole figure, and what it took is kept
+                # nowhere to count the next by — raising the figure would count the same request
+                # higher each time it ran (D242).
+                build.peak = max(build.peak, build.held + took)
             if pixels is not None and pixels > 0 and took > build.by_pixels.get(pixels, -1):
                 build.by_pixels[pixels] = took
                 self._save_sizes()
+            if total is not None and took > build.by_total.get(total, -1):
+                build.by_total[total] = took  # with reference pictures: by all their pixels (D242)
 
     def give_back(self) -> None:
         """Once a failed or cancelled request's exception has been handled: what its frames held —

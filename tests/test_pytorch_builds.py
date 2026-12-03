@@ -745,7 +745,11 @@ def test_the_text_to_image_shape_is_the_live_check_servers():
     server = live_check_server()
     shape = pytorch_builds.tasks()["text-to-image"]["predict"]
     inputs = shape["inputs"]
-    assert set(inputs) == {"prompt", "negative_prompt", "steps", "width", "height", "guidance", "seed"}
+    # What the container server takes, and the pictures a pytorch build may also draw from (D242):
+    # a request the container answers is one a pytorch build answers.
+    assert set(inputs) == {"prompt", "negative_prompt", "steps", "width", "height", "guidance", "seed", "images"}
+    with pytest.raises(ValueError, match="unknown inputs"):
+        server.checked({"prompt": "a", "images": ["aGk="]})
     with pytest.raises(ValueError, match="unknown inputs"):
         server.checked({"prompt": "a", "strength": 1})
     assert inputs["prompt"]["max_length"] == server.MAX_PROMPT and inputs["prompt"]["required"]

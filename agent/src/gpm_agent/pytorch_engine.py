@@ -781,6 +781,9 @@ class PytorchFacts:
                 # The build's own classes, which its check found on its libraries' lists (D236).
                 "classes": _own_classes(checked),
                 "inputs": task["predict"]["inputs"],
+                # Whether it draws from pictures sent in (D242): its pipeline on the task's list, whole.
+                "reference_pictures": (not turns and checked.class_name
+                                       in (task.get("reference_pictures") or {}).get("pipelines", ())),
                 "memory_bytes": int(need),
                 "pinned": residency == "pinned" and tag not in released,
             }
