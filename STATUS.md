@@ -99,6 +99,13 @@ balance is counted down from (a typed balance can be older than the retention).
   restart), and a Hebrew recording was then transcribed through the pool and through an app built on it
   outside this repository (a chat agent over chat, transcription and pictures); with Gemma and FLUX 3
   both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
+- **D245 — an answer cache kept apart by session** (2026-12-03, owner). Off unless
+  `pool.answer_cache.enabled`. The same request of a session whose kind answers the same every time (or
+  that the app marks `X-GPM-Cache: use`) is given again from what was kept, by no host. Names and seals
+  are derived from the app's own key and the session's name (the owner's word: "encode/decode it with the
+  app key"), so nothing on disk opens without that key. On the router's machine, hours at most, a size
+  cap. A predict and chat are kept only where the app says `X-GPM-Cache: use`. **Not built**: the saving shown in the console (a hit is in the request log with reason
+  `answer_cache`); a store other than the router's disk; coalescing of identical requests in flight.
 - **D244 — session affinity, on by default** (2026-12-03, owner: "on by default, start on affinity and
   continue to cache"). A request naming a session (`X-GPM-Session`) is offered the machine that last
   answered that session for the model, among the hosts it would be given anyway; `X-GPM-Affinity` says

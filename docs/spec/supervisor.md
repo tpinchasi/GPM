@@ -640,6 +640,12 @@ router:
   retry_other_host: once
   session_affinity: within_tier                # within_tier | off (D244); across_tiers is not built
   session_affinity_idle_s: 1800                # how long a session's host is remembered after its last request
+  answer_cache:                                # D245; off unless enabled: the one place the pool keeps what apps send and get
+    enabled: false
+    ttl_s: 14400                               # an answer's time, from when it was kept
+    max_mb: 2048                               # the whole on disk; the oldest go first
+    max_entry_mb: 16                           # the largest one answer kept
+    directory: null                            # unsaid: `answer-cache/` beside the pool's database; entries go in a folder of the cache's own inside it
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }
