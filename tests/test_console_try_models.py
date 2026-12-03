@@ -41,6 +41,36 @@ def test_on_loopback_it_is_on_at_the_two_listeners_own_addresses(tmp_path):
     assert trying.console_origins == ["http://127.0.0.1:8101", "http://localhost:8101"]
 
 
+@pytest.mark.parametrize("host", ["::", "", "0.0.0.0"])
+def test_every_interface_is_not_loopback_whatever_it_is_written_as(tmp_path, host):
+    """Found in review: `::` and an empty host were taken for loopback, so a listener on every
+    interface needed no TLS — and would have had this screen on."""
+    with pytest.raises(ConfigError, match="requires TLS"):
+        config_of(tmp_path, f"listen: {{host: '{host}', port: 8100}}\n")
+    with pytest.raises(ConfigError, match="requires TLS"):
+        config_of(tmp_path, f"control: {{host: '{host}', port: 8101}}\n")
+    beyond = config_of(tmp_path, f"listen: {{host: '{host}', port: 8443, tls_certfile: c.pem, tls_keyfile: k.pem}}\n")
+    assert beyond.try_models() is None
+
+
+def test_loopback_by_its_other_names_is_still_loopback(tmp_path):
+    trying = config_of(tmp_path, "listen: {host: '::1', port: 8100}\ncontrol: {host: localhost, port: 8101}\n").try_models()
+    assert trying.router_url == "http://[::1]:8100"
+    assert trying.console_origins == ["http://localhost:8101", "http://127.0.0.1:8101"]
+
+
+def test_an_address_is_written_as_a_browser_writes_an_origin(tmp_path):
+    """A browser never writes the scheme's own port, so one configured with it would never match."""
+    stated = config_of(tmp_path, """
+        console:
+          try_models:
+            router_url: "https://Pool.Example:443/"
+            console_origins: ["https://console.example:443", "http://[::1]:8081", "http://console.example:80"]
+    """).try_models()
+    assert stated.router_url == "https://pool.example"
+    assert stated.console_origins == ["https://console.example", "http://[::1]:8081", "http://console.example"]
+
+
 def test_beyond_this_machine_it_is_off_until_the_addresses_are_stated(tmp_path):
     beyond = """
         listen: {host: 0.0.0.0, port: 8443, tls_certfile: cert.pem, tls_keyfile: key.pem}
@@ -63,6 +93,8 @@ def test_it_can_be_turned_off(tmp_path):
 @pytest.mark.parametrize("bad", [
     "*", "https://*.example", "https://console.example/ui", "console.example:8444", "ftp://console.example",
     "https://user:word@console.example", "https://console.example?x=1", "https://console.example:port",
+    "https://console.example; script-src 'unsafe-inline'", "https://console.example 'unsafe-eval'", "http://a:", "http://a:0",
+    "https://a.example,https://b.example", "https://",
 ])
 def test_an_origin_that_is_not_one_address_is_refused(tmp_path, bad):
     """Never a pattern: the router answers the addresses written, and a wildcard would be every site."""
@@ -70,6 +102,11 @@ def test_an_origin_that_is_not_one_address_is_refused(tmp_path, bad):
         config_of(tmp_path, f"""
             console:
               try_models: {{router_url: "http://127.0.0.1:8080", console_origins: ["{bad}"]}}
+        """)
+    with pytest.raises(ConfigError):  # the router's address goes into the page's policy: held to the same
+        config_of(tmp_path, f"""
+            console:
+              try_models: {{router_url: "{bad}", console_origins: ["http://127.0.0.1:8081"]}}
         """)
 
 
@@ -186,7 +223,9 @@ def test_the_screen_sends_the_app_key_to_the_router_and_keeps_it_nowhere():
     screen = script[script.index("// --- try a model (D241) ---"):script.index("// --- shell ---")]
     # The admin key never goes to the router, and the app key never to the control API: the one
     # request this screen makes is to the router's address, with the typed key alone.
-    assert "ADMIN_KEY" not in screen and "call(" not in screen and "api." not in screen
+    assert "call(" not in screen and "api." not in screen
+    # The admin key is named once: to refuse it, should it be typed where the app key goes.
+    assert screen.count("ADMIN_KEY") == 1 and "tryDraft.key.trim() === ADMIN_KEY) throw" in screen
     assert len(re.findall(r"\bfetch\(", screen)) == 1 and "fetch(where + path" in screen
     assert "Authorization: `Bearer ${tryDraft.key.trim()}`" in screen
     assert 'credentials: "omit"' in screen
@@ -194,7 +233,7 @@ def test_the_screen_sends_the_app_key_to_the_router_and_keeps_it_nowhere():
     assert "localStorage" not in screen and "sessionStorage" not in screen and "document.cookie" not in screen
     # What an answer carries is drawn as text or as media, never as markup.
     assert "html:" not in screen and "innerHTML" not in screen
-    assert 'type: "password", autocomplete: "off"' in screen
+    assert 'type: "password", autocomplete: "new-password"' in screen
 
 
 # --- a browser draws each answer as what it is ---
@@ -206,9 +245,9 @@ HARNESS = r"""
 window.addEventListener("load", async () => {
   const kinds = (...k) => [{ tag: "t", kinds: k }];
   const status = { try_models: { router_url: "http://router.test" },
-    model_set: ["talker", "painter", "speaker", "listener", "busy"],
+    model_set: ["talker", "painter", "speaker", "listener", "busy", "odd", "theirs"],
     catalog: { talker: kinds("chat", "embed"), painter: kinds("image", "predict"), speaker: kinds("speech"),
-               listener: kinds("transcribe"), busy: kinds("chat") } };
+               listener: kinds("transcribe"), busy: kinds("chat"), odd: kinds("chat"), theirs: kinds("chat") } };
   const json = (body, status = 200) => new Response(JSON.stringify(body),
     { status, headers: { "content-type": "application/json", "x-gpm-host": "host-1" } });
   const answers = {
@@ -217,6 +256,8 @@ window.addEventListener("load", async () => {
     speaker: () => new Response(new Uint8Array([73, 68, 51, 4, 0, 0]), { headers: { "content-type": "audio/mpeg" } }),
     listener: () => json({ text: "what was said" }),
     busy: () => json({ error: "queue_timeout", detail: "all workers busy" }, 503),
+    odd: () => json({ data: { not: "a list" }, choices: "nor this" }),
+    theirs: () => json({ error: { type: "invalid_request_error", message: "said in the format's own shape" } }, 400),
   };
   const sent = [];
   ADMIN_KEY = "gpmx_never_sent_to_the_router";
@@ -300,4 +341,6 @@ def test_a_browser_draws_each_answer_as_what_it_is(tmp_path):
     assert cases["listener"]["text"] == "what was said" and cases["listener"]["form"] is True
     assert cases["listener"]["url"] == "http://router.test/v1/audio/transcriptions"
     assert cases["busy"]["heading"] == "Refused" and cases["busy"]["error"] == "queue_timeout: all workers busy"
+    assert cases["odd"]["heading"] == "Answered" and cases["odd"]["error"] is None, "an answer in no known shape is still an answer"
+    assert cases["theirs"]["error"] == "invalid_request_error: said in the format's own shape"
     assert {case["auth"] for case in cases.values()} == {"Bearer gpma_try"}, "the typed app key, and never the admin key"

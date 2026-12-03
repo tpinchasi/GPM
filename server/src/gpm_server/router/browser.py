@@ -71,7 +71,7 @@ class ConsoleOrigin:
         async def answering(message: MutableMapping[str, Any]) -> None:
             if message["type"] == "http.response.start":
                 # Which browsers may read an answer is the router's word alone: an engine that
-                # answers browsers itself (Ollama names every page on this machine) is relayed
+                # answers browsers itself (one names every page on its own machine) is relayed
                 # whole but for that — seen live, its header went out beside the router's.
                 given = [(name, value) for name, value in message.get("headers") or ()
                          if not name.decode("latin-1").lower().startswith("access-control-")]

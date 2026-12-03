@@ -612,6 +612,20 @@ def _is_loopback(base_url: str) -> bool:
         return False
 
 
+def _listens_on_loopback(host: str) -> bool:
+    """Whether a listener bound to `host` is reachable from this machine only. The host itself is
+    read, not an address made from it: `::` (every interface) and an empty host (the same) made an
+    address with no host in it, which was taken for loopback — a listener on every interface
+    with no TLS asked of it (found in D241's review)."""
+    bare = host.strip().strip("[]")
+    if bare == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(bare).is_loopback
+    except ValueError:
+        return False
+
+
 class AgentConfig(BaseModel):
     """Where this host's agent answers (docs/spec/host-agent.md). The pool dials it, under the
     same rule as the engine: a bearer key never crosses a network in clear text by accident.
@@ -836,7 +850,7 @@ class ListenConfig(BaseModel):
 
     @model_validator(mode="after")
     def _tls_off_loopback(self) -> "ListenConfig":
-        off_loopback = not _is_loopback(f"http://{self.host}")
+        off_loopback = not _listens_on_loopback(self.host)
         if off_loopback and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "listening off loopback requires TLS: a bearer key over plain HTTP is a "
@@ -860,7 +874,7 @@ class ControlConfig(BaseModel):
 
     @model_validator(mode="after")
     def _tls_off_loopback(self) -> "ControlConfig":
-        if not _is_loopback(f"http://{self.host}") and not (self.tls_certfile and self.tls_keyfile):
+        if not _listens_on_loopback(self.host) and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "the control API off loopback requires TLS: it carries the admin key, which "
                 "can spend money"
@@ -1104,19 +1118,35 @@ def _bracketed(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
+_HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+
+
 def _origin_of(value: str, where: str) -> str:
-    """`scheme://host[:port]`, lower-cased, as a browser writes an origin — or a refusal."""
-    parsed = urlparse(value.strip())
+    """An address as a browser writes an origin — `scheme://host[:port]`, lower-cased, the
+    scheme's own port left out (a browser never writes `:443` for https) — or a refusal. Made
+    again from its parts, never kept as typed: it is written into a response header and into the
+    console's Content-Security-Policy, where a space or a `;` would be another directive."""
+    refusal = ValueError(f"{where}: {value!r} is not an address like https://pool.example:8443 — "
+                         "http or https, a host, a port where it is not the scheme's own, nothing after")
     try:
+        parsed = urlparse(value.strip())
         port = parsed.port
     except ValueError:
-        port = -1
-    if (parsed.scheme not in ("http", "https") or not parsed.hostname or port == -1 or parsed.username
-            or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment
-            or parsed.params or "*" in value):
-        raise ValueError(f"{where}: {value!r} is not an address like https://pool.example:8443 — "
-                         "a scheme, a host and a port, nothing after")
-    return f"{parsed.scheme}://{parsed.netloc.lower()}"
+        raise refusal from None
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme not in ("http", "https") or parsed.username is not None or parsed.password is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params
+            or port == 0 or parsed.netloc.endswith(":")):
+        raise refusal
+    try:
+        literal = ipaddress.ip_address(host)
+        host = f"[{literal.compressed}]" if literal.version == 6 else literal.compressed
+    except ValueError:
+        if not _HOST_NAME.fullmatch(host):
+            raise refusal from None
+    if port is None or port == {"http": 80, "https": 443}[parsed.scheme]:
+        return f"{parsed.scheme}://{host}"
+    return f"{parsed.scheme}://{host}:{port}"
 
 
 class ConsoleConfig(BaseModel):
@@ -2462,13 +2492,13 @@ class PoolConfig(BaseModel):
             return None
         if stated is not None:
             return stated
-        if not (_is_loopback(f"http://{self.listen.host}") and _is_loopback(f"http://{self.control.host}")):
+        if not (_listens_on_loopback(self.listen.host) and _listens_on_loopback(self.control.host)):
             return None
         scheme = "https" if self.listen.tls_certfile else "http"
         console = "https" if self.control.tls_certfile else "http"
-        names = dict.fromkeys([_bracketed(self.control.host), "127.0.0.1", "localhost"])
+        names = dict.fromkeys([_bracketed(self.control.host.strip()), "127.0.0.1", "localhost"])
         return TryModelsConfig(
-            router_url=f"{scheme}://{_bracketed(self.listen.host)}:{self.listen.port}",
+            router_url=f"{scheme}://{_bracketed(self.listen.host.strip())}:{self.listen.port}",
             console_origins=[f"{console}://{name}:{self.control.port}" for name in names],
         )
 

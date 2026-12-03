@@ -6895,7 +6895,7 @@ function tryTextIn(payload) {
   const partsText = (content) => typeof content === "string" ? content
     : Array.isArray(content) ? content.map((part) => (part && typeof part.text === "string") ? part.text : "").join("") : "";
   const texts = [];
-  for (const choice of payload.choices || []) texts.push(partsText(choice?.message?.content) || (typeof choice?.text === "string" ? choice.text : ""));
+  for (const choice of Array.isArray(payload.choices) ? payload.choices : []) texts.push(partsText(choice?.message?.content) || (typeof choice?.text === "string" ? choice.text : ""));
   if (Array.isArray(payload.content)) texts.push(partsText(payload.content));  // Anthropic's format
   if (typeof payload.text === "string") texts.push(payload.text);            // a transcription
   if (typeof payload.output_text === "string") texts.push(payload.output_text);
@@ -6933,11 +6933,15 @@ async function tryShow(response, seconds) {
   } else if (type === "application/json" || type.endsWith("+json")) {
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      parts.push(el("p", { class: "error" }, `${payload?.error || response.status}${payload?.detail ? `: ${payload.detail}` : ""}`));
+      // The pool's own refusal is {error: its name, detail: its words}; a format's own is {error: {type, message}}.
+      const refusal = payload?.error && typeof payload.error === "object" ? payload.error : null;
+      const name = refusal ? (refusal.type || refusal.code || response.status) : (payload?.error || response.status);
+      const words = refusal ? refusal.message : payload?.detail;
+      parts.push(el("p", { class: "error" }, `${name}${words ? `: ${words}` : ""}`));
     } else {
       const media = tryMediaIn(payload);
       // A picture given as a link (a hosted API's own): shown from where it is.
-      for (const item of payload?.data || []) {
+      for (const item of Array.isArray(payload?.data) ? payload.data : []) {
         if (typeof item?.url === "string" && item.url.startsWith("https://")) media.push({ type: "image/link", url: item.url });
       }
       const said = tryTextIn(payload);
@@ -6995,7 +6999,7 @@ function tryForm(status) {
   };
   const modelSelect = el("select", { onchange: () => { tryDraft.model = modelSelect.value; drawKinds(); } },
     models.map((model) => el("option", { value: model, selected: model === tryDraft.model }, model)));
-  const key = el("input", { type: "password", autocomplete: "off", placeholder: "an app key — not the admin key",
+  const key = el("input", { type: "password", autocomplete: "new-password", placeholder: "an app key — not the admin key",
     value: tryDraft.key, oninput: () => { tryDraft.key = key.value; } });
   drawKinds();
 
@@ -7028,6 +7032,8 @@ function tryForm(status) {
     let asked;
     try {
       if (!tryDraft.key.trim()) throw new Error("Type an app key first: the request is sent as that app's.");
+      // The admin key is never sent to the router, not even by a slip of the hand.
+      if (tryDraft.key.trim() === ADMIN_KEY) throw new Error("That is the admin key. Type an app key: the router takes no other, and the admin key is never sent to it.");
       asked = request();
     } catch (error) {
       refill(answer, el("p", { class: "error" }, error.message));
@@ -7053,9 +7059,15 @@ function tryForm(status) {
         credentials: "omit",
         referrerPolicy: "no-referrer",
       });
-      const shown = await tryShow(response, waited());
+      const took = waited();
       clearInterval(ticking);
-      refill(answer, ...shown);
+      try {
+        refill(answer, ...await tryShow(response, took));
+      } catch (error) {
+        // Answered, but not in a shape this screen draws: said as that, not as a router out of reach.
+        if (error.name === "AbortError") throw error;
+        refill(answer, el("p", { class: "error" }, `The router answered ${response.status} in ${took.toFixed(1)} s, but this screen could not draw the answer (${error.message}).`));
+      }
     } catch (error) {
       clearInterval(ticking);
       refill(answer, el("p", { class: "error" }, error.name === "AbortError" ? `Stopped after ${waited().toFixed(0)} s.`
@@ -7093,12 +7105,16 @@ screens.try = (status) => {
       el("p", {}, "Off on this pool. The router or this console listens beyond this machine, so the two addresses a browser uses must be stated in the configuration:"),
       el("pre", {}, 'console:\n  try_models:\n    router_url: "https://pool.example:8443"       # the router, as your browser reaches it\n    console_origins: ["https://console.example:8444"] # this page\'s address'))];
   }
-  // Drawn once and kept: the screen is drawn again on every status update, and a typed prompt, a
-  // chosen file and an answer being listened to must stay as they are. Made again only when what
-  // it offers changes.
+  if (!(status.model_set || []).length) {
+    return [...about, el("p", { class: "muted" }, "This pool's model set is empty: there is nothing to ask yet.")];
+  }
+  // Drawn once and kept: the screen is drawn again whenever the console refreshes or the operator
+  // comes back to it, and a typed prompt, a chosen file and an answer being listened to must stay
+  // as they are. Made again — the answer before it let go — only when what it offers changes.
   const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog]);
   if (!tryDraft.node || tryDraft.drawnFor !== drawnFor) {
     if (tryDraft.asking) return [...about, tryDraft.node];  // never under a request in flight
+    for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);
     tryDraft.node = tryForm(status);
     tryDraft.drawnFor = drawnFor;
   }
