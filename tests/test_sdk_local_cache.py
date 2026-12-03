@@ -342,3 +342,23 @@ def test_the_directory_is_swept_once_in_a_while_and_never_on_the_callers_time(tm
     from gpm_client import LocalAnswers as exported
 
     assert exported is LocalAnswers and exported(tmp_path / "kept").clear() == 1, "an app can clear its directory"
+
+
+def test_clearing_while_a_sweep_runs_in_the_background_removes_each_entry_once():
+    """Found in CI: `clear()` changed the cache's own time and size while a background sweep read
+    them, and the sweep took the entry `clear()` was to remove."""
+    import tempfile
+
+    for _ in range(30):
+        now = [1000.0]
+        local = LocalAnswers(tempfile.mkdtemp(), ttl_s=60, clock=lambda now=now: now[0])
+        names = [local.name("p", KEY, "/v1/embeddings", {"content-type": "application/json"}, json.dumps({"input": n}).encode())
+                 for n in range(20)]
+        for name in names:
+            local.put(name, {}, b"x")
+        now[0] += 61
+        local.put(names[0], {}, b"x")      # starts a sweep on its own thread; the other 19 are past their time
+        assert local.clear() + local.sweep() >= 1
+        with local._sweeping:              # the background sweep, finished
+            pass
+        assert not [f for f in local.own.rglob("*") if f.is_file()]

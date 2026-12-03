@@ -204,9 +204,13 @@ class LocalAnswers:
             threading.Thread(target=swept, name="gpm-client-cache-sweep", daemon=True).start()
         return True
 
-    def sweep(self) -> int:
+    def sweep(self, ttl_s: Optional[float] = None, max_bytes: Optional[int] = None) -> int:
         """Remove what is past its time, then the oldest until the whole is within its size —
-        only ever the cache's own entries, by their names, in its own folder."""
+        only ever the cache's own entries, by their names, in its own folder. The time and size
+        are the cache's own unless given: never changed on it, which a sweep running at the same
+        moment on another thread would read."""
+        ttl_s = self.ttl_s if ttl_s is None else ttl_s
+        max_bytes = self.max_bytes if max_bytes is None else max_bytes
         now, entries, removed = self._clock(), [], 0
         try:
             folders = [d for d in self.own.iterdir() if _FOLDER.match(d.name) and d.is_dir() and not d.is_symlink()]
@@ -226,26 +230,23 @@ class LocalAnswers:
                     continue
                 if not stat.S_ISREG(state.st_mode):
                     continue
-                if now - state.st_mtime > self.ttl_s:
+                if now - state.st_mtime > ttl_s:
                     removed += _removed(file)
                 else:
                     entries.append((state.st_mtime, state.st_size, file))
         total = sum(size for _, size, _ in entries)
         for _, size, file in sorted(entries, key=lambda entry: entry[0]):
-            if total <= self.max_bytes:
+            if total <= max_bytes:
                 break
             removed += _removed(file)
             total -= size
         return removed
 
     def clear(self) -> int:
-        """Remove every answer kept here."""
-        kept_ttl, kept_max = self.ttl_s, self.max_bytes
-        self.ttl_s, self.max_bytes = -1.0, 0
-        try:
-            return self.sweep()
-        finally:
-            self.ttl_s, self.max_bytes = kept_ttl, kept_max
+        """Remove every answer kept here — after any sweep already running, so the two never
+        take the same files and each says truly how many it removed."""
+        with self._sweeping:
+            return self.sweep(ttl_s=-1.0, max_bytes=0)
 
 
 def _own(folder: Path) -> None:
