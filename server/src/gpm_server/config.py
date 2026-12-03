@@ -392,6 +392,9 @@ class Variant(BaseModel):
     def _thinking_is_a_chat_builds(self) -> "Variant":
         if self.thinking is not None and "chat" not in self.kinds():
             raise ValueError(f"{self.tag!r}: `thinking` is a chat build's (D187); this one does not serve chat")
+        if self.thinking is not None and self.engine == PYTORCH_ENGINE:
+            raise ValueError(f"{self.tag!r}: a pytorch build that answers in words takes no `thinking` (D243): "
+                             "its answers are generated one way")
         return self
 
     @model_validator(mode="after")
@@ -408,9 +411,11 @@ class Variant(BaseModel):
                                  "`container` or `pytorch`)")
             return self
         if self.serves is not None and set(self.serves) != {"predict"} and not (
-                self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE and set(self.serves) == {"predict", "image"}):
+                self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
+                and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
             raise ValueError(f"{self.tag!r}: a {self.engine} build serves `predict` alone (D178); a pytorch "
-                             "text-to-image build may serve `[predict, image]` (S21)")
+                             "text-to-image build may serve `[predict, image]` (S21), and `[predict, image, chat]` "
+                             "where its pipeline holds a model that answers in words (D243)")
         if self.inputs is not None or self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
@@ -2106,7 +2111,8 @@ class PoolConfig(BaseModel):
             raise ValueError(f"console.plan_assistant.model {name!r} is not catalogued; the chat needs to know its "
                              "builds can answer chat held to a schema")
         builds = [v for v in entry.variants if not v.hosted]
-        chat = [v for v in builds if v.serves is None or "chat" in v.serves]
+        # Never a picture build's own reader (D243): it answers in words, held to no schema.
+        chat = [v for v in builds if (v.serves is None or "chat" in v.serves) and v.engine != PYTORCH_ENGINE]
         if not chat:
             raise ValueError(f"console.plan_assistant.model {name!r} has no build that answers chat")
         owned = [h for h in self.hosts if h.kind in ("local", "fixed-remote") and not h.disabled]

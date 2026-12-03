@@ -14,6 +14,15 @@
         "about": "Pipelines whose `image` is pictures to draw from beside the prompt (D242): read in the library's own source, each a decision. Others name by `image` a picture to start from, a control picture or a batch, and are given none.",
         "pipelines": ["Flux3DistilledModularPipeline", "Flux3ModularPipeline"]
       },
+      "answers": {
+        "about": "A build whose pipeline holds a model that also answers in words about what it is shown (D243): asked with `ask: answer`, it answers from that one loaded component. `readers` names each such model class with the processor classes it is given its messages by — each read to be a whole generating model, each a decision.",
+        "readers": {"Qwen3VLForConditionalGeneration": ["Qwen3VLProcessor"]},
+        "inputs": {
+          "messages": {"type": "messages", "required": true, "max": 32, "max_characters": 16000, "max_pictures": 4, "max_bytes": 4194304},
+          "max_tokens": {"type": "integer", "min": 1, "max": 2048}
+        },
+        "outputs": {"text": "text", "prompt_tokens": "integer", "completion_tokens": "integer", "stopped": "stop or length", "seconds": "number"}
+      },
       "files": ["*.safetensors", "*.json"],
       "predict": {
         "inputs": {

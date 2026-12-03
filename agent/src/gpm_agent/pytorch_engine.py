@@ -152,6 +152,21 @@ def _local_loaded(path: Path, dtype: str) -> Optional[int]:
     return pytorch_builds.loaded_bytes(header, dtype) if len(header) == length else None
 
 
+def _answering(task: dict[str, Any], modular: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Which of a modular build's kept components answers in words, the component it is given its
+    messages by, and the shape of what it is asked (D243) — None where it keeps no such pair."""
+    spec = task.get("answers") or {}
+    components = modular.get("components") or {}
+    for key, (_, class_name, _) in sorted(components.items()):
+        processors = (spec.get("readers") or {}).get(class_name)
+        if not processors:
+            continue
+        for other, (_, other_class, _) in sorted(components.items()):
+            if other_class in processors:
+                return {"model": key, "processor": other, "inputs": spec["inputs"]}
+    return None
+
+
 def _own_classes(checked: pytorch_builds.Checked) -> dict[str, list[str]]:
     """What the server may load for one build: its pipeline and the (library, class) pairs its
     model_index.json names, each found on its libraries' lists by the check (D236) — not every
@@ -792,6 +807,10 @@ class PytorchFacts:
             if checked.modular is not None:
                 # A modular pipeline (D239): its blocks, the steps left out and the components kept.
                 builds[tag]["modular"] = checked.modular
+                answers = _answering(task, checked.modular)
+                if answers is not None and not turns:
+                    # One of its components also answers in words (D243): which, and by which processor.
+                    builds[tag]["answers"] = answers
         self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
 

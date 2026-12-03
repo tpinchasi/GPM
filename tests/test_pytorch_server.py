@@ -1797,12 +1797,218 @@ def test_figures_kept_before_the_task_took_pictures_are_still_read():
     """Found in the live check: the new input changed every build's digest, so a machine forgot
     what it had measured — and one that fits a build only by those figures could not load it."""
     now = entry("a", 10 * GB, reference_pictures=True)
+    del now["size"]  # this file's own stand-in for what a build takes: never in an agent's plan
     before = {k: v for k, v in now.items() if k != "reference_pictures"}
     before["inputs"] = {k: v for k, v in SHAPE.items() if k != "images"}
     old_digest = hashlib.sha256(json.dumps({k: v for k, v in before.items() if k not in ("pinned", "memory_bytes")},
                                            sort_keys=True, default=str).encode()).hexdigest()
     kept = {"a": {"build": old_digest, "by_pixels": {str(1024 * 1024): 8 * GB}, "held": 21 * GB, "load": 22 * GB}}
     assert Server._known_sizes(kept, "a", now) == ({1024 * 1024: 8 * GB}, 21 * GB, 22 * GB)
+    assert Server._known_sizes(kept, "a", {**now, "answers": ANSWERS}) == ({1024 * 1024: 8 * GB}, 21 * GB, 22 * GB)
     assert pytorch_server._identity(now) == pytorch_server._identity({**now, "inputs": {}, "reference_pictures": False})
+    # Found in the next live check: a field the plan gained (`answers`) changed the digest again.
+    assert pytorch_server._identity(now) == pytorch_server._identity({**now, "answers": ANSWERS, "a_later_field": 1})
+    assert pytorch_server._identity(now) != pytorch_server._identity({**now, "modular": {"blocks": "B", "drop": [], "components": {}}})
     other = {**now, "dtype": "bfloat16"}
     assert Server._known_sizes(kept, "a", other) == ({}, 0, 0), "another build's figures are not this one's"
+
+
+# --- a build that also answers in words (D243) ---
+
+ANSWERS = {"model": "text_encoder", "processor": "tokenizer",
+           "inputs": pytorch_builds.tasks()["text-to-image"]["answers"]["inputs"]}
+
+
+class Tokens(list):
+    """Token ids, as the libraries hand them: indexable, with a shape."""
+
+    @property
+    def shape(self):
+        return (1, len(self[0]))
+
+
+class Processor:
+    def __init__(self):
+        self.templated = []
+
+    def apply_chat_template(self, messages, **how):
+        self.templated.append((messages, how))
+        return {"input_ids": Tokens([[1, 2, 3, 4, 5]])}
+
+    def decode(self, tokens, skip_special_tokens):
+        assert skip_special_tokens is True
+        return f"  words for {len(tokens)} tokens  "
+
+
+class Reader:
+    device = "mps"
+
+    def __init__(self):
+        self.generated = []
+
+    def generate(self, input_ids, max_new_tokens, do_sample, stopping_criteria):
+        self.generated.append({"max_new_tokens": max_new_tokens, "do_sample": do_sample})
+        new = []
+        for token in range(min(max_new_tokens, 6)):
+            new.append(100 + token)
+            if any(stop(None, None) for stop in stopping_criteria):
+                break
+        return [input_ids[0] + new]
+
+
+def answering_server(**settings):
+    made, machine = server(**settings)
+
+    def loader(entry, runtime):
+        pipeline = machine.loader(entry, runtime)
+        pipeline.components = {"text_encoder": Reader(), "tokenizer": Processor()}
+        return pipeline
+
+    made.loader = loader
+    return made, machine
+
+
+def conversation(*pictures, words="What is on this cover?"):
+    return {"messages": [{"role": "system", "content": "Be brief."},
+                         {"role": "user", "content": words, **({"images": list(pictures)} if pictures else {})}]}
+
+
+def test_a_build_answers_in_words_from_its_own_component_about_the_pictures_it_is_shown():
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    outputs = made.predict("a", {**conversation(a_picture(2048, 1024, "JPEG")), "max_tokens": 4}, never_gone, "answer")
+    assert outputs["text"] == "words for 4 tokens" and outputs["stopped"] == "length"
+    assert (outputs["prompt_tokens"], outputs["completion_tokens"]) == (5, 4)
+    drawing = made.builds["a"].pipeline
+    messages, how = drawing.components["tokenizer"].templated[-1]
+    assert how == {"add_generation_prompt": True, "tokenize": True, "return_dict": True, "return_tensors": "pt"}
+    assert messages[0] == {"role": "system", "content": [{"type": "text", "text": "Be brief."}]}
+    shown, said = messages[1]["content"]
+    assert shown["type"] == "image" and shown["image"].width * shown["image"].height <= pytorch_server.REFERENCE_PIXELS
+    assert said == {"type": "text", "text": "What is on this cover?"}
+    assert drawing.components["text_encoder"].generated == [{"max_new_tokens": 4, "do_sample": False}], "never sampled"
+    assert drawing.calls[-1]["steps"] == 1, "and it drew nothing for it but its warm-up"
+    whole = made.predict("a", conversation(), never_gone, "answer")
+    assert whole["stopped"] == "stop" and drawing.components["text_encoder"].generated[-1]["max_new_tokens"] == pytorch_server.ANSWER_TOKENS
+
+
+def test_a_build_with_no_answering_component_refuses_before_it_is_loaded():
+    made, machine = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB)))
+    with pytest.raises(BadInput, match="this build answers no questions in words"):
+        made.predict("a", conversation(), never_gone, "answer")
+    assert machine.loaded == []
+    with pytest.raises(BadInput, match="`ask` is left out"):
+        made.predict("a", {"prompt": "x"}, never_gone, "summarise")
+
+
+@pytest.mark.parametrize(("inputs", "said"), [
+    ({"messages": []}, "list of 1 to 32 messages"),
+    ({"messages": "hello"}, "list of 1 to 32 messages"),
+    ({"messages": [{"role": "tool", "content": "x"}]}, "role: system, user or assistant"),
+    ({"messages": [{"role": "user", "content": ["x"]}]}, "content: text"),
+    ({"messages": [{"role": "user", "content": "x", "name": "n"}]}, "role: system, user or assistant"),
+    ({"messages": [{"role": "assistant", "content": "x", "images": ["aGk="]}, {"role": "user", "content": "y"}]}, "a user message's list of pictures"),
+    ({"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]}, "ends with the user's message"),
+    ({"messages": [{"role": "user", "content": "x" * 16001}]}, "at most 16000 characters and 4 pictures"),
+    ({"messages": [{"role": "user", "content": "x", "images": ["not a picture"]}]}, "picture as base64"),
+    ({"messages": [{"role": "user", "content": "x"}], "max_tokens": 5000}, "max_tokens is from 1 to 2048"),
+    ({"messages": [{"role": "user", "content": "x"}], "prompt": "y"}, "inputs this task does not take: prompt"),
+    ({"prompt": "y"}, "inputs this task does not take: prompt"),
+])
+def test_a_conversation_outside_the_shape_is_refused_in_words(inputs, said):
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    with pytest.raises(BadInput, match=said):
+        made.predict("a", inputs, never_gone, "answer")
+
+
+def test_an_answer_is_counted_as_a_picture_of_what_it_is_shown_and_measures_nothing():
+    made, machine = answering_server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True, answers=ANSWERS)))
+    made.predict("a", BIG, never_gone)
+    build = made.builds["a"]
+    figure = (dict(build.by_pixels), build.peak)
+    machine.free = 10 * GB  # 2 GB beyond the reserve
+    with pytest.raises(DoesNotFit, match=r"needs 8.0 GB"):
+        made.predict("a", conversation(a_picture(1024, 1024)), never_gone, "answer")
+    made.predict("a", conversation(a_picture(256, 256)), never_gone, "answer")   # a sixteenth: 0.5 GB
+    made.predict("a", conversation(), never_gone, "answer")
+    assert (dict(build.by_pixels), build.peak) == figure and build.by_total == {}
+
+
+def test_an_answer_stops_when_its_caller_goes():
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    gone = iter([False] * 3 + [True] * 50)
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", {**conversation(), "max_tokens": 6}, lambda: next(gone), "answer")
+
+
+def test_a_plan_that_names_its_answering_component_by_a_path_is_refused():
+    made, _ = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, answers={**ANSWERS, "model": "../text_encoder"})))
+    assert "a" not in made.builds or made.builds["a"].fault
+
+
+def test_the_server_answers_a_request_that_asks_for_words(tmp_path):
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    http_server = pytorch_server.serve(made, 0)
+    threading.Thread(target=http_server.serve_forever, daemon=True).start()
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{http_server.server_address[1]}") as http:
+            answer = http.post("/v1/predict", json={"model": "a", "ask": "answer", "inputs": conversation()})
+            assert answer.status_code == 200 and answer.json()["outputs"]["text"].startswith("words for")
+            refused = http.post("/v1/predict", json={"model": "a", "ask": "draw", "inputs": conversation()})
+            assert refused.status_code == 400 and refused.json()["error"]["type"] == "bad_input"
+    finally:
+        http_server.shutdown()
+
+
+def test_a_long_conversation_is_counted_as_the_many_tokens_it_is_and_one_too_long_is_refused():
+    """Found in review: a conversation with no picture was counted as a 256x256 drawing however
+    long it was."""
+    made, machine = answering_server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True, answers=ANSWERS)))
+    made.predict("a", BIG, never_gone)
+    machine.free = 12 * GB  # 4 GB beyond the reserve
+    made.predict("a", {**conversation(words="hi"), "max_tokens": 64}, never_gone, "answer")
+    with pytest.raises(DoesNotFit):
+        made.predict("a", {**conversation(words="x" * 12000), "max_tokens": 2048}, never_gone, "answer")
+    machine.free = 40 * GB
+
+    class Long(Processor):
+        def apply_chat_template(self, messages, **how):
+            return {"input_ids": Tokens([[1] * (pytorch_server.ANSWER_PROMPT_TOKENS + 1)])}
+
+    made.builds["a"].pipeline.components["tokenizer"] = Long()
+    with pytest.raises(BadInput, match="this build answers one of 8192 at most"):
+        made.predict("a", conversation(), never_gone, "answer")
+
+    class Refusing(Processor):
+        def apply_chat_template(self, messages, **how):
+            raise ValueError("System message must be at the beginning.")
+
+    made.builds["a"].pipeline.components["tokenizer"] = Refusing()
+    with pytest.raises(BadInput, match="chat template does not take the conversation"):
+        made.predict("a", conversation(), never_gone, "answer")
+
+
+def test_no_picture_is_decoded_before_every_message_is_held_to_its_shape(monkeypatch):
+    decoded = []
+    monkeypatch.setattr(pytorch_server, "read_picture", lambda *a: decoded.append(1) or object())
+    with pytest.raises(BadInput, match="ends with the user's message"):
+        pytorch_server.read_messages([{"role": "user", "content": "x", "images": ["aGk="]}, {"role": "assistant", "content": "y"}],
+                                     "messages", ANSWERS["inputs"]["messages"])
+    assert decoded == []
+
+
+def test_an_answer_that_ends_itself_on_the_limit_is_not_said_to_be_cut():
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    made.predict("a", conversation(), never_gone, "answer")
+    reader = made.builds["a"].pipeline.components["text_encoder"]
+    reader.generation_config = types.SimpleNamespace(eos_token_id=[103, 999])
+    assert made.predict("a", {**conversation(), "max_tokens": 4}, never_gone, "answer")["stopped"] == "stop"
+    assert made.predict("a", {**conversation(), "max_tokens": 3}, never_gone, "answer")["stopped"] == "length"

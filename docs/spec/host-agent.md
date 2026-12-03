@@ -317,6 +317,22 @@ largest seen growing with the square of the pixels, which may be more than the b
 that failed or ran unguided is kept nowhere and does not raise the build's figure. What it took is kept apart from what a picture's size takes, by the pixels of both and
 for the server's run, and is what the next such request of as many pixels is counted at. The server takes a body of 24 MB.
 
+**A build that also answers in words** (D243): where a modular build keeps a component whose class the
+task lists as answering (`answers.readers` in `pytorch_tasks.json`) and the processor that gives it its
+messages, and is loaded whole, the plan names both (`answers`). `POST /v1/predict` with `"ask": "answer"`
+then takes `messages` — 1 to 32, each `{role: system|user|assistant, content: text}`, a user's with the
+`images` it shows; at most 16,000 characters and 4 pictures in all, read as reference pictures are; the
+last the user's — and `max_tokens` (to 2048; 512 unsaid). The conversation is put through the processor's
+own chat template and generated from without sampling; the answer is `text`, `prompt_tokens`,
+`completion_tokens`, `stopped` (`stop` or `length`) and `seconds`. It runs in the build's one worker, so
+it waits for a drawing and a drawing for it; it is stopped after any token when its caller goes or its
+deadline comes. It is counted before it runs as a picture drawn — of the pixels it is shown, and for its
+words, a token a character and every token it may generate, at the pixels of one token of a picture;
+never less than 256x256 — and a conversation of more than 8,192 tokens once its template is applied is
+refused; what it took is kept nowhere. A build with no such component answers `400`, `this build answers no
+questions in words`, before it is loaded. A build's remembered figures are kept under a digest of the
+fields that decide how it is loaded and of no other, so a new ability never forgets them.
+
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
 encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder
