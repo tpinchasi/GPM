@@ -82,6 +82,22 @@ balance is counted down from (a typed balance can be older than the retention).
   with its load and 29 s after, beside the pool's other engines. Both of the owner's pictures right:
   the dad an adult, and **the plane seen from behind** — the first local model to draw it.
 - **CI: docs-only pull requests skip the jobs that test code** (#147, merged).
+- **The console's Try a model screen, D241 (#152, merged 2026-12-03)**; `~/gpm-pool` on main d8b87a2
+  (gpm-server 0.78.0). One request sent as an app from the operator's browser to the router, with an app
+  key typed into the page, its answer drawn as a picture, a sound or text; the router answers a browser
+  from `console.try_models.console_origins` only and no longer relays an engine's own `Access-Control-*`
+  headers. The review found a listener on `::` or an empty host taken for loopback (no TLS asked): fixed
+  in the same change. **Checked live**: the preflight and a real chat request from the console's origin;
+  the page in a headless browser with the router stood in for. **Not checked**: the screen driven by hand
+  against the real pool — the owner's to try (an app key is typed in) — and a set-up beyond loopback.
+  **On the Mac since 2026-12-03 (owner's word)**: `mac-pytorch` holds FLUX 3 Image Klein alone; SDXL,
+  FLUX.2 [klein] 4B and Z-Image-Turbo were taken out of the catalog and deleted by the agent on apply
+  (the owner's pick after comparing all of them). **Found, not fixed**: `gpm host show mac-pytorch` says
+  FLUX 3 is "not here yet" though it is on disk and serves; a parallel run of the suite can fail
+  `test_agent_vllm_run` on a busy port (it passes alone); `mac-whisper` is disabled in the pool's file, so
+  `speech-he` answers `no_lease` — an app built on the pool outside this repository (a chat agent over
+  chat, transcription and pictures) cannot transcribe until the owner enables it; with Gemma and FLUX 3
+  both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
 - **Image models by catalog entry alone** (2026-12-02, owner away, all approved beforehand): D236
   merged (#148); **D237** (FLUX.2 [klein] in turns) and **D238** (weights counted as they load; the
   pool sends no stored-size estimate for `pytorch` builds) merged (#149); **D239** (a modular pipeline
@@ -285,6 +301,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-03 | **D241, the console's Try a model screen** (owner: "a new tab that allows me to test different model directly"), built, reviewed independently (loopback read from a listener's host itself; addresses rebuilt from their parts; the admin key refused; odd answers drawn), full suite 3849 passed, merged (#152) and the pool restarted on it. FLUX 3 picked by the owner over six other picture models and the rest removed from the Mac. A separate app on top of the pool (a chat agent) built outside this repository at the owner's word. |
 | 2026-12-02 | **D237–D240 built, reviewed and checked live** while the owner was away (approvals given beforehand): FLUX.2 [klein] 9B in turns, Z-Image-Turbo by its loaded size, FLUX 3 Image Klein as a modular pipeline with torchvision (PyTorch 2.15.0.1). Each drew the plane from behind. #149 merged; a CI race in a server test fixed. |
 | 2026-12-02 | **D236** on the owner's "any model i use, i need to adjust the code? this is not acceptable": what a `pytorch` build may be is read from the locked libraries by a tool, not kept by hand. FLUX.2 [klein] 4B through the pool by a catalog entry alone: both pictures right, the plane from behind at last (29 s). The independent review found diffusers' renamed `CLIPFeatureExtractor`, the chat-template risk unnamed and D216's processor clause dropped silently: all fixed. CI: docs-only pull requests skip the tests (#147). FLUX.1-schnell removed from the Mac. |
 | 2026-12-02 | **D235 checked through the pool** (pictures drawn 2026-12-01): FLUX.1-schnell's two pictures and three more seeds of the plane drawn on `~/gpm-pool` (24.75 GB held, 7.71 GB a 1024² picture, 80–132 s); the bedtime picture right, the plane from behind never. SpaceGarage stopped and left stopped at the owner's word. Recorded (docs only). |
