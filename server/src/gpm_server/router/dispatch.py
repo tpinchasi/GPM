@@ -30,6 +30,9 @@ class Need:
     model: str
     wants_schema: bool = False
     runtime_class_pin: Optional[str] = None
+    #: The host that last answered this request's session (D244): chosen where it is among the
+    #: machines the request would be given to and has a free worker; otherwise load decides.
+    prefer_host: Optional[str] = None
     #: Engines that can serve the path this request arrived on (D93). Empty means "any" — which
     #: is every pool running one engine, and is what this meant before pools could run two.
     #: A request on an engine's own API must never reach a host running a different engine: the
@@ -332,7 +335,8 @@ class Dispatcher:
     def _substitute_needs(need: Need) -> list[tuple[Need, float]]:
         """The need of each substitute model (D202): the request's own, for that model — the same
         options, sources, kind and inputs — never itself substituted, and with no per-model cap."""
-        return [(dataclasses.replace(need, model=model, substitutes=(), again=None, cap=None), moment)
+        # A session's host is its model's, never a substitute's (D244).
+        return [(dataclasses.replace(need, model=model, substitutes=(), again=None, cap=None, prefer_host=None), moment)
                 for model, moment in need.substitutes]
 
     async def acquire(
@@ -461,7 +465,10 @@ class Dispatcher:
                 tier = affordable
             if not tier:
                 continue
-            host, variant = min(tier, key=lambda pair: (pair[0].load, pair[0].host_id))
+            # Among equals, the machine that last answered the request's session, where it is one of
+            # them (D244); else the least loaded. A hosted API is no machine: its tier is its own.
+            host, variant = min(tier, key=lambda pair: (not (machines_here and pair[0].host_id == need.prefer_host),
+                                                        pair[0].load, pair[0].host_id))
             worker = host.idle_worker()
             assert worker is not None
             worker.state = WorkerState.BUSY

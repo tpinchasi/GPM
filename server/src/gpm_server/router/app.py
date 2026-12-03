@@ -62,7 +62,7 @@ from ..serving_plan import (
     why_kept_off,
 )
 from ..state import RouterState, open_database
-from . import realtime
+from . import affinity, realtime
 from .browser import ConsoleOrigin
 from .budgets import days_in_month, period_starts
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
@@ -443,6 +443,7 @@ def _downstream_headers(
     cost: Optional[str] = None,
     translation: Any = None,
     route: Optional[str] = None,
+    affinity: Optional[str] = None,
 ) -> dict[str, str]:
     headers = {
         key: value for key, value in upstream.headers.items() if key.lower() not in _DROP_DOWNSTREAM
@@ -467,6 +468,9 @@ def _downstream_headers(
     if route is not None:
         # Which role of the serving plan, and which source, answered (S19, workloads.md §14.7).
         headers["X-GPM-Route"] = route
+    if affinity is not None:
+        # Whether the session's own host answered (D244): `kept`, `moved` from it, or `new`.
+        headers["X-GPM-Affinity"] = affinity
     if cost is not None:
         # What a hosted answer cost the app's budget — or, ahead of a stream, the most it may (D165).
         name, value = cost.split("=", 1)
@@ -1631,6 +1635,12 @@ def create_app(
             if hosted_after is None:
                 reserve = None
 
+        # The host that last answered this session's model (D244), named by who asks: one app's
+        # session is never another's, whatever the two call theirs.
+        session_key = ((who.workload, who.app), affinity.named(session_id), requested)
+        remembered = (state.affinity.host_for(session_key, state.config.pool.session_affinity_idle_s)
+                      if state.config.pool.session_affinity and session_key[1] is not None else None)
+        stayed: Optional[str] = None  # `kept`, `moved` or `new`, once a machine has taken the request
         need = Need(
             model=requested,
             hosted_after=hosted_after,
@@ -1639,6 +1649,7 @@ def create_app(
             kind=facts.kind,
             inputs=facts.inputs,
             runtime_class_pin=request.headers.get("x-gpm-runtime-class"),
+            prefer_host=remembered,
             # Only hosts whose engine serves this path (D93): a request on one engine's own API
             # would be a 404 on a host running the other, after the pool had called it eligible.
             engines=native | translated,
@@ -1823,6 +1834,11 @@ def create_app(
                 # The wait is the time to a worker, measured here — not after the engine has
                 # answered, which for a non-streaming call includes the whole generation.
                 wait_s = time.monotonic() - started
+                stayed = None  # this attempt's own: a hosted API that takes a retry says nothing of it
+                if state.config.pool.session_affinity and session_key[1] is not None and not assignment.host.hosted:
+                    # Remembered as the session's host from now (D244), and said in the answer.
+                    stayed = ("kept" if remembered == assignment.host.host_id else "moved" if remembered else "new")
+                    state.affinity.served(session_key, assignment.host.host_id, state.config.pool.session_affinity_idle_s)
             except ClientGone:
                 await record("cancelled", reason="client_disconnected", queue_wait_ms=(time.monotonic() - started) * 1000)
                 return Response(status_code=499)
@@ -2020,6 +2036,7 @@ def create_app(
                 provider_said = said_meaning = no_quota_answer = None  # the more recent cause
                 log.warning("host %s failed before first byte: %s", host_id, exc)
                 excluded.add(host_id)
+                state.affinity.forget(session_key, host_id)  # it failed this session: its host no longer (D244)
                 if len(excluded) > 1:
                     await record("failed", status_code=503, reason="hosts_unreachable", host_id=host_id)
                     return _no_capacity("hosts_unreachable", f"two hosts failed before answering: {exc}")
@@ -2043,6 +2060,7 @@ def create_app(
                     no_quota_answer = (upstream.status_code, said, upstream)
                     await free(assignment, cost=0.0)
                     excluded.add(host.host_id)
+                    state.affinity.forget(session_key, host.host_id)  # it failed this session: its host no longer (D244)
                     await record("redispatched", host_id=host.host_id, model_served=assignment.variant.tag,
                                  status_code=upstream.status_code, reason="provider_no_quota",
                                  queue_wait_ms=wait_s * 1000, cost_usd=0.0)
@@ -2062,6 +2080,7 @@ def create_app(
                     await free(assignment, cost=0.0)
                     if meaning == "out_of_funds":
                         excluded.add(host.host_id)
+                        state.affinity.forget(session_key, host.host_id)  # it failed this session: its host no longer (D244)
                     await record("redispatched", host_id=host.host_id, model_served=assignment.variant.tag,
                                  status_code=upstream.status_code, reason=f"provider_{meaning}",
                                  queue_wait_ms=wait_s * 1000, cost_usd=0.0)
@@ -2074,7 +2093,7 @@ def create_app(
                 return Response(content=translation.error(said) if translation is not None else said,
                                 status_code=upstream.status_code,
                                 headers=_downstream_headers(upstream, assignment, wait_s, "stream", attempts,
-                                                            translation=translation, route=logged["route"]))
+                                                            translation=translation, route=logged["route"], affinity=stayed))
 
             delivery = _delivery_for(state, assignment.host.kind, request)
             if hosted:
@@ -2128,6 +2147,7 @@ def create_app(
                 log.warning("host %s failed while buffering: %s", host_id, exc)
                 provider_said = said_meaning = no_quota_answer = None  # the more recent cause
                 excluded.add(host_id)
+                state.affinity.forget(session_key, host_id)  # it failed this session: its host no longer (D244)
                 await record(
                     "redispatched", host_id=host_id, worker_id=assignment.worker.worker_id,
                     model_served=assignment.variant.tag, runtime_class=assignment.variant.runtime_class,
@@ -2205,7 +2225,7 @@ def create_app(
                 # Pictures given by link are fetched and put inside the answer (S21).
                 content, links_left = await picture_links.inline_pictures(state.link_client, prefix)
             headers = _downstream_headers(upstream, assignment, wait_s, delivery, attempts, cost_header,
-                                          translation=translation, route=logged["route"])
+                                          translation=translation, route=logged["route"], affinity=stayed)
             if content is not prefix:
                 headers.pop("content-length", None)
                 headers.pop("Content-Length", None)
@@ -2327,7 +2347,7 @@ def create_app(
             stream(),
             status_code=upstream.status_code,
             headers=_downstream_headers(upstream, assignment, wait_s, delivery, attempts, most,
-                                        translation=translation, route=logged["route"]),
+                                        translation=translation, route=logged["route"], affinity=stayed),
         )
 
     return app

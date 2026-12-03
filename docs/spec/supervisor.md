@@ -638,7 +638,8 @@ router:
   listen: 127.0.0.1:11435
   queue_timeout_s: 30                          # must stay below the SDK's time to first byte
   retry_other_host: once
-  session_affinity: off                        # off | within_tier | across_tiers   (post-v1)
+  session_affinity: within_tier                # within_tier | off (D244); across_tiers is not built
+  session_affinity_idle_s: 1800                # how long a session's host is remembered after its last request
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

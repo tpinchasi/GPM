@@ -20,6 +20,7 @@ from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
 from .engines import Engine, get_engine, kinds_of
 from .models import Host, HostState
+from .router.affinity import Affinity
 from .router.budgets import HostedBudgets
 from .router.dispatch import Dispatcher, Need
 from .router.registry import HostRegistry
@@ -60,6 +61,8 @@ class RouterState:
         #: This router, as the chat's claims name it.
         self.router_id = f"router-{secrets.token_hex(4)}"
         self.dispatcher = Dispatcher([])
+        #: Which host last answered each session (D244): this router's memory alone.
+        self.affinity = Affinity()
         self.registry = HostRegistry(
             config, HostTable(database), HostCounters(database), self.dispatcher
         )

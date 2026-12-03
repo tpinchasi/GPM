@@ -65,7 +65,8 @@ Two differences between the surfaces matter to an app:
 | `X-GPM-Translated`, `X-GPM-Dropped` | On a translated answer | Which formats it was translated between, and what was dropped at the app's asking |
 | `X-GPM-Wait-S` | Always reported | Seconds this request spent waiting for a worker, so queue wait is never mistaken for generation time |
 | Machine-readable `503` | Always | Body carries `reason` and `retry_after_s`; header carries `Retry-After`. A client that ignores the body still behaves correctly |
-| `X-GPM-Session` | Optional | Groups calls in the pool's request log. Affects routing only if the operator switched on an affinity or build-consistency option |
+| `X-GPM-Session` | Optional | A name of the app's choosing for one conversation or job, up to 200 characters. Groups calls in the pool's request log, and its next request for the same model is offered the machine that answered its last, where that machine is among those it would be given anyway (D244): the engine there still holds what it read of the conversation. Never a wait. One app's sessions are never another's |
+| `X-GPM-Affinity` (response) | On an answer from a machine to a request that named a session — never from a hosted API, nor where the operator turned affinity off or the name is longer than 200 characters | `kept` — the session's machine answered; `moved` — another did; `new` — the session had none. It says which machine answered, not what that machine still holds |
 | `X-GPM-Deadline` | Optional | Absolute time after which the response is useless; lets the pool drop work that can no longer be used (§5) |
 | `X-GPM-Runtime-Class` (request) | Optional | Pins the request to hosts whose served build is of the given class — for runs that must not mix builds |
 | `X-GPM-Delivery`, `X-GPM-Attempts` (response) | Always reported | How the response reached the app — `stream`, `buffered`, or `stream-after-overflow` — and how many hosts were tried (§5.1) |

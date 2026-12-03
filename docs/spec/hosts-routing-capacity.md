@@ -866,9 +866,13 @@ Per request:
    the schema rule) — one that is loaded, or on disk where the host is on-demand; runtime class
    acceptable if the request pinned one. Priority only orders eligible hosts.
 2. Take the **highest-priority tier with an idle worker**.
-3. Within that tier, the host with the lowest `busy / total` workers; ties broken by measured
-   throughput. **Session affinity is off by default**; `within_tier` and `across_tiers` exist as
-   options (post-v1).
+3. Within that tier, the machine that last answered the request's session for this model, where
+   the request names a session (`X-GPM-Session`) and that machine is one of the tier with a free
+   worker (D244) — the engine there still holds what it read of the conversation; otherwise the host
+   with the lowest `busy / total` workers, ties broken by the host's id. The session's host is
+   remembered by who asks (workload and app), for `session_affinity_idle_s` after its last request,
+   in the router's memory alone. Never a wait and never across a tier; a hosted API is never
+   remembered. `session_affinity: off` turns it off; `across_tiers` is not built.
 4. All eligible workers busy → queue, **first come, first served**, bounded by the queue
    timeout. No separate lane for short calls: an embedding request waits its turn like any other.
    A request's options (`X-GPM-Priority`, `X-GPM-Keep-On`, `X-GPM-Substitute`, D201) only narrow
