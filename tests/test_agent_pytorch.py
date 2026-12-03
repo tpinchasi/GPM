@@ -1054,6 +1054,7 @@ def test_the_plan_names_a_build_in_turns_by_its_text_encoders(tmp_path, monkeypa
     build = engine._plan()["builds"][TAG]
     assert build["turns"] == ["text_encoder", "text_encoder_2"]
     assert build["reference_pictures"] is False
+    assert "answers" not in build
     monkeypatch.setattr(engine, "_tree_checked",
                         lambda tag, spec, directory: checked(int(6.9 * GB), name="StableDiffusionXLPipeline"))
     assert "turns" not in engine._plan()["builds"][TAG]
@@ -1265,6 +1266,9 @@ async def test_a_modular_pipeline_is_fetched_without_another_repositorys_parts_a
     build = engine._plan()["builds"][TAG]
     assert build["pipeline"] == "Flux3DistilledModularPipeline"
     assert build["reference_pictures"] is True, "its pipeline is on the task's list of those that draw from pictures (D242)"
+    assert build["answers"]["model"] == "text_encoder" and build["answers"]["processor"] == "tokenizer", \
+        "its text encoder is a model that also answers in words, given its messages by its processor (D243)"
+    assert set(build["answers"]["inputs"]) == {"messages", "max_tokens"}
     assert build["modular"] == {"blocks": "Flux3DistilledAutoBlocks", "drop": ["prompt_upsampler"], "components": {
         "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration", "text_encoder"],
         "tokenizer": ["transformers", "Qwen3VLProcessor", "text_encoder"],

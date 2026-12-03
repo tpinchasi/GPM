@@ -648,3 +648,113 @@ def test_a_picture_named_by_a_link_is_never_fetched_for_a_build(monkeypatch):
         with pytest.raises(translate.Unsupported, match="not sent inside the request"):
             translate.images_to_predict_request(body.encode(), lenient=True, edit=True)
         assert translate.unsupported("/v1/images/edits", body.encode())
+
+
+# --- a drawing build that also answers in words about pictures (D243) ---
+
+ANSWERING = {**DRAWER, "serves": ["predict", "image", "chat"]}
+
+
+def answering_pool(monkeypatch):
+    monkeypatch.setenv("DRAW_AGENT_KEY", "test-agent-key")
+    return pool_harness(
+        [EngineSpec(id="mac", resident={"drawer"}, engine="pytorch"), EngineSpec(id="box", resident={"llama:7b"})],
+        model_set=["drawing", "llama"], catalog={"drawing": {"variants": [ANSWERING]}, "llama": CATALOG["llama"]},
+        pool_settings={"models_per_host": "declared"},
+        host_overrides={"mac": {"models": ["drawing"], "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "DRAW_AGENT_KEY"}},
+                        "box": {"models": ["llama"]}})
+
+
+def ask(pool, headers=None, **body):
+    return post(pool, "/v1/chat/completions", headers=headers, json={"model": "drawing", **body})
+
+
+SHOWN = [{"role": "system", "content": "Be brief."},
+         {"role": "user", "content": [{"type": "text", "text": "What is on this cover?"},
+                                      {"type": "image_url", "image_url": {"url": DATA_URL}}]}]
+
+
+def test_a_chat_request_with_a_picture_is_answered_by_the_drawing_build_itself(monkeypatch):
+    with answering_pool(monkeypatch) as pool:
+        ready(pool)
+        answered = ask(pool, messages=SHOWN, max_tokens=64)
+        assert answered.status_code == 200, answered.text
+        said = answered.json()
+        assert said["choices"][0]["message"] == {"role": "assistant", "content": "two children on a yellow cover"}
+        assert said["usage"] == {"prompt_tokens": 600, "completion_tokens": 7, "total_tokens": 607}
+        assert answered.headers["x-gpm-host"] == "mac" and "/v1/predict" in answered.headers["x-gpm-translated"]
+        path, sent = pool.engines["mac"].fake.received[-1]
+        assert path == "/v1/predict" and sent == {"model": "drawer", "ask": "answer", "inputs": {
+            "messages": [{"role": "system", "content": "Be brief."},
+                         {"role": "user", "content": "What is on this cover?", "images": ["iVBORw0KGgo="]}],
+            "max_tokens": 64}}
+        row = logged(pool, "drawing")[0]
+        assert row["kind"] == "chat" and row["tokens_out"] == 7
+        # The same build still draws.
+        assert picture(pool, model="drawing").json()["data"] == [{"b64_json": "iVBORw0KGgo="}]
+
+
+def test_what_such_a_build_cannot_be_asked_is_refused_by_name(monkeypatch):
+    with answering_pool(monkeypatch) as pool:
+        ready(pool)
+        before = len(pool.engines["mac"].fake.received)
+        user = [{"role": "user", "content": "hello"}]
+        for extra, word in (({"stream": True}, "stream"), ({"tools": [{"type": "function", "function": {"name": "f"}}]}, "tools"),
+                            ({"temperature": 0.7}, "temperature"), ({"response_format": {"type": "json_object"}}, "response_format")):
+            refused = ask(pool, messages=user, **extra)
+            assert refused.status_code == 400 and word in refused.text, refused.text
+        for extra in ({"stream": True}, {"tools": [{"type": "function", "function": {"name": "f"}}]}):
+            assert ask(pool, messages=user, headers={"X-GPM-Unsupported": "drop"}, **extra).status_code == 400, \
+                "a stream or a tool is never dropped into a whole answer in words"
+        linked = ask(pool, messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}])
+        assert linked.status_code == 400
+        assert len(pool.engines["mac"].fake.received) == before
+        dropped = ask(pool, messages=user, temperature=0.7, headers={"X-GPM-Unsupported": "drop"})
+        assert dropped.status_code == 200 and "temperature" in dropped.headers["x-gpm-dropped"]
+
+
+def test_a_drawing_build_that_does_not_say_it_answers_is_never_asked_a_chat_request(monkeypatch):
+    with drawing_pool(monkeypatch) as pool:
+        ready(pool)
+        refused = ask(pool, messages=[{"role": "user", "content": "hello"}])
+        assert refused.status_code == 400 and refused.json()["reason"] == "kind_not_served", refused.text
+        assert pool.engines["mac"].fake.received == []
+
+
+def test_a_limit_the_app_did_not_name_is_the_builds_own_and_one_above_its_most_is_carried_as_the_most(monkeypatch):
+    """Found in review: the pool's own default of 4096 was sent where the app named none, and a
+    real build refused it — every request that named no limit, the console's among them."""
+    with answering_pool(monkeypatch) as pool:
+        ready(pool)
+        user = [{"role": "user", "content": "hello"}]
+        assert ask(pool, messages=user).status_code == 200
+        assert "max_tokens" not in pool.engines["mac"].fake.received[-1][1]["inputs"]
+        assert ask(pool, messages=user, max_completion_tokens=9000).status_code == 200
+        assert pool.engines["mac"].fake.received[-1][1]["inputs"]["max_tokens"] == 2048
+        assert ask(pool, messages=user, max_tokens=0).status_code == 400
+
+
+def test_anything_a_reader_takes_for_a_stream_is_refused_and_the_build_serves_on(monkeypatch):
+    """Found in review: `stream: 1` with drops allowed was dropped, then read as a stream: a 500,
+    and the build's worker never given back."""
+    with answering_pool(monkeypatch) as pool:
+        ready(pool)
+        user = [{"role": "user", "content": "hello"}]
+        for odd in (1, "yes", [1]):
+            refused = ask(pool, messages=user, stream=odd, headers={"X-GPM-Unsupported": "drop"})
+            assert refused.status_code == 400 and "stream" in refused.text, refused.text
+        for _ in range(3):
+            assert ask(pool, messages=user).status_code == 200
+
+
+def test_only_a_text_to_image_build_of_pytorch_may_say_it_serves_chat():
+    from gpm_server.config import Variant
+
+    assert Variant(**ANSWERING).kinds() == frozenset({"predict", "image", "chat"})
+    with pytest.raises(ValueError, match="D243"):
+        Variant(**{**DRAWER, "serves": ["chat"]})
+    with pytest.raises(ValueError):
+        Variant(tag="upload/" + "a" * 64, engine="onnx", serves=["predict", "chat"])
+    # Found in review: `thinking` was accepted on it, and then added to every request it refuses.
+    with pytest.raises(ValueError, match="takes no `thinking`"):
+        Variant(**{**ANSWERING, "thinking": "off"})

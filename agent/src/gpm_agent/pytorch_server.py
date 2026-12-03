@@ -88,6 +88,16 @@ PICTURE_DECLARED_PIXELS = 16_000_000
 #: pixels keeps a side no scaling shortens.
 PICTURE_SIDES_RATIO = 8
 REFERENCE_PIXELS = 1024 * 1024
+#: An answer in words (D243). What a request for one is counted at, at least, where it shows no
+#: picture; the tokens it may generate where it names no limit; and what `ask` says for one.
+ANSWER = "answer"
+ANSWER_PIXELS_LEAST = 256 * 256
+ANSWER_TOKENS = 512
+#: What each character of a conversation, and each token it may generate, is counted at: the pixels
+#: of one token of a picture drawn — so a long conversation is counted as the many tokens it is.
+ANSWER_PIXELS_A_TOKEN = 256
+#: The most tokens a conversation may be once its template is applied; a longer one is refused.
+ANSWER_PROMPT_TOKENS = 8192
 #: The grid a pipeline pads a reference picture to: what it is counted at.
 REFERENCE_GRID = 16
 #: How long one request may run, waiting for its build's worker and its load included.
@@ -221,6 +231,38 @@ def read_picture(data: Any, name: str, most_bytes: int) -> Any:
     return picture
 
 
+def read_messages(value: Any, name: str, rule: dict[str, Any]) -> list[dict[str, Any]]:
+    """A conversation to answer (D243): a list of `{"role", "content", "images"}` — the roles three,
+    the words text, the pictures a user's alone and read as reference pictures are — held to the
+    shape's most messages, characters and pictures, and ending with the user's."""
+    most = int(rule.get("max") or 32)
+    if not isinstance(value, list) or not 1 <= len(value) <= most:
+        raise BadInput(f"{name} is a list of 1 to {most} messages")
+    characters, pictures, out = 0, 0, []
+    for message in value:
+        role = message.get("role") if isinstance(message, dict) else None
+        words = message.get("content") if isinstance(message, dict) else None
+        if role not in ("system", "user", "assistant") or not isinstance(words, str) \
+                or set(message) - {"role", "content", "images"}:
+            raise BadInput(f"each of {name} is {{role: system, user or assistant; content: text; images: pictures}}")
+        shown = message.get("images")
+        if shown is not None and (role != "user" or not isinstance(shown, list) or not shown):
+            raise BadInput(f"`images` in {name} is a user message's list of pictures, each as base64")
+        characters += len(words)
+        pictures += len(shown or ())
+        if characters > int(rule.get("max_characters") or MAX_TEXT) or pictures > int(rule.get("max_pictures") or PICTURES_MOST):
+            raise BadInput(f"{name} holds at most {rule.get('max_characters') or MAX_TEXT} characters and "
+                           f"{rule.get('max_pictures') or PICTURES_MOST} pictures in all")
+        out.append({"role": role, "content": words, "images": list(shown or ())})
+    if out[-1]["role"] != "user":
+        raise BadInput(f"{name} ends with the user's message: the one to answer")
+    # Every message's shape held before any picture is decoded.
+    for message in out:
+        message["images"] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES))
+                             for item in message["images"]]
+    return out
+
+
 def reference_pixels(pictures: Any) -> int:
     """What reference pictures are counted at (D242): each one's pixels on the grid a pipeline
     pads it to."""
@@ -259,6 +301,8 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
             step = rule.get("multiple_of")
             if step and value % step:
                 raise BadInput(f"{name} is a multiple of {step}")
+        elif kind == "messages":
+            read[name] = read_messages(value, name, rule)
         elif kind == "pictures":
             most = int(rule.get("max") or PICTURES_MOST)
             if not isinstance(value, list) or not 1 <= len(value) <= most:
@@ -574,10 +618,13 @@ class ModularDrawing:
     """A modular pipeline built for one build (D239), called as a pipeline is: what a request asks
     goes to the blocks by the name they take it by, and anything they do not take is refused."""
 
-    def __init__(self, pipeline: Any, inputs: dict[str, Any]) -> None:
+    def __init__(self, pipeline: Any, inputs: dict[str, Any], components: Optional[dict[str, Any]] = None) -> None:
         self.pipeline = pipeline
         #: The inputs its blocks take, each with its default.
         self.inputs = inputs
+        #: The components loaded for it, by the names its plan gives them: one of them may also
+        #: answer in words (D243).
+        self.components: dict[str, Any] = components or {}
         steps = inputs.get("num_inference_steps")
         #: The steps it draws in when a request names none: its blocks' own default.
         self.default_steps: Optional[int] = steps if isinstance(steps, int) else None
@@ -647,7 +694,7 @@ def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
     pipeline.update_components(**components)
     pipeline.to(runtime.device)
     inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
-    return ModularDrawing(pipeline, inputs)
+    return ModularDrawing(pipeline, inputs, components)
 
 
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
@@ -694,6 +741,71 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     image.save(out, format="PNG")
     return {"image": base64.b64encode(out.getvalue()).decode("ascii"), "seed": seed, "width": image.width,
             "height": image.height, "steps": steps, "seconds": round(seconds, 3)}
+
+
+def answer_in_words(drawing: Any, entry: dict[str, Any], inputs: dict[str, Any], runtime: Any,
+                    step: Callable[[], None]) -> dict[str, Any]:
+    """An answer in words from the component of a loaded build that gives one (D243): the
+    conversation put through its processor's own chat template, the pictures beside the words they
+    came with, and generated from without sampling — the same answer to the same question. `step`
+    is called after every token, and raises `Cancelled` to stop there."""
+    spec = entry["answers"]
+    components = getattr(drawing, "components", None) or {}
+    model, processor = components.get(spec["model"]), components.get(spec["processor"])
+    if model is None or processor is None:
+        raise ModelFault("the build's answering component is not loaded")
+    messages = [{"role": m["role"], "content": [{"type": "image", "image": picture} for picture in m["images"]]
+                 + [{"type": "text", "text": m["content"]}]} for m in inputs["messages"]]
+    limit = int(inputs.get("max_tokens") or ANSWER_TOKENS)
+    stopped: list[Cancelled] = []
+
+    def after_each_token(*_: Any, **__: Any) -> bool:
+        try:
+            step()
+        except Cancelled as cancelled:
+            stopped.append(cancelled)
+            return True
+        return False
+
+    started = time.monotonic()
+    inference = getattr(runtime, "inference", None)
+    with inference() if inference is not None else contextlib.nullcontext():
+        try:
+            encoded = processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=True,
+                                                    return_dict=True, return_tensors="pt")
+        except Exception as exc:  # noqa: BLE001 — a conversation its template does not take is the caller's
+            raise BadInput(f"this build's chat template does not take the conversation: {str(exc)[:200]}") from None
+        asked = encoded["input_ids"].shape[1]
+        if asked > ANSWER_PROMPT_TOKENS:
+            raise BadInput(f"the conversation is {asked} tokens; this build answers one of {ANSWER_PROMPT_TOKENS} at most")
+        encoded = encoded.to(model.device) if hasattr(encoded, "to") else encoded
+        generated = model.generate(**encoded, max_new_tokens=limit, do_sample=False,
+                                   stopping_criteria=_stopping(after_each_token))
+    if stopped:
+        raise stopped[0]
+    new = generated[0][asked:]
+    ends = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    ends = set(ends if isinstance(ends, (list, tuple)) else [ends]) - {None}
+    ended = len(new) > 0 and int(new[-1]) in ends  # it said it was done, on the limit or before it
+    return {"text": processor.decode(new, skip_special_tokens=True).strip(), "prompt_tokens": int(asked),
+            "completion_tokens": len(new), "stopped": "length" if len(new) >= limit and not ended else "stop",
+            "seconds": round(time.monotonic() - started, 3)}
+
+
+def _stopping(after_each_token: Callable[..., bool]) -> Any:
+    """`after_each_token` as the library's own stopping criterion — or as it is, where the library
+    is not there to make one (a stand-in for it)."""
+    try:
+        import torch
+        from transformers import StoppingCriteria, StoppingCriteriaList
+    except ImportError:
+        return [after_each_token]
+
+    class Each(StoppingCriteria):
+        def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> Any:
+            return torch.full((input_ids.shape[0],), after_each_token(), dtype=torch.bool, device=input_ids.device)
+
+    return StoppingCriteriaList([Each()])
 
 
 #: Each task's runner. Each further task is a decision (D216 (4)).
@@ -835,6 +947,11 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
                            and all(isinstance(x, str) and _IDENTIFIER.match(x) for x in v)
                            for k, v in components.items())):
             raise ModelFault(f"{tag}: the plan names a modular pipeline by something other than plain names")
+    answers = entry.get("answers")
+    if answers is not None and (not isinstance(answers, dict) or not isinstance(answers.get("inputs"), dict)
+                                or not all(isinstance(answers.get(k), str) and _IDENTIFIER.match(answers[k])
+                                           for k in ("model", "processor"))):
+        raise ModelFault(f"{tag}: the plan names its answering component by something other than plain names")
     turns = entry.get("turns")
     if turns is not None and (not isinstance(turns, list) or not turns
                               or not all(isinstance(k, str) and _IDENTIFIER.match(k) for k in turns)):
@@ -894,11 +1011,15 @@ def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], re
     return max(grown, _sized(by_pixels, whole, pixels))  # never less than the picture alone is counted at
 
 
+#: What makes a build the one it is, loaded the way it is: the fields of its plan entry a figure
+#: measured of it depends on. A field the plan gains later — what a request may ask of the build —
+#: is no part of it, so a new ability never makes a machine forget what it measured (D243).
+_IDENTITY_FIELDS = ("path", "task", "dtype", "variant", "pipeline", "classes", "modular", "turns")
+
+
 def _identity(entry: dict[str, Any]) -> str:
-    """A digest of what makes a build the one it is, loaded the way it is: every field but whether
-    it is pinned, the memory it is said to need, and what a request may ask of it (its `inputs`,
-    whether it takes reference pictures) — none of which changes what a picture takes."""
-    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes", "inputs", "reference_pictures")}
+    """A digest of what makes a build the one it is, loaded the way it is (`_IDENTITY_FIELDS`)."""
+    kept = {k: entry[k] for k in _IDENTITY_FIELDS if k in entry}
     return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -906,7 +1027,7 @@ def _identity_before(entry: dict[str, Any]) -> str:
     """The digest a server before D242 kept a build's figures under: its `inputs` counted in, as
     they then were. Read so that an upgrade does not forget what a machine measured — a machine
     that fits a build only by those figures could not load it again to measure them."""
-    kept = {k: v for k, v in entry.items() if k not in ("pinned", "memory_bytes", "reference_pictures")}
+    kept = {k: entry[k] for k in (*_IDENTITY_FIELDS, "inputs") if k in entry}
     if isinstance(kept.get("inputs"), dict):
         kept["inputs"] = {k: v for k, v in kept["inputs"].items() if k != "images"}
     return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
@@ -1262,7 +1383,11 @@ class Server:
 
     # --- requests ---
 
-    def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool]) -> dict[str, Any]:
+    def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None) -> dict[str, Any]:
+        """One request to a build: what its task does, or — with `ask` saying so — an answer in
+        words from the component of it that gives one (D243)."""
+        if ask not in (None, ANSWER):
+            raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         deadline = self.clock() + self.deadline_s
         with self._state:
             build = self.builds.get(tag) if isinstance(tag, str) else None
@@ -1270,20 +1395,34 @@ class Server:
                 raise LookupError(f"{str(tag)[:200]} is not served here")
             build.busy += 1
         try:
-            checked = checked_inputs(inputs, build.entry.get("inputs") or {})
-            size = _size(checked)
+            answering = ask == ANSWER
+            if answering and not build.entry.get("answers"):
+                # Said before the build is loaded: a refusal of the request itself (D243).
+                raise BadInput("this build answers no questions in words")
+            checked = checked_inputs(inputs, (build.entry["answers"]["inputs"] if answering
+                                              else build.entry.get("inputs")) or {})
+            size = None if answering else _size(checked)
             pixels = size[0] * size[1] if size else None
-            references = reference_pixels(checked.get("images"))
-            if references and not build.entry.get("reference_pictures"):
+            references = 0 if answering else reference_pixels(checked.get("images"))
+            if answering:
+                # Counted as a picture of the pixels it is shown, drawn: reading them takes less
+                # than drawing as many, so never less than it takes.
+                # Its words too, a token a character and every token it may generate, at a picture
+                # token's pixels: a long conversation is as many tokens as a large picture.
+                shown = [picture for message in checked["messages"] for picture in message["images"]]
+                words = sum(len(message["content"]) for message in checked["messages"]) \
+                    + int(checked.get("max_tokens") or ANSWER_TOKENS)
+                pixels, named = max(reference_pixels(shown) + words * ANSWER_PIXELS_A_TOKEN, ANSWER_PIXELS_LEAST), True
+            elif references and not build.entry.get("reference_pictures"):
                 # Said before the build is loaded or its memory counted: a refusal of the request
                 # itself, never a "not now" (D242).
                 raise BadInput("this build takes no reference pictures")
-            if references and pixels is None:
+            elif references and pixels is None:
                 # No size named: counted as the largest picture seen, or a megapixel where that is
                 # less — what a pipeline draws when it is told none, or its reference's own size.
                 pixels = max(max(build.by_pixels, default=0), REFERENCE_PIXELS)
                 named = False
-            else:
+            elif not answering:
                 named = True
             # Loaded for the picture and its references together: a size not named, or the two past
             # every size seen, is the whole figure there (D234).
@@ -1301,21 +1440,25 @@ class Server:
                         raise Cancelled("the caller went")
 
                 began, before, answered = self._start_request(build, gone, deadline, size, references,
-                                                              pixels if references else None), None, False
+                                                              pixels if references or answering else None), None, False
                 try:
                     if isinstance(build.pipeline, InTurns):
                         build.pipeline.taken()  # a turn's reading is this request's only if it runs one
                     before = self._allocated()
-                    answer = RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
+                    if answering:
+                        answer = answer_in_words(build.pipeline, build.entry, checked, self.runtime, step)
+                    else:
+                        answer = RUNNERS[build.entry["task"]](build.pipeline, checked, self.runtime, step)
                     answered = True
                     return answer
                 finally:
                     # Only a whole picture, drawn with guidance and from words alone, says what its
                     # size takes (D233): one drawn beside reference pictures took more than its size.
-                    whole = answered and _guided(checked)
+                    # An answer in words says nothing of what a picture takes, and raises no figure.
+                    whole = answered and not answering and _guided(checked)
                     self._end_request(build, began, before, pixels if whole and not references else None,
                                       pixels + references if whole and references else None,
-                                      counts=whole or not references)
+                                      counts=not answering and (whole or not references))
             finally:
                 build.last_used = self.clock()
                 build.worker.release()
@@ -1474,7 +1617,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 return
             ran_and_failed = False
             try:
-                outputs = server.predict(body["model"], body.get("inputs"), self.gone)
+                outputs = server.predict(body["model"], body.get("inputs"), self.gone, body.get("ask"))
             except LookupError as exc:
                 self._send(404, {"error": {"message": str(exc)}})
             except BadInput as exc:

@@ -679,6 +679,163 @@ def predict_to_images_response(body: bytes) -> bytes:
 
 
 # ====================================================================================
+# OpenAI's chat request -> a build that answers in words (`predict`, D243)
+# ====================================================================================
+
+#: What the build is asked to do, said beside `model` and `inputs`.
+ANSWER = "answer"
+#: The most such a build generates for one answer (its task's shape, pytorch_tasks.json): an app's
+#: limit above it is carried as this — a limit is the most, never a promise.
+ANSWER_MOST_TOKENS = 2048
+#: Chat fields that need nothing carried when they say this.
+_ANSWER_DEFAULTS = {"n": (1,), "stream": (False,), "stream_options": (None,), "tools": (None, []),
+                    "tool_choice": (None, "none"), "response_format": (None, {"type": "text"}),
+                    "parallel_tool_calls": (True, False), "logprobs": (None, False), "stop": (None,)}
+_ANSWER_HARMLESS = frozenset({"user", "metadata", "store"})
+
+
+def _answer_parts(content: Any, role: str, missing: _Missing) -> tuple[str, list[str]]:
+    """A message's words and its pictures (base64, from the `data:` addresses they were sent in).
+    A picture sent any other way is refused whatever the app allows: an answer about fewer
+    pictures than were sent is an answer about something else."""
+    if content is None:
+        return "", []
+    if isinstance(content, str):
+        return content, []
+    if not isinstance(content, list):
+        raise ValueError(f"a {role} message's `content` is text or a list of parts")
+    words: list[str] = []
+    pictures: list[str] = []
+    for part in content:
+        kind = part.get("type") if isinstance(part, dict) else None
+        if kind == "text" and isinstance(part.get("text"), str):
+            words.append(part["text"])
+        elif kind == "image_url":
+            url = part.get("image_url")
+            url = url.get("url") if isinstance(url, dict) else url
+            if not isinstance(url, str) or not url.startswith("data:") or ";base64," not in url:
+                raise Unsupported(["a picture not sent inside the request (send each as a `data:` address)"])
+            if role != "user":
+                raise Unsupported([f"a picture in a {role} message"])
+            pictures.append(url.split(";base64,", 1)[1])
+        else:
+            raise Unsupported([f"a {role} message's content part {kind!r}"])
+    return "\n".join(words), pictures
+
+
+def chat_to_answer_request(body: bytes, *, lenient: bool = False,
+                           default_max_tokens: int = DEFAULT_MAX_TOKENS) -> tuple[bytes, list[str]]:
+    """An OpenAI chat request as `{"model", "ask": "answer", "inputs": {"messages", "max_tokens"}}`
+    for a build that answers in words about what it is shown (D243). A stream, a tool, a picture
+    not inside the request, or a message of a role it does not read is refused whatever the app
+    allows; a sampling setting is refused by name, or dropped where the app allows: such a build
+    answers the same to the same."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("the body is not a JSON object")
+    if asked.get("stream"):
+        # Anything a reader takes for a stream, not `true` alone: never dropped into a whole answer.
+        raise Unsupported(["stream (this build's answer comes whole)"])
+    if asked.get("tools") or asked.get("functions"):
+        raise Unsupported(["tools (this build answers in words; it calls nothing)"])
+    said = asked.get("messages")
+    if not isinstance(said, list) or not said:
+        raise ValueError("`messages` is the conversation to answer")
+    messages: list[dict[str, Any]] = []
+    for message in said:
+        role = message.get("role") if isinstance(message, dict) else None
+        if role == "developer":
+            role = "system"
+        if role not in ("system", "user", "assistant"):
+            raise Unsupported([f"a message of role {role!r}"])
+        if message.get("tool_calls"):
+            raise Unsupported(["an assistant message that calls tools"])
+        words, pictures = _answer_parts(message.get("content"), role, _Missing(lenient))
+        messages.append({"role": role, "content": words, **({"images": pictures} if pictures else {})})
+    missing = _Missing(lenient)
+    limit = asked.get("max_completion_tokens", asked.get("max_tokens"))
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValueError("`max_tokens` is a whole number of at least 1")
+    for key, value in asked.items():
+        if key in ("model", "messages", "max_tokens", "max_completion_tokens", "functions") or key in _ANSWER_HARMLESS:
+            continue
+        if key in _ANSWER_DEFAULTS and value in _ANSWER_DEFAULTS[key]:
+            continue
+        missing.add(key)
+    dropped = missing.done()
+    # No limit named is the build's own; one above the most it generates is carried as that most.
+    inputs: dict[str, Any] = {"messages": messages}
+    if limit is not None:
+        inputs["max_tokens"] = min(limit, ANSWER_MOST_TOKENS)
+    return _dumps({"model": asked.get("model"), "ask": ANSWER, "inputs": inputs}), dropped
+
+
+def answer_to_chat_response(body: bytes, model: str) -> bytes:
+    """Such a build's answer as an OpenAI chat completion, with its counts as the usage."""
+    answer = json.loads(body)
+    outputs = answer.get("outputs") if isinstance(answer, dict) else None
+    if not isinstance(outputs, dict) or not isinstance(outputs.get("text"), str):
+        raise ValueError("the build's answer holds no words")
+    prompt = outputs.get("prompt_tokens") if isinstance(outputs.get("prompt_tokens"), int) else 0
+    completion = outputs.get("completion_tokens") if isinstance(outputs.get("completion_tokens"), int) else 0
+    return _dumps({
+        "id": f"chatcmpl-{uuid.uuid4().hex}", "object": "chat.completion", "created": int(time.time()), "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": outputs["text"]},
+                     "finish_reason": "length" if outputs.get("stopped") == "length" else "stop"}],
+        "usage": {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}})
+
+
+class _Whole:
+    """An answer that is no stream, handed to code that reads one: passed on as it came."""
+
+    def feed(self, chunk: bytes) -> bytes:
+        return chunk
+
+    def final_tail(self) -> bytes:
+        return b""
+
+    def finish_stream(self) -> bytes:
+        return b""
+
+
+class AnswerTranslation:
+    """One chat request carried to a build that answers through its `predict`, and back (D243)."""
+
+    target_path = PREDICT_PATH
+
+    def __init__(self, source_path: str, tag: str, *, lenient: bool, default_max_tokens: int = DEFAULT_MAX_TOKENS):
+        self.source_path, self.tag, self.lenient = source_path, tag, lenient
+        self.default_max_tokens = default_max_tokens
+        self.dropped: list[str] = []
+        self.include_usage = False
+
+    def request(self, body: bytes) -> bytes:
+        out, self.dropped = chat_to_answer_request(body, lenient=self.lenient, default_max_tokens=self.default_max_tokens)
+        return out
+
+    def response(self, body: bytes) -> bytes:
+        return answer_to_chat_response(body, self.tag)
+
+    def stream(self) -> Any:
+        # Never reached: a request that asks for a stream is refused as it is translated. An
+        # answer passed through whole, should a reader of streams ever ask.
+        return _Whole()
+
+    def error(self, body: bytes) -> bytes:
+        return error_into(CHAT_PATH, body)
+
+
+def answer_unsupported(body: bytes) -> list[str]:
+    """What a chat request carries that such a build cannot take, without translating it for a host."""
+    try:
+        return chat_to_answer_request(body, lenient=True)[1]
+    except Unsupported as refused:
+        return refused.fields
+    except (ValueError, TypeError, AttributeError):
+        return ["the body"]
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 

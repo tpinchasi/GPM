@@ -534,7 +534,13 @@ def test_the_models_screen_is_not_drawn_again_under_a_field_being_typed_into(ren
         page.until("!!__panel('Add a trained model') && !!__field('Comes as')", within=30, what="the page")
         page.js("__pick(__field('Comes as').querySelector('select'), 'container')")
         page.until("!!__field('Image, by digest')", within=30, what="the container form")
+        # A headless page is not always the focused one, and a field in an unfocused page does not
+        # become the active element reliably — this test failed about one run in two, here and in
+        # CI. The browser is told to treat the page as focused, and the field is waited for.
+        page.call("Emulation.setFocusEmulationEnabled", enabled=True)
         page.js("window.__field('Image, by digest').querySelector('input').focus(); true")
+        page.until("document.activeElement === __field('Image, by digest').querySelector('input')", within=10,
+                   what="the field to take the focus")
         page.js("handleFrame('event: status\\ndata: ' + JSON.stringify(state.status)); true")
         assert page.js("document.activeElement === __field('Image, by digest').querySelector('input')")
         page.js("document.activeElement.blur(); window.__before = __panel('Add a trained model');"

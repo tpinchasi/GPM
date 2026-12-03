@@ -21,11 +21,14 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import openai_api
-from .base import IMAGE, PREDICT, EngineOption, Health, Occupancy, PullResult, RequestFacts
+from .base import CHAT, IMAGE, PREDICT, EngineOption, Health, Occupancy, PullResult, RequestFacts
 
 #: The one path a trained model is asked on (D178).
 PREDICT_PATH = "/v1/predict"
 PREDICT_PATHS = frozenset({PREDICT_PATH})
+#: OpenAI's chat path: a `pytorch` build that answers in words takes it by translation (D243).
+CHAT_PATH = "/v1/chat/completions"
+_COMPLETION_TOKENS = re.compile(rb'"completion_tokens"\s*:\s*(\d{1,9})\b')
 #: The fields the pool reads, each held to D141's once-and-in-one-spelling rule.
 _READ = frozenset({"model", "inputs"})
 
@@ -220,7 +223,9 @@ class PytorchEngine(TrainedModelEngine):
     name: ClassVar[str] = "pytorch"
     #: A text-to-image build's pictures are asked for in OpenAI's format too, and translated to
     #: its predict (S21): the build says which it serves (`Variant.kinds`).
-    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE})
+    #: And a build whose pipeline holds a model that answers in words is asked on OpenAI's chat
+    #: path, translated to its predict too (D243) — where the build says so.
+    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
     default_port: ClassVar[int] = 8192
@@ -233,3 +238,30 @@ class PytorchEngine(TrainedModelEngine):
     build_tag_hint: ClassVar[str] = (
         "a name of your choosing, `my-model` or `owner/my-model`; the repositories are the build's `weights` (D216)"
     )
+
+    # --- a chat request, answered through predict (D243) ---
+
+    def translates(self, path: str) -> bool:
+        return path == CHAT_PATH
+
+    def unsupported(self, path: str, body: bytes) -> list[str]:
+        from .. import translate
+
+        return translate.answer_unsupported(body)
+
+    def translation(self, path: str, tag: str, *, lenient: bool, default_max_tokens: int, stream: bool) -> Any:
+        from .. import translate
+
+        if path != CHAT_PATH:
+            # A picture path: the pool's own mapping to predict, as before this engine had one (S21).
+            return translate.Translation(path, lenient=lenient, default_max_tokens=default_max_tokens)
+        return translate.AnswerTranslation(path, tag, lenient=lenient, default_max_tokens=default_max_tokens)
+
+    def kind_of(self, path: str) -> Optional[str]:
+        return CHAT if path == CHAT_PATH else super().kind_of(path)
+
+    def usage(self, path: str, tail: bytes) -> tuple[Optional[int], Optional[float]]:
+        """The tokens an answer in words generated, from the build's own count — the last it says,
+        read from the end of the answer, which may be all the router kept of it; a picture has none."""
+        found = _COMPLETION_TOKENS.findall(tail)
+        return (int(found[-1]) if found else None), None

@@ -99,6 +99,19 @@ balance is counted down from (a typed balance can be older than the retention).
   restart), and a Hebrew recording was then transcribed through the pool and through an app built on it
   outside this repository (a chat agent over chat, transcription and pictures); with Gemma and FLUX 3
   both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
+- **D243 — a build answers in words from a model its pipeline already holds** (2026-12-03, owner: "i want
+  gemma to delegate image comprehention to qwen-vl", "the same engine have all the needed APIs"). A
+  `pytorch` text-to-image build that says `serves: [predict, image, chat]` answers chat requests, pictures
+  inside them, from the vision-language model it already holds as its text encoder: `ask: answer` on its
+  `predict`, by the engine's own translation of OpenAI's chat path; one request at a time in the build;
+  without sampling. gpm-server 0.80.0, gpm-agent 0.37.0. **Checked live** on the Mac with FLUX 3 (its
+  encoder a 4B Qwen3-VL): a picture question answered in 5 s through the router, a plain one in under a
+  second, and the same build drew after. **Not checked**: Hebrew — it misread Hebrew lettering twice; a
+  long conversation; more than one picture. **Found on the way**: a build's remembered figures were kept
+  under a digest that a new plan field changed — twice in one day — so the Mac forgot what it had measured
+  and refused a drawing; the digest is now of how a build is loaded alone. **Seen, not fixed**: for a few
+  seconds while a build loads on its first request, the host goes `ready -> preparing (model set not on
+  disk)` and every request for it is answered `no_eligible_host`.
 - **D242 — a text-to-image build draws from pictures sent in** (2026-12-03, owner: "build it for both flux
   3 and gemini"; Gemini's already did, D231). **Merged** (#154):
   `/v1/images/edits` as JSON reaches a `pytorch` build as its `predict` with an `images` input, for the
@@ -317,6 +330,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 |---|---|
 | 2026-12-03 | **D241, the console's Try a model screen** (owner: "a new tab that allows me to test different model directly"), built, reviewed independently (loopback read from a listener's host itself; addresses rebuilt from their parts; the admin key refused; odd answers drawn), full suite 3849 passed, merged (#152) and the pool restarted on it. FLUX 3 picked by the owner over six other picture models and the rest removed from the Mac. A separate app on top of the pool (a chat agent) built outside this repository at the owner's word. |
 | 2026-12-03 | **D242, reference pictures for a text-to-image build** (owner: "if i want some figure to look like another figure from a image i add"), built on `feat/reference-pictures`, reviewed independently (a 40,000,000x1 picture cost 2.3 GB to read; `image` means other things in other pipelines; a build that takes none was loaded before refusing; an edit with no size was counted higher each run; a mask was dropped where drops were allowed — all fixed), and checked live with FLUX 3 on the Mac, which found one more: the new input made the engine forget the machine's measured sizes, so it refused to load the build — fixed, earlier records are read. Full suite 3873 passed. `mac-whisper` enabled at the owner's word. Merged (#154) at the owner's word and the pool restarted on main. The app built on the pool outside this repository gained pictures to draw from (attached, or fetched by the app from a link), a recording routed by the language heard, and the stages of a turn shown as they happen (D242). |
+| 2026-12-03 | **D243, a picture build's own reader answers chat requests**: the owner asked that the chat model delegate picture understanding to the vision-language model FLUX 3 already holds, in the same engine. Probed by hand first at the owner's word (it answers; 12–20 tokens a second), then built, reviewed independently and checked live through the pool. The app built on the pool outside this repository gained web search and picture search (a search API of the owner's choosing), a look-at-the-picture step answered by this build, and the stages of a turn shown as they happen. |
 | 2026-12-02 | **D237–D240 built, reviewed and checked live** while the owner was away (approvals given beforehand): FLUX.2 [klein] 9B in turns, Z-Image-Turbo by its loaded size, FLUX 3 Image Klein as a modular pipeline with torchvision (PyTorch 2.15.0.1). Each drew the plane from behind. #149 merged; a CI race in a server test fixed. |
 | 2026-12-02 | **D236** on the owner's "any model i use, i need to adjust the code? this is not acceptable": what a `pytorch` build may be is read from the locked libraries by a tool, not kept by hand. FLUX.2 [klein] 4B through the pool by a catalog entry alone: both pictures right, the plane from behind at last (29 s). The independent review found diffusers' renamed `CLIPFeatureExtractor`, the chat-template risk unnamed and D216's processor clause dropped silently: all fixed. CI: docs-only pull requests skip the tests (#147). FLUX.1-schnell removed from the Mac. |
 | 2026-12-02 | **D235 checked through the pool** (pictures drawn 2026-12-01): FLUX.1-schnell's two pictures and three more seeds of the plane drawn on `~/gpm-pool` (24.75 GB held, 7.71 GB a 1024² picture, 80–132 s); the bedtime picture right, the plane from behind never. SpaceGarage stopped and left stopped at the owner's word. Recorded (docs only). |

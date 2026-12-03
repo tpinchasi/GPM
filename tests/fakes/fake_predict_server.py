@@ -34,6 +34,14 @@ class FakePredictServer:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
         inputs = body.get("inputs") or {}
+        if body.get("ask") == "answer" and not 1 <= inputs.get("max_tokens", 512) <= 2048:
+            # As the real server holds it to its task's shape.
+            return JSONResponse({"error": {"message": "max_tokens is from 1 to 2048", "type": "bad_input"}}, status_code=400)
+        if body.get("ask") == "answer":
+            # A build that answers in words (D243): its words, and the tokens it counted.
+            return JSONResponse({"model": body.get("model"), "outputs": {
+                "text": "two children on a yellow cover", "prompt_tokens": 600, "completion_tokens": 7,
+                "stopped": "stop", "seconds": 0.5}})
         if "prompt" in inputs:
             # A text-to-image build (D216): its picture as base64 PNG, and what it drew it at.
             return JSONResponse({"model": body.get("model"), "outputs": {
