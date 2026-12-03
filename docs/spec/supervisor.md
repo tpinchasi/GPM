@@ -261,7 +261,8 @@ connection of its own, and again before every `GET /pool/stats`:
   (`owned`, `rented`, `hosted`) and provider (a rented host's connection, a hosted API itself) and
   kind: requests and how each ended, refusals for money, borrowed, tokens in and out, latency as a
   count, sum, largest and a fixed-bucket histogram (24 edges from 25 ms to 10 min, and one above),
-  worker time, queue wait, hosted cost.
+  worker time, queue wait, hosted cost, and the answer cache's hits and misses (D248). A hit is a
+  request answered, but no machine's time: it is in neither latency nor worker time nor queue.
 - `stats_rented_hourly` — per UTC hour, host, lease and connection, with the lease's workload: what
   the ledger's running totals rose by in that hour, estimate and reported apart. A total that went
   down was re-based and takes nothing back. Readers count the higher of the two, as caps do.

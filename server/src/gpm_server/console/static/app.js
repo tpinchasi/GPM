@@ -6503,6 +6503,8 @@ const DASH_TABS = [
     about: "Your own machines, each rented provider account and each hosted API: spend over time, requests, errors, and refusals for money." },
   { id: "models", label: "Models", by: "model",
     about: "Each model apps asked for: requests, latency and tokens. Rented machines' cost is per machine, not per model, so it is in the totals only." },
+  { id: "cache", label: "Answer cache", by: "model",
+    about: "Answers the pool gave again from what it kept for a session (D245) — no machine ran and nothing was paid — against those it could have kept and did not have yet. What a hit saved is an estimate: an answer of the same model, in the same range, on a machine." },
 ];
 const DASH_RANGES = [["24h", "24 h"], ["7d", "7 d"], ["30d", "30 d"]];
 const dash = { range: "24h" };
@@ -6614,8 +6616,17 @@ function tile(label, value, note) {
     note ? el("div", { class: "muted small-text" }, note) : null);
 }
 
-function dashTiles(stats) {
+function dashTiles(stats, tab) {
   const t = stats.totals;
+  if (tab === "cache") {
+    return el("div", { class: "tiles" },
+      tile("Hits", count(t.cache_hits), "given from what was kept"),
+      tile("Misses", count(t.cache_misses), "answered by a machine, not yet kept"),
+      tile("Hit rate", t.cache_hit_rate === null || t.cache_hit_rate === undefined ? "—" : `${(100 * t.cache_hit_rate).toFixed(1)}%`,
+        "of the requests that could be kept"),
+      tile("Machine time saved", t.cache_saved_s === null ? "—" : millis(1000 * t.cache_saved_s), "estimated"),
+      tile("Cost saved", usd(t.cache_saved_usd), "estimated · hosted APIs"));
+  }
   return el("div", { class: "tiles" },
     tile("Requests", count(t.requests), `${count(t.ok)} answered`),
     tile("Errors", count(t.errors), `${share(t.errors, t.requests)} · ${count(t.status_5xx)} 5xx, ${count(t.status_4xx)} 4xx`),
@@ -6647,6 +6658,14 @@ const DASH_COLUMNS = {
     ["Refused for money", (s) => (s.totals.out_of_funds ? el("span", { class: "warn-text" }, count(s.totals.out_of_funds)) : "0")],
     ["p95", (s) => millis(s.totals.p95_ms)], ["Hosted", (s) => usd(s.totals.hosted_usd)], ["Rented", (s) => usd(s.totals.rented_usd)],
     ["Per 1k tokens out", (s) => perThousand(s.totals.cost_usd, s.totals.tokens_out)]],
+  cache: [
+    ["Model", (s) => el("span", { class: "mono" }, s.label)],
+    ["Hits", (s) => count(s.totals.cache_hits)], ["Misses", (s) => count(s.totals.cache_misses)],
+    ["Hit rate", (s) => (s.totals.cache_hit_rate === null || s.totals.cache_hit_rate === undefined ? "—"
+      : `${(100 * s.totals.cache_hit_rate).toFixed(1)}%`)],
+    ["Machine time saved (est.)", (s) => (s.totals.cache_saved_s === null ? "—" : millis(1000 * s.totals.cache_saved_s))],
+    ["Cost saved (est.)", (s) => usd(s.totals.cache_saved_usd)],
+    ["Requests in all", (s) => count(s.totals.requests)]],
   models: [
     ["Model", (s) => el("span", { class: "mono" }, s.label)], ["Requests", (s) => count(s.totals.requests)], ["Errors", errorsCell],
     ["p50", (s) => millis(s.totals.p50_ms)], ["p95", (s) => millis(s.totals.p95_ms)],
@@ -6675,6 +6694,9 @@ function dashCharts(tab, stats) {
     return [chart(`Spend per ${per}, by provider`, "cost_usd", usd), chart(`Requests per ${per}, by provider`, "requests", count),
       chart(`Refused for money, per ${per}`, "out_of_funds", count)];
   }
+  if (tab === "cache") {
+    return [chart(`Hits per ${per}, by model`, "cache_hits", count), chart(`Misses per ${per}, by model`, "cache_misses", count)];
+  }
   return [chart(`Requests per ${per}, by model`, "requests", count), chart(`p95 latency per ${per}, by model`, "p95_ms", millis)];
 }
 
@@ -6682,7 +6704,12 @@ screens.dashboards = async () => {
   const tab = DASH_TABS.find((t) => t.id === (state.sub || "apps")) || DASH_TABS[0];
   const range = dash.range;
   const stats = await api.stats({ range, bucket: range === "30d" ? "day" : "hour", by: tab.by });
-  const each = { apps: "Each app", hosts: "Each host", providers: "Each provider", models: "Each model" }[tab.id];
+  const each = { apps: "Each app", hosts: "Each host", providers: "Each provider", models: "Each model", cache: "Each model" }[tab.id];
+  // On the cache's tab, the table has only the models whose requests it could keep; the charts keep
+  // every series, so a model has the colour it has on every other tab.
+  const cacheEmpty = tab.id === "cache" && !(stats.totals.cache_hits || stats.totals.cache_misses);
+  const tableOf = tab.id === "cache"
+    ? { ...stats, series: stats.series.filter((s) => s.totals.cache_hits || s.totals.cache_misses) } : stats;
   return [
     el("h1", {}, "Dashboards"),
     el("nav", { class: "tabs", "aria-label": "Dashboards" }, DASH_TABS.map((t) => el("a", {
@@ -6694,16 +6721,20 @@ screens.dashboards = async () => {
         onclick: () => { dash.range = value; render(); } }, label)),
       el("button", { class: "small", onclick: () => render() }, "Refresh"),
       el("span", { class: "muted small-text" }, stats.folded_to ? `counted up to ${clock(stats.folded_to)}` : "nothing counted yet")),
-    dashTiles(stats),
+    dashTiles(stats, tab.id),
+    cacheEmpty
+      ? el("p", { class: "muted" }, "No request in this range was one the pool could keep: the answer cache is off "
+        + "(pool.answer_cache in the configuration), or no app named a session (X-GPM-Session) on a kind it keeps.") : null,
     el("div", { class: "charts" }, dashCharts(tab.id, stats)),
     el("h2", {}, each),
-    dashTable(tab.id, stats),
+    cacheEmpty ? null : dashTable(tab.id, tableOf),
     stats.notes.length ? el("ul", { class: "muted small-text" }, stats.notes.map((n) => el("li", {}, n))) : null,
     el("p", { class: "muted small-text" },
       `Kept: each request ${stats.retention.keep_requests_days ?? "for ever"} days, the hourly stats `
       + `${stats.retention.keep_rollups_days ?? "for ever"} days (stats in the configuration). Latency percentiles are read from `
       + "fixed buckets, so each is within its bucket's width of the true value. Rented cost is the higher of the pool's estimate "
-      + "and the provider's figure, as caps count it. Named app keys are made on the Workloads screen."),
+      + "and the provider's figure, as caps count it. Named app keys are made on the Workloads screen."
+      + (tab.id === "cache" ? " Answers an app's own SDK gave from its machine's files (cache_dir) never reach the pool and are not counted here." : "")),
   ];
 };
 
