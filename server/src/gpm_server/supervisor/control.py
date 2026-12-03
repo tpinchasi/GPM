@@ -555,10 +555,15 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             # The page may keep the admin key in the browser (D137), so nothing but its own script
             # ever runs on it: no inline script, no other origin's, no framing. Images may come
             # from a provider's own site (its logo, D134) — an image runs nothing.
+            # "Try a model" (D241) sends an app's request to the router: that one address joins
+            # what the page may reach, where the screen is on, and a sound answered is played
+            # from the page's own memory (`blob:`), never from another site.
+            trying = supervisor.config.try_models()
+            reach = "'self'" + (f" {trying.router_url}" if trying is not None else "")
             response.headers["content-security-policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
-                "frame-ancestors 'none'; form-action 'self'"
+                f"img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src {reach}; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
             )
             response.headers["referrer-policy"] = "no-referrer"
             return response
@@ -855,10 +860,16 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # The plan chat's model (D204), or None: the console shows the chat only with one.
                 "plan_assistant": ({"model": supervisor.config.console.plan_assistant.model}
                                    if supervisor.config.console.plan_assistant is not None else None),
+                # "Try a model" (D241): where the page sends an app's request, or None where off.
+                "try_models": ({"router_url": trying.router_url}
+                               if (trying := supervisor.config.try_models()) is not None else None),
                 "catalog": {
                     name: [
                         {
                             "tag": variant.tag,
+                            # What it serves (D142): chat, transcribe, image … — what the
+                            # "Try a model" screen offers to ask of it.
+                            "kinds": sorted(variant.kinds()),
                             "requires": list(variant.requires),
                             "runtime_class": variant.runtime_class,
                             "enforces_schema": variant.enforces_schema,

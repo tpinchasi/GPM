@@ -189,6 +189,14 @@ It is served from a cached copy, never by asking a third party while the app wai
  "detail": "rented host outbid; re-bidding on the same machine"}
 ```
 
+**A browser is answered only from the console's address** (D241). The router sends
+`Access-Control-Allow-Origin` — and answers a browser's preflight — only for an `Origin` listed in
+the operator's `console.try_models.console_origins`, which is how the console's *Try a model*
+screen sends a request as an app. A web app in a browser at any other address cannot read the
+router's answers: call the pool from the app's server, where its key also belongs. A client that
+sends no `Origin` — every SDK — is answered exactly as before. An engine's own `Access-Control-*`
+response headers are never relayed, to anyone: the router alone says which browsers may read.
+
 ## 3. Keys
 
 - **App key** — permits inference and `GET /pool/status`. Nothing else.

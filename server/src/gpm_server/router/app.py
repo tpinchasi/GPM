@@ -63,6 +63,7 @@ from ..serving_plan import (
 )
 from ..state import RouterState, open_database
 from . import realtime
+from .browser import ConsoleOrigin
 from .budgets import days_in_month, period_starts
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
@@ -778,6 +779,13 @@ def create_app(
         openapi_url=None,
     )
     app.state.pool = state
+
+    def _console_origins() -> frozenset[str]:
+        trying = state.config.try_models()
+        return frozenset(trying.console_origins) if trying is not None else frozenset()
+
+    # The console's "Try a model" screen asks from the operator's browser (D241).
+    app.add_middleware(ConsoleOrigin, origins=_console_origins)
 
     @app.get("/pool/status")
     async def pool_status(request: Request) -> Response:

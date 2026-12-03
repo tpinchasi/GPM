@@ -612,6 +612,20 @@ def _is_loopback(base_url: str) -> bool:
         return False
 
 
+def _listens_on_loopback(host: str) -> bool:
+    """Whether a listener bound to `host` is reachable from this machine only. The host itself is
+    read, not an address made from it: `::` (every interface) and an empty host (the same) made an
+    address with no host in it, which was taken for loopback — a listener on every interface
+    with no TLS asked of it (found in D241's review)."""
+    bare = host.strip().strip("[]")
+    if bare == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(bare).is_loopback
+    except ValueError:
+        return False
+
+
 class AgentConfig(BaseModel):
     """Where this host's agent answers (docs/spec/host-agent.md). The pool dials it, under the
     same rule as the engine: a bearer key never crosses a network in clear text by accident.
@@ -836,7 +850,7 @@ class ListenConfig(BaseModel):
 
     @model_validator(mode="after")
     def _tls_off_loopback(self) -> "ListenConfig":
-        off_loopback = not _is_loopback(f"http://{self.host}")
+        off_loopback = not _listens_on_loopback(self.host)
         if off_loopback and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "listening off loopback requires TLS: a bearer key over plain HTTP is a "
@@ -860,7 +874,7 @@ class ControlConfig(BaseModel):
 
     @model_validator(mode="after")
     def _tls_off_loopback(self) -> "ControlConfig":
-        if not _is_loopback(f"http://{self.host}") and not (self.tls_certfile and self.tls_keyfile):
+        if not _listens_on_loopback(self.host) and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "the control API off loopback requires TLS: it carries the admin key, which "
                 "can spend money"
@@ -1075,6 +1089,66 @@ class PlanAssistantConfig(BaseModel):
     timeout_s: float = Field(default=120.0, gt=0, le=900)
 
 
+class TryModelsConfig(BaseModel):
+    """The console's "Try a model" screen (D241): the operator's browser sends an app's request
+    to the router itself, with an app key typed into the page. For that the page must know where
+    the router is, and the router must answer a browser that came from the console's address."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The router's address as the operator's browser reaches it.
+    router_url: str
+    #: The console's address as the browser has it — scheme, host and port, nothing after: the
+    #: only origins the router answers a browser from another address for.
+    console_origins: list[str] = Field(min_length=1)
+
+    @field_validator("router_url")
+    @classmethod
+    def _an_address(cls, value: str) -> str:
+        return _origin_of(value, "console.try_models.router_url")
+
+    @field_validator("console_origins")
+    @classmethod
+    def _origins(cls, values: list[str]) -> list[str]:
+        return [_origin_of(value, "console.try_models.console_origins") for value in values]
+
+
+def _bracketed(host: str) -> str:
+    """A host as it is written in an address: an IPv6 one in brackets."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+_HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+
+
+def _origin_of(value: str, where: str) -> str:
+    """An address as a browser writes an origin — `scheme://host[:port]`, lower-cased, the
+    scheme's own port left out (a browser never writes `:443` for https) — or a refusal. Made
+    again from its parts, never kept as typed: it is written into a response header and into the
+    console's Content-Security-Policy, where a space or a `;` would be another directive."""
+    refusal = ValueError(f"{where}: {value!r} is not an address like https://pool.example:8443 — "
+                         "http or https, a host, a port where it is not the scheme's own, nothing after")
+    try:
+        parsed = urlparse(value.strip())
+        port = parsed.port
+    except ValueError:
+        raise refusal from None
+    host = (parsed.hostname or "").lower()
+    if (parsed.scheme not in ("http", "https") or parsed.username is not None or parsed.password is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params
+            or port == 0 or parsed.netloc.endswith(":")):
+        raise refusal
+    try:
+        literal = ipaddress.ip_address(host)
+        host = f"[{literal.compressed}]" if literal.version == 6 else literal.compressed
+    except ValueError:
+        if not _HOST_NAME.fullmatch(host):
+            raise refusal from None
+    if port is None or port == {"http": 80, "https": 443}[parsed.scheme]:
+        return f"{parsed.scheme}://{host}"
+    return f"{parsed.scheme}://{host}:{port}"
+
+
 class ConsoleConfig(BaseModel):
     """The operator console's own settings."""
 
@@ -1082,6 +1156,9 @@ class ConsoleConfig(BaseModel):
 
     #: Unset: the chat is hidden, and the console says how to turn it on.
     plan_assistant: Optional[PlanAssistantConfig] = None
+    #: "Try a model" (D241). Unset: on where the router and the console both listen on loopback,
+    #: at those addresses; off anywhere else until the two addresses are stated. `false`: off.
+    try_models: Union[TryModelsConfig, Literal[False], None] = None
 
 
 class StatsConfig(BaseModel):
@@ -2404,6 +2481,26 @@ class PoolConfig(BaseModel):
         engine its agent may choose (D161)."""
         name = self.engine_of(host)
         return AUTO_ENGINES if name == AUTO_ENGINE else (name,)
+
+    def try_models(self) -> Optional[TryModelsConfig]:
+        """Where the console's "Try a model" screen sends requests and which browser origins the
+        router answers for it (D241) — None where it is off. Stated, it is as stated. Unstated,
+        it is on only where both listeners are on loopback: the router's own address, and the
+        console's under each name a browser has for this machine."""
+        stated = self.console.try_models
+        if stated is False:
+            return None
+        if stated is not None:
+            return stated
+        if not (_listens_on_loopback(self.listen.host) and _listens_on_loopback(self.control.host)):
+            return None
+        scheme = "https" if self.listen.tls_certfile else "http"
+        console = "https" if self.control.tls_certfile else "http"
+        names = dict.fromkeys([_bracketed(self.control.host.strip()), "127.0.0.1", "localhost"])
+        return TryModelsConfig(
+            router_url=f"{scheme}://{_bracketed(self.listen.host.strip())}:{self.listen.port}",
+            console_origins=[f"{console}://{name}:{self.control.port}" for name in names],
+        )
 
     def rented_engine(self) -> str:
         """Which engine hosts the pool rents run: `rented.engine`, or vLLM (D147). Rented

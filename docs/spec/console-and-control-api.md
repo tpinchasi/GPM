@@ -26,6 +26,19 @@
 - **The admin key is required on every control-API request**, sent as a header, never a cookie,
   with `Host` / `Origin` checked — on loopback too, because any web page open in the same
   browser can send requests to `127.0.0.1`. The app key is refused here, and every named app key (D193) with it.
+- **Try a model** (D241) sends one request **as an app**, from the operator's browser straight to
+  the router: a model of the set, what to ask of it (the kinds its builds serve — chat, a picture,
+  a transcription, speech, predict, embeddings, ranking), that kind's inputs, and an app key typed
+  into the page. The answer is drawn by what it says of itself — a picture, a sound or text, by
+  its content type and by what its JSON carries — with the status, the seconds and the pool's
+  `X-GPM-*` headers. It is a real request, counted and charged as that key's app. The app key is
+  held in the page's memory only (never stored, never sent to the control API); the admin key is
+  never sent to the router. `GET /pool/status` gives the screen `try_models.router_url` (null
+  where off) and each build's `kinds`. The router answers a browser only from
+  `console.try_models.console_origins` ([app-contract.md](app-contract.md) §2), and the page's
+  Content-Security-Policy lets it reach that one address beside its own. On by default where the
+  router and the control API both listen on loopback; elsewhere off until both addresses are
+  stated; `try_models: false` turns it off.
 - **Several providers** rent side by side (D129–D136). The **Providers** screen is where
   their accounts are managed, in one list with the hosted model APIs (S13): a card each, with its icon, credential state, quota, holdings and
   capabilities, and Add provider — choose, name, credential, test, save — with no restart
@@ -183,6 +196,6 @@ with live updates over server-sent events. It has no server-side session: the ad
 as a header on each call, and kept in the tab's `sessionStorage` — a reload keeps it, closing the
 tab forgets it — or, when the operator ticks **Keep me signed in on this browser**, in
 `localStorage` until **Sign out** (D137). The page is served with a Content-Security-Policy that
-lets no script run on it but its own. A screen drawn again — every status update, every action —
+lets no script run on it but its own, and reach no address but its own — and the router's, where **Try a model** is on (D241). A screen drawn again — every status update, every action —
 keeps the operator's scroll position — the page's, and that of any box that scrolls on its own, like
 the live feed — and shows no “Loading…” in between.
