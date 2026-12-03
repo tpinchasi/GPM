@@ -1075,6 +1075,50 @@ class PlanAssistantConfig(BaseModel):
     timeout_s: float = Field(default=120.0, gt=0, le=900)
 
 
+class TryModelsConfig(BaseModel):
+    """The console's "Try a model" screen (D241): the operator's browser sends an app's request
+    to the router itself, with an app key typed into the page. For that the page must know where
+    the router is, and the router must answer a browser that came from the console's address."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The router's address as the operator's browser reaches it.
+    router_url: str
+    #: The console's address as the browser has it — scheme, host and port, nothing after: the
+    #: only origins the router answers a browser from another address for.
+    console_origins: list[str] = Field(min_length=1)
+
+    @field_validator("router_url")
+    @classmethod
+    def _an_address(cls, value: str) -> str:
+        return _origin_of(value, "console.try_models.router_url")
+
+    @field_validator("console_origins")
+    @classmethod
+    def _origins(cls, values: list[str]) -> list[str]:
+        return [_origin_of(value, "console.try_models.console_origins") for value in values]
+
+
+def _bracketed(host: str) -> str:
+    """A host as it is written in an address: an IPv6 one in brackets."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _origin_of(value: str, where: str) -> str:
+    """`scheme://host[:port]`, lower-cased, as a browser writes an origin — or a refusal."""
+    parsed = urlparse(value.strip())
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or port == -1 or parsed.username
+            or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            or parsed.params or "*" in value):
+        raise ValueError(f"{where}: {value!r} is not an address like https://pool.example:8443 — "
+                         "a scheme, a host and a port, nothing after")
+    return f"{parsed.scheme}://{parsed.netloc.lower()}"
+
+
 class ConsoleConfig(BaseModel):
     """The operator console's own settings."""
 
@@ -1082,6 +1126,9 @@ class ConsoleConfig(BaseModel):
 
     #: Unset: the chat is hidden, and the console says how to turn it on.
     plan_assistant: Optional[PlanAssistantConfig] = None
+    #: "Try a model" (D241). Unset: on where the router and the console both listen on loopback,
+    #: at those addresses; off anywhere else until the two addresses are stated. `false`: off.
+    try_models: Union[TryModelsConfig, Literal[False], None] = None
 
 
 class StatsConfig(BaseModel):
@@ -2404,6 +2451,26 @@ class PoolConfig(BaseModel):
         engine its agent may choose (D161)."""
         name = self.engine_of(host)
         return AUTO_ENGINES if name == AUTO_ENGINE else (name,)
+
+    def try_models(self) -> Optional[TryModelsConfig]:
+        """Where the console's "Try a model" screen sends requests and which browser origins the
+        router answers for it (D241) — None where it is off. Stated, it is as stated. Unstated,
+        it is on only where both listeners are on loopback: the router's own address, and the
+        console's under each name a browser has for this machine."""
+        stated = self.console.try_models
+        if stated is False:
+            return None
+        if stated is not None:
+            return stated
+        if not (_is_loopback(f"http://{self.listen.host}") and _is_loopback(f"http://{self.control.host}")):
+            return None
+        scheme = "https" if self.listen.tls_certfile else "http"
+        console = "https" if self.control.tls_certfile else "http"
+        names = dict.fromkeys([_bracketed(self.control.host), "127.0.0.1", "localhost"])
+        return TryModelsConfig(
+            router_url=f"{scheme}://{_bracketed(self.listen.host)}:{self.listen.port}",
+            console_origins=[f"{console}://{name}:{self.control.port}" for name in names],
+        )
 
     def rented_engine(self) -> str:
         """Which engine hosts the pool rents run: `rented.engine`, or vLLM (D147). Rented

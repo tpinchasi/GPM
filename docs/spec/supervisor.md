@@ -697,6 +697,9 @@ console:
     model: "<a chat model of the pool>"        # served on the pool's own machines, never hosted-only
     max_tokens: 2048                           # 256 to 16384
     timeout_s: 120
+  try_models:                                  # D241; absent: on where both listeners are on loopback, off elsewhere; false: off
+    router_url: "https://pool.example:8443"    # the router, as the operator's browser reaches it
+    console_origins: ["https://console.example:8444"]  # the console's address(es): the only origins the router answers a browser for
 ```
 
 The numbers are illustrative defaults, not recommendations for any particular hardware.

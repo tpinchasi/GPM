@@ -317,3 +317,10 @@ table.dash-table th[scope=row] { font-weight: 400; text-transform: none; letter-
 dialog:has(.side-by-side) { max-width: min(1000px, 95vw); width: 95vw; }
 .plan-chat { margin: 6px 0 10px; }
 .plan-chat textarea { width: 100%; box-sizing: border-box; font: inherit; }
+
+/* Try a model (D241) */
+.try-answer { margin-top: 14px; }
+.try-picture { max-width: 100%; max-height: 70vh; border-radius: 6px; display: block; margin: 6px 0 10px; }
+.try-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; font-size: inherit; }
+.try-answer audio { display: block; margin: 6px 0 10px; width: 100%; max-width: 520px; }
+.field textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }

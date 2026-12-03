@@ -6821,6 +6821,290 @@ screens.config = async () => {
   ];
 };
 
+// --- try a model (D241) ---
+//
+// An app's request, sent from this page straight to the router with an app key typed here: what
+// an app would get, shown as what it is — a picture, a sound or text — by what the answer says of
+// itself (its content type, and what its JSON carries). The app key is held in this page's memory
+// only: never stored, never sent to the control API, gone on a reload or Sign out. The admin key
+// never goes to the router.
+
+const tryDraft = { key: "", node: null, drawnFor: null, model: null, kind: null, asking: null, urls: [] };
+
+// What each kind of request is asked with, and on which path.
+const TRY_KINDS = {
+  chat: { label: "Chat", path: "/v1/chat/completions" },
+  image: { label: "Make a picture", path: "/v1/images/generations" },
+  transcribe: { label: "Transcribe a recording", path: "/v1/audio/transcriptions" },
+  speech: { label: "Speak text", path: "/v1/audio/speech" },
+  predict: { label: "Predict (a trained model's own inputs)", path: "/v1/predict" },
+  embed: { label: "Embeddings", path: "/v1/embeddings" },
+  rerank: { label: "Rank documents", path: "/v1/rerank" },
+};
+
+// What a model can be asked, from its builds in the catalog; one the catalog does not list is
+// chat and embeddings, as the router reads it.
+function tryKindsOf(status, model) {
+  const builds = (status.catalog || {})[model];
+  const kinds = builds ? [...new Set(builds.flatMap((build) => build.kinds || []))] : ["chat", "embed"];
+  return Object.keys(TRY_KINDS).filter((kind) => kinds.includes(kind));
+}
+
+// A base64 string's kind, by the first bytes it encodes — what a picture or a sound file starts with.
+const TRY_MAGIC = [
+  ["iVBORw0KGgo", "image/png"], ["/9j/", "image/jpeg"], ["R0lGOD", "image/gif"], ["UklGR", null],
+  ["SUQz", "audio/mpeg"], ["//uQ", "audio/mpeg"], ["//sw", "audio/mpeg"], ["T2dnUw", "audio/ogg"], ["ZkxhQw", "audio/flac"],
+];
+function tryMediaType(text) {
+  if (typeof text !== "string" || text.length < 64) return null;
+  for (const [starts, type] of TRY_MAGIC) {
+    if (!text.startsWith(starts)) continue;
+    if (type) return type;
+    // RIFF holds either: bytes 8–11 say which ("WEBP" or "WAVE"), characters 10–15 of the base64.
+    try { return atob(text.slice(0, 16)).slice(8, 12) === "WEBP" ? "image/webp" : "audio/wav"; } catch { return null; }
+  }
+  return null;
+}
+function tryBlobUrl(base64, type) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  tryDraft.urls.push(url);
+  return url;
+}
+
+// Every picture and sound a JSON answer carries, wherever it carries it: base64 that starts as a
+// media file does, or a `data:` address of one. Returns [{type, url}], in the answer's order.
+function tryMediaIn(value, found = []) {
+  if (typeof value === "string") {
+    const inline = /^data:((?:image|audio)\/[a-z0-9.+-]+);base64,(.+)$/i.exec(value);
+    const type = inline ? inline[1].toLowerCase() : tryMediaType(value);
+    if (type) {
+      try { found.push({ type, url: tryBlobUrl(inline ? inline[2] : value, type) }); } catch { /* not base64 after all */ }
+    }
+  } else if (Array.isArray(value)) {
+    for (const item of value) tryMediaIn(item, found);
+  } else if (value && typeof value === "object") {
+    for (const item of Object.values(value)) tryMediaIn(item, found);
+  }
+  return found;
+}
+
+// The words a JSON answer carries, in the shapes the pool's formats give them.
+function tryTextIn(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const partsText = (content) => typeof content === "string" ? content
+    : Array.isArray(content) ? content.map((part) => (part && typeof part.text === "string") ? part.text : "").join("") : "";
+  const texts = [];
+  for (const choice of payload.choices || []) texts.push(partsText(choice?.message?.content) || (typeof choice?.text === "string" ? choice.text : ""));
+  if (Array.isArray(payload.content)) texts.push(partsText(payload.content));  // Anthropic's format
+  if (typeof payload.text === "string") texts.push(payload.text);            // a transcription
+  if (typeof payload.output_text === "string") texts.push(payload.output_text);
+  const said = texts.filter(Boolean).join("\n\n");
+  return said || null;
+}
+
+// The answer as written, with long encoded media cut short so it can be read.
+function tryShortened(value) {
+  if (typeof value === "string") return value.length > 400 ? `${value.slice(0, 120)}… (${value.length} characters)` : value;
+  if (Array.isArray(value)) return value.length > 40 ? [...value.slice(0, 40).map(tryShortened), `… (${value.length} items)`] : value.map(tryShortened);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, tryShortened(v)]));
+  return value;
+}
+
+function tryMediaNode({ type, url }) {
+  return type.startsWith("image/") ? el("img", { src: url, alt: "The picture answered", class: "try-picture" })
+    : type.startsWith("video/") ? el("video", { src: url, controls: true, class: "try-picture" })
+    : el("audio", { src: url, controls: true });
+}
+
+// What to draw for an answer, by what the answer says it is.
+async function tryShow(response, seconds) {
+  const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const headers = [...response.headers.entries()].filter(([name]) => name.startsWith("x-gpm-"));
+  const facts = el("div", { class: "kv numbers" },
+    el("span", { class: "k" }, "status"), el("span", {}, `${response.status} in ${seconds.toFixed(1)} s`),
+    el("span", { class: "k" }, "content-type"), el("span", {}, type || "—"),
+    headers.flatMap(([name, value]) => [el("span", { class: "k" }, name), el("span", {}, value)]));
+  const parts = [];
+  if (type.startsWith("image/") || type.startsWith("audio/") || type.startsWith("video/")) {
+    const url = URL.createObjectURL(await response.blob());
+    tryDraft.urls.push(url);
+    parts.push(tryMediaNode({ type, url }));
+  } else if (type === "application/json" || type.endsWith("+json")) {
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      parts.push(el("p", { class: "error" }, `${payload?.error || response.status}${payload?.detail ? `: ${payload.detail}` : ""}`));
+    } else {
+      const media = tryMediaIn(payload);
+      // A picture given as a link (a hosted API's own): shown from where it is.
+      for (const item of payload?.data || []) {
+        if (typeof item?.url === "string" && item.url.startsWith("https://")) media.push({ type: "image/link", url: item.url });
+      }
+      const said = tryTextIn(payload);
+      parts.push(media.map(tryMediaNode), said ? el("pre", { class: "try-text" }, said) : null);
+    }
+    parts.push(el("details", {}, el("summary", {}, "The whole answer"),
+      el("pre", {}, JSON.stringify(tryShortened(payload), null, 2))));
+  } else {
+    const text = await response.text();
+    parts.push(el(response.ok ? "pre" : "p", { class: response.ok ? "try-text" : "error" }, text || "(an empty answer)"));
+  }
+  return [el("h2", {}, response.ok ? "Answered" : "Refused"), parts, facts];
+}
+
+function tryForm(status) {
+  const where = status.try_models.router_url;
+  const models = status.model_set || [];
+  if (!models.includes(tryDraft.model)) tryDraft.model = models[0] || null;
+  const answer = el("div", { class: "panel try-answer" }, el("p", { class: "muted" }, "Nothing asked yet."));
+  const inputs = el("div", {});
+  const send = el("button", { class: "primary" }, "Send");
+  const stop = el("button", { hidden: true }, "Stop");
+  const fields = {};
+
+  const text = (name, label, attrs = {}) => {
+    fields[name] = el(attrs.rows ? "textarea" : "input", { ...attrs });
+    return el("label", { class: "field" }, el("span", {}, label), fields[name]);
+  };
+  const drawInputs = () => {
+    for (const name of Object.keys(fields)) delete fields[name];
+    const kind = tryDraft.kind;
+    refill(inputs,
+      kind === "chat" ? text("prompt", "What to ask", { rows: 4 })
+      : kind === "image" ? [text("prompt", "What to draw", { rows: 4 }),
+          el("div", { class: "form-grid" }, text("size", "Size", { value: "1024x1024" }))]
+      : kind === "transcribe" ? el("div", { class: "form-grid" },
+          text("file", "A recording", { type: "file", accept: "audio/*,video/*" }),
+          text("language", "Its language (optional)", { placeholder: "en" }))
+      : kind === "speech" ? [text("prompt", "What to say", { rows: 4 }),
+          el("div", { class: "form-grid" }, text("voice", "Voice (optional)", {}))]
+      : kind === "embed" ? text("prompt", "Text", { rows: 3 })
+      : kind === "rerank" ? [text("query", "The question", {}), text("documents", "Documents, one a line", { rows: 5 })]
+      : kind === "predict" ? text("inputs", "inputs, as JSON", { rows: 6, class: "mono", spellcheck: "false" })
+      : el("p", { class: "muted" }, "This model serves nothing this screen can ask: a live voice session is opened by an app, not from here."));
+    if (fields.inputs) fields.inputs.value = '{\n  "prompt": ""\n}';
+    send.disabled = !TRY_KINDS[kind];
+  };
+  const kindSelect = el("select", { onchange: () => { tryDraft.kind = kindSelect.value; drawInputs(); } });
+  const drawKinds = () => {
+    const kinds = tryKindsOf(status, tryDraft.model);
+    if (!kinds.includes(tryDraft.kind)) tryDraft.kind = kinds[0] || null;
+    refill(kindSelect, kinds.map((kind) => el("option", { value: kind, selected: kind === tryDraft.kind }, TRY_KINDS[kind].label)));
+    kindSelect.disabled = kinds.length < 2;
+    drawInputs();
+  };
+  const modelSelect = el("select", { onchange: () => { tryDraft.model = modelSelect.value; drawKinds(); } },
+    models.map((model) => el("option", { value: model, selected: model === tryDraft.model }, model)));
+  const key = el("input", { type: "password", autocomplete: "off", placeholder: "an app key — not the admin key",
+    value: tryDraft.key, oninput: () => { tryDraft.key = key.value; } });
+  drawKinds();
+
+  // The request an app would send for this kind: its path, its body, and the body's type.
+  const request = () => {
+    const model = tryDraft.model;
+    const value = (name) => (fields[name]?.value || "").trim();
+    switch (tryDraft.kind) {
+      case "chat": return { json: { model, messages: [{ role: "user", content: value("prompt") }], stream: false } };
+      case "image": return { json: { model, prompt: value("prompt"), ...(value("size") ? { size: value("size") } : {}) } };
+      case "speech": return { json: { model, input: value("prompt"), ...(value("voice") ? { voice: value("voice") } : {}) } };
+      case "embed": return { json: { model, input: value("prompt") } };
+      case "rerank": return { json: { model, query: value("query"), documents: value("documents").split("\n").map((d) => d.trim()).filter(Boolean) } };
+      case "predict": return { json: { model, inputs: JSON.parse(value("inputs") || "{}") } };
+      case "transcribe": {
+        const file = fields.file.files[0];
+        if (!file) throw new Error("Choose a recording first.");
+        const form = new FormData();
+        form.append("model", model);
+        form.append("file", file, file.name);
+        if (value("language")) form.append("language", value("language"));
+        return { form };
+      }
+      default: throw new Error("Nothing to ask of this model from here.");
+    }
+  };
+
+  send.onclick = async () => {
+    for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);  // the answer before this one
+    let asked;
+    try {
+      if (!tryDraft.key.trim()) throw new Error("Type an app key first: the request is sent as that app's.");
+      asked = request();
+    } catch (error) {
+      refill(answer, el("p", { class: "error" }, error.message));
+      return;
+    }
+    const path = TRY_KINDS[tryDraft.kind].path;
+    const leaving = new AbortController();
+    tryDraft.asking = leaving;
+    send.disabled = true;
+    stop.hidden = false;
+    stop.onclick = () => leaving.abort();
+    const started = performance.now();
+    const waited = () => (performance.now() - started) / 1000;
+    const ticking = setInterval(() => refill(answer, el("p", { class: "muted" }, `Asked ${tryDraft.model} on ${path} — ${waited().toFixed(0)} s…`)), 1000);
+    refill(answer, el("p", { class: "muted" }, `Asking ${tryDraft.model} on ${path}…`));
+    try {
+      // To the router, with the app key alone: the admin key is never sent there.
+      const response = await fetch(where + path, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tryDraft.key.trim()}`, ...(asked.json ? { "Content-Type": "application/json" } : {}) },
+        body: asked.json ? JSON.stringify(asked.json) : asked.form,
+        signal: leaving.signal,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+      const shown = await tryShow(response, waited());
+      clearInterval(ticking);
+      refill(answer, shown);
+    } catch (error) {
+      clearInterval(ticking);
+      refill(answer, el("p", { class: "error" }, error.name === "AbortError" ? `Stopped after ${waited().toFixed(0)} s.`
+        : `The browser could not get an answer from the router at ${where} (${error.message}). Is it running there, and is this page's address among console.try_models.console_origins?`));
+    } finally {
+      clearInterval(ticking);
+      tryDraft.asking = null;
+      send.disabled = false;
+      stop.hidden = true;
+    }
+  };
+
+  return el("div", {},
+    el("div", { class: "panel" },
+      el("div", { class: "form-grid" },
+        el("label", { class: "field" }, el("span", {}, "App key"), key),
+        el("label", { class: "field" }, el("span", {}, "Model"), modelSelect),
+        el("label", { class: "field" }, el("span", {}, "What to ask of it"), kindSelect)),
+      inputs,
+      el("div", { class: "row" }, send, stop)),
+    answer);
+}
+
+screens.try = (status) => {
+  const about = [
+    el("h1", {}, "Try a model"),
+    el("p", { class: "muted" },
+      "One request, sent from this page to the router as an app would send it, and its answer shown as what it is: a picture, a sound or text. ",
+      "It is a real request: checked, counted and charged as the app whose key you type — make one for this on the Workloads screen. ",
+      "The key stays in this page's memory until you reload or sign out; it is never stored and never sent to the control API."),
+  ];
+  if (!status.try_models) {
+    tryDraft.node = null;
+    return [...about, el("div", { class: "panel" },
+      el("p", {}, "Off on this pool. The router or this console listens beyond this machine, so the two addresses a browser uses must be stated in the configuration:"),
+      el("pre", {}, 'console:\n  try_models:\n    router_url: "https://pool.example:8443"       # the router, as your browser reaches it\n    console_origins: ["https://console.example:8444"] # this page\'s address'))];
+  }
+  // Drawn once and kept: the screen is drawn again on every status update, and a typed prompt, a
+  // chosen file and an answer being listened to must stay as they are. Made again only when what
+  // it offers changes.
+  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog]);
+  if (!tryDraft.node || tryDraft.drawnFor !== drawnFor) {
+    if (tryDraft.asking) return [...about, tryDraft.node];  // never under a request in flight
+    tryDraft.node = tryForm(status);
+    tryDraft.drawnFor = drawnFor;
+  }
+  return [...about, tryDraft.node];
+};
+
 // --- shell ---
 
 async function render() {
