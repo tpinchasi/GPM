@@ -571,6 +571,142 @@ raises `PoolStreamInterrupted` rather than silently starting over.
 request and frees the worker immediately — which on a rented host means it stops costing the
 operator money. This is worth knowing if you are tempted to leave streams open.
 
+## The same answer again: sessions, the answer cache, repeatable pictures
+
+*From 0.16.0, with a pool of gpm-server 0.83.0 or later. An older pool answers as before: it keeps nothing, says neither `cached` nor `affinity`, and still draws a repeatable picture from its seed.*
+
+Name a session on your calls — one name per conversation or job — and the pool does three things
+for it. None of them changes what an answer is; they change what it costs to get it again.
+
+```python
+import uuid
+from gpm_client import PoolClient
+
+pool = PoolClient()
+session = uuid.uuid4().hex   # one per conversation; hard to guess where your app serves several people
+```
+
+### 1. A conversation stays on the machine that has read it
+
+An engine keeps what it has read of a conversation in the memory of the one machine that read it.
+The next turn is answered there in a fraction of the time, so the pool offers a session the machine
+that answered it last — among the machines it would be given anyway, and never by making it wait.
+
+```python
+history = [{"role": "system", "content": long_instructions}, {"role": "user", "content": "Hello"}]
+first = pool.chat("my-model", history, session_id=session)
+history += [{"role": "assistant", "content": first.content}, {"role": "user", "content": "And then?"}]
+second = pool.chat("my-model", history, session_id=session)
+
+print(first.affinity, second.affinity)   # new kept
+```
+
+`reply.affinity` is `"new"` (the session had no machine yet), `"kept"` (its machine answered),
+`"moved"` (another did: its own was busy or gone), or `None` — no session named, a name longer
+than 200 characters, a hosted API answered, the operator turned it off, or the answer was one the
+pool had kept (`reply.cached`), which no machine gave. Keep what does not change — instructions, tools — at the
+start of your messages and what changes at the end: an engine re-reads everything after the first
+difference.
+
+### 2. The same request is answered once
+
+Where the pool's operator keeps answers (`pool.answer_cache.enabled`), a request the session has
+already made is given its answer again — by no machine, at no cost, in milliseconds.
+
+```python
+first = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3", session_id=session)
+again = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3", session_id=session)
+
+print(first.cached, again.cached)        # False True
+assert again.text == first.text
+```
+
+The pool keeps an answer before it has finished giving it, so a call made the moment the first
+returns is already given the kept one.
+
+| The call | Kept by itself? |
+|---|---|
+| `transcribe()`, `embed()`, `rerank()`, `speech()` | Yes: the same request has the same answer. (`embed()` returns the vectors alone, so it has no `cached` to read; the saving is there all the same) |
+| `images()`, `edit_image()` | Only with `repeatable=True` (below), or a `seed` of your own |
+| `chat()`, `predict()` | No — say `cache="use"` where you know the answer is the same each time |
+| Anything streamed | Never |
+
+```python
+# A chat answer you know to be the same each time (no sampling, a fixed question about a fixed picture):
+described = pool.chat("my-vision-model", messages, session_id=session, cache="use")
+
+# This call only: do not give me what was kept, and keep nothing of it.
+fresh = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3", session_id=session, cache="off")
+```
+
+What is kept is yours alone. The pool names and seals each kept answer with keys worked out from
+**your app key and the session's name**: another key, or another session of yours, is never given
+it, and the pool's own operator cannot read it from the disk. It is kept a few hours from when it
+was first given. Two things follow:
+
+- **A session's name is part of the lock.** Whoever sends your key and a session's name is given
+  that session's answers — so where your app serves several people, give each conversation a name
+  nobody else can guess (`uuid.uuid4().hex`), and never one made from a user's name or a counter.
+- **A rotated key starts afresh.** Calls made with the new key find nothing the old key kept; they
+  are answered by a machine once and kept anew.
+
+"The same request" is the same model, the same body (a JSON body by its meaning, whatever its key
+order; an upload by its bytes) and the same options (`priority`, `keep_on`). A request with no
+`session_id` — or one whose session's name is longer than 200 characters — is never kept and never
+given a kept answer.
+
+### 3. A picture that is the same each time — or different, when you say so
+
+A picture model starts from random noise, so the same words give a different picture each time.
+The number that fixes the noise is the *seed*. `repeatable=True` works the seed out **from your
+request** — the words and the pictures it is drawn from — so there is nothing for you to store:
+
+```python
+same = dict(size="1024x1024", session_id=session, repeatable=True)
+
+first = pool.images("my-picture-model", "a lighthouse on a cliff at dusk", **same)
+again = pool.images("my-picture-model", "a lighthouse on a cliff at dusk", **same)
+assert again.pictures == first.pictures   # the same picture; `again.cached` is True where answers are kept
+
+# Another picture of the same request — and it, too, is the same every time it is asked for:
+other = pool.images("my-picture-model", "a lighthouse on a cliff at dusk", variation=1, **same)
+
+# Not repeatable (the default): a new picture each call, never kept.
+new = pool.images("my-picture-model", "a lighthouse on a cliff at dusk", size="1024x1024")
+```
+
+The same for a picture drawn from pictures you send:
+
+```python
+photo = open("children.jpg", "rb").read()
+drawn = pool.edit_image("my-picture-model", "the same two children, on a horse", [photo],
+                        session_id=session, repeatable=True)
+redo = pool.edit_image("my-picture-model", "the same two children, on a horse", [photo],
+                       session_id=session, repeatable=True, variation=1)      # "draw it again, differently"
+```
+
+| What you want | What you write |
+|---|---|
+| A new picture every time | nothing (the default) |
+| This exact picture again, later or after your app restarts | `repeatable=True` |
+| A different picture of the same request, itself repeatable | `repeatable=True, variation=1` (then `2`, `3`, ...) |
+| The picture drawn again rather than given from what was kept | `repeatable=True, cache="off"` |
+| A seed of your own | `seed=1234` (not together with `repeatable`) |
+
+So an app need not keep a picture to show it again: it keeps the *request* — the words, which
+pictures, which variation — and asks again. Within the hours an answer is kept the pool gives it
+back at once; after that the same seed draws it again. `picture_seed(prompt, images, variation)`
+gives the number itself, should you want to log it.
+
+Two limits. "The same picture" holds for the same build of the same model: a model the operator
+changes, or a different machine's build of it, may draw the request differently. And `repeatable`
+is for **the pool's own picture builds**, which draw from a `seed`: a hosted picture API may refuse
+a seed (the call is then refused, by name) or pass it over, and a picture it makes is kept only if
+it takes one.
+
+A picture given as a path is sent under the type its name says; given as bytes or an open file,
+under what its first bytes say (PNG, JPEG or WebP).
+
 ## What each answer tells you
 
 Response headers, on every call:
@@ -586,6 +722,8 @@ Response headers, on every call:
 | `X-GPM-Translated`, `X-GPM-Dropped` | On an answer translated between API formats: between which, and what was dropped at your asking |
 | `X-GPM-Route` | Which role of the workload's serving plan answered, and which source: `steady/rented`, `until_ready/shared`, `when_full/hosted-burst`, `substitute/<model>` (`reply.route`) |
 | `X-GPM-Substituted-For` | On an answer from a substitute model the workload's plan allows: the model you asked for (`reply.substituted_for`; the SDK also logs a warning once per client) |
+| `X-GPM-Affinity` | On an answer from a machine to a call that named a session: `kept`, `moved` or `new` (`reply.affinity`) |
+| `X-GPM-Cache` | `hit` where the pool gave an answer it had kept for the session (`reply.cached`), `miss` where a machine answered a call whose answer may be kept |
 | `X-GPM-Contract` | The contract version this pool speaks |
 
 `X-GPM-Served-Model` differing from your request is **by design**. If the operator has
@@ -617,7 +755,8 @@ Send these yourself on the transport path; `PoolClient` exposes `session_id` and
 
 | Header | What it does |
 |---|---|
-| `X-GPM-Session` | Groups your calls in the pool's request log, for an offline join later |
+| `X-GPM-Session` | Names the conversation or job a call belongs to (`session_id=`): groups your calls in the pool's request log, keeps a conversation on the machine that has read it, and is what a kept answer is kept under |
+| `X-GPM-Cache` | `use` or `off` (`cache=`): keep this call's answer though its kind is not kept by itself, or keep nothing of it and give it nothing kept |
 | `X-GPM-Deadline` | Epoch seconds or ISO-8601. After this instant the answer is useless to you; the pool drops the work rather than paying to finish it. You get `504 deadline_exceeded`, and it is never retried |
 | `X-GPM-Runtime-Class` | Pins the request to hosts serving that class of build — for a run that must not mix builds mid-way |
 | `X-GPM-Unsupported: drop` | Where the request must be translated to the other API format: what that format cannot carry is dropped rather than refused |

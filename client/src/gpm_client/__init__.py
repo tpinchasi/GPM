@@ -15,6 +15,7 @@ from .client import (
     Speech,
     Transcript,
     image_part,
+    picture_seed,
 )
 from .errors import (
     PoolAuthError,
@@ -34,6 +35,7 @@ __all__ = [
     "PoolAuthError",
     "PoolClient",
     "Pictures",
+    "picture_seed",
     "Prediction",
     "PoolError",
     "PoolOptionNotHonoured",

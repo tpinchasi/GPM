@@ -17,6 +17,7 @@ export GPM_API_KEY=gpma_your_app_key  # an app key from the pool's operator — 
 | [`transcribe.py`](transcribe.py) | A recording turned into text — with timestamps if the build gives them |
 | [`rerank.py`](rerank.py) | Documents ranked against a query, best first |
 | [`chat_and_picture.py`](chat_and_picture.py) | A chat answer and a generated picture from two models on two engines, with one key — waiting visibly while the pool rents |
+| [`same_answer_again.py`](same_answer_again.py) | The same request answered once and then given again from what the pool kept; a picture that is the same each time it is asked for, and another on request |
 | [`openai_client.py`](openai_client.py) | The same through the official OpenAI client, with the pool's waiting underneath and the client's own retries off |
 | [`pool-beyond-chat.yaml`](pool-beyond-chat.yaml) | For operators: the catalog and hosts these examples assume |
 | [`pool-two-engines.yaml`](pool-two-engines.yaml) | For operators: a pool that rents Ollama and container machines side by side ([docs/several-engines.md](../docs/several-engines.md)) |
@@ -27,6 +28,8 @@ python transcribe.py voice-note.m4a --language he
 python transcribe.py meeting.mp3 --timestamps
 python rerank.py "How do I reset my password?" faq/*.txt
 python chat_and_picture.py "a lighthouse on a cliff at dusk, oil painting"
+python same_answer_again.py voice-note.m4a
+python same_answer_again.py --picture "the same two children, on a horse" --from photo.jpg
 ```
 
 The model names are the ones in `pool-beyond-chat.yaml` (and, for `chat_and_picture.py`,

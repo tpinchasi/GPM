@@ -1679,10 +1679,12 @@ def create_app(
                     "X-GPM-Runtime-Class": found.runtime_class, "X-GPM-Wait-S": "0.000",
                     "X-GPM-Contract": CONTRACT_VERSION, "X-GPM-Delivery": "cache", "X-GPM-Attempts": "0"})
 
-        def keep(answer: bytes, answered: Assignment, its_headers: Mapping[str, str]) -> None:
-            """An answer just given, kept for the session where it is one to keep: whole, a 200,
+        async def keep(answer: bytes, answered: Assignment, its_headers: Mapping[str, str]) -> None:
+            """An answer being given, kept for the session where it is one to keep: whole, a 200,
             within the largest kept, with the headers of its own that are given again with it.
-            Written off the request's path; never a reason to fail."""
+            Written — off the loop — **before the answer ends**, so the app's very next request, the
+            same one, is given it: an app that asks again at once never pays twice. Never a reason
+            to fail; the sweep of what is old runs after, on nobody's time."""
             cached = state.config.pool.answer_cache
             if slot is None or cache is None or len(answer) > cached.max_entry_mb * 1_000_000:
                 return
@@ -1691,12 +1693,13 @@ def create_app(
                                        served_model=answered.variant.tag, host_id=answered.host.host_id,
                                        runtime_class=answered.variant.runtime_class)
 
-            def write() -> None:
-                cache.put(slot, kept_answer)
-                cache.sweep(cached.ttl_s, int(cached.max_mb * 1_000_000))
-
-            writing = asyncio.get_running_loop().run_in_executor(None, write)
-            writing.add_done_callback(lambda done: done.exception())  # a cache that cannot write fails nothing
+            try:
+                await asyncio.to_thread(cache.put, slot, kept_answer)
+            except Exception:  # noqa: BLE001 — a cache that cannot write fails no answer
+                return
+            sweeping = asyncio.get_running_loop().run_in_executor(
+                None, cache.sweep, cached.ttl_s, int(cached.max_mb * 1_000_000))
+            sweeping.add_done_callback(lambda done: done.exception())
 
         # The host that last answered this session's model (D244), named by who asks: one app's
         # session is never another's, whatever the two call theirs.
@@ -2297,7 +2300,7 @@ def create_app(
             if slot is not None:
                 headers["X-GPM-Cache"] = "miss"
                 if upstream.status_code == 200 and links_left is None:
-                    keep(bytes(content), assignment, headers)
+                    await keep(bytes(content), assignment, headers)
             return Response(content=content, status_code=upstream.status_code, headers=headers)
 
         strip = _UsageFrameFilter(state.engine_of(held.host).is_usage_frame) if (
@@ -2426,7 +2429,7 @@ def create_app(
                         passing.extend(chunk)
                 yield chunk
             if passing is not None:
-                keep(bytes(passing), assignment, passed_on)
+                await keep(bytes(passing), assignment, passed_on)
 
         storing = slot is not None and upstream.status_code == 200
         if slot is not None:
