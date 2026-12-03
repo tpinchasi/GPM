@@ -139,6 +139,26 @@ def test_turned_off_the_router_answers_no_browser():
         assert asked.status_code == 200 and "access-control-allow-origin" not in asked.headers
 
 
+async def test_an_engines_own_word_on_browsers_is_never_relayed():
+    """Seen live: Ollama answers every page on its machine with `Access-Control-Allow-Origin`, and
+    the router passed it on beside its own. Which browsers may read an answer is the router's word."""
+    from gpm_server.router.browser import ConsoleOrigin
+
+    async def engine_says_anyone(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"application/json"), (b"Access-Control-Allow-Origin", b"*"),
+            (b"access-control-allow-credentials", b"true"), (b"vary", b"Origin"), (b"x-gpm-host", b"h")]})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    guarded = ConsoleOrigin(engine_says_anyone, origins=lambda: frozenset({CONSOLE}))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=guarded), base_url="http://router.test") as browser:
+        for origin, named in ((CONSOLE, [CONSOLE]), (ELSEWHERE, []), (None, [])):
+            answer = await browser.post("/v1/chat/completions", headers={"Origin": origin} if origin else {})
+            assert answer.headers.get_list("access-control-allow-origin") == named, origin
+            assert "access-control-allow-credentials" not in answer.headers
+            assert answer.headers.get_list("vary") == ["Origin"] and answer.headers["x-gpm-host"] == "h"
+
+
 # --- the console ---
 
 def test_the_page_may_reach_the_router_and_nothing_else_beyond_itself(console):  # noqa: F811
