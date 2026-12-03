@@ -70,7 +70,7 @@ _SPEND_MARK = "stats.spend_folded_to"
 #: What one hourly row counts; every one of them adds.
 _COUNTS = ("requests", "ok", "rejected", "failed", "cancelled", "status_4xx", "status_5xx", "out_of_funds",
            "borrowed", "tokens_in", "tokens_out", "latency_n", "latency_sum_ms", "busy_ms", "queue_n",
-           "queue_sum_ms", "cost_usd")
+           "queue_sum_ms", "cost_usd", "cache_hits", "cache_misses", "ok_cost_usd")
 _REQUEST_KEY = ("hour", "workload", "app", "model", "host_id", "host_kind", "provider", "kind")
 _OPTIONS_KEY = ("hour", "workload", "app", "model", "kind", "priority", "keep_on", "route")
 
@@ -83,6 +83,19 @@ def _count(row: dict[str, Any], r: Any) -> None:
     if outcome == "redispatched":
         return  # an attempt sent on elsewhere: its request is counted where it ended
     status = r["status_code"]
+    cache = r["cache"] if "cache" in r.keys() else None
+    if cache is None and r["reason"] == "answer_cache":
+        cache = "hit"  # logged before hits were said in their own column
+    if cache == "hit":
+        # Given from what the pool kept (D248): an answer, counted as one, but no machine's time —
+        # left out of latency, worker time and queue, which say what the machines did.
+        row["cache_hits"] += 1
+        row["requests"] += 1
+        row["ok"] += 1
+        return
+    answered = outcome == "ok" and (status is None or status < 400)
+    if cache == "miss" and answered:
+        row["cache_misses"] += 1  # answered by a machine, and kept: refused or failed, there was nothing to keep
     row["requests"] += 1
     if outcome == "ok" and (status is None or status < 400):
         row["ok"] += 1
@@ -111,6 +124,8 @@ def _count(row: dict[str, Any], r: Any) -> None:
         row["queue_n"] += 1
         row["queue_sum_ms"] += float(r["queue_wait_ms"])
     row["cost_usd"] += float(r["cost_usd"] or 0.0)
+    if answered:
+        row["ok_cost_usd"] += float(r["cost_usd"] or 0.0)
 
 
 def bucket_of(latency_ms: float) -> int:
@@ -255,7 +270,7 @@ class Stats:
         after = self._mark(_REQUESTS_MARK)
         rows = self.db.query(
             "SELECT id, ts, workload, app, model_requested, host_id, kind, outcome, status_code, reason, borrowed, "
-            "tokens_in, tokens_out, latency_ms, queue_wait_ms, cost_usd, priority, keep_on, route "
+            "tokens_in, tokens_out, latency_ms, queue_wait_ms, cost_usd, priority, keep_on, route, cache "
             "FROM request_log WHERE id > ? ORDER BY id LIMIT ?",
             (after, batch))
         if not rows:
@@ -564,6 +579,27 @@ class Stats:
                 return None  # not split by model, kind, option or route: in the totals only
             return ("all",), {"key": {}, "label": "the whole pool"}
 
+        # What one answer of each model and kind took and cost on a machine over the whole range
+        # (D248): what each of its hits is estimated to have saved. Per model and kind, so that a
+        # long chat is never what a quick transcription is said to have saved — nor a picture
+        # drawn, a picture model's quick answer about one.
+        per_model: dict[tuple[str, str], list[float]] = {}
+        for r in request_rows:
+            figures = per_model.setdefault((r["model"], r["kind"]), [0.0, 0.0, 0.0, 0.0])
+            figures[0] += r["latency_sum_ms"] or 0
+            figures[1] += r["latency_n"] or 0
+            figures[2] += r["ok_cost_usd"] or 0
+            figures[3] += (r["ok"] or 0) - (r["cache_hits"] or 0)
+
+        def saved_for(r: Any) -> tuple[float, float, int]:
+            hits = r["cache_hits"] or 0
+            if not hits:
+                return 0.0, 0.0, 0
+            lat_sum, lat_n, cost, paid = per_model.get((r["model"], r["kind"]), (0.0, 0.0, 0.0, 0.0))
+            if not lat_n:
+                return 0.0, 0.0, hits
+            return hits * lat_sum / lat_n / 1000, (hits * cost / paid if paid > 0 else 0.0), 0
+
         series: dict[tuple, dict[str, Any]] = {}
         index = {t: i for i, t in enumerate(buckets)}
 
@@ -579,8 +615,9 @@ class Stats:
             if i is None:
                 continue
             key, about = series_of_request(r)
-            slot(key, about)["acc"][i].add_requests(r)
-            overall[i].add_requests(r)
+            saved = saved_for(r)
+            slot(key, about)["acc"][i].add_requests(r, saved)
+            overall[i].add_requests(r, saved)
         for r in rented_rows:
             i = index.get(int(r["hour"] // step) * step)
             if i is None:
@@ -639,14 +676,20 @@ class _Accumulator:
 
     def __init__(self) -> None:
         self.counts = {name: 0.0 for name in _COUNTS}
+        #: What the hits saved, estimated per model by the query (D248), and the hits it had
+        #: nothing to estimate from.
+        self.saved_s, self.saved_usd, self.unestimated = 0.0, 0.0, 0
         self.latency_max = 0.0
         self.histogram = empty_histogram()
         #: Rented cost by host in this bucket: (estimate, reported), each host's the higher.
         self.rented: dict[str, list[float]] = {}
 
-    def add_requests(self, row: Any) -> None:
+    def add_requests(self, row: Any, saved: tuple[float, float, int] = (0.0, 0.0, 0)) -> None:
         for name in _COUNTS:
             self.counts[name] += row[name] or 0
+        self.saved_s += saved[0]
+        self.saved_usd += saved[1]
+        self.unestimated += saved[2]
         self.latency_max = max(self.latency_max, float(row["latency_max_ms"] or 0.0))
         merge_histograms(self.histogram, json.loads(row["latency_hist"] or "[]"))
 
@@ -661,6 +704,9 @@ class _Accumulator:
         for part in parts:
             for name in _COUNTS:
                 total.counts[name] += part.counts[name]
+            total.saved_s += part.saved_s
+            total.saved_usd += part.saved_usd
+            total.unestimated += part.unestimated
             total.latency_max = max(total.latency_max, part.latency_max)
             merge_histograms(total.histogram, part.histogram)
             for host, (estimate, reported) in part.rented.items():
@@ -690,4 +736,18 @@ class _Accumulator:
             "hosted_usd": round(c["cost_usd"], 6),
             "rented_usd": round(rented, 6),
             "cost_usd": round(c["cost_usd"] + rented, 6),
+            **self._cache_view(),
+        }
+
+    def _cache_view(self) -> dict[str, Any]:
+        """What the answer cache did (D248): its hits and misses, and what the hits saved — each
+        hit estimated at what its own model's machine answers of its kind took and cost in the same range
+        (the query's `saved_for`), summed; None where no hit had anything to estimate from."""
+        hits, misses = int(self.counts["cache_hits"]), int(self.counts["cache_misses"])
+        estimated = hits - self.unestimated
+        return {
+            "cache_hits": hits, "cache_misses": misses,
+            "cache_hit_rate": round(hits / (hits + misses), 4) if hits + misses else None,
+            "cache_saved_s": round(self.saved_s, 3) if estimated or not hits else None,
+            "cache_saved_usd": round(self.saved_usd, 6) if estimated or not hits else None,
         }

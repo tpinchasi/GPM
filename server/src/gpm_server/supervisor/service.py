@@ -831,7 +831,9 @@ class Supervisor:
             # Chat only (D145): a transcription's latency grows with the recording, and says
             # nothing of how many requests the host can take at once.
             "SELECT host_id, model_served, tokens_out, generate_ms, latency_ms, ts "
-            "FROM request_log WHERE outcome = 'ok' AND ts > ? AND (kind IS NULL OR kind = 'chat')",
+            # Never an answer the pool gave from what it kept (D248): no host's time.
+            "FROM request_log WHERE outcome = 'ok' AND ts > ? AND (kind IS NULL OR kind = 'chat') "
+            "AND (cache IS NULL OR cache != 'hit')",
             (now - window * 2,),
         )
         waiting = len(

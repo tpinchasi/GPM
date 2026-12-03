@@ -1485,7 +1485,11 @@ def create_app(
         #: role and source of the host that last took it.
         logged: dict[str, Optional[str]] = {"priority": chosen[0], "keep_on": chosen[1], "route": None, "budget": None}
 
+        #: What the answer cache made of this request (D248): `hit`, `miss`, or None — said in the log.
+        cache_said: list[Optional[str]] = [None]
+
         async def record(outcome: str, **fields: object) -> None:
+            fields.setdefault("cache", cache_said[0])
             await state.log.record(
                 RequestRecord(
                     request_id=request_id,
@@ -1669,6 +1673,8 @@ def create_app(
                 return at, kept_before
 
             slot, found = await asyncio.to_thread(read)
+            if slot is not None:
+                cache_said[0] = "miss" if found is None else "hit"
             if found is not None:
                 await record("ok", reason="answer_cache", model_served=found.served_model,
                              runtime_class=found.runtime_class, status_code=200,

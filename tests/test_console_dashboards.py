@@ -47,6 +47,13 @@ def served(tmp_path):
     for i in range(10):
         log._insert(RequestRecord(request_id=f"b{i}", outcome="failed" if i < 2 else "ok", status_code=502 if i < 2 else 200,
                                   ts=now - i * 3000, host_id="mac", model_requested="writer", kind="chat", latency_ms=900.0))
+    # The answer cache (D248): four transcriptions a machine answered and kept, three given again.
+    for i in range(4):
+        log._insert(RequestRecord(request_id=f"m{i}", outcome="ok", status_code=200, ts=now - 100 - i, host_id="mac",
+                                  model_requested="listener", kind="transcribe", latency_ms=2000.0, cache="miss", app="transcriber"))
+    for i in range(3):
+        log._insert(RequestRecord(request_id=f"h{i}", outcome="ok", status_code=200, ts=now - 50 - i, reason="answer_cache",
+                                  model_requested="listener", kind="transcribe", latency_ms=1.0, cache="hit", app="transcriber"))
     try:
         yield supervisor, server.base_url, database
     finally:
@@ -92,6 +99,14 @@ def test_dashboards_draw_each_tab_with_charts_legends_and_tables(served):
                    within=30, what="the 7-day range")
         page.js("__button('30 d').click(); true")
         page.until("__text().includes('Requests per day')", within=30, what="daily buckets for 30 days")
+
+        page.js("location.hash = '#dashboards/cache'; true")
+        page.until("__text().includes('Hits per day, by model') && __text().includes('listener')", within=30, what="the cache tab")
+        text = page.js("__text()")
+        assert "42.9%" in text, "three hits of seven that could be kept"
+        assert "6.0 s" in text, "three hits at a machine's two seconds each"
+        rows = page.js("[...document.querySelectorAll('table.dash-table tbody tr')].map((r) => r.textContent)")
+        assert len(rows) == 1 and "listener" in rows[0], "only the models whose requests could be kept"
 
         for tab, heading in (("hosts", "Each host"), ("providers", "Each provider")):
             page.js(f"location.hash = '#dashboards/{tab}'; true")

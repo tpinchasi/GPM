@@ -476,7 +476,15 @@ def connect(path: str | Path) -> sqlite3.Connection:
 # file alone, so each is added on open when absent; the default is what a row written by an
 # older process would have meant.
 _ADDED_COLUMNS = {
+    # What the answer cache made of a request (D245, D248): `hit`, `miss` — one it could have
+    # given and did not have — or NULL, not one it keeps. Counted by the hourly fold.
+    # `ok_cost_usd`: the hosted cost of answers alone, what a hit is estimated to have saved from.
+    "stats_requests_hourly": [("cache_hits", "INTEGER NOT NULL DEFAULT 0"), ("cache_misses", "INTEGER NOT NULL DEFAULT 0"),
+                              ("ok_cost_usd", "REAL NOT NULL DEFAULT 0")],
+    "stats_options_hourly": [("cache_hits", "INTEGER NOT NULL DEFAULT 0"), ("cache_misses", "INTEGER NOT NULL DEFAULT 0"),
+                             ("ok_cost_usd", "REAL NOT NULL DEFAULT 0")],
     "request_log": [
+        ("cache", "TEXT"),
         # Judging a host by throughput needs what it generated, not only how long it took:
         # latency alone cannot tell a slow machine from a long answer (D67).
         ("tokens_out", "INTEGER"),
@@ -690,6 +698,8 @@ class RequestRecord:
     route: Optional[str] = None
     #: The budget a hosted answer was paid from (S19); None: the workload's one budget.
     budget: Optional[str] = None
+    #: What the answer cache made of it (D248): `hit`, `miss`, or None — not one it keeps.
+    cache: Optional[str] = None
 
 
 class RequestLog:
@@ -703,8 +713,8 @@ class RequestLog:
                 ts, request_id, session_id, host_id, worker_id, model_requested,
                 model_served, runtime_class, queue_wait_ms, latency_ms, status_code,
                 outcome, reason, tokens_out, generate_ms, workload, borrowed, concurrency, model_concurrency,
-                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.ts,
@@ -735,6 +745,7 @@ class RequestLog:
                 record.keep_on,
                 record.route,
                 record.budget,
+                record.cache,
             ),
         )
 

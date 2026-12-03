@@ -1703,6 +1703,8 @@ class Workloads:
             # A substitute's answers are left out (D202): they say nothing of its own model's latency.
             "SELECT latency_ms, model_requested FROM request_log WHERE workload = ? AND outcome = 'ok' "
             "AND latency_ms IS NOT NULL AND (route IS NULL OR route NOT LIKE 'substitute/%') "
+            # Nor an answer the pool gave from what it kept (D248): no machine's latency.
+            "AND (cache IS NULL OR cache != 'hit') "
             "ORDER BY id DESC LIMIT 2000",
             (workload.name,),
         )
@@ -1725,6 +1727,7 @@ class Workloads:
             mine = [r["latency_ms"] / 1000 for r in self.supervisor.db.query(
                 "SELECT latency_ms FROM request_log WHERE workload = ? AND model_requested = ? AND outcome = 'ok' "
                 "AND latency_ms IS NOT NULL AND (route IS NULL OR route NOT LIKE 'substitute/%') "
+                "AND (cache IS NULL OR cache != 'hit') "
                 "ORDER BY id DESC LIMIT 2000", (workload.name, target.model))] if several \
                 else [r["latency_ms"] / 1000 for r in rows]
             by_model[target.model] = {

@@ -499,3 +499,66 @@ def test_pruning_keeps_what_an_accounts_balance_is_counted_down_from(db):
     amounts = sorted(r["amount"] for r in db.query("SELECT amount FROM spend"))
     assert 2.00 in amounts and 9.00 in amounts, "the figure the countdown starts from, and the newest"
     assert 1.00 not in amounts, "older than the figure before the balance, and nothing else reads it"
+
+
+
+def test_cache_hits_are_answers_but_no_machines_time_and_what_they_saved_is_estimated(tmp_path):
+    """D248: a hit counts as a request answered, never in latency or worker time; the saving is
+    each hit at what the same span's machine answers took and cost."""
+    from gpm_server.db import Database, RequestLog, RequestRecord
+    from gpm_server.stats import Stats
+
+    database = Database(tmp_path / "pool.db")
+    log = RequestLog(database)
+    now = time.time()
+    for i in range(4):
+        log._insert(RequestRecord(request_id=f"m{i}", outcome="ok", status_code=200, ts=now - 60, host_id="box",
+                                  model_requested="m", kind="transcribe", latency_ms=1000.0, cost_usd=0.02, cache="miss"))
+    for i in range(6):
+        log._insert(RequestRecord(request_id=f"h{i}", outcome="ok", status_code=200, ts=now - 30, reason="answer_cache",
+                                  model_requested="m", kind="transcribe", latency_ms=1.0, cache="hit"))
+    log._insert(RequestRecord(request_id="x", outcome="ok", status_code=200, ts=now - 20, host_id="box",
+                              model_requested="m", kind="chat", latency_ms=500.0))
+    stats = Stats(database, lambda: None)
+    stats.roll_up()
+    totals = stats.query(now - 3600, now + 1)["totals"]
+    assert (totals["requests"], totals["ok"], totals["cache_hits"], totals["cache_misses"]) == (11, 11, 6, 4)
+    assert totals["cache_hit_rate"] == 0.6
+    assert totals["max_ms"] == 1000.0 and totals["busy_s"] == 4.5, "a hit's millisecond is no machine's time"
+    by_kind = {s["label"]: s["totals"] for s in stats.query(now - 3600, now + 1, by="kind")["series"]}
+    assert by_kind["transcribe"]["cache_saved_s"] == 6.0 and by_kind["transcribe"]["cache_saved_usd"] == 0.12
+    assert by_kind["chat"]["cache_hits"] == 0 and by_kind["chat"]["cache_saved_s"] == 0.0 and by_kind["chat"]["cache_hit_rate"] is None
+
+
+
+def test_what_hits_saved_is_each_models_own_and_the_totals_are_their_sum(tmp_path):
+    """Found in review: the totals applied the whole pool's mean to every hit, and a failed
+    request's cost counted in the cost per answer."""
+    from gpm_server.db import Database, RequestLog, RequestRecord
+    from gpm_server.stats import Stats
+
+    database = Database(tmp_path / "pool.db")
+    log = RequestLog(database)
+    now = time.time()
+    for i in range(4):
+        log._insert(RequestRecord(request_id=f"t{i}", outcome="ok", status_code=200, ts=now - 60, host_id="box",
+                                  model_requested="listener", kind="transcribe", latency_ms=2000.0, cache="miss"))
+    for i in range(3):
+        log._insert(RequestRecord(request_id=f"h{i}", outcome="ok", status_code=200, ts=now - 30, reason="answer_cache",
+                                  model_requested="listener", kind="transcribe", latency_ms=1.0, cache="hit"))
+    for i in range(5):
+        log._insert(RequestRecord(request_id=f"c{i}", outcome="ok", status_code=200, ts=now - 40, host_id="api",
+                                  model_requested="talker", kind="chat", latency_ms=30000.0, cost_usd=0.5))
+    log._insert(RequestRecord(request_id="f", outcome="failed", status_code=502, ts=now - 20, host_id="api",
+                              model_requested="listener", kind="transcribe", latency_ms=50.0, cost_usd=1.0, cache="miss"))
+    log._insert(RequestRecord(request_id="old", outcome="ok", status_code=200, ts=now - 10, reason="answer_cache",
+                              model_requested="listener", kind="transcribe", latency_ms=1.0))
+    stats = Stats(database, lambda: None)
+    stats.roll_up()
+    view = stats.query(now - 3600, now + 1, by="model")
+    by_model = {s["label"]: s["totals"] for s in view["series"]}
+    listener = by_model["listener"]
+    assert (listener["cache_hits"], listener["cache_misses"]) == (4, 4), "a hit logged before the column; a failed miss not counted"
+    assert listener["cache_saved_s"] == 8.0 and listener["cache_saved_usd"] == 0.0, "a failure's cost is no answer's"
+    assert view["totals"]["cache_saved_s"] == 8.0 and view["totals"]["cache_saved_usd"] == 0.0, "the sum of each model's"
+    assert by_model["talker"]["cache_saved_s"] == 0.0

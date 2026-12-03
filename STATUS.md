@@ -99,6 +99,10 @@ balance is counted down from (a typed balance can be older than the retention).
   restart), and a Hebrew recording was then transcribed through the pool and through an app built on it
   outside this repository (a chat agent over chat, transcription and pictures); with Gemma and FLUX 3
   both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
+- **D248 — the console shows what the answer cache did** (2026-12-03, owner). The request log records
+  each request's cache `hit` or `miss`; the hourly stats count them (a hit is no machine's time); the
+  dashboards' new Answer cache tab shows hits, misses, hit rate and estimated savings per model.
+  gpm-server 0.85.0 (0.84.0 is the SDK local cache's, #160).
 - **D247 — the SDK may keep answers on the app's own machine** (2026-12-03, owner). In the transport
   (`pool_transport(cache_dir=...)`), so it serves the OpenAI client as much as `PoolClient`; plain files,
   the user's alone; no session needed; cannot know a model's build changed. gpm-client 0.17.0. Documented
