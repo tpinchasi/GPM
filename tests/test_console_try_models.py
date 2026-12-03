@@ -175,3 +175,109 @@ def test_the_screen_sends_the_app_key_to_the_router_and_keeps_it_nowhere():
     # What an answer carries is drawn as text or as media, never as markup.
     assert "html:" not in screen and "innerHTML" not in screen
     assert 'type: "password", autocomplete: "off"' in screen
+
+
+# --- a browser draws each answer as what it is ---
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+HARNESS = r"""
+<script>
+window.addEventListener("load", async () => {
+  const kinds = (...k) => [{ tag: "t", kinds: k }];
+  const status = { try_models: { router_url: "http://router.test" },
+    model_set: ["talker", "painter", "speaker", "listener", "busy"],
+    catalog: { talker: kinds("chat", "embed"), painter: kinds("image", "predict"), speaker: kinds("speech"),
+               listener: kinds("transcribe"), busy: kinds("chat") } };
+  const json = (body, status = 200) => new Response(JSON.stringify(body),
+    { status, headers: { "content-type": "application/json", "x-gpm-host": "host-1" } });
+  const answers = {
+    talker: () => json({ choices: [{ message: { content: "hello <b>from</b> chat" } }] }),
+    painter: () => json({ data: [{ b64_json: "__PNG__" }] }),
+    speaker: () => new Response(new Uint8Array([73, 68, 51, 4, 0, 0]), { headers: { "content-type": "audio/mpeg" } }),
+    listener: () => json({ text: "what was said" }),
+    busy: () => json({ error: "queue_timeout", detail: "all workers busy" }, 503),
+  };
+  const sent = [];
+  ADMIN_KEY = "gpmx_never_sent_to_the_router";
+  window.fetch = async (url, init) => {
+    const model = init.body instanceof FormData ? init.body.get("model") : JSON.parse(init.body).model;
+    sent.push({ url, auth: init.headers.Authorization, form: init.body instanceof FormData });
+    return answers[model]();
+  };
+  const out = document.createElement("div");
+  out.id = "harness";
+  document.body.append(out);
+  try {
+    for (const model of status.model_set) {
+      tryDraft.model = model; tryDraft.kind = null; tryDraft.node = null;
+      const screen = document.getElementById("screen");
+      refill(screen, ...screens.try(status));
+      const key = screen.querySelector('input[type="password"]');
+      key.value = "gpma_try"; key.dispatchEvent(new Event("input"));
+      const prompt = screen.querySelector("textarea");
+      if (prompt) prompt.value = "a prompt";
+      const file = screen.querySelector('input[type="file"]');
+      if (file) { const held = new DataTransfer(); held.items.add(new File(["x"], "a.wav", { type: "audio/wav" })); file.files = held.files; }
+      [...screen.querySelectorAll("button")].find((b) => b.textContent === "Send").click();
+      for (let i = 0; i < 200 && !screen.querySelector(".try-answer h2"); i++) await new Promise((r) => setTimeout(r, 10));
+      const answer = screen.querySelector(".try-answer");
+      const last = sent[sent.length - 1] || {};
+      const row = document.createElement("p");
+      row.className = "case";
+      row.textContent = JSON.stringify({ model, heading: answer.querySelector("h2")?.textContent,
+        pictures: answer.querySelectorAll("img").length, sounds: answer.querySelectorAll("audio").length,
+        text: answer.querySelector(".try-text")?.textContent || null, error: answer.querySelector(".error")?.textContent || null,
+        markup: answer.querySelectorAll("b").length, shows_host: answer.textContent.includes("host-1"),
+        url: last.url, auth: last.auth, form: last.form, kind: tryDraft.kind });
+      out.append(row);
+    }
+    out.setAttribute("data-done", "yes");
+  } catch (error) {
+    out.textContent = "harness failed: " + error.stack;
+  }
+});
+</script>
+"""
+
+
+@pytest.mark.timeout(180)
+def test_a_browser_draws_each_answer_as_what_it_is(tmp_path):
+    """The real page and script in a real browser, the router stood in for: a chat answer is text
+    (never markup), a picture an image, speech a player, a transcription text, a refusal the
+    pool's words — and every request carries the typed app key to the router's address."""
+    import html
+    import json
+    import subprocess
+
+    from test_console import _a_browser
+
+    browser = _a_browser()
+    if browser is None:
+        pytest.skip("no browser here; CI has one")
+    page = (STATIC / "index.html").read_text().replace('src="app.js"', f'src="{(STATIC / "app.js").as_uri()}"')
+    page = page.replace('href="console.css"', f'href="{(STATIC / "console.css").as_uri()}"')
+    harness = tmp_path / "harness.html"
+    harness.write_text(page.replace("</body>", HARNESS.replace("__PNG__", PNG) + "</body>"))
+    browsing = subprocess.Popen(
+        [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp_path / 'profile'}",
+         "--allow-file-access-from-files", "--virtual-time-budget=8000", "--dump-dom", harness.as_uri()],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        dom, complaints = browsing.communicate(timeout=90)
+    except subprocess.TimeoutExpired:
+        browsing.kill()
+        dom, complaints = browsing.communicate()
+    assert 'data-done="yes"' in dom, dom[-1500:] + "\n" + complaints[-1500:]
+    cases = {case["model"]: case for case in
+             (json.loads(html.unescape(found)) for found in re.findall(r'<p class="case">(.*?)</p>', dom, re.S))}
+
+    assert cases["talker"]["text"] == "hello <b>from</b> chat" and cases["talker"]["markup"] == 0
+    assert cases["talker"]["url"] == "http://router.test/v1/chat/completions" and cases["talker"]["shows_host"]
+    assert cases["painter"]["pictures"] == 1 and cases["painter"]["kind"] == "image"
+    assert cases["painter"]["url"] == "http://router.test/v1/images/generations"
+    assert cases["speaker"]["sounds"] == 1 and cases["speaker"]["url"] == "http://router.test/v1/audio/speech"
+    assert cases["listener"]["text"] == "what was said" and cases["listener"]["form"] is True
+    assert cases["listener"]["url"] == "http://router.test/v1/audio/transcriptions"
+    assert cases["busy"]["heading"] == "Refused" and cases["busy"]["error"] == "queue_timeout: all workers busy"
+    assert {case["auth"] for case in cases.values()} == {"Bearer gpma_try"}, "the typed app key, and never the admin key"

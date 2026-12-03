@@ -6949,7 +6949,7 @@ async function tryShow(response, seconds) {
     const text = await response.text();
     parts.push(el(response.ok ? "pre" : "p", { class: response.ok ? "try-text" : "error" }, text || "(an empty answer)"));
   }
-  return [el("h2", {}, response.ok ? "Answered" : "Refused"), parts, facts];
+  return [el("h2", {}, response.ok ? "Answered" : "Refused"), ...parts.flat(Infinity), facts];
 }
 
 function tryForm(status) {
@@ -7055,7 +7055,7 @@ function tryForm(status) {
       });
       const shown = await tryShow(response, waited());
       clearInterval(ticking);
-      refill(answer, shown);
+      refill(answer, ...shown);
     } catch (error) {
       clearInterval(ticking);
       refill(answer, el("p", { class: "error" }, error.name === "AbortError" ? `Stopped after ${waited().toFixed(0)} s.`
