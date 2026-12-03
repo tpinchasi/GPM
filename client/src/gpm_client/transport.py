@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
 from .errors import PoolAuthError, PoolRequestError, PoolStreamInterrupted, PoolUnavailable
+from .localcache import STREAMED, LocalAnswers
 from .retry import RetryPolicy
 
 #: 503 reasons that no wait will change: the workload has ended (app contract §3); the request's
@@ -254,11 +255,177 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
 
-def pool_transport(policy: Optional[RetryPolicy] = None, transport: Optional[httpx.BaseTransport] = None) -> PoolTransport:
+def pool_transport(policy: Optional[RetryPolicy] = None, transport: Optional[httpx.BaseTransport] = None,
+                   *, cache_dir: Any = None, cache_ttl_s: float = 4 * 3600.0,
+                   cache_max_mb: float = 512.0) -> httpx.BaseTransport:
     """The wait-and-retry transport, over `transport` where one is given — one that presents a
-    client certificate, say (D117)."""
-    return PoolTransport(policy=policy, transport=transport)
+    client certificate, say (D117). With `cache_dir`, answers that are the same every time are
+    kept in that directory, on this machine, and given again without asking the pool (D247)."""
+    waiting = PoolTransport(policy=policy, transport=transport)
+    local = _kept_locally(cache_dir, cache_ttl_s, cache_max_mb)
+    return waiting if local is None else CachedTransport(waiting, local)
 
 
-def async_pool_transport(policy: Optional[RetryPolicy] = None) -> AsyncPoolTransport:
-    return AsyncPoolTransport(policy=policy)
+#: What the SDK says, in the place of the pool's own word, of an answer it gave from its own files.
+LOCAL = "local"
+
+
+def _name_for(local: LocalAnswers, request: httpx.Request) -> Optional[str]:
+    """The name a request's answer is kept under, or None: not a POST, or not one to keep."""
+    if request.method != "POST":
+        return None
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    key = token if scheme.lower() == "bearer" and token else request.headers.get("x-api-key", "")
+    pool = f"{request.url.scheme}://{request.url.host}:{request.url.port}"
+    return local.name(pool, key, request.url.path, request.headers, request.content, request.url.query)
+
+
+def _keeps(response: httpx.Response) -> bool:
+    """Whether an answer is one to keep: a 200 that is not, by its own word, a stream of events."""
+    kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    return response.status_code == 200 and kind not in STREAMED
+
+
+class _Given(httpx.SyncByteStream, httpx.AsyncByteStream):
+    """An answer kept, as the body of a response not yet read: read by the client like any other."""
+
+    def __init__(self, body: bytes):
+        self._body = body
+
+    def __iter__(self) -> Any:
+        yield self._body
+
+    async def __aiter__(self) -> Any:
+        yield self._body
+
+
+def _already_whole(response: httpx.Response) -> Optional[tuple[dict[str, str], bytes]]:
+    """The headers and body of an answer that came already read — from a transport that hands one
+    over whole — or None where its body is still to come. Read, it is decoded: said so no longer."""
+    try:
+        body = response.content
+    except httpx.ResponseNotRead:
+        return None
+    return {k: v for k, v in response.headers.items() if k.lower() != "content-encoding"}, body
+
+
+def _given_again(request: httpx.Request, kept: tuple[dict[str, str], bytes]) -> httpx.Response:
+    headers, body = kept
+    return httpx.Response(200, headers={**headers, "X-GPM-Cache": LOCAL}, stream=_Given(body), request=request)
+
+
+class _Keeping(httpx.SyncByteStream):
+    """An answer's body, passed on as it comes and kept once it has all passed: a caller that
+    reads it as a stream still gets it as one, and one cut short is never kept."""
+
+    def __init__(self, inner: Any, local: LocalAnswers, name: str, headers: Any):
+        self._inner, self._local, self._name, self._headers = inner, local, name, headers
+
+    def __iter__(self) -> Any:
+        held: Optional[bytearray] = bytearray()
+        for chunk in self._inner:
+            if held is not None:
+                if len(held) + len(chunk) > self._local.max_entry_bytes:
+                    held = None
+                else:
+                    held.extend(chunk)
+            yield chunk
+        if held is not None:
+            self._local.put(self._name, self._headers, bytes(held))
+
+    def close(self) -> None:
+        close = getattr(self._inner, "close", None)
+        if close is not None:
+            close()
+
+
+class _AsyncKeeping(httpx.AsyncByteStream):
+    def __init__(self, inner: Any, local: LocalAnswers, name: str, headers: Any):
+        self._inner, self._local, self._name, self._headers = inner, local, name, headers
+
+    async def __aiter__(self) -> Any:
+        held: Optional[bytearray] = bytearray()
+        async for chunk in self._inner:
+            if held is not None:
+                if len(held) + len(chunk) > self._local.max_entry_bytes:
+                    held = None
+                else:
+                    held.extend(chunk)
+            yield chunk
+        if held is not None:
+            await asyncio.to_thread(self._local.put, self._name, self._headers, bytes(held))
+
+    async def aclose(self) -> None:
+        aclose = getattr(self._inner, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
+class CachedTransport(httpx.BaseTransport):
+    """A transport that gives again, from the app's own files, an answer it already fetched (D247).
+    Over any transport: the pool's waiting one, or an app's own. An answer is kept as it passes —
+    the bytes the pool sent, with what it said of their encoding — and the response the caller
+    gets is the pool's own, unread."""
+
+    def __init__(self, transport: httpx.BaseTransport, local: LocalAnswers):
+        self._inner, self._local = transport, local
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            request.read()  # held whole, as the waiting transport holds it to send it again
+        name = _name_for(self._local, request)
+        if name is not None:
+            kept = self._local.get(name)
+            if kept is not None:
+                return _given_again(request, kept)
+        response = self._inner.handle_request(request)
+        if name is not None and _keeps(response):
+            whole = _already_whole(response)
+            if whole is not None:
+                self._local.put(name, *whole)
+            else:
+                response.stream = _Keeping(response.stream, self._local, name, response.headers)
+        return response
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class AsyncCachedTransport(httpx.AsyncBaseTransport):
+    """`CachedTransport`, for an async client; the files are read and written off the event loop."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport, local: LocalAnswers):
+        self._inner, self._local = transport, local
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            await request.aread()
+        name = _name_for(self._local, request)
+        if name is not None:
+            kept = await asyncio.to_thread(self._local.get, name)
+            if kept is not None:
+                return _given_again(request, kept)
+        response = await self._inner.handle_async_request(request)
+        if name is not None and _keeps(response):
+            whole = _already_whole(response)
+            if whole is not None:
+                await asyncio.to_thread(self._local.put, name, *whole)
+            else:
+                response.stream = _AsyncKeeping(response.stream, self._local, name, response.headers)
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _kept_locally(cache_dir: Any, cache_ttl_s: float, cache_max_mb: float) -> Optional[LocalAnswers]:
+    return LocalAnswers(cache_dir, ttl_s=cache_ttl_s, max_mb=cache_max_mb) if cache_dir is not None else None
+
+
+def async_pool_transport(policy: Optional[RetryPolicy] = None, transport: Optional[httpx.AsyncBaseTransport] = None,
+                         *, cache_dir: Any = None, cache_ttl_s: float = 4 * 3600.0,
+                         cache_max_mb: float = 512.0) -> httpx.AsyncBaseTransport:
+    """See `pool_transport`."""
+    waiting = AsyncPoolTransport(policy=policy, transport=transport)
+    local = _kept_locally(cache_dir, cache_ttl_s, cache_max_mb)
+    return waiting if local is None else AsyncCachedTransport(waiting, local)

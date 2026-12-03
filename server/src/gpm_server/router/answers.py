@@ -125,11 +125,13 @@ def fingerprint(path: str, content_type: str, body: bytes, model: str, build: st
         return digest.digest()
     try:
         parsed = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None
-    digest.update(json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "surrogateescape"))
+    # ASCII alone: any text, a lone surrogate among it, is written without failing (found in the
+    # SDK's review: such a body raised here, and a request that would have been answered was not).
+    digest.update(json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii"))
     return digest.digest()
 
 
