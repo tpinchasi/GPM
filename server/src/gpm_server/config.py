@@ -1001,6 +1001,25 @@ class Bursts(BaseModel):
     hosted: Optional[HostedBurst] = None
 
 
+class AnswerCacheConfig(BaseModel):
+    """Answers kept for a session and given again to the same request of it (D245). Off unless
+    the operator turns it on: it is the one place the pool keeps what apps send and get."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    #: How long an answer is kept, from when it was kept: given again, it is kept no longer for it.
+    ttl_s: float = Field(default=4 * 3600.0, gt=0, le=86400)
+    #: The most the kept answers may take on disk; the longest unused go first.
+    max_mb: float = Field(default=2048.0, gt=0, le=1_000_000)
+    #: The largest one answer kept. A request whose answer may be kept holds up to this of it in
+    #: memory as it passes, beyond what the pool counts of requests.
+    max_entry_mb: float = Field(default=16.0, gt=0, le=256)
+    #: Where they are kept — in a folder of the cache's own inside it; unsaid, `answer-cache/`
+    #: beside the pool's database.
+    directory: Optional[str] = None
+
+
 class PoolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1023,6 +1042,7 @@ class PoolSettings(BaseModel):
     session_affinity: bool = True
     #: How long a session's host is remembered after its last request.
     session_affinity_idle_s: float = Field(default=1800.0, gt=0, le=86400)
+    answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
 
     @field_validator("session_affinity", mode="before")
     @classmethod

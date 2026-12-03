@@ -62,7 +62,7 @@ from ..serving_plan import (
     why_kept_off,
 )
 from ..state import RouterState, open_database
-from . import affinity, realtime
+from . import affinity, answers, realtime
 from .browser import ConsoleOrigin
 from .budgets import days_in_month, period_starts
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
@@ -150,6 +150,14 @@ def _prepared(engine: Any, path: str, content_type: str, body: bytes, tag: str,
     if thinking is not None:
         body = with_thinking(getattr(engine, "name", ""), path, body, thinking)
     return content_type, body
+
+
+def _token(request: Request) -> str:
+    """The key a request presents, as `_identity` reads it: a bearer, else `x-api-key`."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        token = (request.headers.get("x-api-key") or "").strip()
+    return token
 
 
 def _identity(state: RouterState, request: Request) -> Optional[Identity]:
@@ -1635,6 +1643,61 @@ def create_app(
             if hosted_after is None:
                 reserve = None
 
+        # An answer kept for this session to this very request (D245): given again, and nothing asked
+        # of any host. Kept and found only under the key the app sent and the session it named.
+        slot: Optional[answers.Slot] = None
+        cache = state.answers()
+        token = _token(request)
+        asked_cache = request.headers.get("x-gpm-cache")
+        build = state.build_word(requested) if cache is not None else ""
+        if (cache is not None and token and affinity.named(session_id) is not None
+                and answers.might(facts.kind, asked_cache)):
+            cached = state.config.pool.answer_cache
+
+            def read() -> tuple[Optional[answers.Slot], Optional[answers.Kept]]:
+                # Whether it is one to keep, what it is, and what was kept for it: read once, and
+                # off the loop where the body is large.
+                if not answers.wanted(facts.kind, asked_cache, engine.is_streaming(path, body),
+                                      facts.kind == IMAGE and answers.seeded(content_type, body)):
+                    return None, None
+                digest = answers.fingerprint(path, content_type, body, requested, build, request.headers)
+                if digest is None:
+                    return None, None
+                at = answers.slot(token, session_id, digest)
+                kept_before = cache.get(at, cached.ttl_s)
+                cache.sweep(cached.ttl_s, int(cached.max_mb * 1_000_000))  # once in a while, whatever was asked
+                return at, kept_before
+
+            slot, found = await asyncio.to_thread(read)
+            if found is not None:
+                await record("ok", reason="answer_cache", model_served=found.served_model,
+                             runtime_class=found.runtime_class, status_code=200,
+                             latency_ms=(time.monotonic() - started) * 1000)
+                return Response(content=found.body, status_code=200, headers={
+                    **found.headers, "X-GPM-Cache": "hit",
+                    "X-GPM-Served-Model": found.served_model, "X-GPM-Host": found.host_id,
+                    "X-GPM-Runtime-Class": found.runtime_class, "X-GPM-Wait-S": "0.000",
+                    "X-GPM-Contract": CONTRACT_VERSION, "X-GPM-Delivery": "cache", "X-GPM-Attempts": "0"})
+
+        def keep(answer: bytes, answered: Assignment, its_headers: Mapping[str, str]) -> None:
+            """An answer just given, kept for the session where it is one to keep: whole, a 200,
+            within the largest kept, with the headers of its own that are given again with it.
+            Written off the request's path; never a reason to fail."""
+            cached = state.config.pool.answer_cache
+            if slot is None or cache is None or len(answer) > cached.max_entry_mb * 1_000_000:
+                return
+            said = {name.lower(): value for name, value in its_headers.items() if name.lower() in answers.KEPT_HEADERS}
+            kept_answer = answers.Kept(body=answer, headers={"content-type": "application/octet-stream", **said},
+                                       served_model=answered.variant.tag, host_id=answered.host.host_id,
+                                       runtime_class=answered.variant.runtime_class)
+
+            def write() -> None:
+                cache.put(slot, kept_answer)
+                cache.sweep(cached.ttl_s, int(cached.max_mb * 1_000_000))
+
+            writing = asyncio.get_running_loop().run_in_executor(None, write)
+            writing.add_done_callback(lambda done: done.exception())  # a cache that cannot write fails nothing
+
         # The host that last answered this session's model (D244), named by who asks: one app's
         # session is never another's, whatever the two call theirs.
         session_key = ((who.workload, who.app), affinity.named(session_id), requested)
@@ -2231,6 +2294,10 @@ def create_app(
                 headers.pop("Content-Length", None)
             if links_left is not None:
                 headers["X-GPM-Picture-Links"] = links_left[:500]
+            if slot is not None:
+                headers["X-GPM-Cache"] = "miss"
+                if upstream.status_code == 200 and links_left is None:
+                    keep(bytes(content), assignment, headers)
             return Response(content=content, status_code=upstream.status_code, headers=headers)
 
         strip = _UsageFrameFilter(state.engine_of(held.host).is_usage_frame) if (
@@ -2343,11 +2410,28 @@ def create_app(
         # Ahead of a stream only the most it may cost can be said; what it cost is in the request
         # log and the budget once it ends (D165).
         most = f"X-GPM-Cost-Max-USD={held.hold.amount:.6f}" if held.hold is not None else None
-        return StreamingResponse(
-            stream(),
-            status_code=upstream.status_code,
-            headers=_downstream_headers(upstream, assignment, wait_s, delivery, attempts, most,
-                                        translation=translation, route=logged["route"], affinity=stayed),
-        )
+        passed_on = _downstream_headers(upstream, assignment, wait_s, delivery, attempts, most,
+                                        translation=translation, route=logged["route"], affinity=stayed)
+
+        async def kept_as_it_passes() -> AsyncIterator[bytes]:
+            """The answer as the app is sent it, kept once it has all passed and ended well (D245):
+            never one cut short, and never more held than the largest answer kept."""
+            most_kept = int(state.config.pool.answer_cache.max_entry_mb * 1_000_000)
+            passing: Optional[bytearray] = bytearray()
+            async for chunk in stream():
+                if passing is not None:
+                    if len(passing) + len(chunk) > most_kept:
+                        passing = None  # larger than is kept: let go at once, and passed on as ever
+                    else:
+                        passing.extend(chunk)
+                yield chunk
+            if passing is not None:
+                keep(bytes(passing), assignment, passed_on)
+
+        storing = slot is not None and upstream.status_code == 200
+        if slot is not None:
+            passed_on["X-GPM-Cache"] = "miss"
+        return StreamingResponse(kept_as_it_passes() if storing else stream(), status_code=upstream.status_code,
+                                 headers=passed_on)
 
     return app

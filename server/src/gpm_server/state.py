@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import secrets
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -21,6 +22,7 @@ from .db import Database, HostCounters, HostTable, RequestLog
 from .engines import Engine, get_engine, kinds_of
 from .models import Host, HostState
 from .router.affinity import Affinity
+from .router.answers import AnswerCache, catalog_build
 from .router.budgets import HostedBudgets
 from .router.dispatch import Dispatcher, Need
 from .router.registry import HostRegistry
@@ -63,6 +65,11 @@ class RouterState:
         self.dispatcher = Dispatcher([])
         #: Which host last answered each session (D244): this router's memory alone.
         self.affinity = Affinity()
+        #: Answers kept for a session (D245); where is the configuration's to say at each use.
+        self._answers: Optional[AnswerCache] = None
+        self._answers_off_for: Any = None
+        self._build_words_for: Any = None
+        self._build_words: dict[str, str] = {}
         self.registry = HostRegistry(
             config, HostTable(database), HostCounters(database), self.dispatcher
         )
@@ -82,6 +89,36 @@ class RouterState:
         #: Each workload's serving plan, parsed from the policy it was read with (S19).
         self._plans: dict[str, tuple[Any, Any]] = {}
         self._shorthands: dict[str, tuple[Any, bool, Any]] = {}
+
+    def answers(self) -> Optional[AnswerCache]:
+        """The answer cache where the operator has it on, in the directory the configuration names
+        now — beside the database unless it says otherwise."""
+        settings = self.config.pool.answer_cache
+        directory = Path(settings.directory) if settings.directory else self.db.path.parent / "answer-cache"
+        if not settings.enabled:
+            if self._answers_off_for is not self.config:
+                # Turned off (or never on): what was kept is removed, once for this configuration,
+                # off the request's path. Nothing is there to remove where it was never on.
+                self._answers_off_for = self.config
+                self._answers = None
+                if (directory / "v1").is_dir():
+                    threading.Thread(target=AnswerCache(directory).clear, daemon=True).start()
+            return None
+        if self._answers is None or self._answers.directory != directory:
+            self._answers = AnswerCache(directory)
+        return self._answers
+
+    def build_word(self, model: str) -> str:
+        """What a model's builds are, as one word (D245) — worked out once for each configuration.
+        A name the catalog does not list is a build's own tag: the name is the build, and the
+        word says only that."""
+        if self._build_words_for is not self.config:
+            self._build_words_for, self._build_words = self.config, {}
+        if model not in self._build_words:
+            entry = self.config.catalog.get(model)
+            self._build_words[model] = (catalog_build([v.model_dump() for v in entry.variants])
+                                        if entry is not None else "a build's own tag")
+        return self._build_words[model]
 
     def hosted_burst_for(self, workload: Optional[str]) -> Any:
         """The hosted burst a request's workload may spill to (D165), or None: the shared
