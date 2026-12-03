@@ -31,6 +31,9 @@ MESSAGES_PATH = anthropic_api.MESSAGES_PATH
 #: only — a text-to-image build on the pool's own machines answers OpenAI's picture path; a
 #: `predict` request is never sent to a hosted picture API.
 IMAGES_PATH = "/v1/images/generations"
+#: A picture made from pictures sent in (D242): the same build's `predict`, its `images` input.
+EDIT_PATH = "/v1/images/edits"
+PICTURE_PATHS = frozenset({IMAGES_PATH, EDIT_PATH})
 PREDICT_PATH = "/v1/predict"
 
 #: Output a request that names no limit may generate, where the target format requires one
@@ -48,7 +51,8 @@ class Unsupported(ValueError):
 
 def peer(path: str) -> Optional[str]:
     """The path a request on this one is translated to, where one exists."""
-    return {CHAT_PATH: MESSAGES_PATH, MESSAGES_PATH: CHAT_PATH, IMAGES_PATH: PREDICT_PATH}.get(path)
+    return {CHAT_PATH: MESSAGES_PATH, MESSAGES_PATH: CHAT_PATH, IMAGES_PATH: PREDICT_PATH,
+            EDIT_PATH: PREDICT_PATH}.get(path)
 
 
 def _dumps(value: Any) -> bytes:
@@ -588,11 +592,39 @@ def _side(text: str) -> Optional[int]:
     return side if _SIDE_LEAST <= side <= _SIDE_MOST and side % _SIDE_STEP == 0 else None
 
 
-def images_to_predict_request(body: bytes, *, lenient: bool = False) -> tuple[bytes, list[str]]:
-    """`{"model", "prompt", "size", ...}` as a text-to-image build's `{"model", "inputs"}`. A
-    request asking for a stream is refused even when the app allows drops: a picture drawn here
-    comes whole, and a client reading events would wait for ever."""
-    asked = json.loads(body)
+#: Fields of an edit that carry a picture other than `images`: OpenAI's form names as JSON, its mask.
+_EDIT_PICTURE_FIELDS = ("image", "image[]", "input_image", "input_references", "mask")
+
+
+def _reference_pictures(value: Any) -> list[str]:
+    """An edit's `images` as a build's `images` input (D242): each picture's base64, from the
+    `data:` address it was sent in. Refused as a whole where one is anything else — a link, a file
+    of a provider's — since a build drawing from fewer pictures than were sent draws another
+    picture."""
+    if not isinstance(value, list) or not value:
+        raise Unsupported(["no pictures to draw from (name each in `images`, as `{\"image_url\": \"data:...\"}`)"])
+    pictures: list[str] = []
+    for item in value:
+        url = item.get("image_url") if isinstance(item, dict) else None
+        url = url.get("url") if isinstance(url, dict) else url
+        if not isinstance(url, str) or not url.startswith("data:") or ";base64," not in url:
+            raise Unsupported(["a picture not sent inside the request (send each as a `data:` address)"])
+        pictures.append(url.split(";base64,", 1)[1])
+    return pictures
+
+
+def images_to_predict_request(body: bytes, *, lenient: bool = False, edit: bool = False) -> tuple[bytes, list[str]]:
+    """`{"model", "prompt", "size", ...}` as a text-to-image build's `{"model", "inputs"}` — with
+    `edit`, the pictures sent in as its `images` (D242). A request asking for a stream is refused
+    even when the app allows drops: a picture drawn here comes whole, and a client reading events
+    would wait for ever. So are an edit sent as a form, and one whose pictures are not inside it."""
+    try:
+        asked = json.loads(body)
+    except ValueError:
+        if edit:
+            raise Unsupported(["a form upload (send the edit as JSON, its pictures as `data:` addresses "
+                               "in `images`)"]) from None
+        raise
     if not isinstance(asked, dict):
         raise ValueError("the body is not a JSON object")
     if asked.get("stream") is True:
@@ -602,8 +634,16 @@ def images_to_predict_request(body: bytes, *, lenient: bool = False) -> tuple[by
     if not isinstance(prompt, str) or not prompt:
         raise ValueError("`prompt` is the text to draw")
     inputs: dict[str, Any] = {"prompt": prompt}
+    if edit:
+        inputs["images"] = _reference_pictures(asked.get("images"))
+        # A picture sent any other way is never dropped, even where the app allows drops: a build
+        # drawing from fewer pictures than were sent, or without the mask, draws another picture.
+        others = sorted(key for key in _EDIT_PICTURE_FIELDS if asked.get(key) is not None)
+        if others:
+            raise Unsupported([f"{key} (a build here draws from whole pictures named in `images`, and words)"
+                               for key in others])
     for key, value in asked.items():
-        if key in ("model", "prompt", "stream") or key in _IMAGE_HARMLESS:
+        if key in ("model", "prompt", "stream") or key in _IMAGE_HARMLESS or (edit and key == "images"):
             continue
         if key in _IMAGE_CARRIED and isinstance(value, (int, str)) and not isinstance(value, bool):
             inputs[_IMAGE_CARRIED[key]] = value
@@ -618,6 +658,8 @@ def images_to_predict_request(body: bytes, *, lenient: bool = False) -> tuple[by
             continue
         elif key == "n":
             missing.add("n (one picture to a request on the pool's machines)")
+        elif key == "input_fidelity" and value in ("low", "high"):
+            continue  # how closely a hosted model keeps to the pictures sent: no setting of a build's
         else:
             missing.add(key)
     dropped = missing.done()
@@ -658,7 +700,7 @@ def error_into(source_path: str, body: bytes) -> bytes:
     if not isinstance(parsed, dict):
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
-    if source_path in (CHAT_PATH, IMAGES_PATH):
+    if source_path == CHAT_PATH or source_path in PICTURE_PATHS:
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 
@@ -680,8 +722,9 @@ class Translation:
         self.include_usage = False
 
     def request(self, body: bytes) -> bytes:
-        if self.source_path == IMAGES_PATH:
-            out, self.dropped = images_to_predict_request(body, lenient=self.lenient)
+        if self.source_path in PICTURE_PATHS:
+            out, self.dropped = images_to_predict_request(body, lenient=self.lenient,
+                                                          edit=self.source_path == EDIT_PATH)
             return out
         if self.source_path == CHAT_PATH:
             asked = json.loads(body)
@@ -694,7 +737,7 @@ class Translation:
         return out
 
     def response(self, body: bytes) -> bytes:
-        if self.source_path == IMAGES_PATH:
+        if self.source_path in PICTURE_PATHS:
             return predict_to_images_response(body)
         if self.source_path == CHAT_PATH:
             return anthropic_to_openai_response(body)
@@ -713,8 +756,8 @@ def unsupported(source_path: str, body: bytes) -> list[str]:
     """What this request carries that its translation could not, without translating it for a
     host — so the pool knows before choosing one whether a translating host may take it."""
     try:
-        if source_path == IMAGES_PATH:
-            return images_to_predict_request(body, lenient=True)[1]
+        if source_path in PICTURE_PATHS:
+            return images_to_predict_request(body, lenient=True, edit=source_path == EDIT_PATH)[1]
         if source_path == CHAT_PATH:
             return openai_to_anthropic_request(body, lenient=True)[1]
         return anthropic_to_openai_request(body, lenient=True)[1]

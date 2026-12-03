@@ -245,14 +245,15 @@ HARNESS = r"""
 window.addEventListener("load", async () => {
   const kinds = (...k) => [{ tag: "t", kinds: k }];
   const status = { try_models: { router_url: "http://router.test" },
-    model_set: ["talker", "painter", "speaker", "listener", "busy", "odd", "theirs"],
-    catalog: { talker: kinds("chat", "embed"), painter: kinds("image", "predict"), speaker: kinds("speech"),
-               listener: kinds("transcribe"), busy: kinds("chat"), odd: kinds("chat"), theirs: kinds("chat") } };
+    model_set: ["talker", "painter", "editor", "speaker", "listener", "busy", "odd", "theirs"],
+    catalog: { talker: kinds("chat", "embed"), painter: kinds("image", "predict"), editor: kinds("image"),
+               speaker: kinds("speech"), listener: kinds("transcribe"), busy: kinds("chat"), odd: kinds("chat"), theirs: kinds("chat") } };
   const json = (body, status = 200) => new Response(JSON.stringify(body),
     { status, headers: { "content-type": "application/json", "x-gpm-host": "host-1" } });
   const answers = {
     talker: () => json({ choices: [{ message: { content: "hello <b>from</b> chat" } }] }),
     painter: () => json({ data: [{ b64_json: "__PNG__" }] }),
+    editor: () => json({ data: [{ b64_json: "__PNG__" }] }),
     speaker: () => new Response(new Uint8Array([73, 68, 51, 4, 0, 0]), { headers: { "content-type": "audio/mpeg" } }),
     listener: () => json({ text: "what was said" }),
     busy: () => json({ error: "queue_timeout", detail: "all workers busy" }, 503),
@@ -263,7 +264,8 @@ window.addEventListener("load", async () => {
   ADMIN_KEY = "gpmx_never_sent_to_the_router";
   window.fetch = async (url, init) => {
     const model = init.body instanceof FormData ? init.body.get("model") : JSON.parse(init.body).model;
-    sent.push({ url, auth: init.headers.Authorization, form: init.body instanceof FormData });
+    sent.push({ url, auth: init.headers.Authorization, form: init.body instanceof FormData,
+      images: init.body instanceof FormData ? null : (JSON.parse(init.body).images || null) });
     return answers[model]();
   };
   const out = document.createElement("div");
@@ -279,7 +281,9 @@ window.addEventListener("load", async () => {
       const prompt = screen.querySelector("textarea");
       if (prompt) prompt.value = "a prompt";
       const file = screen.querySelector('input[type="file"]');
-      if (file) { const held = new DataTransfer(); held.items.add(new File(["x"], "a.wav", { type: "audio/wav" })); file.files = held.files; }
+      const give = (name, type) => { const held = new DataTransfer(); held.items.add(new File(["x"], name, { type })); file.files = held.files; };
+      if (file && file.accept.startsWith("audio")) give("a.wav", "audio/wav");
+      if (file && model === "editor") give("a.png", "image/png");
       [...screen.querySelectorAll("button")].find((b) => b.textContent === "Send").click();
       for (let i = 0; i < 200 && !screen.querySelector(".try-answer h2"); i++) await new Promise((r) => setTimeout(r, 10));
       const answer = screen.querySelector(".try-answer");
@@ -290,7 +294,7 @@ window.addEventListener("load", async () => {
         pictures: answer.querySelectorAll("img").length, sounds: answer.querySelectorAll("audio").length,
         text: answer.querySelector(".try-text")?.textContent || null, error: answer.querySelector(".error")?.textContent || null,
         markup: answer.querySelectorAll("b").length, shows_host: answer.textContent.includes("host-1"),
-        url: last.url, auth: last.auth, form: last.form, kind: tryDraft.kind });
+        url: last.url, auth: last.auth, form: last.form, images: last.images, kind: tryDraft.kind });
       out.append(row);
     }
     out.setAttribute("data-done", "yes");
@@ -336,7 +340,10 @@ def test_a_browser_draws_each_answer_as_what_it_is(tmp_path):
     assert cases["talker"]["text"] == "hello <b>from</b> chat" and cases["talker"]["markup"] == 0
     assert cases["talker"]["url"] == "http://router.test/v1/chat/completions" and cases["talker"]["shows_host"]
     assert cases["painter"]["pictures"] == 1 and cases["painter"]["kind"] == "image"
-    assert cases["painter"]["url"] == "http://router.test/v1/images/generations"
+    assert cases["painter"]["url"] == "http://router.test/v1/images/generations" and cases["painter"]["images"] is None
+    # A picture drawn from pictures chosen on the page is asked on the edit path, each sent inside it (D242).
+    assert cases["editor"]["url"] == "http://router.test/v1/images/edits" and cases["editor"]["pictures"] == 1
+    assert cases["editor"]["images"] == [{"image_url": "data:image/png;base64,eA=="}] and cases["editor"]["form"] is False
     assert cases["speaker"]["sounds"] == 1 and cases["speaker"]["url"] == "http://router.test/v1/audio/speech"
     assert cases["listener"]["text"] == "what was said" and cases["listener"]["form"] is True
     assert cases["listener"]["url"] == "http://router.test/v1/audio/transcriptions"

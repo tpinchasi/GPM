@@ -1602,3 +1602,207 @@ def test_the_server_refuses_a_modular_plan_of_other_than_plain_names(tmp_path):
     planned["modular"]["components"]["vae"] = ["diffusers", "Painter", "../vae"]
     with pytest.raises(ModelFault, match="plain names"):
         pytorch_server._checked_entry("m", planned)
+
+
+# --- reference pictures (D242) ---
+
+
+def a_picture(width=64, height=48, kind="PNG", mode="RGB", colour=(200, 30, 30)):
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new(mode, (width, height), colour).save(out, format=kind)
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+class ReferencePipeline(Pipeline):
+    """A pipeline that draws from pictures too, under the name the library's take them by."""
+
+    def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
+                 negative_prompt=None, generator=None, callback_on_step_end=None, image=None):
+        self.images = image
+        return super().__call__(prompt, num_inference_steps, width, height, guidance_scale, negative_prompt,
+                                generator, callback_on_step_end)
+
+
+def reference_server(**settings):
+    made, machine = server(**settings)
+
+    def loader(entry, runtime):
+        pipeline = machine.loader(entry, runtime)
+        pipeline.__class__ = ReferencePipeline
+        return pipeline
+
+    made.loader = loader
+    return made, machine
+
+
+def test_reference_pictures_reach_the_pipeline_as_pictures_no_larger_than_a_megapixel():
+    made, _ = reference_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, reference_pictures=True)))
+    made.predict("a", {"prompt": "the same man, older", "width": 512, "height": 512,
+                       "images": [a_picture(), a_picture(2048, 1024, "JPEG"), a_picture(40, 40, "WEBP", "RGBA", (0, 0, 0, 0))]},
+                 never_gone)
+    small, large, clear = made.builds["a"].pipeline.images
+    assert (small.size, small.mode) == ((64, 48), "RGB"), "a small one is never scaled up"
+    assert large.width * large.height <= pytorch_server.REFERENCE_PIXELS and large.width == 2 * large.height
+    assert clear.mode == "RGB" and clear.getpixel((5, 5)) == (255, 255, 255), "what was clear is white"
+
+
+def test_a_build_whose_pipeline_takes_no_pictures_refuses_them_in_words():
+    made, machine = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB), b=entry("b", 10 * GB, pinned=True, reference_pictures=True)))
+    with pytest.raises(BadInput, match="this build takes no reference pictures"):
+        made.predict("a", {"prompt": "x", "images": [a_picture()]}, never_gone)
+    assert "/models/a" not in machine.loaded, "said before the build is loaded"
+    # A build on the list whose pipeline's call still takes none (another version of the library).
+    with pytest.raises(BadInput, match="this build takes no reference pictures"):
+        made.predict("b", {"prompt": "x", "width": 256, "height": 256, "images": [a_picture()]}, never_gone)
+    drawing = pytorch_server.ModularDrawing(lambda **asked: [Picture()], {"prompt": None, "generator": None, "num_inference_steps": 16})
+    with pytest.raises(BadInput, match="this build takes no reference pictures"):
+        pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "images": [a_picture()]}, SHAPE),
+                                     Runtime(GB), lambda: None)
+
+
+def test_a_modular_pipeline_is_given_reference_pictures_under_its_own_name():
+    asked = {}
+    drawing = pytorch_server.ModularDrawing(lambda **given: asked.update(given) or [Picture()],
+                                            {"prompt": None, "image": None, "generator": None, "num_inference_steps": 16})
+    pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "images": [a_picture(), a_picture()]}, SHAPE),
+                                 Runtime(GB), lambda: None)
+    assert [p.size for p in asked["image"]] == [(64, 48), (64, 48)] and asked["prompt"] == "x"
+
+
+@pytest.mark.parametrize(("images", "said"), [
+    ("a picture", "list of 1 to 4 pictures"),
+    ([], "list of 1 to 4 pictures"),
+    (["x"] * 5, "list of 1 to 4 pictures"),
+    ([7], "a picture as base64"),
+    (["not base64 !"], "a picture as base64"),
+    ([base64.b64encode(b"GIF89a" + b"\0" * 64).decode()], "PNG, JPEG or WebP"),
+    ([base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").decode()], "PNG, JPEG or WebP"),
+    ([base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 64).decode()], "PNG, JPEG or WebP"),
+    (["A" * (pytorch_server.PICTURE_BYTES * 4 // 3 + 8)], "at most 4 MB"),
+])
+def test_what_is_not_a_picture_is_refused_before_anything_is_loaded(images, said):
+    made, machine = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB)))
+    with pytest.raises(BadInput, match=said):
+        made.predict("a", {"prompt": "x", "images": images}, never_gone)
+    assert machine.loaded == [], "read before the build is loaded"
+
+
+def test_a_picture_that_declares_more_pixels_than_are_read_is_refused_undecoded():
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("L", (8000, 6000)).save(out, format="PNG")  # 48 megapixels in a few kilobytes
+    with pytest.raises(BadInput, match="at most 16 megapixels"):
+        checked_inputs({"prompt": "x", "images": [base64.b64encode(out.getvalue()).decode()]}, SHAPE)
+
+
+def test_a_picture_far_longer_than_it_is_wide_is_refused_and_none_comes_out_over_a_megapixel():
+    """Found in review: a 40,000,000x1 picture, a few kilobytes, was scaled to 6,476,344x1 — its
+    one-pixel side cannot shrink — at over 2 GB held to do it."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("1", (9000, 1000)).save(out, format="PNG")
+    with pytest.raises(BadInput, match="no more than 8 times as long as it is wide"):
+        checked_inputs({"prompt": "x", "images": [base64.b64encode(out.getvalue()).decode()]}, SHAPE)
+    for size, kind in (((4000, 500), "PNG"), ((3999, 4001), "JPEG"), ((1024, 1025), "WEBP"), ((2896, 362), "PNG")):
+        read = checked_inputs({"prompt": "x", "images": [a_picture(*size, kind)]}, SHAPE)["images"][0]
+        assert read.width * read.height <= pytorch_server.REFERENCE_PIXELS, size
+        assert abs(read.width / read.height - size[0] / size[1]) < 0.02, "its shape is kept"
+
+
+def test_a_request_with_reference_pictures_is_counted_as_one_picture_of_all_its_pixels():
+    """Within what was seen, the picture and its references together are a picture of that many
+    pixels; past the largest seen, the figure grows with the square of the pixels."""
+    sized = pytorch_server._sized_with
+    seen = {1024 * 1024: 8 * GB}
+    assert sized(seen, 8 * GB, 512 * 512, 0) == 2 * GB, "no references: as before"
+    assert sized(seen, 8 * GB, 512 * 512, 512 * 512) == 4 * GB, "two quarters of what was seen"
+    assert sized(seen, 8 * GB, 1024 * 1024, 1024 * 1024) == 32 * GB, "twice the pixels, four times the figure"
+    assert sized(seen, 8 * GB, None, 1024 * 1024) == 32 * GB, "no size named: the largest seen, and the references"
+    assert sized({}, 8 * GB, None, 1024 * 1024) == 32 * GB, "nothing seen: the whole figure is taken as a megapixel's"
+    assert sized({}, 8 * GB, 512 * 512, 512 * 512) == 8 * GB, "nothing seen: never less than the picture alone"
+
+
+def test_a_request_with_reference_pictures_that_does_not_fit_is_refused_and_measures_nothing():
+    made, machine = reference_server(available=40 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
+                                 reference_pictures=True)))
+    made.predict("a", BIG, never_gone)
+    assert made.builds["a"].by_pixels == {1024 * 1024: 8 * GB}
+    machine.free = 18 * GB  # 10 GB beyond the reserve
+    with pytest.raises(DoesNotFit, match=r"needs 16.2 GB .* with its reference pictures \(0.44 megapixels\)"):
+        made.predict("a", {**BIG, "images": [a_picture(768, 576)]}, never_gone)
+    made.predict("a", {"prompt": "x", "steps": 2, "width": 512, "height": 512, "images": [a_picture(512, 512)]}, never_gone)
+    build = made.builds["a"]
+    assert build.by_pixels == {1024 * 1024: 8 * GB}, "drawn beside pictures: not what its size takes"
+    assert list(build.by_total) == [2 * 512 * 512], "kept apart, by the pixels of both"
+
+
+def test_what_a_request_with_references_took_is_what_the_next_one_of_that_size_is_counted_at():
+    """Past the largest size seen the first is counted by the square; once one ran, what it took is
+    what the next of as many pixels is counted at — and a picture alone is counted as before."""
+    made, machine = reference_server(available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
+                                 reference_pictures=True)))
+    made.predict("a", BIG, never_gone)
+    build = made.builds["a"]
+    with_one = {**BIG, "images": [a_picture(1024, 1024)]}
+    assert build.working_with(1024 * 1024, 1024 * 1024) == 32 * GB
+    made.predict("a", with_one, never_gone)
+    assert build.by_total == {2 * 1024 * 1024: 8 * GB}, "the stand-in takes by the picture drawn alone"
+    assert build.working_with(1024 * 1024, 1024 * 1024) == 8 * GB
+    assert build.working_with(512 * 512, 512 * 512) == 4 * GB and build.working_for(1024 * 1024) == 8 * GB
+    assert build.by_pixels == {1024 * 1024: 8 * GB}
+
+
+def test_the_servers_body_limit_holds_the_pictures_a_request_may_send():
+    shape = SHAPE["images"]
+    assert shape == {"type": "pictures", "max": 4, "max_bytes": pytorch_server.PICTURE_BYTES}
+    assert pytorch_server.MAX_BODY > shape["max"] * (shape["max_bytes"] * 4 // 3 + 4) + 64 * 1024
+
+
+def test_an_edit_that_names_no_size_is_counted_the_same_after_it_ran_as_before():
+    """Found in review: it raised the build's whole figure and was then counted by the square of
+    that — 32 GB before it ran, 48 GB after, refused right after it had succeeded."""
+    made, machine = reference_server(available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
+                                 reference_pictures=True)))
+    made.predict("a", BIG, never_gone)
+    build = made.builds["a"]
+    nameless = {"prompt": "x", "steps": 2, "images": [a_picture(1024, 1024)]}
+    megapixel = 1024 * 1024
+    assert build.working_with(megapixel, megapixel) == 32 * GB
+    made.predict("a", nameless, never_gone)
+    assert build.by_total == {2 * megapixel: 8 * GB}, "kept as the largest picture seen and its references"
+    assert build.working_with(megapixel, megapixel) == 8 * GB and build.working_for(None) == 8 * GB
+    unguided = {**nameless, "guidance": 1.0, "images": [a_picture(1024, 1024), a_picture(1024, 1024)]}
+    before = build.peak
+    made.predict("a", unguided, never_gone)
+    assert build.peak == before and list(build.by_total) == [2 * megapixel], "unguided: kept nowhere, raises nothing"
+
+
+def test_figures_kept_before_the_task_took_pictures_are_still_read():
+    """Found in the live check: the new input changed every build's digest, so a machine forgot
+    what it had measured — and one that fits a build only by those figures could not load it."""
+    now = entry("a", 10 * GB, reference_pictures=True)
+    before = {k: v for k, v in now.items() if k != "reference_pictures"}
+    before["inputs"] = {k: v for k, v in SHAPE.items() if k != "images"}
+    old_digest = hashlib.sha256(json.dumps({k: v for k, v in before.items() if k not in ("pinned", "memory_bytes")},
+                                           sort_keys=True, default=str).encode()).hexdigest()
+    kept = {"a": {"build": old_digest, "by_pixels": {str(1024 * 1024): 8 * GB}, "held": 21 * GB, "load": 22 * GB}}
+    assert Server._known_sizes(kept, "a", now) == ({1024 * 1024: 8 * GB}, 21 * GB, 22 * GB)
+    assert pytorch_server._identity(now) == pytorch_server._identity({**now, "inputs": {}, "reference_pictures": False})
+    other = {**now, "dtype": "bfloat16"}
+    assert Server._known_sizes(kept, "a", other) == ({}, 0, 0), "another build's figures are not this one's"

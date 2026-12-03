@@ -302,6 +302,21 @@ blocks by the names they take (one they do not take is refused), and what it doe
 blocks' own default. Modular
 pipelines call back after no step, so a request is stopped only between pictures.
 
+**Reference pictures** (D242): the task's `images` input is one to four pictures, each base64 of at
+most 4 MB. The server reads each, one at a time, before any build is loaded for the request: its length
+held before it is decoded, PNG, JPEG or WebP by name and nothing else, at most 16 megapixels declared
+and no side more than 8 times the other, one still picture, a JPEG decoded reduced where that still
+holds the size wanted, turned as its camera says, flattened onto white, and scaled down — never up — to
+a megapixel. A build takes them only where the agent's plan says so (`reference_pictures`): its pipeline
+is on the task's list of those whose `image` is pictures to draw from (`pytorch_tasks.json`), and it is
+loaded whole, not in turns. Any other build answers `400`, `this build takes no reference pictures`,
+before it is loaded or its memory counted. The request is counted as one picture of its own pixels and
+its references' together (each on the 16-pixel grid) — a request naming no size as the largest picture
+seen, or a megapixel where that is less: at what that size takes within the sizes seen, and past the
+largest seen growing with the square of the pixels, which may be more than the build's whole figure. One
+that failed or ran unguided is kept nowhere and does not raise the build's figure. What it took is kept apart from what a picture's size takes, by the pixels of both and
+for the server's run, and is what the next such request of as many pixels is counted at. The server takes a body of 24 MB.
+
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
 encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder
@@ -359,7 +374,7 @@ answered, ran alone and ran with guidance above 1; for a size never seen but sma
 was, the nearest larger size's figure scaled down by pixels; either way never below what a smaller
 size took; for a larger size, or a request naming no width and height, the build's whole working
 memory. The figures are kept across a restart in `pytorch-plan.json.sizes.json` beside the plan,
-for a build only while it is the same build loaded the same way on the same libraries' versions. Beyond that, it must have the
+for a build only while it is the same build loaded the same way on the same libraries' versions — what a request may ask of it (its inputs) is no part of that (D242). Beyond that, it must have the
 working memory of every other build with a request running, counted whole, since what each has
 taken cannot be told apart. Where it has not, the figure is read again each second for up to 30 s
 (D222): macOS counts memory a load or a request just used available only once it has aged those

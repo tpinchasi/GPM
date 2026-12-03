@@ -1935,7 +1935,9 @@ def create_app(
                     # (D187): the engine's translation carries it (D232).
                     source = with_thinking("openai-api", path, body, "off")
                 try:
-                    send_body = translation.request(source)
+                    # A request with pictures in it may be tens of megabytes: off the loop (D144).
+                    send_body = (await asyncio.to_thread(translation.request, source)
+                                 if len(source) > _READ_OFF_LOOP_BYTES else translation.request(source))
                 except (translate.Unsupported, ValueError, TypeError, AttributeError) as exc:
                     await free(assignment, cost=0.0)
                     await record("rejected", status_code=400, reason="unsupported_feature")
