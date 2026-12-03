@@ -1017,6 +1017,27 @@ class PoolSettings(BaseModel):
     #: 0.3 GB embedding model does not need to sit on the card that was rented for a 26B one.
     models_per_host: Literal["all", "declared"] = "all"
     queue_timeout_s: float = 30.0
+    #: A session an app names (`X-GPM-Session`) is offered the host that last answered it for the
+    #: same model, first among the hosts it would be given anyway (D244): the engine there still
+    #: holds what it read of the conversation. Never a wait, never across a rule that ranks hosts.
+    session_affinity: bool = True
+    #: How long a session's host is remembered after its last request.
+    session_affinity_idle_s: float = Field(default=1800.0, gt=0, le=86400)
+
+    @field_validator("session_affinity", mode="before")
+    @classmethod
+    def _affinity_by_its_names(cls, value: Any) -> Any:
+        """`within_tier` and `off`, as the specification names the two; YAML's own `on` and `off`
+        are these already. `across_tiers` — a session's host kept over a rule that ranks hosts —
+        is not built, and is refused rather than read as something else."""
+        if isinstance(value, str):
+            said = value.strip().lower()
+            if said in ("within_tier", "on", "true", "yes"):
+                return True
+            if said in ("off", "false", "no"):
+                return False
+            raise ValueError("session_affinity is `within_tier` (the default) or `off`; `across_tiers` is not built")
+        return value
     probe_interval_s: float = 10.0
     #: How often the router re-reads the host table the supervisor publishes.
     host_table_poll_s: float = 2.0

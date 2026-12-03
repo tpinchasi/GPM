@@ -538,8 +538,11 @@ def test_the_models_screen_is_not_drawn_again_under_a_field_being_typed_into(ren
         # become the active element reliably — this test failed about one run in two, here and in
         # CI. The browser is told to treat the page as focused, and the field is waited for.
         page.call("Emulation.setFocusEmulationEnabled", enabled=True)
-        page.js("window.__field('Image, by digest').querySelector('input').focus(); true")
-        page.until("document.activeElement === __field('Image, by digest').querySelector('input')", within=10,
+        # Asked for again each time it is looked at: in CI the page is sometimes not yet the focused
+        # one when it is first asked, and the screen may be drawn once more before the field is in
+        # use — after which the field looked for is a new one that was never asked.
+        page.until("(() => { const field = __field('Image, by digest'); const input = field && field.querySelector('input');"
+                   " if (!input) return false; input.focus(); return document.activeElement === input; })()", within=30,
                    what="the field to take the focus")
         page.js("handleFrame('event: status\\ndata: ' + JSON.stringify(state.status)); true")
         assert page.js("document.activeElement === __field('Image, by digest').querySelector('input')")

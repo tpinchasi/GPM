@@ -7161,7 +7161,13 @@ async function render() {
   // Boxes that scroll on their own — the live feed, a wide table's panel — keep theirs too: the
   // overview redraws on every decision, and the feed went back to its top each time (the owner).
   const SCROLLERS = ".feed, .panel, pre, textarea";
+  // Drawing is asked for, then waits for what it shows to be fetched. A field the operator began
+  // to use while it waited is not drawn over when it arrives: found by a test that failed one run
+  // in two — the check made when a status update asks for a redraw was already past. A redraw the
+  // operator's own action asked for, while in a field, still draws.
+  const typingWhenAsked = typingOnScreen();
   const draw = (...children) => {
+    if (again && name === "models" && !typingWhenAsked && typingOnScreen()) return;
     const y = window.scrollY;
     const inner = again ? [...main.querySelectorAll(SCROLLERS)].map((box) => [box.scrollTop, box.scrollLeft]) : [];
     refill(main, ...children);
