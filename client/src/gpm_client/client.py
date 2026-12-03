@@ -23,8 +23,15 @@ import httpx
 
 from .config import env_api_key, env_url, pool_root
 from .errors import PoolOptionNotHonoured, PoolUnavailable
+from .localcache import LocalAnswers
 from .retry import RetryPolicy
-from .transport import async_pool_transport, pool_transport
+from .transport import (
+    LOCAL,
+    AsyncCachedTransport,
+    CachedTransport,
+    async_pool_transport,
+    pool_transport,
+)
 
 
 def _float_or_none(value: Optional[str]) -> Optional[float]:
@@ -50,6 +57,9 @@ class Reply:
     #: Whether the pool gave an answer it had kept for this session rather than asking a host
     #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
     cached: bool = False
+    #: Whether that kept answer was the SDK's own, from this machine's files (`cache_dir=`, D247):
+    #: the pool was not asked at all.
+    cached_locally: bool = False
     #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
     #: None where the call named no session, or a hosted API answered.
     affinity: Optional[str] = None
@@ -71,6 +81,9 @@ class Transcript:
     #: Whether the pool gave an answer it had kept for this session rather than asking a host
     #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
     cached: bool = False
+    #: Whether that kept answer was the SDK's own, from this machine's files (`cache_dir=`, D247):
+    #: the pool was not asked at all.
+    cached_locally: bool = False
     #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
     #: None where the call named no session, or a hosted API answered.
     affinity: Optional[str] = None
@@ -103,6 +116,7 @@ class Ranking(list):
         route: Optional[str] = None,
         substituted_for: Optional[str] = None,
         cached: bool = False,
+        cached_locally: bool = False,
         affinity: Optional[str] = None,
         raw: Optional[dict] = None,
     ):
@@ -115,6 +129,7 @@ class Ranking(list):
         self.route = route
         self.substituted_for = substituted_for
         self.cached = cached
+        self.cached_locally = cached_locally
         self.affinity = affinity
         self.raw = raw if raw is not None else {}
 
@@ -137,6 +152,9 @@ class Prediction:
     #: Whether the pool gave an answer it had kept for this session rather than asking a host
     #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
     cached: bool = False
+    #: Whether that kept answer was the SDK's own, from this machine's files (`cache_dir=`, D247):
+    #: the pool was not asked at all.
+    cached_locally: bool = False
     #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
     #: None where the call named no session, or a hosted API answered.
     affinity: Optional[str] = None
@@ -163,6 +181,9 @@ class Pictures:
     #: Whether the pool gave an answer it had kept for this session rather than asking a host
     #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
     cached: bool = False
+    #: Whether that kept answer was the SDK's own, from this machine's files (`cache_dir=`, D247):
+    #: the pool was not asked at all.
+    cached_locally: bool = False
     #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
     #: None where the call named no session, or a hosted API answered.
     affinity: Optional[str] = None
@@ -186,6 +207,9 @@ class Speech:
     #: Whether the pool gave an answer it had kept for this session rather than asking a host
     #: (`X-GPM-Cache: hit`, D245). False from a pool that keeps none, or where none was kept.
     cached: bool = False
+    #: Whether that kept answer was the SDK's own, from this machine's files (`cache_dir=`, D247):
+    #: the pool was not asked at all.
+    cached_locally: bool = False
     #: Whether the session's own machine answered (`X-GPM-Affinity`, D244): `kept`, `moved` or `new`;
     #: None where the call named no session, or a hosted API answered.
     affinity: Optional[str] = None
@@ -272,7 +296,8 @@ def _facts(response: httpx.Response, model: Optional[str] = None) -> dict[str, A
         "cost_usd": _float_or_none(response.headers.get("X-GPM-Cost-USD")),
         "route": response.headers.get("X-GPM-Route"),
         "substituted_for": response.headers.get("X-GPM-Substituted-For"),
-        "cached": response.headers.get("X-GPM-Cache") == "hit",
+        "cached": response.headers.get("X-GPM-Cache") in ("hit", LOCAL),
+        "cached_locally": response.headers.get("X-GPM-Cache") == LOCAL,
         "affinity": response.headers.get("X-GPM-Affinity"),
     }
 
@@ -429,6 +454,11 @@ def _prediction_from_response(response: httpx.Response) -> Prediction:
 
 #: What an app says of the pool's answer cache on one call (`X-GPM-Cache`, D245).
 CACHE_USE, CACHE_OFF = "use", "off"
+
+
+def _over(transport: Any, cache_dir: Any, ttl_s: float, max_mb: float, cached: Any) -> Any:
+    """A transport the caller gave, with answers kept on this machine over it where a directory is named."""
+    return transport if cache_dir is None else cached(transport, LocalAnswers(cache_dir, ttl_s=ttl_s, max_mb=max_mb))
 
 
 def _cache_header(cache: Optional[str]) -> dict[str, str]:
@@ -682,6 +712,9 @@ class PoolClient:
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
         substitute: Optional[bool] = None,
+        cache_dir: Union[str, os.PathLike, None] = None,
+        cache_ttl_s: float = 4 * 3600.0,
+        cache_max_mb: float = 512.0,
     ):
         if api not in DIALECTS:
             raise ValueError(f"api must be one of {sorted(DIALECTS)}, not {api!r}")
@@ -698,7 +731,10 @@ class PoolClient:
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
-            transport=transport or pool_transport(retry_policy),
+            # Where a directory is named, answers are kept on this machine over the transport —
+            # the pool's waiting one, or the caller's own — and given again without asking (D247).
+            transport=_over(transport or pool_transport(retry_policy), cache_dir, cache_ttl_s, cache_max_mb,
+                            CachedTransport),
             timeout=timeout,
             event_hooks={"response": [self._substitution.seen]},
         )
@@ -892,6 +928,9 @@ class AsyncPoolClient:
         priority: Optional[str] = None,
         keep_on: Optional[str] = None,
         substitute: Optional[bool] = None,
+        cache_dir: Union[str, os.PathLike, None] = None,
+        cache_ttl_s: float = 4 * 3600.0,
+        cache_max_mb: float = 512.0,
     ):
         if api not in DIALECTS:
             raise ValueError(f"api must be one of {sorted(DIALECTS)}, not {api!r}")
@@ -908,7 +947,8 @@ class AsyncPoolClient:
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
-            transport=transport or async_pool_transport(retry_policy),
+            transport=_over(transport or async_pool_transport(retry_policy), cache_dir, cache_ttl_s, cache_max_mb,
+                            AsyncCachedTransport),
             timeout=timeout,
             event_hooks={"response": [self._substitution.seen_async]},
         )

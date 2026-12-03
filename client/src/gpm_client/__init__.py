@@ -25,13 +25,24 @@ from .errors import (
     PoolStreamInterrupted,
     PoolUnavailable,
 )
+from .localcache import LocalAnswers
 from .retry import RetryPolicy
-from .transport import AsyncPoolTransport, PoolTransport, async_pool_transport, pool_transport
+from .transport import (
+    AsyncCachedTransport,
+    AsyncPoolTransport,
+    CachedTransport,
+    PoolTransport,
+    async_pool_transport,
+    pool_transport,
+)
 from .workloads import Workload, WorkloadProvisioner, WorkloadRefused, serving_plan_schema
 
 __all__ = [
+    "AsyncCachedTransport",
     "AsyncPoolClient",
     "AsyncPoolTransport",
+    "CachedTransport",
+    "LocalAnswers",
     "PoolAuthError",
     "PoolClient",
     "Pictures",

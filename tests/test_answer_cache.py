@@ -273,3 +273,15 @@ def test_turned_off_what_was_kept_is_removed(tmp_path):
         while time.monotonic() < deadline and [f for f in (tmp_path / "kept").rglob("*") if f.is_file()]:
             time.sleep(0.05)
         assert not [f for f in (tmp_path / "kept").rglob("*") if f.is_file()]
+
+
+def test_a_body_no_digest_can_be_made_of_fails_no_request(tmp_path):
+    """Found in the SDK's review: a lone surrogate in a JSON body raised in the fingerprint, and a
+    request that would have been answered got a 500."""
+    assert answers.fingerprint("/v1/embeddings", "application/json", json.dumps({"input": "\ud83d"}).encode(), "m", "b") is not None
+    deep = b'{"input":' + b"[" * 100_000 + b"]" * 100_000 + b"}"
+    assert answers.fingerprint("/v1/embeddings", "application/json", deep, "m", "b") is None
+    with caching(tmp_path) as pool, pool.client() as client:
+        lone = client.post("/v1/embeddings", content=json.dumps({"model": MODEL, "input": "\ud83d"}),
+                           headers={"X-GPM-Session": "talk-a", "content-type": "application/json"})
+        assert lone.status_code == 200, lone.text

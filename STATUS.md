@@ -99,6 +99,10 @@ balance is counted down from (a typed balance can be older than the retention).
   restart), and a Hebrew recording was then transcribed through the pool and through an app built on it
   outside this repository (a chat agent over chat, transcription and pictures); with Gemma and FLUX 3
   both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
+- **D247 — the SDK may keep answers on the app's own machine** (2026-12-03, owner). In the transport
+  (`pool_transport(cache_dir=...)`), so it serves the OpenAI client as much as `PoolClient`; plain files,
+  the user's alone; no session needed; cannot know a model's build changed. gpm-client 0.17.0. Documented
+  with examples for both clients in `client/README.md`.
 - **D246 — the SDK says "the same picture again" and "another one"** (2026-12-03, owner). `repeatable=True`
   on `images()` and `edit_image()` sends a seed worked out from the request (words, pictures, a variation
   number); `variation=` is another picture; every call takes `cache=`; every answer says `cached` and

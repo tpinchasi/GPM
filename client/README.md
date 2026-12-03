@@ -707,6 +707,94 @@ it takes one.
 A picture given as a path is sent under the type its name says; given as bytes or an open file,
 under what its first bytes say (PNG, JPEG or WebP).
 
+### 4. Answers kept on your own machine
+
+*From 0.17.0. Needs nothing of the pool: it works against any pool, and with the pool's own
+answer cache on or off.*
+
+Name a directory and the SDK keeps the same kinds of answer **in that directory, on the machine
+your app runs on**, and gives them again without asking the pool at all:
+
+```python
+from gpm_client import PoolClient
+
+pool = PoolClient(cache_dir="~/.cache/my-app/gpm")       # off unless a directory is named
+
+first = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3")
+again = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3")
+print(first.cached, again.cached, again.cached_locally)   # False True True — the pool was asked once
+
+drawn = pool.images("my-picture-model", "a lighthouse at dusk", repeatable=True)
+later = pool.images("my-picture-model", "a lighthouse at dusk", repeatable=True)   # from the directory
+described = pool.chat("my-vision-model", messages, cache="use")                     # kept: you said so
+fresh = pool.transcribe("whisper-large-v3-turbo", "meeting.mp3", cache="off")       # asked of the pool, not kept
+```
+
+It lives in the SDK's **transport**, so it serves whichever client library you speak through. With
+the OpenAI client, the per-call controls are headers, and a repeatable picture's seed is a field:
+
+```python
+import httpx
+from openai import OpenAI
+from gpm_client import picture_seed, pool_transport
+
+client = OpenAI(base_url=f"{POOL_URL}/v1", api_key=APP_KEY, max_retries=0,
+                http_client=httpx.Client(transport=pool_transport(cache_dir="~/.cache/my-app/gpm"),
+                                         timeout=httpx.Timeout(900, connect=5)))
+
+with open("meeting.mp3", "rb") as audio:                  # kept by itself: a transcription is the same each time
+    text = client.audio.transcriptions.create(model="whisper-large-v3-turbo", file=audio).text
+
+words = "a lighthouse on a cliff at dusk"                 # a picture: kept where it names a seed
+picture = client.images.generate(model="my-picture-model", prompt=words,
+                                 extra_body={"seed": picture_seed(words)})
+another = client.images.generate(model="my-picture-model", prompt=words,
+                                 extra_body={"seed": picture_seed(words, variation=1)})
+
+answer = client.chat.completions.create(model="my-vision-model", messages=messages,
+                                        extra_headers={"X-GPM-Cache": "use"})        # kept: you said so
+fresh = client.embeddings.create(model="my-embedder", input="hello",
+                                 extra_headers={"X-GPM-Cache": "off"})               # not kept, not given
+```
+
+An answer given from the directory carries `X-GPM-Cache: local` in place of the pool's word; the
+headers that said which build and host first gave it are given again with it. An answer is kept
+as it passes: a call that reads its answer as a stream still gets it piece by piece, and one you
+stop reading half-way is not kept. A stream of events (`"stream": true`, or an answer that says it
+is one) is never kept. Use
+`async_pool_transport(cache_dir=...)` or `AsyncPoolClient(cache_dir=...)` for async code.
+`cache_ttl_s` (four hours) is how long an answer is kept; `cache_max_mb` (512) is the most the
+directory holds, the oldest going first.
+
+**The pool's cache, or your own?** They keep the same kinds of answer and can both be on: yours is
+looked in first.
+
+| | The pool's (section 2) | Your machine's (this section) |
+|---|---|---|
+| Turned on by | The pool's operator | You: `cache_dir=` |
+| Where the answers are | On the pool's machine, sealed under your key and the session's name | In your directory, as plain files |
+| Needs a `session_id` | Yes: an answer belongs to one session | No: it belongs to your key on this machine |
+| Shared between copies of your app | Yes, every copy that sends the same key and session | No: each machine has its own |
+| A hit uses the network | One short request | None; it works with the pool unreachable |
+| Works through the OpenAI client | Yes | Yes, with the SDK's transport |
+| Knows the operator changed a model's build | Yes: the old answers are no longer given | **No**: an answer is given for its whole time |
+| Kept for | A few hours, the operator's setting | As long as you say (`cache_ttl_s`) |
+
+Two things to know before turning it on. The files are **not encrypted**: they hold what your app
+got, on your own machine. The SDK keeps them in a folder of its own inside the directory you name
+(`v1`), which on macOS and Linux it makes readable by your user alone; the directory itself it
+leaves as it finds it, and on Windows the folder has whatever permissions the place you chose
+gives — so put it where you would put the app's other private data. And because the SDK cannot see
+the pool's catalog, a model the operator replaces keeps giving its old answers from your
+directory until they are past their time: keep `cache_ttl_s` short where that matters, or clear
+it when you change models:
+
+```python
+from gpm_client import LocalAnswers
+
+LocalAnswers("~/.cache/my-app/gpm").clear()   # removes every kept answer, and nothing else in the directory
+```
+
 ## What each answer tells you
 
 Response headers, on every call:
@@ -723,7 +811,7 @@ Response headers, on every call:
 | `X-GPM-Route` | Which role of the workload's serving plan answered, and which source: `steady/rented`, `until_ready/shared`, `when_full/hosted-burst`, `substitute/<model>` (`reply.route`) |
 | `X-GPM-Substituted-For` | On an answer from a substitute model the workload's plan allows: the model you asked for (`reply.substituted_for`; the SDK also logs a warning once per client) |
 | `X-GPM-Affinity` | On an answer from a machine to a call that named a session: `kept`, `moved` or `new` (`reply.affinity`) |
-| `X-GPM-Cache` | `hit` where the pool gave an answer it had kept for the session (`reply.cached`), `miss` where a machine answered a call whose answer may be kept |
+| `X-GPM-Cache` | `hit` where the pool gave an answer it had kept for the session (`reply.cached`), `miss` where a machine answered a call whose answer may be kept, `local` where the SDK gave one from your own directory (`reply.cached_locally`) |
 | `X-GPM-Contract` | The contract version this pool speaks |
 
 `X-GPM-Served-Model` differing from your request is **by design**. If the operator has

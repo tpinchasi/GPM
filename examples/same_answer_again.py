@@ -25,7 +25,8 @@ from gpm_client import PoolClient, picture_seed
 def timed(what, call):
     started = time.monotonic()
     answer = call()
-    print(f"  {what}: {time.monotonic() - started:5.1f}s   cached={answer.cached}   host={answer.host}"
+    print(f"  {what}: {time.monotonic() - started:5.1f}s   cached={answer.cached}"
+          f"{' (this machine)' if answer.cached_locally else ''}   host={answer.host}"
           + (f"   affinity={answer.affinity}" if answer.affinity else ""))
     return answer
 
@@ -37,6 +38,8 @@ def main() -> None:
     parser.add_argument("--picture", help="what to draw, twice and then once differently")
     parser.add_argument("--from", dest="reference", help="a picture to draw the new one from")
     parser.add_argument("--picture-model", default="flux-schnell", help="a picture build of the pool's own")
+    parser.add_argument("--cache-dir", help="keep answers in this directory, on this machine, and give them again "
+                                            "without asking the pool")
     args = parser.parse_args()
 
     # One name for this run's calls. Use one per conversation or job, and make it hard to guess
@@ -44,7 +47,9 @@ def main() -> None:
     # with your key.
     session = uuid.uuid4().hex
 
-    with PoolClient() as pool:
+    # With a directory named, an answer given again comes from this machine's files (`cached_locally`);
+    # without one, from the pool's own cache where its operator keeps one.
+    with PoolClient(cache_dir=args.cache_dir) as pool:
         if args.recording:
             print("A recording transcribed twice in one session:")
             first = timed("first ", lambda: pool.transcribe(args.speech_model, args.recording, session_id=session))
