@@ -35,9 +35,25 @@ from .transport import (
     async_pool_transport,
     pool_transport,
 )
+from .video import (
+    Frame,
+    VideoAnswer,
+    VideoUnreadable,
+    frame_times,
+    video_frames,
+    video_question,
+    video_sound,
+)
 from .workloads import Workload, WorkloadProvisioner, WorkloadRefused, serving_plan_schema
 
 __all__ = [
+    "Frame",
+    "VideoAnswer",
+    "VideoUnreadable",
+    "frame_times",
+    "video_frames",
+    "video_question",
+    "video_sound",
     "AsyncCachedTransport",
     "AsyncPoolClient",
     "AsyncPoolTransport",

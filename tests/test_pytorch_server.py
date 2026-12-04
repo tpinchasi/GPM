@@ -1910,7 +1910,7 @@ def test_a_build_with_no_answering_component_refuses_before_it_is_loaded():
     ({"messages": [{"role": "user", "content": "x", "name": "n"}]}, "role: system, user or assistant"),
     ({"messages": [{"role": "assistant", "content": "x", "images": ["aGk="]}, {"role": "user", "content": "y"}]}, "a user message's list of pictures"),
     ({"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]}, "ends with the user's message"),
-    ({"messages": [{"role": "user", "content": "x" * 16001}]}, "at most 16000 characters and 4 pictures"),
+    ({"messages": [{"role": "user", "content": "x" * 16001}]}, "at most 16000 characters and 16 pictures"),
     ({"messages": [{"role": "user", "content": "x", "images": ["not a picture"]}]}, "picture as base64"),
     ({"messages": [{"role": "user", "content": "x"}], "max_tokens": 5000}, "max_tokens is from 1 to 2048"),
     ({"messages": [{"role": "user", "content": "x"}], "prompt": "y"}, "inputs this task does not take: prompt"),
@@ -1935,6 +1935,55 @@ def test_an_answer_is_counted_as_a_picture_of_what_it_is_shown_and_measures_noth
     made.predict("a", conversation(a_picture(256, 256)), never_gone, "answer")   # a sixteenth: 0.5 GB
     made.predict("a", conversation(), never_gone, "answer")
     assert (dict(build.by_pixels), build.peak) == figure and build.by_total == {}
+
+
+def test_a_videos_frames_are_shown_as_they_are_and_large_pictures_are_held_together_to_four_of_a_megapixel():
+    """D249: up to 16 pictures in an answer, their pixels together within four of 1 MP — a clip's
+    frames pass as they are; many large pictures are scaled down alike, their shapes kept."""
+    made, _ = answering_server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, answers=ANSWERS)))
+    frames = [a_picture(448, 252, "JPEG") for _ in range(16)]
+    made.predict("a", conversation(*frames), never_gone, "answer")
+    messages, _ = made.builds["a"].pipeline.components["tokenizer"].templated[-1]
+    shown = [part["image"] for part in messages[1]["content"] if part["type"] == "image"]
+    assert [p.size for p in shown] == [(448, 252)] * 16, "frames well within the bound are not touched"
+    with pytest.raises(BadInput, match="16 pictures in all"):
+        made.predict("a", conversation(*frames, frames[0]), never_gone, "answer")
+
+    large = [a_picture(2048, 1024) for _ in range(8)]
+    made.predict("a", conversation(*large[:4], words="first"), never_gone, "answer")
+    made.predict("a", {"messages": [{"role": "user", "content": "a", "images": large[:4]},
+                                    {"role": "assistant", "content": "b"},
+                                    {"role": "user", "content": "c", "images": large[4:]}]}, never_gone, "answer")
+    messages, _ = made.builds["a"].pipeline.components["tokenizer"].templated[-1]
+    shown = [part["image"] for m in messages for part in m["content"] if part["type"] == "image"]
+    assert len(shown) == 8 and sum(p.width * p.height for p in shown) <= 4 * pytorch_server.REFERENCE_PIXELS
+    assert len({p.size for p in shown}) == 1 and abs(shown[0].width / shown[0].height - 2) < 0.02, "alike, shapes kept"
+    # Counted on the grid a pipeline pads each picture to: sixteen awkward sizes, held all the same.
+    awkward = [a_picture(1000, 1000 - 7 * n) for n in range(16)]
+    made.predict("a", conversation(*awkward), never_gone, "answer")
+    messages, _ = made.builds["a"].pipeline.components["tokenizer"].templated[-1]
+    shown = [part["image"] for part in messages[1]["content"] if part["type"] == "image"]
+    assert pytorch_server.reference_pixels(shown) <= 4 * pytorch_server.REFERENCE_PIXELS
+
+
+def test_sixteen_pictures_are_never_counted_above_four_large_ones():
+    """D249 widens the count of pictures, not what an answer may be counted at: whatever is shown is
+    held to four of 1 MP, and a request past the largest one measured is counted at the build's
+    figure (D233) — the Mac's live check is what says that figure holds for reading them."""
+    made, machine = answering_server(available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True, answers=ANSWERS)))
+    made.predict("a", BIG, never_gone)
+    shown = {"four large": [a_picture(1024, 1024) for _ in range(4)],
+             "sixteen large": [a_picture(1024, 1024) for _ in range(16)],
+             "a clip's sixteen frames": [a_picture(448, 252, "JPEG") for _ in range(16)]}
+    machine.free = 16 * GB - 1
+    for pictures in shown.values():
+        with pytest.raises(DoesNotFit, match=r"needs 8.0 GB"):
+            made.predict("a", conversation(*pictures), never_gone, "answer")
+    machine.free = 16 * GB
+    for pictures in shown.values():
+        made.predict("a", conversation(*pictures), never_gone, "answer")
 
 
 def test_an_answer_stops_when_its_caller_goes():

@@ -1,7 +1,7 @@
 # S23 — Questions about a video, answered on the pool's own machines
 
-> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04), for review. Nothing is
-> built. Part of the [feature list](README.md). Builds on D243 (a picture build's own reader answers
+> Status: **Step 1 being built** (2026-12-04): D249 (up to 16 pictures in an answer) and D250 (the SDK's
+> video helpers); the live check through the pool is below. Step 2 not started. Part of the [feature list](README.md). Builds on D243 (a picture build's own reader answers
 > chat requests), S8 (what a build accepts), D224 (media sent inside the request, never a link) and
 > D245 (answers kept for a session).
 >

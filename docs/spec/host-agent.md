@@ -321,7 +321,7 @@ for the server's run, and is what the next such request of as many pixels is cou
 task lists as answering (`answers.readers` in `pytorch_tasks.json`) and the processor that gives it its
 messages, and is loaded whole, the plan names both (`answers`). `POST /v1/predict` with `"ask": "answer"`
 then takes `messages` — 1 to 32, each `{role: system|user|assistant, content: text}`, a user's with the
-`images` it shows; at most 16,000 characters and 4 pictures in all, read as reference pictures are; the
+`images` it shows; at most 16,000 characters and 16 pictures in all, read as reference pictures are and then held together to `max_pixels` (four of 1 MP, counted on the grid each is padded to), each scaled down alike where they pass it (D249); the
 last the user's — and `max_tokens` (to 2048; 512 unsaid). The conversation is put through the processor's
 own chat template and generated from without sampling; the answer is `text`, `prompt_tokens`,
 `completion_tokens`, `stopped` (`stop` or `length`) and `seconds`. It runs in the build's one worker, so
