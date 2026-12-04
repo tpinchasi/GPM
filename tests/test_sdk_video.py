@@ -203,6 +203,12 @@ def test_a_clip_damaged_anywhere_is_read_or_refused_in_words_and_never_trips_the
             prepare_video(bytes(damaged), sound=True)
         except VideoUnreadable:
             pass
+        except Exception as tripped:  # noqa: BLE001 — the failure names its seed, to be run again
+            pytest.fail(f"seed {seed}: {type(tripped).__name__}: {tripped}")
+    # One damage that hits it on every build: the box describing the picture stream renamed, so
+    # FFmpeg knows no codec for it.
+    with pytest.raises(VideoUnreadable, match="codec is not known"):
+        video_frames(clip(2.0, sound=False).replace(b"stsd", b"xxxx", 1))
 
 
 def test_a_clips_sound_is_a_wav_recording_of_one_channel_and_none_where_it_has_none():

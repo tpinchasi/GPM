@@ -183,10 +183,13 @@ def _picture_stream(container: Any) -> Any:
     if not container.streams.video:
         raise VideoUnreadable("the clip has no pictures")
     stream = container.streams.video[0]
-    # A damaged clip can declare a picture stream FFmpeg found no decoder setup for: no codec
-    # context, or no size. Said as the clip's fault, as every other unreadable clip is.
+    # A damaged clip can declare a picture stream FFmpeg has no decoder for (no codec context), or
+    # one it could not decode a picture of while probing (no size). Said as the clip's fault, as
+    # every other unreadable clip is.
     context = stream.codec_context
-    width, height = (context.width, context.height) if context is not None else (0, 0)
+    if context is None:
+        raise VideoUnreadable("the clip's pictures cannot be read (their codec is not known)")
+    width, height = context.width, context.height
     if not width or not height:
         raise VideoUnreadable("the clip's pictures cannot be read (no picture size in it)")
     if width * height > MOST_PIXELS:
