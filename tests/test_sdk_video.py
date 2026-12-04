@@ -185,6 +185,32 @@ def test_a_damaged_clip_is_refused_in_words():
         video_frames(whole[:64])
 
 
+def test_a_clip_damaged_anywhere_is_read_or_refused_in_words_and_never_trips_the_reader():
+    """Bytes changed at random through a clip: whatever FFmpeg makes of it, the SDK reads it or
+    says it is unreadable — never another error (a picture stream with no codec context once
+    raised AttributeError)."""
+    import random
+
+    from gpm_client.video import prepare_video
+
+    whole = clip(2.0)
+    for seed in range(150):
+        chance, damaged = random.Random(seed), bytearray(whole)
+        for _ in range(20):
+            where = chance.randrange(len(damaged))
+            damaged[where] = chance.randrange(256)
+        try:
+            prepare_video(bytes(damaged), sound=True)
+        except VideoUnreadable:
+            pass
+        except Exception as tripped:  # noqa: BLE001 — the failure names its seed, to be run again
+            pytest.fail(f"seed {seed}: {type(tripped).__name__}: {tripped}")
+    # One damage that hits it on every build: the box describing the picture stream renamed, so
+    # FFmpeg knows no codec for it.
+    with pytest.raises(VideoUnreadable, match="codec is not known"):
+        video_frames(clip(2.0, sound=False).replace(b"stsd", b"xxxx", 1))
+
+
 def test_a_clips_sound_is_a_wav_recording_of_one_channel_and_none_where_it_has_none():
     recording = video_sound(clip(3.0))
     with wave.open(io.BytesIO(recording)) as heard:
