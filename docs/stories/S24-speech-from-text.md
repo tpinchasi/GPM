@@ -59,18 +59,34 @@ The question was: which open model speaks Hebrew **and** clones a voice from a s
 
 The owner's answer: speech runs on the GPU. A container on a Mac has no GPU (S20), so a container
 build does not serve; the speech model runs in the `pytorch` engine, on the Mac's GPU and on a rented
-NVIDIA card alike. That needs **a decision widening D216**: one speech package (VoxCPM2's) admitted
-to the engine's locked set, on these terms:
+NVIDIA card alike. That **widens D216**, and by more than one package: the design runs three things
+with code of their own in the engine — VoxCPM2's package (the model), AudioSeal (§4) and Phonikud
+(§5). **Each is its own decision**, naming its whole dependency closure (what the locked set gains
+with it, not only its top-level name), its weights' format and its licence, on these terms:
 
 - **Its code is a package in the locked set** — pinned by version and hash, read at each version
   change, installed with the engine — never code shipped with the model's weights (`trust_remote_code`
   stays refused).
-- **Its weights load as safetensors only.** VoxCPM2's one pickle file is converted once, by the
-  operator, with a tool that refuses anything but plain tensors, and checked by hash like any build;
-  the engine never unpickles.
-- **No download at load**, as for every build (the agent places weights, D39).
-- **One package per decision.** A second speech model (QwenTTS-he, should VoxCPM2's Hebrew fail) is
-  a second decision, not a general opening.
+- **Its weights load as safetensors only, fetched as every build's are.** D216 (2) fetches a build's
+  files only from a hub repository at a commit, and no agent verb takes a path, so weights converted
+  on the operator's own machine could not reach a host. VoxCPM2's one pickle file is therefore
+  converted once, outside the pool, with a tool that refuses anything but plain tensors, and
+  published to a hub repository holding the converted files; the build names that repository at a
+  commit. The engine never unpickles.
+- **No download at load**, as for every build.
+- **A second speech model** (QwenTTS-he, should VoxCPM2's Hebrew fail) is another decision, not a
+  general opening.
+
+**The task, `text-to-speech`**: inputs `text` (a bound on characters), `voice` (a built-in name) or a
+voice sample set by the router (below), `speed`, `seed`; output WAV at the model's rate, then
+encoded as asked. Counted before it runs by a measured figure per build, as pictures are (D233); a
+deadline per task. The voice sample is untrusted audio: decoded only as WAV, FLAC or MP3, bounded in
+length and rate from its header before decoding, under the same rules as S23's decoder.
+
+**The registry cannot be gone around.** A `pytorch` build serves `/v1/predict`, where an app names a
+task's inputs itself; a voice sample as a predict input would let any app clone without registering.
+So a speech build **serves `speech` only** — `/v1/predict` is refused for it — and the sample is an
+input only the router's translation sets, from a registered voice.
 
 A container build stays available for an operator who prefers one on a rented machine; it is not
 the default.
@@ -90,11 +106,24 @@ built-in voice's name, or a registered voice's id as OpenAI writes it: `{"id": "
 - **Why registered, not sent each time:** a sample sent with each request, or a link to one, makes
   every request a cloning request and invites the pool to fetch addresses it is given. OpenAI,
   vLLM-Omni and ElevenLabs all register a voice once.
-- **Kept the way kept answers are (D245):** the sample is sealed under a key derived from the app's
-  own key, so it is the registering app's alone and unreadable on the pool's disk; it lives until
-  the app deletes it (`DELETE /v1/audio/voices/{id}`) or the operator removes it.
+- **Off unless the operator turns it on**, per workload (safe by default): cloning is the one speech
+  feature a stolen app key could abuse. Each app has a cap on its voices and their bytes.
+- **Sealed under the app's key, in a store of its own — not D245's.** D245's store is wrong for
+  something kept without a time limit: off by default, keyed by session, the oldest evicted when
+  full, wiped when the cache is turned off. And D245 calls itself the one place the pool keeps what
+  apps send, which this **amends**, by a decision of its own. The voices' store (shared with S25's
+  clips):
+  - a key derived (HKDF) from the app's key and the voice's id, no session in it — registration and
+    every use carry the key, so nothing is held between requests;
+  - a full store refuses (`507`) and never evicts;
+  - each voice's row tied to its workload and the hash of the key that registered it.
+- **A key rotated or revoked:** voices sealed under the old key cannot be opened with the new one
+  (the pool holds only hashes, D245 (6)). So revoking a key **deletes its voices**, and an app that
+  rotates its key **registers them again**. Said so in the app contract.
 - **Recorded:** which app registered which voice, when, with its attestation — in the pool's
-  database, never the sample itself.
+  database, never the sample itself; the attestation's row outlives the voice's deletion.
+- **The operator** lists voices (by app, size, date, never content) and removes them, from the
+  console and the control API.
 
 ### 4. Every local output is watermarked
 
@@ -126,10 +155,11 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
 
 - **No proven Hebrew quality.** The first live check may disappoint; the hosted fallback is kept for
   that case.
-- **The engine's rule is widened** by one package's code, pinned and read — the price of the GPU on
-  the Mac.
+- **The engine's rule is widened three times** — the speech package, AudioSeal, Phonikud — each
+  pinned and read.
 - **Voices are kept on the pool**, sealed, until deleted — the second thing the pool keeps of an
   app's (after D245's answers), and the first kept without a time limit.
+- **Rotating an app key loses its voices**; the app registers them again. Revoking one deletes them.
 - **Consent is attested, not proven.** The pool cannot know who is speaking; it records who said so.
 
 ## Unverified
@@ -137,17 +167,21 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
 - Hebrew quality of VoxCPM2 and QwenTTS-he by ear, and whether vowel marks help VoxCPM2.
 - VoxCPM2's speed and correctness on PyTorch's Mac backend.
 - That VoxCPM2's pickle file holds plain tensors only, convertible to safetensors.
+- The dependency closures of VoxCPM2's package, AudioSeal and Phonikud against the engine's locked set.
 - The licences of QwenTTS-he, Phonikud's Hebrew model builds, and Phonikud's weights.
 - Whether Gemini's speech API offers any custom voice.
 - Whether a pool operator is a "provider" under the EU AI Act's Article 50.
 
 ## Build stages
 
-1. VoxCPM2's package admitted on an experiment branch (not merged), its weights converted, and one live
-   check through the pool on the smallest case: one Hebrew sentence, one English, one cloned voice, on
-   the Mac's GPU. QwenTTS-he the same way if VoxCPM2's Hebrew disappoints.
-2. The decision recorded for the winner; the voice registry: `/v1/audio/voices`, sealed samples,
-   attestation, deletion; against fakes.
-3. Local speech by translation on `/v1/audio/speech`, with watermarking and the Hebrew step.
-4. The Gemini fallback, only if stage 1 found no local model good enough.
-5. The console's Try a model and the chat app: a "speak this" tool and voice registration.
+1. VoxCPM2's package admitted on an experiment branch (not merged), its weights converted and
+   published to a hub repository, and one live check through the pool on the smallest case: one
+   Hebrew sentence, one English, one cloned voice, on the Mac's GPU. QwenTTS-he the same way if
+   VoxCPM2's Hebrew disappoints.
+2. The decisions recorded for the winner, AudioSeal and Phonikud; the `text-to-speech` task, serving
+   `speech` only.
+3. The voice registry, off by default: `/v1/audio/voices`, its own sealed store, attestation,
+   deletion, revocation, per-app caps, the operator's list; against fakes.
+4. Local speech by translation on `/v1/audio/speech`, with watermarking and the Hebrew step.
+5. The Gemini fallback, only if stage 1 found no local model good enough.
+6. The console's Try a model and the chat app: a "speak this" tool and voice registration.

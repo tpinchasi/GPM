@@ -43,14 +43,26 @@ own machines, on the same chat path it already uses for pictures.
   known yet.
 - **The soundtrack is not heard.** Qwen3-VL has no audio input.
 
-## Design (proposed): two steps, the first needs no new pool code
+## Design (proposed): two steps, the first on today's path
 
 ### Step 1 — frames as pictures, today's path
 
 The app (or the SDK, or the chat app) takes frames from the clip — say one a second, up to 16 — and
-sends them as pictures in one chat message, with the times they were taken in the text. The FLUX 3
-reader already answers that. Nothing in the pool changes; the SDK gains a helper,
-`video_frames(path, every_s=1, most=16)`, that does the sampling on the app's machine.
+sends them as pictures in one chat message, with the times they were taken in the text.
+
+- **The FLUX 3 reader takes 4 pictures today, not 16.** D243's answer task allows 4 pictures and
+  4 MiB in all (`pytorch_tasks.json`), and 8,192 prompt tokens. Sixteen frames of 448 pixels' width
+  are about 1,800 tokens — within the token limit — but over the count. So Step 1 **amends D243 (4)**:
+  more pictures in an answer request where each is frame-sized (a bound on each picture's pixels as
+  well as their number), counted by their pixels as now, and its memory measured on the Mac before
+  the number is set. Until then Step 1 on the reader is 4 frames.
+- **A hosted model is held more than it costs.** The router holds each picture sent to a hosted API
+  at 3,000 tokens (`TOKENS_PER_PICTURE_SENT`), so 16 frames hold 48,000 tokens of a budget. Either
+  small pictures are held by their pixels where the provider prices them so, or the helper sends
+  fewer frames to a hosted model. Decided with the amendment.
+- **The SDK's helper** `video_frames(path, every_s=1, most=16)` samples on the app's machine. It
+  needs a decoder, and the SDK's only dependency is `httpx`: the decoder (PyAV) is an **optional
+  extra** (`gpm-client[video]`), imported only when the helper is called — a decision of its own.
 
 ### Step 2 — video as video, on the pool's own builds
 
@@ -61,9 +73,14 @@ reader already answers that. Nothing in the pool changes; the SDK gains a helper
 - **Decoding, where the engine runs** (below).
 - **Size:** a clip is limited by the pool's request size (24 MB by default) and by a count of
   seconds; the build samples frames by the model's own defaults, held to a fixed number of tokens
-  so that what a request may take is known before it runs (D233's rule, as D243 did for words).
-- **Kept answers** (D245): a question about a clip is answered the same each time (no sampling), so
-  it is kept for the session like a picture question.
+  so that what a request may take is known before it runs (D233's rule, as D243 did for words). The
+  model's own video cap (about 12,000 tokens for Qwen3-VL) is over D243's 8,192-token prompt limit:
+  the video's tokens are held within that limit, or the limit is raised for video by the same
+  amendment, on a measured memory count.
+- **Kept answers** (D245): an answer about a clip is chat, which D245 keeps only where the app says
+  `X-GPM-Cache: use`. The SDK's video helper says so, since its question is asked without sampling.
+- **The sound is not dropped silently.** A clip sent bare to a model that does not hear is answered
+  with `X-GPM-Dropped: audio`, as other dropped parts are named.
 
 ### What Step 2 gives that Step 1 does not (the owner asked, 2026-12-04)
 
@@ -76,7 +93,7 @@ reader already answers that. Nothing in the pool changes; the SDK gains a helper
 | Time | Written into the prompt in words | The model's own timestamps, in the form it was trained on — better for "when does…" |
 | Which models | Every vision model, hosted ones too | Only builds that accept video |
 
-Step 1 stays useful after Step 2: it is how an app asks a hosted model, or any picture model, about
+Step 1 stays useful after Step 2 (and Step 2 is built only if it answers better): it is how an app asks a hosted model, or any picture model, about
 a video. Step 2 gives better answers about motion and time on the pool's own builds, for the same
 number of tokens.
 
@@ -87,9 +104,20 @@ The owner's rule: it runs where the engine runs. Proposed:
 - **PyAV** joins the engine's locked set (a decision, as torchvision did in D240). Its wheels carry
   FFmpeg's libraries inside them, so nothing is installed on the host beside the engine. torchcodec,
   the alternative, needs FFmpeg installed on the machine by other means, which the agent does not do.
-- **Decoded in a child process** with a time limit and a memory limit, handing the model frames and
-  their times: a video decoder is a large parser of untrusted input, and a crafted file then crashes
-  only that child, never the engine or its loaded models.
+- **Decoded in a child process**, handing the model frames and their times. A child process contains
+  a crash, not a compromise; FFmpeg can follow references inside a file (playlists, concatenation
+  lists, external data references) to read local files or fetch addresses, which would break D224's
+  "the pool fetches nothing it is given" from inside the engine. So the child:
+  - is given the clip's **bytes in memory, never a path**, and opens them with the container and the
+    codec **forced from a short list** (MP4 and WebM; H.264, VP9, AV1) — nothing else is probed;
+  - checks the dimensions, duration and frame count from the header against the bounds **before**
+    decoding a frame;
+  - runs with an **empty environment** (no `HF_TOKEN`, no credentials) and no network where the
+    platform can deny it;
+  - is killed at a time limit, and by its parent when the memory it is seen to hold passes a bound —
+    the parent watches, since an address-space limit is not reliably enforced on macOS.
+- This **amends D216 (3)**'s named residual risk and the host agent's spec (§4): the engine parses one
+  more kind of untrusted input, in a child under these rules.
 - The frames go to the model's own video processor with their times, so its sampling and timestamps
   are its own.
 - **To check before admitting:** the licence of the FFmpeg build inside PyAV's wheels. Upstream's
@@ -114,15 +142,19 @@ and answers. The reader stays the default where the dedicated model is not loade
 
 ### The soundtrack: one answer about what is seen and said
 
-None of these models hears. The app (the chat app, or the SDK's helper) transcribes the clip's sound
-with the pool's Whisper, **with its times**, and sends the transcript beside the video in the same
-question, the said lines placed by time beside the frames. The model answers once, about both — one
-summary, not two answers stitched together. The pool needs no change for this; it is two requests it
-already serves.
+None of these models hears. The SDK gains **`ask_about_video(path, question)`**, which sends the
+same clip to transcription (the pool's Whisper, **with its times**) and then to the video model with
+the transcript beside the video in the same question, the said lines placed by time beside the
+frames. The model answers once, about both — one summary, not two answers stitched together. The
+chat app uses it. Whether the Whisper builds take the clip as it is (MP4) or need its sound taken
+out first is to check; if they need it, the helper's optional decoder takes it out. An app sending a
+bare `video_url` gets an answer about what is seen only, said so by `X-GPM-Dropped: audio`.
 
 ## What it gives up
 
-- Step 1 is an approximation of video; Step 2 widens the engine (one package, decoding in a child).
+- Step 1 is an approximation of video, and needs D243's picture count raised; Step 2 widens the
+  engine (one package, decoding in a hardened child) and waits on the comparison.
+- The SDK gains an optional decoder for apps that want its video helpers.
 - A long video does not fit one request; the app sends a part, or frames.
 - No Hebrew quality is known for any of the candidates' video answers.
 - A dedicated model costs memory beside FLUX 3 on the Mac.
@@ -136,6 +168,8 @@ already serves.
 
 - The reader's and the candidates' answers about video, and their memory while reading a clip, on the
   Mac.
+- Whether a child process's memory can be bounded on macOS other than by its parent watching it.
+- Whether the Whisper builds (whisper.cpp, vLLM) take an MP4's sound as it is.
 - Qwen3.5's speed on the Mac's GPU; MiniCPM-V 4.7's design and whether it loads without remote code in
   transformers 5.24.1.
 - The licence of the FFmpeg build inside PyAV's wheels, and an LGPL build for macOS and Linux.
@@ -146,10 +180,12 @@ already serves.
 
 ## Build stages
 
-1. A live check through the pool: one 10-second clip sent as frames to the FLUX 3 reader.
-2. Step 1: the SDK's frame helper and the chat app's "attach a video" — frames plus the soundtrack's
-   timed transcript, one answer.
-3. Step 2: PyAV and the child-process decoder, the video part, `accepts: video`, the fit count, tests
-   against fakes.
-4. The model comparison through the pool (after the downloads are approved), and the dedicated model
-   as a build.
+1. A live check through the pool: one 10-second clip sent as 4 frames to the FLUX 3 reader.
+2. Step 1: D243 (4) amended for frame-sized pictures (memory measured first); the SDK's optional
+   decoder, `video_frames` and `ask_about_video`; the chat app's "attach a video" — frames plus the
+   soundtrack's timed transcript, one answer.
+3. The model comparison through the pool (after the downloads are approved), frames against video
+   where a candidate takes video by its own processor — and the dedicated model as a build.
+4. Step 2 only if the comparison shows video as video answering better than frames: PyAV and the
+   hardened child decoder, the video part, `accepts: video`, `X-GPM-Dropped: audio`, the fit count,
+   tests against fakes.

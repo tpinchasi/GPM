@@ -65,16 +65,54 @@ starts a job, asks how it is going, and fetches the clip when it is done.
 - `GET /v1/videos/{id}` — the job's state and progress; `GET /v1/videos/{id}/content` — the MP4 once
   `completed`; `DELETE /v1/videos/{id}`.
 - A job is the app key's that made it, found by no other key; its id is unguessable.
+- **This supersedes D224 (5)** ("video is not served"), which held video back for want of anything
+  to serve it and named it "a job started and fetched later".
 - **This is the pool's first asynchronous request.** Today every request is answered while the app
   waits, the router holding a worker until the engine replies (at most 300 s). A job:
   - is written to the pool's database when it is accepted, so a router restart does not lose it;
-  - is run off the request path, by a job runner in the router's process, holding the build's one
-    worker for as long as it takes (bounded by the job's own deadline, not 300 s);
-  - writes its clip sealed under the app's key, as kept answers are (D245), kept **24 hours** from
-    when it is finished, fetched or not (the owner's answer), then removed;
-  - is charged at its start for a hosted job, as a picture is held at its worst case (D166).
+  - is run off the request path, by a job runner in the router's process (the router owns the
+    workers, so it is the one place that can hold one) — **recorded as a decision**, with the rules
+    under "How a job reaches an engine";
+  - is charged at its start for a hosted job, held at its worst case and **released to the cost on
+    finishing, and in full on failure or cancelling** (D166's rule).
+- **Limits per key:** jobs queued and running, seconds and frames per job, clips kept. Over them,
+  `429` with the limit named.
 - The client SDK gains `create_video()`, `video_status()` and `video_content()`, and a
   `wait_for_video()` that polls.
+
+### How a job reaches an engine, and survives what happens meanwhile
+
+- **Claimed atomically** in SQLite by the runner, so one job runs once, and a restarted router finds
+  what was running.
+- **The engine's deadline is per task.** An engine request is one call bounded by `DEADLINE_S` (600 s)
+  and cancelled when its caller goes (D216); `text-to-video` names its own deadline in
+  `pytorch_tasks.json`, bounded by the job's.
+- **The engine streams step events** on the held connection: they are the job's progress, and keep
+  the connection alive through hours of work.
+- **A restart, or a host lost mid-job** (an interruptible rental ended, a drain, an engine upgrade,
+  a lease's end): the running job is lost on the engine, so it is queued again, a bounded number of
+  times, then `failed` with the reason named. A drain or an upgrade waits for a running job only up
+  to its usual bound, then counts as a lost host.
+- **The supervisor reads the job table**: queued jobs are demand for renting where a lease allows it,
+  and a host with a running job is not chosen to stop while another is idle.
+
+### Where clips are kept, and sealed
+
+D245's way of sealing derives the key from the app key of the request in flight, and the pool keeps
+only key hashes. A job finishes when no request is in flight, so the runner has no key to seal with
+— and holding one in memory loses it on a restart, while writing it down defeats sealing. So:
+
+- **At `POST`**, an X25519 key pair is derived from the app key and the job id; only its **public
+  half** is stored in the job's row.
+- **The runner seals the clip to that public key** (an ephemeral key agreement and AES-256-GCM); it
+  can write, never read.
+- **`GET …/content`** derives the private half again from the key presented, and opens it.
+- Clips live in **the store S24's voices use, not D245's** (no session, never evicted; full is
+  `507`), kept **24 hours** from when the job finished, fetched or not (the owner's answer), then
+  removed. The store amends D245's "the one place the pool keeps what apps send and get", by the
+  same decision as S24's.
+- The operator sees jobs and the storage they use (never content) in the console and the control
+  API, and removes them.
 
 ### 2. On the pool's own machines: a new task, text and picture to video
 
@@ -86,8 +124,11 @@ starts a job, asks how it is going, and fetches the clip when it is done.
   decide the format: H.264 needs x264 (GPL) or OpenH264; an LGPL build may write VP9 or AV1 in WebM
   instead, which every current browser plays (to check).
 - **Memory:** counted before it runs, as pictures are (D233, D234), with the text encoder loaded
-  in turns (D235) so the Mac holds about 13 GB while drawing.
-- **Cancelling** between steps when the app deletes the job, as pictures already stop between steps.
+  in turns (D235). About 13 GB is the **weights alone** while drawing; what the frames take beside
+  them is unknown (the MLX run above peaked at 56 GB). D233 keys a measured figure by pixels; video's
+  is keyed by **pixels and frames**, and the first run of a size, with no figure yet, runs alone.
+- **Cancelling** between steps when the app deletes the job — on the Mac a step may take 200–600 s,
+  and the decoder's final pass cannot be stopped, so a cancel may take minutes to land.
 
 ### 3. Rented machines
 
@@ -131,6 +172,8 @@ with a dollar cap the owner sets when it is run.
 - **No sound** from Wan; Kandinsky 6 and the hosted model make sound, at their costs.
 - Clips a few seconds long; longer videos are several jobs joined by the app.
 - **The Mac test waits** for the job path and the task instead of coming first.
+- **A job holds its machine's one worker for hours**; nothing else runs on that build meanwhile.
+- **Two stores the pool keeps for apps**, D245's and this one, each by its own rules.
 
 ## Unverified
 
@@ -144,11 +187,17 @@ with a dollar cap the owner sets when it is run.
 
 ## Build stages
 
-1. The job API against fakes: `/v1/videos`, the job table, the runner, sealed clips kept 24 hours,
-   the SDK.
-2. The `text-to-video` task in the engine, with PyAV's encoder (decided with S23), against a fake
-   pipeline.
+The smallest cut that lets the Mac test run through the pool comes first; what is kept and how is
+built once the test says video is worth keeping.
+
+1. The job path against fakes: `/v1/videos`, the job table with its atomic claim, the runner, step
+   events, requeue on a lost host, per-key limits, and clips sealed to the job's public key in their
+   own store, kept 24 hours. Sealing is in from the start — it is small, and a clip in the clear
+   would need a decision of its own.
+2. The `text-to-video` task in the engine, with its own deadline and PyAV's encoder (decided with
+   S23), against a fake pipeline.
 3. The Mac test, through the pool.
-4. The rental check, under a capped lease.
-5. Hosted Gemini Omni: the Interactions translation and its price.
-6. The console's Try a model and the chat app: "make a video" with a progress stage.
+4. The rental check, under a capped lease, and the supervisor reading the job table.
+5. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.
+6. The SDK's video calls, the console's jobs and storage, Try a model, and the chat app: "make a
+   video" with a progress stage.
