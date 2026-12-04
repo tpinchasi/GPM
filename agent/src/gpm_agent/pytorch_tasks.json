@@ -15,10 +15,10 @@
         "pipelines": ["Flux3DistilledModularPipeline", "Flux3ModularPipeline"]
       },
       "answers": {
-        "about": "A build whose pipeline holds a model that also answers in words about what it is shown (D243): asked with `ask: answer`, it answers from that one loaded component. `readers` names each such model class with the processor classes it is given its messages by — each read to be a whole generating model, each a decision.",
+        "about": "A build whose pipeline holds a model that also answers in words about what it is shown (D243): asked with `ask: answer`, it answers from that one loaded component. `readers` names each such model class with the processor classes it is given its messages by — each read to be a whole generating model, each a decision. A conversation's pictures are held together to `max_pixels` (D249): up to `max_pictures` of them, each scaled down alike where they would pass it — as many frames of a video, or a few large pictures.",
         "readers": {"Qwen3VLForConditionalGeneration": ["Qwen3VLProcessor"]},
         "inputs": {
-          "messages": {"type": "messages", "required": true, "max": 32, "max_characters": 16000, "max_pictures": 4, "max_bytes": 4194304},
+          "messages": {"type": "messages", "required": true, "max": 32, "max_characters": 16000, "max_pictures": 16, "max_pixels": 4194304, "max_bytes": 4194304},
           "max_tokens": {"type": "integer", "min": 1, "max": 2048}
         },
         "outputs": {"text": "text", "prompt_tokens": "integer", "completion_tokens": "integer", "stopped": "stop or length", "seconds": "number"}

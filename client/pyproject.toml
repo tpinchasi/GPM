@@ -1,6 +1,6 @@
 [project]
 name = "gpm-client"
-version = "0.17.0"
+version = "0.18.0"
 description = "Client SDK for a GPM pool: an httpx transport that waits and retries for capacity by default."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -11,6 +11,9 @@ dependencies = [
 [project.optional-dependencies]
 # Client certificates for a workload the program creates (D117): a key pair and a signing request.
 certs = ["cryptography>=43"]
+# Questions about a video (S23, D250): frames and sound taken from a clip on the app's machine.
+# PyAV's wheels carry FFmpeg, built with GPL parts (x264, x265).
+video = ["av>=14"]
 
 [build-system]
 requires = ["hatchling"]

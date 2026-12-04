@@ -260,16 +260,44 @@ def read_messages(value: Any, name: str, rule: dict[str, Any]) -> list[dict[str,
     for message in out:
         message["images"] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES))
                              for item in message["images"]]
+    most = int(rule.get("max_pixels") or 0)
+    if most:
+        shown = held_together([p for message in out for p in message["images"]], most)
+        for message in out:
+            message["images"], shown = shown[:len(message["images"])], shown[len(message["images"]):]
     return out
+
+
+def held_together(pictures: list[Any], most: int) -> list[Any]:
+    """A conversation's pictures scaled down alike, so that together they are counted at no more
+    than `most` pixels (D249) — counted as the memory check counts them, on the grid a pipeline pads
+    each to: many small pictures (a video's frames) or a few large ones take what the few largest
+    D243 allowed would."""
+    def padded(sizes: list[tuple[int, int]]) -> int:
+        return sum(_up(w) * _up(h) for w, h in sizes)
+
+    sizes = [(p.width, p.height) for p in pictures]
+    if padded(sizes) <= most:
+        return pictures
+    scale = (most / padded(sizes)) ** 0.5
+    while True:
+        scaled = [(max(1, int(w * scale)), max(1, int(h * scale))) for w, h in sizes]
+        if padded(scaled) <= most:
+            break
+        scale *= 0.97
+    from PIL import Image
+
+    return [p.resize(size, Image.Resampling.LANCZOS) for p, size in zip(pictures, scaled, strict=True)]
+
+
+def _up(side: int) -> int:
+    return -(-side // REFERENCE_GRID) * REFERENCE_GRID
 
 
 def reference_pixels(pictures: Any) -> int:
     """What reference pictures are counted at (D242): each one's pixels on the grid a pipeline
     pads it to."""
-    def up(side: int) -> int:
-        return -(-side // REFERENCE_GRID) * REFERENCE_GRID
-
-    return sum(up(p.width) * up(p.height) for p in pictures or ())
+    return sum(_up(p.width) * _up(p.height) for p in pictures or ())
 
 
 def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:

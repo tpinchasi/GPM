@@ -307,6 +307,38 @@ with PoolClient() as pool:
 - With `PoolClient(api="ollama")`, the engine's own shape applies instead: base64 strings in the
   message's `images` list.
 
+### Questions about a video (from 0.18.0)
+
+No chat request carries video in a standard way, so the SDK asks about a clip as its **frames**,
+taken on your machine, and **what is said in it**, transcribed by the pool with its times — one
+question, one answer about both. It needs the decoder: `pip install "gpm-client[video]"`.
+
+```python
+from gpm_client import PoolClient
+
+with PoolClient() as pool:
+    answer = pool.ask_about_video("my-vision-model", "clip.mp4", "What happens, and what is said?",
+                                  transcribe_model="my-whisper", session_id="talk-1")
+    print(answer.text)            # one answer, from what is seen and what is said
+    print(answer.frames_at)       # when each frame sent was taken: [0.5, 1.5, …]
+    print(answer.transcript.text) # what was heard, None where the clip has no sound
+```
+
+- **Frames:** about one a second (`every_s=`), or `most=` (16) spread across a longer clip, each
+  no larger than `side=` (448) pixels. A picture model's reader takes up to 16 in one question.
+- **Sound:** only where `transcribe_model=` is named and the clip has sound; `language=` is passed on.
+  At most its first 12 minutes are sent (`answer.sound_cut` says where it went on).
+- **Kept for the session:** with a `session_id`, the question is sent with `X-GPM-Cache: use`, so
+  asking it again about the same clip is answered without asking a host. `cache=None` leaves it to
+  the pool; `cache="off"` keeps nothing, the transcription included.
+- **As it is shown:** a phone's portrait clip is turned upright, and times run from the clip's own
+  start.
+- **Only MP4/MOV and MKV/WebM** are read, from their bytes, at most 4096x4096: a playlist or any
+  other file is refused (`VideoUnreadable`), never followed.
+- To build the request yourself: `video_frames(clip)`, `video_sound(clip)` (a WAV) and
+  `video_question(frames, question, transcript=...)` give the parts.
+- The extra installs PyAV, whose wheels carry FFmpeg built with GPL parts.
+
 ### Speech to text
 
 A recording is not a chat message. It is uploaded to OpenAI's transcription path, and

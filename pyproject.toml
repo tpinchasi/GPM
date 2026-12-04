@@ -13,6 +13,8 @@ dev-dependencies = [
     "pillow>=11.0",
     "onnx>=1.17",
     "onnxruntime>=1.20",
+    # The SDK's video helpers (D250) are tested on clips made with PyAV.
+    "av>=14",
 ]
 
 [tool.pytest.ini_options]

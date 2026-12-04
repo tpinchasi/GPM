@@ -17,7 +17,7 @@ import os
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, BinaryIO, Iterable, Optional, Union
+from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Optional, Union
 
 import httpx
 
@@ -32,6 +32,9 @@ from .transport import (
     async_pool_transport,
     pool_transport,
 )
+
+if TYPE_CHECKING:
+    from .video import VideoAnswer
 
 
 def _float_or_none(value: Optional[str]) -> Optional[float]:
@@ -800,6 +803,43 @@ class PoolClient:
         response = self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
 
+
+    def ask_about_video(
+        self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
+        language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
+        session_id: Optional[str] = None, cache: Optional[str] = "use", **chat: Any,
+    ) -> "VideoAnswer":
+        """A question about a clip — a path, bytes or a binary file object — answered by `model`
+        from its frames, and, where `transcribe_model` is named and the clip has sound, from what is
+        said in it, transcribed with its times: one answer about both (S23, D250).
+
+        Frames are taken on this machine, one each `every_s` seconds or `most` across a longer
+        clip; it needs the decoder: `pip install "gpm-client[video]"`. At most the clip's first
+        12 minutes of sound are sent (`sound_cut` says where it went on).
+
+        With a `session_id`, the question is asked to be kept for the session (`cache="use"`,
+        D245): the same question about the same clip is answered again without asking a host; the
+        pool keeps nothing without a session. `cache=None` leaves it to the pool; `"off"` is passed
+        to the transcription too, which the pool otherwise keeps by its own default.
+        """
+        from .video import VideoAnswer, _sound_file, prepare_video, video_question
+
+        _, data = _read_source(video)
+        frames, length, sound = prepare_video(data, every_s=every_s, most=most, side=side,
+                                              sound=bool(transcribe_model))
+        transcript = None
+        if sound is not None:
+            transcript = self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
+                                         response_format="verbose_json", session_id=session_id,
+                                         cache="off" if cache == "off" else None)
+        heard = sound.seconds if sound is not None and sound.cut else None
+        reply = self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
+                                                heard_s=heard),
+                          session_id=session_id, cache=cache, **chat)
+        return VideoAnswer(text=reply.content, reply=reply, frames_at=[f.at_s for f in frames],
+                           duration_s=length, transcript=transcript,
+                           heard_s=sound.seconds if sound else None, sound_cut=bool(sound and sound.cut))
+
     def rerank(
         self,
         model: str,
@@ -1007,6 +1047,31 @@ class AsyncPoolClient:
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
         response = await self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
+
+
+    async def ask_about_video(
+        self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
+        language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
+        session_id: Optional[str] = None, cache: Optional[str] = "use", **chat: Any,
+    ) -> "VideoAnswer":
+        """See `PoolClient.ask_about_video`. The clip is read and decoded on a worker thread."""
+        from .video import VideoAnswer, _sound_file, prepare_video, video_question
+
+        _, data = await asyncio.to_thread(_read_source, video)
+        frames, length, sound = await asyncio.to_thread(prepare_video, data, every_s=every_s, most=most, side=side,
+                                                        sound=bool(transcribe_model))
+        transcript = None
+        if sound is not None:
+            transcript = await self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
+                                               response_format="verbose_json", session_id=session_id,
+                                               cache="off" if cache == "off" else None)
+        heard = sound.seconds if sound is not None and sound.cut else None
+        reply = await self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
+                                                      heard_s=heard),
+                                session_id=session_id, cache=cache, **chat)
+        return VideoAnswer(text=reply.content, reply=reply, frames_at=[f.at_s for f in frames],
+                           duration_s=length, transcript=transcript,
+                           heard_s=sound.seconds if sound else None, sound_cut=bool(sound and sound.cut))
 
     async def rerank(
         self,
