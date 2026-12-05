@@ -1,7 +1,9 @@
 # S25 — Video from words and pictures: a job the pool runs, on rented GPUs or the Mac
 
-> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04), for review. Nothing is
-> built. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
+> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04). **Build stage 1 built**
+> (2026-12-05, against fakes; gpm-server 0.88.0): the job path, its table and runner, requeue, limits
+> and the sealed clip store — D256 to D259 (numbers to be given at merge). Nothing serves a
+> job until stage 2's `text-to-video` task. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
 > (a picture build answering OpenAI's picture paths, from words and from pictures), D245 (what the
 > pool keeps, sealed under the app's own key) and S1/S4 (renting machines).
 >

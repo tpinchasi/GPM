@@ -456,6 +456,41 @@ CREATE TABLE IF NOT EXISTS voices (
 );
 CREATE INDEX IF NOT EXISTS voices_owner ON voices (workload, app, deleted_at);
 
+-- Video as a job (S25, D256, D257): written when the router accepts it, claimed once by a
+-- router's job runner, run off the request path, and kept `videos.keep_s` from when it finished. A
+-- job is the key's that made it (`owner`, a digest of that key) and found by no other. What the app
+-- sent (`request`) is kept only while the job may still run; its clip is sealed to `public_key`
+-- (D258), in the clip store (D259), never here.
+CREATE TABLE IF NOT EXISTS video_jobs (
+    id           TEXT PRIMARY KEY,      -- `video_` and 32 random hex digits: unguessable
+    owner        TEXT NOT NULL,         -- sha256 of the key that made it, under the job table's own context
+    app          TEXT,                  -- the named app key's app (D193); NULL: the configured app key
+    model        TEXT NOT NULL,
+    status       TEXT NOT NULL,         -- queued | in_progress | completed | failed
+    progress     INTEGER NOT NULL DEFAULT 0,
+    seconds      INTEGER NOT NULL,
+    size         TEXT NOT NULL,         -- WIDTHxHEIGHT
+    request      TEXT,                  -- JSON: the engine's inputs; NULL once the job has ended
+    public_key   BLOB NOT NULL,         -- the public half of the job's key pair (X25519, 32 bytes)
+    created_at   REAL NOT NULL,
+    queued_at    REAL NOT NULL,         -- when it last went into the queue: videos.max_queued_s counts from here
+    not_before   REAL NOT NULL DEFAULT 0,  -- not claimed before this: waiting for a machine
+    attempts     INTEGER NOT NULL DEFAULT 0,  -- times sent to an engine
+    claimed_by   TEXT,                  -- the router running it
+    heartbeat_at REAL,                  -- its runner's last word that it still runs it
+    started_at   REAL,
+    finished_at  REAL,
+    expires_at   REAL,                  -- removed, with its clip, from here
+    host_id      TEXT,
+    served_model TEXT,
+    clip_bytes   INTEGER,               -- the sealed clip's size in the store
+    media_type   TEXT,                  -- video/mp4 or video/webm
+    error_code   TEXT,
+    error_message TEXT
+);
+CREATE INDEX IF NOT EXISTS video_jobs_status ON video_jobs (status, not_before, created_at);
+CREATE INDEX IF NOT EXISTS video_jobs_owner ON video_jobs (owner, status);
+
 -- One row per pool. Exactly one supervisor runs at a time (supervisor.md §1).
 CREATE TABLE IF NOT EXISTS supervisor_lock (
     pool       TEXT PRIMARY KEY,

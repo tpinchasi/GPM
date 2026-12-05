@@ -4,19 +4,41 @@ outputs; it cannot be trusted to say which builds it holds — the host's agent 
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
+import threading
 from typing import Any, Iterable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
+
+#: The bytes a fake text-to-video build hands back as its clip.
+FAKE_CLIP = b"\x00\x00\x00\x18ftypmp42" + b"a fake clip " * 64
 
 
 class FakePredictServer:
     def __init__(self) -> None:
         self.running = False
         self.received: list[tuple[str, dict[str, Any]]] = []
+        #: A text-to-video build (S25): how it answers a clip asked with `progress` — `ok` (its steps,
+        #: then the clip), `whole` (the clip alone, no steps), `drop` (the connection cut after its
+        #: first step), `silent` (no line at all until let go), `error` (an error line), `refuse`
+        #: (a 400), `crash` (a 500), `junk` (a line that is not JSON).
+        self.video_mode = "ok"
+        self.video_steps = 4
+        self.video_step_delay_s = 0.0
+        self.video_clip = FAKE_CLIP
+        self.video_format = "mp4"
+        #: Held after its first step until set, where a test sets it unset (from its own thread).
+        self.video_gate = threading.Event()
+        self.video_gate.set()
+        #: Clips asked for, clips whose caller went away mid-way, and clips handed back.
+        self.video_asked = 0
+        self.video_cancelled = 0
+        self.video_made = 0
         self.app = Starlette(routes=[
             Route("/health", self._health, methods=["GET"]),
             Route("/v1/predict", self._predict, methods=["POST"]),
@@ -30,10 +52,54 @@ class FakePredictServer:
             return JSONResponse({"error": "not started"}, status_code=503)
         return JSONResponse({"ok": True})
 
+    async def _video(self, body: dict[str, Any]) -> Response:
+        """A clip, as the `text-to-video` task's runner is to answer one (S25): a step event a line
+        on the held connection, then the clip — or one of the ways an engine fails."""
+        self.video_asked += 1
+        clip = {"outputs": {"video": base64.b64encode(self.video_clip).decode(), "format": self.video_format,
+                            "frames": body["inputs"]["frames"], "seed": 7}}
+        if self.video_mode == "refuse":
+            return JSONResponse({"error": {"message": "frames is from 1 to 121", "type": "bad_input"}}, status_code=400)
+        if self.video_mode == "crash":
+            return JSONResponse({"error": "the server fell over"}, status_code=500)
+        if self.video_mode == "whole":
+            self.video_made += 1
+            return JSONResponse({"model": body.get("model"), **clip})
+
+        async def lines():
+            try:
+                if self.video_mode == "silent":
+                    while not self.video_gate.is_set():
+                        await asyncio.sleep(0.02)
+                for step in range(1, self.video_steps + 1):
+                    yield json.dumps({"step": step, "steps": self.video_steps}).encode() + b"\n"
+                    if step == 1:
+                        if self.video_mode == "drop":
+                            raise RuntimeError("the machine went away")
+                        while not self.video_gate.is_set():
+                            await asyncio.sleep(0.02)
+                            yield b"{}\n"  # a keep-alive
+                    await asyncio.sleep(self.video_step_delay_s)
+                if self.video_mode == "error":
+                    yield json.dumps({"error": {"message": "out of memory at frame 9"}}).encode() + b"\n"
+                    return
+                if self.video_mode == "junk":
+                    yield b"this is not json\n"
+                    return
+                self.video_made += 1
+                yield json.dumps(clip).encode() + b"\n"
+            except asyncio.CancelledError:
+                self.video_cancelled += 1
+                raise
+
+        return StreamingResponse(lines(), media_type="application/x-ndjson")
+
     async def _predict(self, request: Request) -> Response:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
         inputs = body.get("inputs") or {}
+        if body.get("progress") and "frames" in inputs:
+            return await self._video(body)
         if body.get("ask") == "answer" and not 1 <= inputs.get("max_tokens", 512) <= 2048:
             # As the real server holds it to its task's shape.
             return JSONResponse({"error": {"message": "max_tokens is from 1 to 2048", "type": "bad_input"}}, status_code=400)

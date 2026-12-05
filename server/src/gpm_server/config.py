@@ -152,6 +152,10 @@ CONTAINER_ENGINE = "container"
 PYTORCH_ENGINE = "pytorch"
 #: The pytorch task whose pictures are also served on OpenAI's picture path (S21).
 TEXT_TO_IMAGE = "text-to-image"
+#: The pytorch task that makes a clip from words or a picture (S25): served as a job on OpenAI's
+#: video paths (D256). Its entry in the engine's task list comes with the engine's runner of it
+#: (S25 stage 2); until then no build can name it, and the job path has nothing to run.
+TEXT_TO_VIDEO = "text-to-video"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a
 #: machine its owner set up, an Apple-silicon Mac so far (D216, S20 stage 2).
@@ -511,6 +515,9 @@ class Variant(BaseModel):
         if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE:
             # Its pictures are asked for in OpenAI's format too, translated to its predict (S21).
             return frozenset({"predict", "image"})
+        if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_VIDEO:
+            # Its clips are jobs on OpenAI's video paths, each run as one predict (D256).
+            return frozenset({"predict", "video"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -1067,6 +1074,73 @@ class VoicesConfig(BaseModel):
         return self.shared if workload is None else workload in self.workloads
 
 
+class VideoJobsConfig(BaseModel):
+    """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
+    path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
+    in a store of its own (D259). Nothing serves it until a build of the pool's does."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Jobs one key may have queued and running at once; one more is `429`.
+    max_jobs_per_key: int = Field(default=4, ge=1, le=1000)
+    #: Finished clips one key may have kept; a new job past it is `429` until one is removed.
+    max_clips_per_key: int = Field(default=20, ge=1, le=10_000)
+    #: The longest clip a job may ask for, and the most frames it may make (`seconds` × `fps`).
+    max_seconds: int = Field(default=10, ge=1, le=600)
+    max_frames: int = Field(default=241, ge=1, le=100_000)
+    #: Frames a second a clip is asked at; the engine rounds the count to what its pipeline makes.
+    fps: int = Field(default=24, ge=1, le=120)
+    #: What a job that names neither is asked at: OpenAI's own default length, a small picture.
+    default_seconds: int = Field(default=4, ge=1, le=600)
+    default_size: str = "832x480"
+    #: The largest side a clip may be asked at, in pixels (each side a multiple of 16).
+    max_side: int = Field(default=1920, ge=64, le=8192)
+    #: How many times a job is sent to an engine — run again where its host was lost (a restart, a
+    #: rental ended, a drain) — before it fails, naming why.
+    max_attempts: int = Field(default=3, ge=1, le=20)
+    #: The longest one run of a job may take on its engine; past it the job fails and is not run
+    #: again — it would take as long again.
+    max_run_s: float = Field(default=4 * 3600.0, gt=0, le=7 * 86400)
+    #: The longest an engine may say nothing — no step, no keep-alive — before its host is taken
+    #: for lost and the job queued again.
+    event_timeout_s: float = Field(default=900.0, gt=0, le=86400)
+    #: The longest a job may wait queued for a machine before it fails `no_capacity`.
+    max_queued_s: float = Field(default=6 * 3600.0, gt=0, le=7 * 86400)
+    #: How long a finished job and its clip are kept, from when it finished, fetched or not
+    #: (owner, 2026-12-04: 24 hours).
+    keep_s: float = Field(default=86400.0, gt=0, le=86400.0)
+    #: The largest clip one job may hand back; one larger fails the job.
+    max_clip_mb: float = Field(default=100.0, gt=0, le=2048)
+    #: The most the kept clips may take on disk together. Full, a new job is `507`, and a job that
+    #: finishes past it fails `store_full`: nothing kept is evicted to make room.
+    store_max_mb: float = Field(default=10_240.0, gt=0, le=10_000_000)
+    #: Where clips are kept — in a folder of the store's own inside it; unsaid, `video-clips/`
+    #: beside the pool's database.
+    directory: Optional[str] = None
+    #: Jobs one router runs at once, each holding one worker of its machine while it runs.
+    max_running: int = Field(default=8, ge=1, le=1000)
+    #: How often the runner looks for a queued job and says its running ones are alive.
+    poll_s: float = Field(default=1.0, ge=0.02, le=60)
+
+    @field_validator("default_size")
+    @classmethod
+    def _a_size(cls, value: str) -> str:
+        width, _, height = value.partition("x")
+        if not (width.isdigit() and height.isdigit() and int(width) % 16 == 0 and int(height) % 16 == 0
+                and int(width) >= 64 and int(height) >= 64):
+            raise ValueError("default_size is `WIDTHxHEIGHT`, each a multiple of 16 from 64")
+        return value
+
+    @model_validator(mode="after")
+    def _within_its_own_limits(self) -> "VideoJobsConfig":
+        width, _, height = self.default_size.partition("x")
+        if max(int(width), int(height)) > self.max_side:
+            raise ValueError(f"default_size {self.default_size} has a side over max_side ({self.max_side})")
+        if self.default_seconds > self.max_seconds or self.default_seconds * self.fps > self.max_frames:
+            raise ValueError("default_seconds is within max_seconds, and its frames (× fps) within max_frames")
+        return self
+
+
 class PoolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1091,6 +1165,8 @@ class PoolSettings(BaseModel):
     session_affinity_idle_s: float = Field(default=1800.0, gt=0, le=86400)
     answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
+    #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
+    videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
 
     @field_validator("session_affinity", mode="before")
     @classmethod

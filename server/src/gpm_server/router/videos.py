@@ -1,0 +1,601 @@
+"""Video as a job, on OpenAI's video paths (S25 stage 1; D256 to D259).
+
+The pool's first asynchronous request. `POST /v1/videos` reads the request once, writes the job down
+and answers `202` — nothing slow is done while the app waits. The **job runner** here, a task of
+the router's process (the router owns the workers, so it is the one place that can hold one), claims
+a queued job once, waits for a worker of a machine whose build makes clips, and asks its engine for
+the clip as one `predict` that streams **step events** on the held connection: they are the job's
+progress, and keep the connection alive through hours of work. The clip that comes back is sealed to
+the job's public key (D258) and kept in the clip store (D259) until it is fetched and removed,
+or its time is up.
+
+A host lost mid-job — the connection cut, the engine silent past `event_timeout_s`, a `5xx`, a
+stream that ends with no clip — loses the job with it: queued again, a bounded number of times, then
+failed naming why. A router that stops gives its jobs back as it goes; one that dies is found quiet
+by another, which queues them again. The app deleting its job takes it from the runner, which closes
+the engine's connection — the engine stops between steps (D216).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import contextlib
+import json
+import logging
+import re
+import time
+from typing import Any, Optional
+
+import anyio
+import httpx
+from fastapi.responses import JSONResponse, Response
+
+from .. import clip_store, sealing, video_jobs
+from ..contract import CONTRACT_VERSION
+from ..db import RequestRecord
+from ..engines import VIDEO, kinds_of
+from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
+
+log = logging.getLogger("gpm.router.videos")
+
+#: The path a job is run on, on its engine: the build's own predict (D178), streaming its steps.
+PREDICT_PATH = "/v1/predict"
+#: What a streamed answer is: one JSON object a line.
+NDJSON = "application/x-ndjson"
+#: A clip's format, as its engine names it, and what it is served as.
+MEDIA_TYPES = {"mp4": "video/mp4", "webm": "video/webm"}
+#: How long a job waits for a worker at one go before it is put back in the queue, and how soon it
+#: is looked at again after no machine could take it.
+WAIT_FOR_WORKER_S = 30.0
+RETRY_AFTER_NO_MACHINE_S = 10.0
+#: How soon a job lost with its host is tried again.
+RETRY_AFTER_LOST_S = 5.0
+#: A runner that has not said it is alive for this long — or ten of its looks, if longer — is
+#: taken to be gone, and its jobs queued again.
+STALE_AFTER_S = 30.0
+#: How often what is past its time is removed.
+SWEEP_EVERY_S = 60.0
+#: The most of an engine's refusal read, to say why a job failed.
+_MOST_REFUSAL_BYTES = 64 * 1024
+#: A line of an engine's answer longer than this is read off the event loop: a step or a keep-alive
+#: is a few bytes, a clip megabytes.
+_SMALL_LINE_BYTES = 64 * 1024
+#: The most jobs a list answers with: a key never has more than its limits allow.
+LIST_LIMIT = 100
+#: The most clips opened at once by one router: each is held whole in memory while it is opened.
+MOST_FETCHES = 4
+#: A dropped field's name, as `X-GPM-Dropped` may carry it; any other name is only counted.
+_HEADER_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
+
+
+def _error(status: int, error: str, reason: str, detail: str, **more: Any) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"error": error, "reason": reason, "detail": detail, **more},
+                        headers={"X-GPM-Contract": CONTRACT_VERSION})
+
+
+def _answer(content: Any, status: int = 200) -> JSONResponse:
+    return JSONResponse(content, status_code=status, headers={"X-GPM-Contract": CONTRACT_VERSION})
+
+
+def store_for(state: Any) -> clip_store.ClipStore:
+    """The clip store, where the configuration says now: `video-clips/` beside the database."""
+    return clip_store.of(state.config, state.db.path)
+
+
+def video_engines(state: Any) -> frozenset[str]:
+    """The engines this pool runs that make clips."""
+    return frozenset(name for name, engine in state.engines.items() if VIDEO in kinds_of(engine))
+
+
+# --- the app's side ---
+
+
+async def create(state: Any, token: str, app: Optional[str], content_type: str, body: bytes,
+                 lenient: bool) -> Response:
+    """`POST /v1/videos`: read once, held to every bound, written down queued — or refused, with
+    nothing written. The job's key pair is derived here, from the key presented, and only its
+    public half kept."""
+    settings = state.config.pool.videos
+    try:
+        asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient)
+    except video_jobs.VideoRefused as refused:
+        return _error(refused.status, "bad_request", refused.reason, refused.detail)
+    if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
+        return _error(404, "model_not_in_pool", "model_not_in_pool",
+                      f"{asked.model!r} is not in this pool's model set; it will not be loaded on demand")
+    refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
+    if refusal is not None:
+        return _error(400, "bad_request", refusal[0], refusal[1])
+    job_id = video_jobs.new_id()
+    dropped = _dropped_header(asked.dropped)
+
+    def write() -> dict[str, Any]:
+        public = sealing.public_key(token, job_id)
+        return video_jobs.VideoJobs(state.db).create(job_id, video_jobs.owner_of(token), app, asked, public, settings)
+
+    try:
+        row = await asyncio.to_thread(write)
+    except video_jobs.JobsFull as full:
+        if full.limit == "store":
+            return _error(507, "insufficient_storage", "store_full", full.detail)
+        return _error(429, "too_many_requests", "video_limit", full.detail, limit=full.limit)
+    answer = _answer(video_jobs.video_object(row), status=202)
+    if dropped:
+        answer.headers["X-GPM-Dropped"] = dropped
+    return answer
+
+
+def _dropped_header(names: tuple[str, ...]) -> str:
+    """The fields dropped, as a header can carry them — worked out before anything is written:
+    a name with anything but plain letters, digits and `_.-` in it is counted, not named."""
+    plain = [n for n in names if _HEADER_NAME.fullmatch(n)]
+    other = len(names) - len(plain)
+    said = "; ".join(plain + ([f"{other} other field{'s' if other > 1 else ''}"] if other else []))
+    return said[:1000]
+
+
+async def status(state: Any, token: str, job_id: str) -> Response:
+    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, video_jobs.owner_of(token), job_id)
+    if row is None:
+        return _not_found(job_id)
+    return _answer(video_jobs.video_object(row))
+
+
+async def listing(state: Any, token: str) -> Response:
+    rows = await asyncio.to_thread(video_jobs.VideoJobs(state.db).list_for, video_jobs.owner_of(token), LIST_LIMIT)
+    return _answer({"object": "list", "data": [video_jobs.video_object(r) for r in rows], "has_more": False})
+
+
+def _not_found(job_id: str) -> JSONResponse:
+    # Another key's job and one that never was, or is past its time, are answered alike.
+    return _error(404, "not_found", "video_not_found", f"no video job {job_id!r} for this key (another key's, removed, "
+                                                       "or past the time it is kept)")
+
+
+async def content(state: Any, token: str, job_id: str, variant: Optional[str],
+                  fetching: Optional[asyncio.Semaphore] = None) -> Response:
+    """`GET /v1/videos/{id}/content`: the clip, opened with the key presented — the only key it
+    opens with. At most `MOST_FETCHES` are opened at once (`fetching`): each is whole in memory."""
+    if variant not in (None, "video"):
+        return _error(400, "bad_request", "invalid_field", "`variant` is `video`; no thumbnail or spritesheet is made")
+    row = await asyncio.to_thread(video_jobs.VideoJobs(state.db).get_for, video_jobs.owner_of(token), job_id)
+    if row is None:
+        return _not_found(job_id)
+    if row["status"] != video_jobs.COMPLETED:
+        return _error(409, "conflict", "video_not_ready", f"the job is {row['status']}; its clip is fetched once it is "
+                                                          "completed")
+    store = store_for(state)
+
+    def opened() -> Optional[bytes]:
+        sealed = store.read(job_id)
+        if sealed is None:
+            return None
+        return sealing.open_sealed(token, job_id, sealed)
+
+    gate = fetching or asyncio.Semaphore(1)
+    await gate.acquire()
+    handed = False
+    try:
+        try:
+            clip = await asyncio.to_thread(opened)
+        except sealing.Unsealable:
+            log.warning("video %s: its clip does not open with its own key; it is removed", job_id)
+            await asyncio.to_thread(store.remove, job_id)
+            clip = None
+        if clip is None:
+            return _error(404, "not_found", "video_gone", "the clip is no longer in the pool's store")
+        answer = _HeldResponse(content=clip, media_type=row["media_type"] or "video/mp4", release=gate.release,
+                               headers={"X-GPM-Contract": CONTRACT_VERSION,
+                                        "X-GPM-Served-Model": row["served_model"] or "",
+                                        "X-GPM-Host": row["host_id"] or ""})
+        handed = True
+        return answer
+    finally:
+        if not handed:
+            gate.release()
+
+
+class _HeldResponse(Response):
+    """A clip's answer, holding its place among `MOST_FETCHES` until it has been sent: the clip is
+    in memory until then, however slowly its app reads it."""
+
+    def __init__(self, *args: Any, release: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._release = release
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release()
+
+
+async def delete(state: Any, token: str, job_id: str) -> Response:
+    """`DELETE /v1/videos/{id}`: the job removed, whatever its state, and its clip with it."""
+    gone = await asyncio.to_thread(video_jobs.VideoJobs(state.db).delete_for, video_jobs.owner_of(token), job_id)
+    if not gone:
+        return _not_found(job_id)
+    await asyncio.to_thread(store_for(state).remove, job_id)
+    return _answer({"id": job_id, "object": "video.deleted", "deleted": True})
+
+
+# --- the job runner ---
+
+
+class _Lost(Exception):
+    """The job's host was lost mid-job: it is queued again."""
+
+
+class _Failed(Exception):
+    """The job failed for good: its code and words."""
+
+    def __init__(self, code: str, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.code, self.message, self.status_code = code, message, status_code
+
+
+class VideoRunner:
+    """Claims queued jobs, runs each on an engine, and keeps what they make — one task per job, at
+    most `videos.max_running` at once — and removes what is past its time."""
+
+    def __init__(self, state: Any):
+        self.state = state
+        self.jobs = video_jobs.VideoJobs(state.db)
+        self.running: dict[str, asyncio.Task] = {}
+        #: Jobs whose engine has answered, or whose task is ending: what is left — keeping the clip,
+        #: giving the worker back, the log row — is short and never cancelled midway.
+        self.settling: set[str] = set()
+        #: Jobs already told to stop: told once.
+        self.stopping: set[str] = set()
+        #: How many clips are being opened for their apps now (MOST_FETCHES).
+        self.fetching = asyncio.Semaphore(MOST_FETCHES)
+        self._swept = 0.0
+
+    @property
+    def settings(self) -> Any:
+        return self.state.config.pool.videos
+
+    @property
+    def router(self) -> str:
+        return self.state.router_id
+
+    async def run_forever(self) -> None:
+        try:
+            while True:
+                try:
+                    await self.pass_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 — the runner outlives anything one pass does
+                    log.exception("video runner: a pass failed; trying again")
+                await asyncio.sleep(self.settings.poll_s)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.aclose()
+
+    async def pass_once(self) -> None:
+        settings = self.settings
+        # Alive, for each job this router holds; a job taken from it (deleted, or queued again by
+        # another router) is stopped, and its engine's connection closed.
+        held = await asyncio.to_thread(self.jobs.beat, self.router)
+        for job_id, task in list(self.running.items()):
+            if task.done():
+                self.running.pop(job_id, None)
+                self.stopping.discard(job_id)
+            elif job_id not in held and job_id not in self.settling and job_id not in self.stopping:
+                self.stopping.add(job_id)
+                task.cancel()
+        # A job this router holds with no task running it — its task ended without giving it back,
+        # say on a database error — is given back now, not held for ever by this router's beats.
+        orphans = held - set(self.running)
+        if orphans:
+            log.warning("video runner: %d held jobs had no task running them; given back", len(orphans))
+            await asyncio.to_thread(self.jobs.give_back, orphans, self.router, settings,
+                                    time.time() + RETRY_AFTER_LOST_S)
+        await asyncio.to_thread(self.jobs.recover, settings, max(STALE_AFTER_S, 10 * settings.poll_s))
+        if time.monotonic() - self._swept >= SWEEP_EVERY_S:
+            self._swept = time.monotonic()
+            await asyncio.to_thread(self.sweep)
+        while len(self.running) < settings.max_running:
+            row = await asyncio.to_thread(self.jobs.claim, self.router)
+            if row is None:
+                break
+            if row["id"] in self.running:
+                # Queued again while this router's last run of it is still ending: that run's
+                # writes are guarded by this router's claim alone, so the job waits for it to end.
+                await asyncio.to_thread(self.jobs.unclaim, row["id"], self.router, time.time() + 1.0)
+                break
+            self.running[row["id"]] = asyncio.create_task(self._run(row), name=f"video {row['id']}")
+
+    def sweep(self) -> None:
+        """Jobs past their time removed with their clips; jobs that waited too long for a machine
+        failed; files in the store no job keeps removed."""
+        store = store_for(self.state)
+        for job_id in self.jobs.expire(self.settings):
+            store.remove(job_id)
+        store.sweep(self.jobs.kept_ids())
+
+    async def aclose(self) -> None:
+        """Stop every job this router runs, and give them back at once — one an engine had is lost
+        with it and queued again for the next router."""
+        tasks = list(self.running.values())
+        for job_id, task in self.running.items():
+            if job_id not in self.settling:  # one settling ends on its own, in moments
+                task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self.running.clear()
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(self.jobs.abandon, self.router, self.settings)
+
+    async def _run(self, row: dict[str, Any]) -> None:
+        job_id = row["id"]
+        try:
+            await self._run_job(job_id, row)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a job is never left held by a task that is gone
+            log.exception("video %s: its run failed unexpectedly; the job is given back", job_id)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.jobs.give_back, {job_id}, self.router, self.settings,
+                                        time.time() + RETRY_AFTER_LOST_S)
+        finally:
+            self.settling.discard(job_id)
+
+    async def _run_job(self, job_id: str, row: dict[str, Any]) -> None:
+        # What the app sent — a picture among it, megabytes — is read off the event loop, and not
+        # held past here.
+        sent = row.pop("request", None) or "{}"
+        inputs = await asyncio.to_thread(json.loads, sent)
+        state = self.state
+        need = Need(model=row["model"], kind=VIDEO, inputs=frozenset({"image"}) if "image" in inputs else frozenset(),
+                    engines=video_engines(state))
+        try:
+            assignment = await state.dispatcher.acquire(
+                need, request_id=job_id, deadline=time.monotonic() + min(WAIT_FOR_WORKER_S, state.config.pool.queue_timeout_s),
+                exclude=frozenset())
+        except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent):
+            # No machine could take it now: back to the queue, untried, looked at again in a while.
+            await asyncio.to_thread(self.jobs.unclaim, job_id, self.router, time.time() + RETRY_AFTER_NO_MACHINE_S)
+            return
+        started = time.monotonic()
+        outcome, reason, status_code = "failed", None, None
+        try:
+            assignment.host.last_request_at = time.time()
+            if not await asyncio.to_thread(self.jobs.dispatched, job_id, self.router, assignment.host.host_id,
+                                           assignment.variant.tag):
+                outcome, reason = "cancelled", "job_removed"
+                return
+            try:
+                try:
+                    clip, media_type = await self._ask(assignment, job_id, inputs)
+                finally:
+                    # Its engine has answered, one way or another: what is left is not cancelled.
+                    self.settling.add(job_id)
+                kept = await self._keep(job_id, row, clip, media_type)
+                outcome, reason, status_code = ("ok", None, 200) if kept == "kept" else \
+                    ("cancelled", "job_removed", 200) if kept == "gone" else ("failed", kept, 200)
+            except _Lost as lost:
+                outcome, reason = "redispatched", "host_lost"
+                assignment.host.failures += 1
+                left = await asyncio.to_thread(self.jobs.lost, job_id, self.router, str(lost), self.settings,
+                                               time.time() + RETRY_AFTER_LOST_S)
+                if left == video_jobs.FAILED:
+                    outcome = "failed"
+                log.warning("video %s: host %s lost mid-job (%s); the job is %s", job_id, assignment.host.host_id,
+                            lost, left)
+            except _Failed as failed:
+                reason, status_code = failed.code, failed.status_code
+                await asyncio.to_thread(self.jobs.fail, job_id, self.router, failed.code, failed.message, self.settings)
+        except asyncio.CancelledError:
+            # Taken from this runner — its app or the operator removed it, or the router is stopping
+            # (and `abandon` gives it back): the engine's connection is closed as this unwinds.
+            outcome, reason = "cancelled", "job_taken"
+            raise
+        except Exception:
+            outcome, reason = "failed", "runner_error"
+            raise
+        finally:
+            self.settling.add(job_id)  # before any wait: the runner does not cancel what is left
+            with anyio.CancelScope(shield=True):
+                await state.dispatcher.release(assignment)
+                with contextlib.suppress(Exception):
+                    await state.log.record(RequestRecord(
+                        request_id=job_id, outcome=outcome, reason=reason, status_code=status_code,
+                        host_id=assignment.host.host_id, worker_id=assignment.worker.worker_id,
+                        model_requested=row["model"], model_served=assignment.variant.tag,
+                        runtime_class=assignment.variant.runtime_class, kind=VIDEO, app=row["app"],
+                        latency_ms=(time.monotonic() - started) * 1000, request_bytes=len(sent)))
+
+    async def _ask(self, assignment: Assignment, job_id: str, inputs: dict[str, Any]) -> tuple[bytes, str]:
+        """One run of the job on its engine: the build's predict, asked for its steps as they come.
+        The clip and its media type; `_Lost` where the host was lost, `_Failed` where the job fails."""
+        settings = self.settings
+        tag = assignment.variant.tag
+        body = await asyncio.to_thread(lambda: json.dumps({"model": tag, "inputs": inputs, "progress": True,
+                                                           "deadline_s": settings.max_run_s}).encode())
+        connect = self.state.config.pool.upstream_connect_timeout_s
+        request = assignment.host.client.build_request(
+            "POST", PREDICT_PATH, content=body,
+            headers={"content-type": "application/json", "accept": f"{NDJSON}, application/json",
+                     # The build chosen, for the machine's router in front of several engines (D144).
+                     "x-gpm-model": tag},
+            timeout=httpx.Timeout(connect=connect, read=settings.event_timeout_s, write=settings.event_timeout_s,
+                                  pool=connect))
+        most = int(settings.max_clip_mb * 1_000_000)
+        # A clip comes as base64 in one line: a third more than its bytes, and its fields.
+        most_line = most * 4 // 3 + 64 * 1024
+        try:
+            async with asyncio.timeout(settings.max_run_s):
+                upstream = await assignment.host.client.send(request, stream=True)
+                try:
+                    return await self._read(upstream, job_id, most, most_line)
+                finally:
+                    await upstream.aclose()
+        except TimeoutError as exc:
+            raise _Failed("deadline", f"the clip was not made within {settings.max_run_s:g} s (videos.max_run_s); "
+                                      "it was not run again") from exc
+        except httpx.ReadTimeout as exc:
+            raise _Lost(f"the engine said nothing for {settings.event_timeout_s:g} s") from exc
+        except httpx.HTTPError as exc:
+            raise _Lost(f"the connection to its engine failed: {exc.__class__.__name__}") from exc
+
+    async def _read(self, upstream: httpx.Response, job_id: str, most: int, most_line: int) -> tuple[bytes, str]:
+        if upstream.status_code >= 500:
+            raise _Lost(f"its engine answered {upstream.status_code}")
+        if upstream.status_code >= 400:
+            said = await _bounded_read(upstream, _MOST_REFUSAL_BYTES)
+            raise _Failed("engine_refused", f"its engine refused it ({upstream.status_code}): {_said(said)}",
+                          upstream.status_code)
+        kind = upstream.headers.get("content-type", "").split(";")[0].strip().lower()
+        if kind != NDJSON:
+            # An engine that answers whole, with no steps: the clip is its one answer.
+            whole = await _bounded_read(upstream, most_line)
+            if len(whole) > most_line:
+                raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
+            found = await self._final(whole, most)
+            if found is None:
+                raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64, and "
+                                            "`format` mp4 or webm")
+            return found
+        pending = bytearray()
+        said_progress, said_at = -1, 0.0
+        async for chunk in upstream.aiter_bytes():
+            # Only the bytes just come are looked through for a line's end: a clip's line arrives
+            # in thousands of pieces, and each is read once.
+            looked = len(pending)
+            pending += chunk
+            while True:
+                end = pending.find(b"\n", looked)
+                if end < 0:
+                    break
+                looked = 0
+                if end > _SMALL_LINE_BYTES:
+                    # A clip, or its error, is that long: cut out and read off the event loop.
+                    found = await asyncio.to_thread(self._final_line, pending, end, most)
+                    if found is not None:
+                        return found
+                    continue
+                line = bytes(pending[:end])
+                del pending[:end + 1]
+                if not line.strip():
+                    continue
+                event = _event(line)
+                if "outputs" in event or "error" in event:
+                    return self._clip(event, most)
+                steps, step = event.get("steps"), event.get("step")
+                if (isinstance(steps, int) and isinstance(step, int) and not isinstance(step, bool)
+                        and steps > 0 and 0 <= step <= steps):
+                    progress = min(99, int(100 * step / steps))
+                    # Written as it moves, at most once a second: a step may take a fraction of one.
+                    if progress != said_progress and time.monotonic() - said_at >= 1.0:
+                        said_progress, said_at = progress, time.monotonic()
+                        await asyncio.to_thread(self.jobs.progressed, job_id, self.router, progress)
+                # Anything else — a keep-alive, a stage named — only says the engine is there.
+            if len(pending) > most_line:
+                raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
+        if pending.strip():
+            found = await self._final(bytes(pending), most)
+            if found is not None:
+                return found
+        raise _Lost("its engine's answer ended before the clip")
+
+    async def _final(self, line: bytes, most: int) -> Optional[tuple[bytes, str]]:
+        """A long line — the clip's own, or its error — read and decoded off the event loop every
+        request shares: it may be a hundred megabytes. None where it is neither."""
+        return await asyncio.to_thread(self._read_final, line, most)
+
+    def _final_line(self, pending: bytearray, end: int, most: int) -> Optional[tuple[bytes, str]]:
+        """The first line of `pending`, `end` bytes long, cut out of it and read — in a thread, while
+        the loop waits on this."""
+        line = bytes(pending[:end])
+        del pending[:end + 1]
+        return self._read_final(line, most)
+
+    def _read_final(self, line: bytes, most: int) -> Optional[tuple[bytes, str]]:
+        event = _event(line)
+        return self._clip(event, most) if "outputs" in event or "error" in event else None
+
+    def _clip(self, event: dict[str, Any], most: int) -> tuple[bytes, str]:
+        if "error" in event:
+            error = event["error"]
+            message = error.get("message") if isinstance(error, dict) else error
+            raise _Failed("engine_failed", f"its engine could not make it: {str(message)[:500]}")
+        outputs = event.get("outputs")
+        video = outputs.get("video") if isinstance(outputs, dict) else None
+        media_type = MEDIA_TYPES.get(str(outputs.get("format", "mp4")).lower()) if isinstance(outputs, dict) else None
+        if not isinstance(video, str) or media_type is None:
+            raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64, and `format` "
+                                        "mp4 or webm")
+        if len(video) > most * 4 // 3 + 8:
+            raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
+        try:
+            clip = base64.b64decode(video, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise _Failed("bad_output", "its engine's clip is not base64") from exc
+        if not clip:
+            raise _Failed("bad_output", "its engine's clip is empty")
+        return clip, media_type
+
+    async def _keep(self, job_id: str, row: dict[str, Any], clip: bytes, media_type: str) -> str:
+        """Sealed to the job's public key — the runner can write it and never read it — written
+        whole under a name of its own, and given its job's name in the transaction that completes
+        the job: a job removed meanwhile keeps nothing. `kept`, `gone` (removed meanwhile), or why
+        the job failed: `store_full`, `store_unwritable`."""
+        store = store_for(self.state)
+
+        def keep() -> str:
+            sealed = sealing.seal(bytes(row["public_key"]), clip, job_id)
+            try:
+                staged = store.stage(job_id, sealed)
+            except OSError as exc:
+                self.jobs.fail(job_id, self.router, "store_unwritable",
+                               f"the clip could not be written to the pool's store: {exc.__class__.__name__}",
+                               self.settings)
+                return "store_unwritable"
+            try:
+                return self.jobs.complete(job_id, self.router, len(sealed), media_type, self.settings,
+                                          lambda: store.commit(staged, job_id))
+            finally:
+                staged.unlink(missing_ok=True)  # gone already where it was kept
+
+        kept = await asyncio.to_thread(keep)
+        if kept not in ("kept", "gone"):
+            log.warning("video %s: made, but not kept (%s); the job failed", job_id, kept)
+        return kept
+
+
+async def _bounded_read(upstream: httpx.Response, most: int) -> bytes:
+    """At most `most` bytes and one chunk past it: enough to know an answer is larger."""
+    held = bytearray()
+    async for chunk in upstream.aiter_bytes():
+        held += chunk
+        if len(held) > most:
+            break
+    return bytes(held)
+
+
+def _event(line: bytes) -> dict[str, Any]:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise _Failed("bad_output", "its engine sent a line that is not JSON") from exc
+    if not isinstance(event, dict):
+        raise _Failed("bad_output", "its engine sent a line that is not a JSON object")
+    return event
+
+
+def _said(raw: bytes) -> str:
+    """An engine's refusal, in its own words where it gives them."""
+    try:
+        said = json.loads(raw)
+        error = said.get("error") if isinstance(said, dict) else None
+        message = error.get("message") if isinstance(error, dict) else (error or said.get("detail"))
+        if message:
+            return str(message)[:500]
+    except (ValueError, AttributeError):
+        pass
+    return raw[:300].decode("utf-8", "replace")

@@ -1,0 +1,525 @@
+"""Video as a job (S25): what an app asks on `POST /v1/videos`, read once, and the job table both
+processes share (D256, D257).
+
+A clip takes minutes, sometimes an hour, so the app does not wait on one request: the router writes
+the job down when it accepts it — a restart does not lose it — and answers `202`; a job runner in
+the router's process claims it, **once**, runs it on an engine off the request path, and the app
+asks how it is going and fetches the clip when it is done. Every write the runner makes is guarded
+by its claim, so a job taken away from it — deleted by its app or the operator, or queued again
+after its router stopped saying it was alive — is never written over by it.
+
+Pure SQL and parsing here; nothing waits on a network. The router calls these off its event loop.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import dataclasses
+import hashlib
+import json
+import re
+import secrets
+import time
+from typing import Any, Callable, Optional
+
+from .engines import multipart, openai_api
+
+#: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
+PATH = "/v1/videos"
+#: What a job is while it waits, while an engine makes it, and once it has ended (OpenAI's words).
+QUEUED, IN_PROGRESS, COMPLETED, FAILED = "queued", "in_progress", "completed", "failed"
+ACTIVE = (QUEUED, IN_PROGRESS)
+#: The longest prompt a job may carry, as a picture's (pytorch_tasks.json's text-to-image).
+MAX_PROMPT = 4000
+#: A picture to bring to life: at most this many bytes, as one of D242's.
+MAX_PICTURE_BYTES = 4 * 2**20
+#: How each picture format starts: read by its bytes, never by what the request calls it (D242).
+_PICTURE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"))
+#: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
+FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "seed", "negative_prompt",
+                    "steps", "guidance"})
+#: A `data:` address of a picture, and nothing else.
+_DATA_URL = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,(.*)$", re.DOTALL | re.IGNORECASE)
+_SIZE = re.compile(r"^([1-9][0-9]{1,4})x([1-9][0-9]{1,4})$")
+#: The context the owner's digest is taken under: no other digest of the same key matches it.
+_OWNER_CONTEXT = b"gpm video job owner v1\0"
+_SEED_MAX = 2**63 - 1
+#: The columns an app's reads take: never `request` — what it sent, a picture among it, is read
+#: only by the runner that claims the job.
+_SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, created_at, queued_at, not_before, "
+          "attempts, claimed_by, heartbeat_at, started_at, finished_at, expires_at, host_id, served_model, "
+          "clip_bytes, media_type, error_code, error_message")
+#: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
+#: only their code.
+ENGINE_WORDS = frozenset({"engine_refused", "engine_failed"})
+
+
+class VideoRefused(Exception):
+    """A request the pool will not start a job for: its status, reason and words."""
+
+    def __init__(self, status: int, reason: str, detail: str, limit: Optional[str] = None):
+        super().__init__(detail)
+        self.status, self.reason, self.detail, self.limit = status, reason, detail, limit
+
+
+@dataclasses.dataclass(frozen=True)
+class VideoRequest:
+    """What a job asks, as the pool read it: its model, what the app sees of it, and the inputs its
+    engine is sent (the `text-to-video` task's `predict` shape, S25 §2)."""
+
+    model: str
+    seconds: int
+    size: str
+    inputs: dict[str, Any]
+    #: Fields the request named that no engine takes, dropped because the app said so.
+    dropped: tuple[str, ...] = ()
+
+    @property
+    def carries(self) -> frozenset[str]:
+        """What it carries besides text (D143): a picture to bring to life, or nothing."""
+        return frozenset({"image"}) if "image" in self.inputs else frozenset()
+
+
+def owner_of(token: str) -> str:
+    """Whose a job is: a digest of the key that made it. Keys are 32 random bytes (keys.py), so a
+    plain digest cannot be walked back; a job is found by no other key."""
+    return hashlib.sha256(_OWNER_CONTEXT + token.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def new_id() -> str:
+    return f"video_{secrets.token_hex(16)}"
+
+
+def _whole(value: Any, field: str, low: int, high: int) -> int:
+    """A whole number from `low` to `high`, sent as a number or — in a form, as OpenAI's own
+    `seconds` is — as its digits."""
+    digits = value.strip() if isinstance(value, str) else None
+    # At most 20 digits — more than any bound here — before `int` reads them: a long run of digits
+    # is refused, not turned into a number Python itself refuses.
+    if digits is not None and digits.isascii() and digits.isdecimal() and len(digits) <= 20:
+        value = int(digits)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a whole number from {low} to {high}")
+    return value
+
+
+def _number(value: Any, field: str, low: float, high: float) -> float:
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            pass
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a number from {low:g} to {high:g}")
+    return float(value)
+
+
+def _text(value: Any, field: str, required: bool) -> Optional[str]:
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or (required and not value.strip()) or len(value) > MAX_PROMPT:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is text of at most {MAX_PROMPT} characters"
+                           + (", not empty" if required else ""))
+    return value
+
+
+def _picture(data: bytes) -> str:
+    """A picture to bring to life, checked as far as the pool reads one (D242 (4)): its length and
+    its format by its first bytes. Decoded, bounded and scaled on the machine, by the engine."""
+    if not data or len(data) > MAX_PICTURE_BYTES:
+        raise VideoRefused(400, "invalid_field",
+                           f"`input_reference` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
+    is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if not is_webp and not any(data.startswith(magic) for magic, _ in _PICTURE_MAGIC):
+        raise VideoRefused(400, "invalid_field", "`input_reference` is a PNG, JPEG or WebP picture")
+    return base64.b64encode(data).decode("ascii")
+
+
+def _picture_from_text(value: Any) -> str:
+    """`input_reference` sent as text: a `data:` address, never a link or a provider's file."""
+    if not isinstance(value, str):
+        raise VideoRefused(400, "invalid_field", "`input_reference` is a picture: a `data:` address, or a file of a form")
+    found = _DATA_URL.match(value.strip())
+    if found is None:
+        raise VideoRefused(400, "media_not_inline", "input_reference: send the picture inside the request, as a "
+                                                    "`data:` address or a file of a form — never a link or a file id")
+    encoded = found.group(2)
+    if len(encoded) > (MAX_PICTURE_BYTES * 4) // 3 + 8:
+        raise VideoRefused(400, "invalid_field",
+                           f"`input_reference` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
+    try:
+        return _picture(base64.b64decode(encoded, validate=True))
+    except (binascii.Error, ValueError) as exc:
+        raise VideoRefused(400, "invalid_field", "`input_reference` is not base64") from exc
+
+
+def _from_json(body: bytes) -> dict[str, Any]:
+    found = openai_api.members(body)
+    if found is None:
+        raise VideoRefused(400, "model_missing", "the body is one JSON object in UTF-8, or a form")
+    seen: set[str] = set()
+    fields: dict[str, Any] = {}
+    for key, value, _, _ in found:
+        folded = key.casefold()
+        if folded in seen:
+            raise VideoRefused(400, "ambiguous_field", f"the body names `{key}` more than once or in another letter "
+                                                       "case; name it once, in lower case")
+        seen.add(folded)
+        if folded in FIELDS and key != folded:
+            raise VideoRefused(400, "ambiguous_field", f"`{key}`: name it in lower case")
+        fields[key] = value
+    if "input_reference" in fields and fields["input_reference"] is not None:
+        fields["input_reference"] = _picture_from_text(fields["input_reference"])
+    elif "input_reference" in fields:
+        del fields["input_reference"]
+    return fields
+
+
+def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
+    """OpenAI's own client sends a job as a form (its `input_reference` a file); read as the pool
+    reads every form (D144): each field once, plain text, the picture's bytes untouched."""
+    try:
+        parts = multipart.parse(content_type, body, max_parts=len(FIELDS) + 4)
+        fields: dict[str, Any] = {}
+        for part in parts:
+            if part.name == "input_reference":
+                fields[part.name] = _picture(part.data) if part.filename is not None else \
+                    _picture_from_text(multipart.field(parts, part.name))
+            elif part.filename is not None:
+                raise VideoRefused(400, "bad_upload", f"`{part.name}` is a text field, not a file")
+            else:
+                fields[part.name] = multipart.field(parts, part.name)
+    except multipart.BadUpload as exc:
+        raise VideoRefused(400, "bad_upload", f"the upload could not be read as one clean form: {exc.why}") from exc
+    return fields
+
+
+def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False) -> VideoRequest:
+    """A job's request, read once (D141): its model, prompt, length, size and what it is drawn from —
+    JSON, or a form as OpenAI's client sends one. Every value is held to the pool's bounds here,
+    before anything is written; a field no engine takes is refused by name, or dropped where the
+    app sent `X-GPM-Unsupported: drop` — never the picture."""
+    kind = content_type.split(";")[0].strip().lower()
+    fields = _from_form(content_type, body) if kind == "multipart/form-data" else _from_json(body)
+    unknown = sorted(k for k in fields if k not in FIELDS)
+    if unknown and not lenient:
+        raise VideoRefused(400, "unsupported_feature",
+                           f"a video job takes no {', '.join(f'`{k}`' for k in unknown)}; remove it, or send "
+                           "`X-GPM-Unsupported: drop` to have it dropped")
+    model = fields.get("model")
+    if not isinstance(model, str) or not model:
+        raise VideoRefused(400, "model_missing", "the request names no model")
+    prompt = _text(fields.get("prompt"), "prompt", required=True)
+    seconds = _whole(fields.get("seconds", settings.default_seconds), "seconds", 1, settings.max_seconds)
+    size = fields.get("size", settings.default_size)
+    shape = _SIZE.match(size) if isinstance(size, str) else None
+    if shape is None:
+        raise VideoRefused(400, "invalid_field", "`size` is `WIDTHxHEIGHT`, in pixels")
+    width, height = int(shape.group(1)), int(shape.group(2))
+    if width % 16 or height % 16 or not (64 <= width <= settings.max_side and 64 <= height <= settings.max_side):
+        raise VideoRefused(400, "invalid_field",
+                           f"`size`: each side a multiple of 16, from 64 to {settings.max_side} pixels")
+    frames = seconds * settings.fps
+    if frames > settings.max_frames:
+        raise VideoRefused(400, "invalid_field", f"{seconds} s at {settings.fps} frames a second is {frames} frames; "
+                                                 f"this pool makes at most {settings.max_frames} in one job")
+    inputs: dict[str, Any] = {"prompt": prompt, "width": width, "height": height, "frames": frames,
+                              "fps": settings.fps}
+    negative = _text(fields.get("negative_prompt"), "negative_prompt", required=False)
+    if negative is not None:
+        inputs["negative_prompt"] = negative
+    if fields.get("seed") is not None:
+        inputs["seed"] = _whole(fields["seed"], "seed", 0, _SEED_MAX)
+    if fields.get("steps") is not None:
+        inputs["steps"] = _whole(fields["steps"], "steps", 1, 100)
+    if fields.get("guidance") is not None:
+        inputs["guidance"] = _number(fields["guidance"], "guidance", 0, 50)
+    if "input_reference" in fields:
+        inputs["image"] = fields["input_reference"]
+    return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
+                        dropped=tuple(unknown))
+
+
+def video_object(row: Any) -> dict[str, Any]:
+    """A job as OpenAI's video paths answer it."""
+    error = {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None
+    return {
+        "id": row["id"], "object": "video", "model": row["model"], "status": row["status"],
+        "progress": 100 if row["status"] == COMPLETED else int(row["progress"] or 0),
+        "created_at": int(row["created_at"]),
+        "completed_at": int(row["finished_at"]) if row["status"] == COMPLETED and row["finished_at"] else None,
+        "expires_at": int(row["expires_at"]) if row["expires_at"] else None,
+        "seconds": str(row["seconds"]), "size": row["size"], "remixed_from_video_id": None, "error": error,
+    }
+
+
+class JobsFull(Exception):
+    """A key has as many jobs, or clips, as it may; or the store as many bytes."""
+
+    def __init__(self, limit: str, detail: str):
+        super().__init__(detail)
+        self.limit, self.detail = limit, detail
+
+
+class VideoJobs:
+    """The `video_jobs` table, as both processes use it."""
+
+    def __init__(self, db: Any):
+        self.db = db
+
+    # --- the app's side (the router's request path, off its loop) ---
+
+    def create(self, job_id: str, owner: str, app: Optional[str], request: VideoRequest, public_key: bytes,
+               settings: Any, now: Optional[float] = None) -> dict[str, Any]:
+        """Write a job down, queued — unless its key already has as many jobs or clips as it may,
+        or the store is full: counted and written in one transaction, so two requests at once
+        cannot both take the last place."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            active = conn.execute("SELECT COUNT(*) FROM video_jobs WHERE owner = ? AND status IN (?, ?)",
+                                  (owner, *ACTIVE)).fetchone()[0]
+            if active >= settings.max_jobs_per_key:
+                raise JobsFull("jobs_per_key", f"this key has {active} video jobs queued or running, the most it "
+                                               f"may (videos.max_jobs_per_key); wait for one to finish")
+            kept = conn.execute("SELECT COUNT(*) FROM video_jobs WHERE owner = ? AND status = ? AND expires_at > ?",
+                                (owner, COMPLETED, now)).fetchone()[0]
+            if kept >= settings.max_clips_per_key:
+                raise JobsFull("clips_per_key", f"this key has {kept} finished clips kept, the most it may "
+                                                "(videos.max_clips_per_key); remove one with DELETE /v1/videos/{id}")
+            if self._stored(conn) >= settings.store_max_mb * 1_000_000:
+                raise JobsFull("store", "the pool's store of clips is full (videos.store_max_mb); try again once "
+                                        "kept clips are fetched and removed, or expire")
+            conn.execute(
+                "INSERT INTO video_jobs (id, owner, app, model, status, seconds, size, request, public_key, created_at, "
+                "queued_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
+                 json.dumps(request.inputs), public_key, now, now))
+            return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
+
+    @staticmethod
+    def _stored(conn: Any) -> int:
+        return int(conn.execute("SELECT COALESCE(SUM(clip_bytes), 0) FROM video_jobs WHERE status = ?",
+                                (COMPLETED,)).fetchone()[0])
+
+    def get_for(self, owner: str, job_id: str, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """The job, where it is this key's and not past its time; None otherwise — another key's job
+        and one that never was look the same."""
+        now = time.time() if now is None else now
+        rows = self.db.query(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ? AND owner = ? AND "
+                             "(expires_at IS NULL OR expires_at > ?)", (job_id, owner, now))
+        return dict(rows[0]) if rows else None
+
+    def list_for(self, owner: str, limit: int, now: Optional[float] = None) -> list[dict[str, Any]]:
+        now = time.time() if now is None else now
+        return [dict(r) for r in self.db.query(
+            f"SELECT {_SHOWN} FROM video_jobs WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?) "
+            "ORDER BY created_at DESC LIMIT ?", (owner, now, limit))]
+
+    def delete_for(self, owner: str, job_id: str) -> bool:
+        """Remove the job: one queued is never run; one running is taken from its runner, which
+        stops its engine at its next look; one finished goes with its clip (the caller's to remove)."""
+        with self.db.transaction() as conn:
+            return conn.execute("DELETE FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).rowcount > 0
+
+    # --- the operator's side (the control API) ---
+
+    def all(self) -> list[dict[str, Any]]:
+        """Every job, without what any app sent or got: what the operator sees (S25). An engine's
+        own words on a failure are the app's — they may repeat its prompt — so only their code is
+        shown for those; the pool's own words (a lost host, a deadline, a full store) are shown."""
+        rows = [dict(r) for r in self.db.query(
+            "SELECT id, app, model, status, progress, seconds, size, created_at, started_at, finished_at, "
+            "expires_at, attempts, host_id, served_model, clip_bytes, error_code, error_message, "
+            "claimed_by IS NOT NULL AS claimed FROM video_jobs ORDER BY created_at DESC")]
+        for row in rows:
+            if row["error_code"] in ENGINE_WORDS:
+                row["error_message"] = None
+        return rows
+
+    def stored_bytes(self) -> int:
+        return int(self.db.query("SELECT COALESCE(SUM(clip_bytes), 0) AS stored FROM video_jobs WHERE status = ?",
+                                 (COMPLETED,))[0]["stored"])
+
+    def delete(self, job_id: str) -> bool:
+        with self.db.transaction() as conn:
+            return conn.execute("DELETE FROM video_jobs WHERE id = ?", (job_id,)).rowcount > 0
+
+    # --- the runner's side (the router's job runner, off its loop) ---
+
+    def claim(self, router: str, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """The oldest queued job no runner holds, claimed by this router — once: two runners asking
+        at the same moment cannot both have it. Still `queued` to its app until an engine has it."""
+        now = time.time() if now is None else now
+        for row in self.db.query("SELECT id FROM video_jobs WHERE status = ? AND claimed_by IS NULL AND not_before <= ? "
+                                 "ORDER BY created_at LIMIT 8", (QUEUED, now)):
+            with self.db.transaction() as conn:
+                taken = conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ? WHERE id = ? AND status = ? "
+                                     "AND claimed_by IS NULL", (router, now, row["id"], QUEUED)).rowcount
+                if taken:
+                    return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (row["id"],)).fetchone())
+        return None
+
+    def beat(self, router: str, now: Optional[float] = None) -> set[str]:
+        """Say this router still runs its jobs; the ids it still holds — one deleted, or queued again
+        by another router after this one went quiet, is not among them."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE video_jobs SET heartbeat_at = ? WHERE claimed_by = ?", (now, router))
+            return {r["id"] for r in conn.execute("SELECT id FROM video_jobs WHERE claimed_by = ?", (router,))}
+
+    def unclaim(self, job_id: str, router: str, not_before: float) -> bool:
+        """Back to the queue, untried: no machine took it this time."""
+        with self.db.transaction() as conn:
+            return conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL, not_before = ? "
+                                "WHERE id = ? AND claimed_by = ? AND status = ?",
+                                (not_before, job_id, router, QUEUED)).rowcount > 0
+
+    def dispatched(self, job_id: str, router: str, host_id: str, served_model: str,
+                   now: Optional[float] = None) -> bool:
+        """An engine has it: `in_progress`, one attempt more. False where it was taken meanwhile."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            return conn.execute(
+                "UPDATE video_jobs SET status = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?), "
+                "host_id = ?, served_model = ?, progress = 0, heartbeat_at = ? WHERE id = ? AND claimed_by = ?",
+                (IN_PROGRESS, now, host_id, served_model, now, job_id, router)).rowcount > 0
+
+    def progressed(self, job_id: str, router: str, progress: int) -> bool:
+        with self.db.transaction() as conn:
+            return conn.execute("UPDATE video_jobs SET progress = ? WHERE id = ? AND claimed_by = ? AND status = ?",
+                                (max(0, min(99, progress)), job_id, router, IN_PROGRESS)).rowcount > 0
+
+    def lost(self, job_id: str, router: str, why: str, settings: Any, not_before: float,
+             now: Optional[float] = None) -> Optional[str]:
+        """Its host was lost mid-job: queued again, a bounded number of times, then failed naming
+        why. The status it is left in; None where it was taken meanwhile."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT attempts FROM video_jobs WHERE id = ? AND claimed_by = ?",
+                               (job_id, router)).fetchone()
+            if row is None:
+                return None
+            return self._lost(conn, job_id, int(row["attempts"]), why, settings, not_before, now)
+
+    @staticmethod
+    def _lost(conn: Any, job_id: str, attempts: int, why: str, settings: Any, not_before: float, now: float) -> str:
+        if attempts >= settings.max_attempts:
+            VideoJobs._end(conn, job_id, FAILED, "host_lost",
+                           f"it was lost {attempts} times, the most a job is run (videos.max_attempts) — with its "
+                           f"machine, or with the router running it; the last time: {why}", settings, now)
+            return FAILED
+        conn.execute("UPDATE video_jobs SET status = ?, claimed_by = NULL, heartbeat_at = NULL, progress = 0, "
+                     "not_before = ?, queued_at = ?, error_message = ? WHERE id = ?",
+                     (QUEUED, not_before, now, why[:500], job_id))
+        return QUEUED
+
+    @staticmethod
+    def _end(conn: Any, job_id: str, status: str, code: Optional[str], message: Optional[str], settings: Any,
+             now: float, **more: Any) -> None:
+        """Ended, either way: what the app sent is let go, and the job is kept `keep_s` from now."""
+        sets = ", ".join(f"{k} = ?" for k in more)
+        conn.execute(
+            "UPDATE video_jobs SET status = ?, error_code = ?, error_message = ?, request = NULL, claimed_by = NULL, "
+            f"heartbeat_at = NULL, finished_at = ?, expires_at = ?{', ' + sets if sets else ''} WHERE id = ?",
+            (status, code, (message or "")[:1000] or None, now, now + settings.keep_s, *more.values(), job_id))
+
+    def fail(self, job_id: str, router: str, code: str, message: str, settings: Any,
+             now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND claimed_by = ?", (job_id, router)).fetchone() is None:
+                return False
+            self._end(conn, job_id, FAILED, code, message, settings, now)
+            return True
+
+    def complete(self, job_id: str, router: str, clip_bytes: int, media_type: str, settings: Any,
+                 keep: Callable[[], None], now: Optional[float] = None) -> str:
+        """The clip is made and sealed: `kept` — the job completed and `keep` (which gives the staged
+        file its name) run inside the same transaction; `store_full` — the store has no room for it,
+        and the job failed so; `gone` — the job was taken meanwhile, and nothing is kept."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND claimed_by = ? AND status = ?",
+                            (job_id, router, IN_PROGRESS)).fetchone() is None:
+                return "gone"
+            if self._stored(conn) + clip_bytes > settings.store_max_mb * 1_000_000:
+                self._end(conn, job_id, FAILED, "store_full",
+                          "the pool's store of clips filled while this one was made (videos.store_max_mb)", settings, now)
+                return "store_full"
+            keep()
+            self._end(conn, job_id, COMPLETED, None, None, settings, now, clip_bytes=clip_bytes, media_type=media_type,
+                      progress=100)
+            return "kept"
+
+    def recover(self, settings: Any, stale_s: float, now: Optional[float] = None) -> list[str]:
+        """Jobs whose router stopped saying it runs them: one an engine had was lost with it, and
+        is queued again (or failed, past its attempts); one only claimed goes back untried. The ids
+        moved."""
+        now = time.time() if now is None else now
+        moved = []
+        with self.db.transaction() as conn:
+            for row in conn.execute("SELECT id, status, attempts FROM video_jobs WHERE claimed_by IS NOT NULL AND "
+                                    "heartbeat_at < ?", (now - stale_s,)).fetchall():
+                if row["status"] == IN_PROGRESS:
+                    self._lost(conn, row["id"], int(row["attempts"]), "the router running it stopped", settings, now, now)
+                else:
+                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE id = ?",
+                                 (row["id"],))
+                moved.append(row["id"])
+        return moved
+
+    def abandon(self, router: str, settings: Any, now: Optional[float] = None) -> int:
+        """Every job this router holds, given back as it stops: one an engine had is lost with it
+        and queued again at once for the next router, rather than when this one is found quiet."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            rows = conn.execute("SELECT id, status, attempts FROM video_jobs WHERE claimed_by = ?", (router,)).fetchall()
+            for row in rows:
+                if row["status"] == IN_PROGRESS:
+                    self._lost(conn, row["id"], int(row["attempts"]), "the router running it stopped", settings, now, now)
+                else:
+                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE id = ?",
+                                 (row["id"],))
+            return len(rows)
+
+    def give_back(self, job_ids: set[str], router: str, settings: Any, not_before: float,
+                  now: Optional[float] = None) -> int:
+        """These jobs, where this router still holds them, given back after their run broke off
+        unexpectedly: one an engine had is lost (and counts against its attempts), one only claimed
+        goes back untried. How many were given back."""
+        now = time.time() if now is None else now
+        given = 0
+        with self.db.transaction() as conn:
+            for job_id in sorted(job_ids):
+                row = conn.execute("SELECT status, attempts FROM video_jobs WHERE id = ? AND claimed_by = ?",
+                                   (job_id, router)).fetchone()
+                if row is None:
+                    continue
+                if row["status"] == IN_PROGRESS:
+                    self._lost(conn, job_id, int(row["attempts"]), "its run broke off in the router", settings,
+                               not_before, now)
+                else:
+                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL, not_before = ? "
+                                 "WHERE id = ?", (not_before, job_id))
+                given += 1
+        return given
+
+    def expire(self, settings: Any, now: Optional[float] = None) -> list[str]:
+        """Jobs past their time removed — their clips are the caller's to remove — and jobs that
+        waited longer than `max_queued_s` for a machine failed. The ids removed."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            gone = [r["id"] for r in conn.execute("SELECT id FROM video_jobs WHERE expires_at IS NOT NULL AND "
+                                                  "expires_at <= ?", (now,)).fetchall()]
+            conn.execute("DELETE FROM video_jobs WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+            for row in conn.execute("SELECT id FROM video_jobs WHERE status = ? AND claimed_by IS NULL AND "
+                                    "queued_at < ?", (QUEUED, now - settings.max_queued_s)).fetchall():
+                self._end(conn, row["id"], FAILED, "no_capacity",
+                          f"no machine could take it within {settings.max_queued_s:g} s (videos.max_queued_s)",
+                          settings, now)
+        return gone
+
+    def kept_ids(self) -> set[str]:
+        return {r["id"] for r in self.db.query("SELECT id FROM video_jobs WHERE status = ?", (COMPLETED,))}

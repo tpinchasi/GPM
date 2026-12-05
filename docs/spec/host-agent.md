@@ -337,6 +337,20 @@ refused; what it took is kept nowhere. A build with no such component answers `4
 questions in words`, before it is loaded. A build's remembered figures are kept under a digest of the
 fields that decide how it is loaded and of no other, so a new ability never forgets them.
 
+**A clip, for a video job** (D257; what the `text-to-video` task's runner answers when it ships
+with S25 stage 2 — until then no build names that task). The router's job runner asks one run of a
+job as `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`: `inputs` are
+`prompt`, `width`, `height`, `frames`, `fps`, and `negative_prompt`, `image` (one picture, read as a
+reference picture is), `steps`, `guidance` and `seed` where the app asked; `deadline_s` bounds the
+task's own deadline. It is answered `application/x-ndjson`, one JSON object a line, as it goes:
+`{"step": n, "steps": total}` after each step, a line at least once a minute through a step longer
+than that (any other object, `{}`, is a keep-alive), and last `{"outputs": {"video": <base64>,
+"format": "mp4" | "webm", ...}}` or `{"error": {"message"}}`. A whole JSON answer with no steps is
+taken too. The pool takes a `4xx` or an `error` line as the job failing; a `5xx`, a connection cut,
+nothing said for `videos.event_timeout_s` or an answer ending before its clip as the machine lost,
+and runs the job again elsewhere or later. Its caller going away — the app removed the job, or the
+router stopped — is the engine's to stop between steps.
+
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
 encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder

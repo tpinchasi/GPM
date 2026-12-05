@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from .. import media, picture_links, plan_assistant, translate, voices
+from .. import media, picture_links, plan_assistant, translate, video_jobs, voices
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -62,7 +62,7 @@ from ..serving_plan import (
     why_kept_off,
 )
 from ..state import RouterState, open_database
-from . import affinity, answers, realtime
+from . import affinity, answers, realtime, videos
 from .browser import ConsoleOrigin
 from .budgets import days_in_month, period_starts
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
@@ -231,6 +231,18 @@ async def _who(state: RouterState, request: Request) -> Optional[Identity]:
         await state.registry.catch_up()
         who = _identity(state, request)
     return who
+
+
+def _video_caller_refused(who: Identity, named: Optional[str]) -> Optional[JSONResponse]:
+    """Why this caller may not reach the video job paths, or None (S25 stage 1): an app key's — the
+    configured one or a named one. A workload's key is refused in this release: its jobs would
+    run on its own hosts, under its own plan, which the job runner does not follow yet."""
+    if who.provisioner is not None:
+        return _error(403, "forbidden", "provisioning_key", "a provisioning key creates workloads; it starts no job")
+    if who.workload is not None or named is not None:
+        return _error(403, "forbidden", "workload_key",
+                      "video jobs are the shared pool's in this release: start them with an app key, at /v1/videos")
+    return None
 
 
 def _no_capacity(reason: str, detail: Optional[str] = None, provider: Optional[dict[str, Any]] = None) -> JSONResponse:
@@ -652,6 +664,7 @@ def create_app(
     owns_database = database is None
     database = database or open_database(config, db_path)
     state = RouterState(config, database)
+    video_runner = videos.VideoRunner(state)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -660,7 +673,9 @@ def create_app(
         # What hosted APIs were paid this month, so a restart forgets nothing spent (D166).
         state.budgets.load(await asyncio.to_thread(state.log.hosted_spend_since, period_starts()[1]))
         tasks = [asyncio.create_task(state.registry.run_forever(state.config.pool.host_table_poll_s)),
-                 asyncio.create_task(_assistant_watch())]
+                 asyncio.create_task(_assistant_watch()),
+                 # Video jobs, run off the request path (S25, D257).
+                 asyncio.create_task(video_runner.run_forever())]
         if config_path is not None:
             tasks.append(asyncio.create_task(follow_config_file(state, Path(config_path))))
         try:
@@ -791,6 +806,7 @@ def create_app(
         openapi_url=None,
     )
     app.state.pool = state
+    app.state.videos = video_runner
 
     def _console_origins() -> frozenset[str]:
         trying = state.config.try_models()
@@ -1385,6 +1401,35 @@ def create_app(
     async def workload_delete_voice(request: Request, name: str, voice_id: str) -> Response:
         return await _delete_voice(request, name, voice_id)
 
+    # --- video jobs (S25, D256): started on POST /v1/videos, through `_inference` ---
+
+    async def _video_caller(request: Request) -> tuple[Optional[Response], str]:
+        """The key a request to a job's paths presents, or why it reaches nothing there."""
+        who = await _who(state, request)
+        if who is None:
+            return _error(401, "unauthorized", detail="missing or invalid app key"), ""
+        return _video_caller_refused(who, None), _token(request)
+
+    @app.get("/v1/videos")
+    async def list_videos(request: Request) -> Response:
+        refused, token = await _video_caller(request)
+        return refused or await videos.listing(state, token)
+
+    @app.get("/v1/videos/{video_id}")
+    async def video_status(request: Request, video_id: str) -> Response:
+        refused, token = await _video_caller(request)
+        return refused or await videos.status(state, token, video_id)
+
+    @app.get("/v1/videos/{video_id}/content")
+    async def video_content(request: Request, video_id: str, variant: Optional[str] = None) -> Response:
+        refused, token = await _video_caller(request)
+        return refused or await videos.content(state, token, video_id, variant, video_runner.fetching)
+
+    @app.delete("/v1/videos/{video_id}")
+    async def delete_video(request: Request, video_id: str) -> Response:
+        refused, token = await _video_caller(request)
+        return refused or await videos.delete(state, token, video_id)
+
     @app.post("/{full_path:path}")
     async def inference(request: Request, full_path: str) -> Response:
         """A request on Anthropic's format is answered in it: the pool's own refusals take that
@@ -1494,6 +1539,15 @@ def create_app(
         if who.provisioner is not None:
             return _error(403, "forbidden", "provisioning_key",
                           "a provisioning key creates workloads; it never requests a completion — use the workload's key")
+        if path == video_jobs.PATH:
+            # A clip is a job, written down and answered at once (S25, D256): never a request
+            # the router holds a worker for while the app waits.
+            refused = _video_caller_refused(who, named)
+            if refused is not None:
+                return refused
+            lenient = (request.headers.get("x-gpm-unsupported") or "").strip().lower() == "drop"
+            return await videos.create(state, _token(request), who.app, request.headers.get("content-type", ""),
+                                       body, lenient)
         if named is not None and named != who.workload:
             # A client pointed at one workload with another's key fails loudly, rather than
             # quietly serving under whichever the key happens to reach.

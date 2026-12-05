@@ -21,7 +21,17 @@ from typing import Any, ClassVar, Optional
 import httpx
 
 from . import openai_api
-from .base import CHAT, IMAGE, PREDICT, EngineOption, Health, Occupancy, PullResult, RequestFacts
+from .base import (
+    CHAT,
+    IMAGE,
+    PREDICT,
+    VIDEO,
+    EngineOption,
+    Health,
+    Occupancy,
+    PullResult,
+    RequestFacts,
+)
 
 #: The one path a trained model is asked on (D178).
 PREDICT_PATH = "/v1/predict"
@@ -225,7 +235,9 @@ class PytorchEngine(TrainedModelEngine):
     #: its predict (S21): the build says which it serves (`Variant.kinds`).
     #: And a build whose pipeline holds a model that answers in words is asked on OpenAI's chat
     #: path, translated to its predict too (D243) — where the build says so.
-    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT})
+    #: And a text-to-video build's clips are jobs on OpenAI's video paths, each run as one predict
+    #: by the router's job runner (S25, D256).
+    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
     default_port: ClassVar[int] = 8192
