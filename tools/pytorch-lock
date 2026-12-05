@@ -17,7 +17,8 @@ The targets, so far:
 
 What a set holds is D218's list: PyTorch, the libraries the tasks load with (diffusers,
 transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
-sentencepiece, protobuf, Pillow) — with whatever those depend on. **Never** `kernels`,
+sentencepiece, protobuf, Pillow, torchvision), and PyAV, which encodes a clip (D264) — with whatever
+those depend on. **Never** `kernels`,
 `bitsandbytes`, any quantiser, or `peft`: a resolution that pulls one in is refused, not written.
 
 Each target resolved by uv as onnx-lock does — wheels only, hashes, one index (`--index-url`, never
@@ -68,11 +69,12 @@ TARGETS = {
 #: What a set asks of PyPI beside PyTorch itself (D218): the tasks' libraries, and what their
 #: classes need — scipy for the schedulers' beta sigmas, sentencepiece and protobuf for the T5
 #: tokenizer, Pillow for pictures — and torchvision, PyTorch's own, which transformers' video
-#: processors need even where a text processor holds one beside its tokenizer (FLUX 3's, D240).
+#: processors need even where a text processor holds one beside its tokenizer (FLUX 3's, D240) —
+#: and PyAV, which encodes a clip's frames (D264), its wheels carrying FFmpeg's libraries.
 #: Unpinned: the resolution of the run decides, and is written — or `--keep-versions` pins each to
 #: the version the version's sets already hold.
 ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow",
-        "torchvision")
+        "torchvision", "av")
 #: Projects no set may hold, whatever pulls them in: code fetched from the hub at run time
 #: (`kernels`), quantisers' libraries — a quantised build is out of scope and loads one — and
 #: adapters (`peft`), which load a second model's weights by a name in a file.

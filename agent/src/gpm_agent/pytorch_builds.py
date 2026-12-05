@@ -110,12 +110,15 @@ def library() -> dict[str, Any]:
 def tasks() -> dict[str, dict[str, Any]]:
     """Each task's library, roles, predict shape and the pipelines it may load in turns — and,
     from what its libraries ship (D236), the pipelines and classes it accepts and the files it
-    fetches: its own patterns and the files the libraries' tokenizers read."""
+    fetches: its own patterns and the files the libraries' tokenizers read. A task its library
+    registers no pipelines for (`text-to-video`: diffusers keeps no registry of video pipelines)
+    names its own, each a decision (D262); a name the library does not ship loads nothing."""
     shipped = library()
     found = {}
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
         registry = shipped["tasks"].get(name, {})
-        found[name] = {**spec, "pipelines": list(registry.get("pipelines", ())),
+        pipelines = registry.get("pipelines") if name in shipped["tasks"] else spec.get("pipelines", ())
+        found[name] = {**spec, "pipelines": list(pipelines or ()),
                        "modular": dict(registry.get("modular", {})),
                        "classes": {lib: list(names) for lib, names in shipped["classes"].items()},
                        "files": [*spec["files"], *shipped["tokenizer_files"]]}

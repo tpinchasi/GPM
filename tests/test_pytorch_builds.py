@@ -11,7 +11,7 @@ import pathlib
 import pytest
 from gpm_server import pytorch_builds
 from gpm_server.config import PoolConfig
-from gpm_server.pytorch_builds import Refused, check_repository
+from gpm_server.pytorch_builds import Refused, check_repository, task_of
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -57,7 +57,7 @@ def test_weights_may_be_a_list_of_repositories_each_with_its_role():
     ({"weights": {"hub": "owner/drawing-model", "revision": COMMIT.upper()}}, "all 40 hex digits"),
     ({"weights": None}, "names its `weights`"),
     ({"weights": []}, "names its `weights`"),
-    ({"task": "text-to-video"}, "names its `task`"),
+    ({"task": "text-to-music"}, "names its `task`"),
     ({"task": None}, "names its `task`"),
     ({"dtype": "int8"}, "dtype"),
     ({"dtype": None}, "`dtype`"),
@@ -577,7 +577,7 @@ def test_a_path_a_machine_would_not_write_is_refused():
 def test_an_unknown_task_or_a_repository_with_no_index_is_refused():
     files, texts = unet_pipeline()
     with pytest.raises(Refused, match="not on the engine's list"):
-        check_repository("text-to-video", files, texts)
+        check_repository("text-to-music", files, texts)
     no_index = {p: s for p, s in files.items() if p != "model_index.json"}
     refused(no_index, texts, "neither model_index.json nor config.json")
 
@@ -605,8 +605,61 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
     assert set(pytorch_builds.tasks()) == set(own)
     for name, task in pytorch_builds.tasks().items():
         assert {k: v for k, v in task.items() if k not in ("pipelines", "classes", "files", "modular")} == \
-            {k: v for k, v in own[name].items() if k != "files"}
+            {k: v for k, v in own[name].items() if k not in ("files", "pipelines")}
         assert task["files"][:len(own[name]["files"])] == own[name]["files"]
+        # A task its library registers no pipelines for names its own (D262); one it does, never.
+        registered = name in pytorch_builds.library()["tasks"]
+        assert ("pipelines" in own[name]) is not registered, name
+        if not registered:
+            assert task["pipelines"] == own[name]["pipelines"]
+
+
+def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds():
+    """D262: `text-to-video` names Wan's pipelines (diffusers registers no video pipelines), its own
+    deadline, the pipelines that start from a picture, and every input bounded."""
+    task = pytorch_builds.tasks()["text-to-video"]
+    assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline"]
+    assert task["deadline_s"] == 4 * 3600 and task["in_turns"]["always"] is True
+    assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"])
+    inputs = task["predict"]["inputs"]
+    assert set(inputs) == {"prompt", "negative_prompt", "image", "width", "height", "frames", "fps", "steps",
+                           "guidance", "seed"}
+    for name, rule in inputs.items():
+        if rule["type"] in ("integer", "number"):
+            assert rule.get("min") is not None and rule.get("max") is not None, name
+        elif rule["type"] == "text":
+            assert rule.get("max_length", 4000) <= 4000, name
+    assert inputs["image"] == {"type": "picture", "max_bytes": 4 * 1024 * 1024}, "one picture, D242's bound"
+    assert all(inputs[n]["required"] for n in ("prompt", "width", "height", "frames")), \
+        "a clip names its size, so its memory is counted before it runs"
+    # A clip's repository is found to be one by its pipeline's name.
+    files, texts = wan_pipeline()
+    checked = check_repository("text-to-video", files, texts)
+    assert checked.task == "text-to-video" and checked.class_name == "WanPipeline"
+    assert checked.encoders == ("text_encoder",), "its text encoder is what is loaded in turns"
+    assert task_of(files, texts) == ("text-to-video", "WanPipeline")
+
+
+def wan_pipeline():
+    """A Wan text-to-video repository's listing and JSON files, as diffusers lays one out."""
+    index = {"_class_name": "WanPipeline", "_diffusers_version": "0.35.0", "boundary_ratio": None,
+             "expand_timesteps": True, "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+             "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+             "transformer": ["diffusers", "WanTransformer3DModel"], "transformer_2": [None, None],
+             "vae": ["diffusers", "AutoencoderKLWan"]}
+    files = {"model_index.json": 400, "scheduler/scheduler_config.json": 300,
+             "text_encoder/config.json": 800, "text_encoder/model.safetensors": 11 * 10**9,
+             "tokenizer/tokenizer_config.json": 2000, "tokenizer/tokenizer.json": 16 * 10**6,
+             "transformer/config.json": 700, "transformer/diffusion_pytorch_model.safetensors": 10 * 10**9,
+             "vae/config.json": 900, "vae/diffusion_pytorch_model.safetensors": 3 * 10**9}
+    texts = {"model_index.json": json.dumps(index),
+             "scheduler/scheduler_config.json": json.dumps({"_class_name": "UniPCMultistepScheduler"}),
+             "text_encoder/config.json": json.dumps({"architectures": ["UMT5EncoderModel"]}),
+             "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "T5Tokenizer"}),
+             "tokenizer/tokenizer.json": "{}",
+             "transformer/config.json": json.dumps({"_class_name": "WanTransformer3DModel"}),
+             "vae/config.json": json.dumps({"_class_name": "AutoencoderKLWan"})}
+    return files, texts
 
 
 def test_the_list_is_well_formed():

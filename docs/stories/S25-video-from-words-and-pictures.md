@@ -2,8 +2,11 @@
 
 > Status: **proposed** (2026-12-03), answered by the owner (2026-12-04). **Build stage 1 built**
 > (2026-12-05, against fakes; gpm-server 0.88.0): the job path, its table and runner, requeue, limits
-> and the sealed clip store — D256 to D259 (numbers to be given at merge). Nothing serves a
-> job until stage 2's `text-to-video` task. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
+> and the sealed clip store — D256 to D259. **Build stage 2 built** (2026-12-05, against a fake
+> pipeline; gpm-server 0.90.0, gpm-agent 0.41.0): the `pytorch` engine's `text-to-video` task, its
+> own deadline, its steps streamed, its memory by pixels and frames, PyAV's encoder — D262 to D264;
+> H.264 in MP4, with PyAV's wheel as it is, at the owner's word (D264 (5)). Not yet run on a real model: stage 3,
+> the Mac test, is next. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
 > (a picture build answering OpenAI's picture paths, from words and from pictures), D245 (what the
 > pool keeps, sealed under the app's own key) and S1/S4 (renting machines).
 >
@@ -181,7 +184,10 @@ with a dollar cap the owner sets when it is run.
 
 - Wan 2.2 5B's speed, memory and correctness on diffusers' Mac backend, and on an M-series chip like
   the owner's.
-- Which encoders PyAV's wheels carry, under which licence.
+- ~~Which encoders PyAV's wheels carry, under which licence~~ — read from the macOS wheel
+  (2026-12-05, D264, Verified facts): x264, x265, libvpx, SVT-AV1, under LGPL 3 FFmpeg with the GPL
+  encoders bundled; the Python 3.11 and Linux wheels are not read.
+- Diffusers' Wan pipelines taking what the task's runner sends (stage 2 was written against a fake).
 - Kandinsky 6's licence text.
 - Gemini Omni's background (create, then poll) mode, latency, rate limits, and the operator key's
   access to it.
@@ -196,8 +202,9 @@ built once the test says video is worth keeping.
    events, requeue on a lost host, per-key limits, and clips sealed to the job's public key in their
    own store, kept 24 hours. Sealing is in from the start — it is small, and a clip in the clear
    would need a decision of its own.
-2. The `text-to-video` task in the engine, with its own deadline and PyAV's encoder (decided with
-   S23), against a fake pipeline.
+2. **Built** (D262–D264, 2026-12-05): the `text-to-video` task in the engine, with its own deadline
+   and PyAV's encoder (decided with S23), against a fake pipeline. The engine's locked set gains PyAV
+   in `tools/pytorch-lock`; the set's revision is generated at release, with VoxCPM2's if it ships.
 3. The Mac test, through the pool.
 4. The rental check, under a capped lease, and the supervisor reading the job table.
 5. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.

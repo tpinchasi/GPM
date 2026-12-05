@@ -57,9 +57,11 @@ SETS_DIR = Path(__file__).parent / "pytorch_sets"
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
 IMPORTS = "import torch, diffusers, transformers, safetensors, PIL"
-#: And torchvision, where a set holds it (D240): imported so a version whose torchvision does not
-#: load beside its PyTorch is refused at its install, not at a build's first load.
-IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_spec('torchvision') and __import__('torchvision')"
+#: And torchvision, where a set holds it (D240), and PyAV, a clip's encoder, where a set holds it
+#: (D264): imported so a version whose torchvision or PyAV does not load beside its PyTorch is
+#: refused at its install, not at a build's first load.
+IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_spec('torchvision') and __import__('torchvision')" \
+    + "; importlib.util.find_spec('av') and __import__('av')"
 
 
 @dataclasses.dataclass(frozen=True)

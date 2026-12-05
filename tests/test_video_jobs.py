@@ -2,9 +2,9 @@
 OpenAI's paths, the router's job runner, step events, requeue on a lost host, per-key limits, and the
 clip sealed to the key that asked, in its own store.
 
-The engine is the fake predict server standing in for the `pytorch` server's `text-to-video` task,
-which is S25 stage 2: until it ships, no build can name that task, so the task list is given one
-here. No model, no download, no network, no cloud account.
+The engine is the fake predict server standing in for the `pytorch` server's `text-to-video` task
+(the real server's own stream through this runner is in test_text_to_video.py). No model, no
+download, no network, no cloud account.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import httpx
 import pytest
 from fakes.fake_predict_server import FAKE_CLIP
 from fakes.harness import APP_KEY, EngineSpec, pool_harness
-from gpm_server import pytorch_builds, video_jobs
+from gpm_server import video_jobs
 from gpm_server.router import videos
 
 OTHER_KEY = "test-other-app-key"
@@ -26,14 +26,12 @@ CLIPPER = {"tag": "clipper", "engine": "pytorch", "task": "text-to-video", "dtyp
 
 
 @pytest.fixture(autouse=True)
-def text_to_video_task(monkeypatch):
-    """The engine's task list with `text-to-video` in it, as S25 stage 2 will ship it; its shape here
-    is a stand-in — what the pool reads of a build is its task's name."""
-    real = pytorch_builds.tasks()
-    monkeypatch.setattr(pytorch_builds, "tasks", lambda: {**real, "text-to-video": dict(real["text-to-image"])})
+def quick_retries(monkeypatch):
     # A lost job is tried again within a test's patience.
     monkeypatch.setattr(videos, "RETRY_AFTER_LOST_S", 0.05)
     monkeypatch.setattr(videos, "RETRY_AFTER_NO_MACHINE_S", 0.1)
+    # The runner's minute beyond the deadline it sends an engine; the fake has no deadline of its own.
+    monkeypatch.setattr(videos, "RUN_MARGIN_S", 0.0)
 
 
 class ClipAgent:
@@ -272,6 +270,21 @@ def test_a_job_lost_every_time_fails_naming_why_after_its_attempts(monkeypatch):
         assert failed["status"] == "failed" and failed["error"]["code"] == "host_lost"
         assert "3 times" in failed["error"]["message"]
         assert fake(pool).video_asked == 3
+
+
+def test_an_engine_with_no_room_once_its_stream_began_runs_the_job_again_as_for_its_503(monkeypatch):
+    """The engine's stream begins at its first keep-alive, so a refusal for memory after a long wait
+    comes as an error line rather than a `503`; it is taken the same way (D262)."""
+    with clip_pool(monkeypatch) as pool:
+        ready(pool)
+        fake(pool).video_mode = "no_room"
+        job = start(pool).json()
+        until(lambda: fake(pool).video_asked >= 1)
+        fake(pool).video_mode = "ok"
+        done = wait_for(pool, job["id"])
+        assert done["status"] == "completed", done
+        row = dict(pool.database.query("SELECT attempts FROM video_jobs WHERE id = ?", (job["id"],))[0])
+        assert row["attempts"] == 2
 
 
 def test_an_engine_silent_past_its_time_is_a_lost_host(monkeypatch):

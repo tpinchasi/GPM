@@ -153,8 +153,7 @@ PYTORCH_ENGINE = "pytorch"
 #: The pytorch task whose pictures are also served on OpenAI's picture path (S21).
 TEXT_TO_IMAGE = "text-to-image"
 #: The pytorch task that makes a clip from words or a picture (S25): served as a job on OpenAI's
-#: video paths (D256). Its entry in the engine's task list comes with the engine's runner of it
-#: (S25 stage 2); until then no build can name it, and the job path has nothing to run.
+#: video paths (D256), run by the engine's server as one predict that streams its steps (D262).
 TEXT_TO_VIDEO = "text-to-video"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a

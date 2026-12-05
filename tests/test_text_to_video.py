@@ -1,0 +1,838 @@
+"""A clip from words or a picture, on the pool's own `pytorch` server (S25 stage 2; D262 to D264).
+
+The pipeline is a stand-in for diffusers' Wan pipelines: it draws a few small frames, calls back
+after each step as Wan's pipelines do, and hands its frames back as Wan does (`output_type="np"`).
+Everything after it is the real server's — its input bounds, its deadline, its memory count and
+the run-alone rule, its stream of step events, its cancelling — and the frames are encoded by PyAV
+for real and read back. The last tests run the real server behind a pool, through the stage-1 job
+runner. No model, no GPU, no network.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import threading
+import time
+import types
+
+import httpx
+import pytest
+import test_video_jobs as stage_one
+from fakes.harness import APP_KEY, EngineSpec, pool_harness
+from gpm_agent import pytorch_builds, pytorch_server
+from gpm_agent.pytorch_server import BadInput, Cancelled, DeadlinePassed, DoesNotFit, Server
+from gpm_server.config import VideoJobsConfig
+from gpm_server.router import videos
+
+av = pytest.importorskip("av")
+numpy = pytest.importorskip("numpy")
+PIL_Image = pytest.importorskip("PIL.Image")
+
+GB = 10**9
+TASK = pytorch_builds.tasks()["text-to-video"]
+SHAPE = TASK["predict"]["inputs"]
+PICTURE_SHAPE = pytorch_builds.tasks()["text-to-image"]["predict"]["inputs"]
+CLASSES = {"pipelines": TASK["pipelines"], **TASK["classes"]}
+
+
+def wan_frames(count: int) -> int:
+    """The frames Wan makes for a count asked: one more than a multiple of four, as its pipeline rounds."""
+    return (count - 1) // 4 * 4 + 1
+
+
+class FakeWan:
+    """A Wan text-to-video pipeline that draws small frames: one colour a frame, so a clip read back
+    can be told apart; it calls back after every step and takes, while it runs, what a test says a
+    clip of its size takes on the GPU (Metal's cache, until the server releases it)."""
+
+    def __init__(self, runtime, takes=0, step_delay_s=0.0):
+        self.runtime, self.takes, self.step_delay_s = runtime, takes, step_delay_s
+        self.calls: list[dict] = []
+        self.steps_done = 0
+        #: Set by a test to hold the pipeline inside its first step, until let go.
+        self.hold: threading.Event | None = None
+        self.inside = threading.Event()
+
+    def __call__(self, prompt=None, negative_prompt=None, num_inference_steps=50, width=832, height=480, num_frames=81,
+                 guidance_scale=5.0, generator=None, callback_on_step_end=None, output_type="np"):
+        self.calls.append({"prompt": prompt, "negative_prompt": negative_prompt, "steps": num_inference_steps,
+                           "width": width, "height": height, "frames": num_frames, "guidance": guidance_scale,
+                           "output_type": output_type})
+        if num_frames > 1:  # a clip past the warm-up's one frame takes what the test says
+            self.runtime.allocated_now += self.takes
+            self.runtime.cache += self.takes
+        for index in range(num_inference_steps):
+            if index == 0 and self.hold is not None:
+                self.inside.set()
+                self.hold.wait(10)
+            time.sleep(self.step_delay_s)
+            if callback_on_step_end is not None:
+                callback_on_step_end(self, index, 1000 - index, {"latents": None})
+            self.steps_done += 1
+        made = wan_frames(num_frames)
+        shades = numpy.linspace(0.1, 0.9, made, dtype=numpy.float32)
+        frames = numpy.ones((1, made, height, width, 3), dtype=numpy.float32) * shades[None, :, None, None, None]
+        return types.SimpleNamespace(frames=frames)
+
+
+class FakeWanFromPicture(FakeWan):
+    """Wan's picture-to-video pipeline: it takes the picture a clip starts from."""
+
+    def __call__(self, image, prompt=None, negative_prompt=None, num_inference_steps=50, width=832, height=480,
+                 num_frames=81, guidance_scale=5.0, generator=None, callback_on_step_end=None, output_type="np"):
+        self.pictures = getattr(self, "pictures", []) + [image]
+        return super().__call__(prompt, negative_prompt, num_inference_steps, width, height, num_frames,
+                                guidance_scale, generator, callback_on_step_end, output_type)
+
+
+class Picture:
+    width, height = 64, 64
+
+    def save(self, out, format):  # noqa: A002 — Pillow's own name
+        out.write(b"\x89PNG not a real picture")
+
+
+class Drawing:
+    """A text-to-image pipeline, held inside its first step where a test says, to run beside a clip."""
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.hold: threading.Event | None = None
+        self.inside = threading.Event()
+
+    def __call__(self, prompt, num_inference_steps=4, width=256, height=256, guidance_scale=5.0, generator=None,
+                 callback_on_step_end=None):
+        if self.hold is not None:
+            self.inside.set()
+            self.hold.wait(10)
+        for index in range(num_inference_steps):
+            if callback_on_step_end is not None:
+                callback_on_step_end(self, index, index, {})
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class Runtime:
+    """PyTorch's Metal backend, as the server sees it: a budget, and the memory builds hold."""
+
+    device = "mps"
+
+    def __init__(self, budget=36 * GB):
+        self.recommended, self.allocated_now, self.cache, self.released = budget, 0, 0, 0
+
+    def unavailable(self):
+        return None
+
+    def budget(self):
+        return self.recommended
+
+    def allocated(self):
+        return self.allocated_now
+
+    def release(self):
+        self.released += 1
+        self.allocated_now -= self.cache
+        self.cache = 0
+
+    def dtype(self, name):
+        return name
+
+    def generator(self, seed):
+        return ("generator", seed)
+
+
+class Machine:
+    """A loader and what the machine has available: each build takes what its `size` says."""
+
+    def __init__(self, runtime, available=40 * GB):
+        self.runtime, self.free, self.loaded, self.pipelines = runtime, available, [], {}
+
+    def loader(self, entry, runtime):
+        runtime.allocated_now += entry["size"]
+        self.free -= entry["size"]
+        self.loaded.append(entry["path"])
+        if entry["task"] == "text-to-video":
+            kind = FakeWanFromPicture if entry["pipeline"] == "WanImageToVideoPipeline" else FakeWan
+            made = kind(runtime, entry.get("takes", 0), entry.get("step_delay_s", 0.0))
+        else:
+            made = Drawing(runtime)
+        made.size = entry["size"]
+        self.pipelines[entry["path"]] = made
+        return made
+
+    def available(self):
+        return self.free
+
+
+def clip_entry(name, need=13 * GB, *, size=None, pipeline="WanPipeline", **extra):
+    return {"path": f"/models/{name}", "task": "text-to-video", "dtype": "bfloat16", "variant": None,
+            "pipeline": pipeline, "classes": CLASSES, "inputs": SHAPE, "deadline_s": TASK["deadline_s"],
+            "start_picture": pipeline in TASK["start_picture"]["pipelines"], "memory_bytes": need, "pinned": True,
+            "size": size if size is not None else need, **extra}
+
+
+def picture_entry(name, need=8 * GB, **extra):
+    return {"path": f"/models/{name}", "task": "text-to-image", "dtype": "float16", "variant": None,
+            "pipeline": "StableDiffusionXLPipeline",
+            "classes": {"pipelines": pytorch_builds.tasks()["text-to-image"]["pipelines"], **TASK["classes"]},
+            "inputs": PICTURE_SHAPE, "memory_bytes": need, "pinned": True, "size": need, **extra}
+
+
+def server(*, available=40 * GB, reserve=4 * GB, plan_path=None, **settings):
+    runtime = Runtime()
+    machine = Machine(runtime, available)
+    settings.setdefault("settle_s", 0.0)
+    made = Server(plan_path, runtime=runtime, loader=machine.loader, available=machine.available,
+                  total=lambda: 48 * GB, sleep=lambda s: time.sleep(0.01), **settings)
+    made.reserve = reserve
+    return made, machine
+
+
+def plan(reserve=4 * GB, **builds):
+    return json.dumps({"reserve_bytes": reserve, "builds": builds}).encode()
+
+
+def never_gone():
+    return False
+
+
+def ask(width=64, height=64, frames=5, **more):
+    return {"prompt": "a red kite over the sea", "width": width, "height": height, "frames": frames, "fps": 8,
+            "steps": 3, "seed": 7, **more}
+
+
+def read_clip(data: bytes) -> tuple[int, int, int, str]:
+    """A clip read back with PyAV: its frames, width, height and codec."""
+    with av.open(io.BytesIO(data)) as container:
+        stream = container.streams.video[0]
+        frames = [frame for frame in container.decode(stream)]
+        return len(frames), frames[0].width, frames[0].height, stream.codec_context.name
+
+
+def png(width, height, colour=(200, 30, 30)) -> str:
+    out = io.BytesIO()
+    PIL_Image.new("RGB", (width, height), colour).save(out, format="PNG")
+    return base64.b64encode(out.getvalue()).decode()
+
+
+# --- the inputs, held to the task's shape (D262) ---
+
+
+@pytest.mark.parametrize(("inputs", "said"), [
+    ({"width": 64, "height": 64, "frames": 5}, "'prompt' is missing"),
+    ({"prompt": "x", "height": 64, "frames": 5}, "'width' is missing"),
+    ({"prompt": "x", "width": 64, "height": 64}, "'frames' is missing"),
+    ({**ask(), "frames": 0}, "frames is from 1 to 241"),
+    ({**ask(), "frames": 242}, "frames is from 1 to 241"),
+    ({**ask(), "width": 1936}, "from 64 to 1920"),
+    ({**ask(), "height": 72}, "multiple of 16"),
+    ({**ask(), "fps": 0}, "fps is from 1 to 120"),
+    ({**ask(), "fps": 121}, "fps is from 1 to 120"),
+    ({**ask(), "steps": 101}, "steps is from 1 to 100"),
+    ({**ask(), "guidance": 51}, "guidance is from 0 to 50"),
+    ({**ask(), "seed": -1}, "seed is from 0"),
+    ({**ask(), "prompt": "x" * 4001}, "prompt is text of 1 to 4000"),
+    ({**ask(), "negative_prompt": "x" * 4001}, "negative_prompt is text of 0 to 4000"),
+    ({**ask(), "seconds": 5}, "does not take: seconds"),
+    ({**ask(), "frames": True}, "a whole number"),
+])
+def test_a_clips_inputs_outside_the_shape_are_refused_in_words(inputs, said):
+    with pytest.raises(BadInput, match=said):
+        pytorch_server.checked_inputs(inputs, SHAPE)
+
+
+@pytest.mark.parametrize(("picture", "said"), [
+    ("A" * (4 * 1024 * 1024 * 4 // 3 + 100), "image is a picture as base64, of at most 4 MB"),
+    (png(5000, 4000), "image is a picture of at most 16 megapixels"),
+    (png(900, 100), "no more than 8 times as long as it is wide"),
+    (base64.b64encode(b"not a picture at all").decode(), "image is a PNG, JPEG or WebP picture"),
+    (["a list"], "image is a picture as base64"),
+])
+def test_a_picture_to_start_from_over_the_bounds_is_refused_before_anything_is_loaded(picture, said):
+    """D242's bounds, on the one picture a clip starts from: its bytes before it is decoded, its
+    declared pixels before its pixels are read — and all before the build is loaded."""
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", pipeline="WanImageToVideoPipeline", pinned=False)))
+    with pytest.raises(BadInput, match=said):
+        made.predict("clip", ask(image=picture), never_gone)
+    assert machine.loaded == [], "refused before the build was loaded or its memory counted"
+
+
+def test_a_picture_reaches_a_pipeline_that_starts_from_one_and_is_refused_by_one_that_does_not():
+    made, machine = server()
+    made.apply_plan(plan(i2v=clip_entry("i2v", pipeline="WanImageToVideoPipeline", pinned=False),
+                         t2v=clip_entry("t2v", pinned=False)))
+    with pytest.raises(BadInput, match="takes no picture to start from"):
+        made.predict("t2v", ask(image=png(64, 64)), never_gone)
+    assert machine.loaded == [], "refused before it was loaded"
+    with pytest.raises(BadInput, match="send `image`"):
+        made.predict("i2v", ask(), never_gone)
+    assert machine.loaded == [], "a clip from a picture with none is refused before it is loaded"
+    out = made.predict("i2v", ask(image=png(2048, 1024)), never_gone)
+    pipeline = machine.pipelines["/models/i2v"]
+    assert pipeline.pictures[0] is not None, "warmed up with a picture: its pipeline requires one"
+    given = pipeline.pictures[-1]
+    assert given.width * given.height <= pytorch_server.REFERENCE_PIXELS, "scaled down as D242's pictures are"
+    assert out["frames"] == 5
+
+
+# --- the deadline: the task's own, bounded by the request's (D262) ---
+
+
+def test_a_clip_runs_to_its_tasks_deadline_never_past_what_the_request_says():
+    made, _ = server(deadline_s=600.0)
+    made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
+    clip, pic = made.builds["clip"], made.builds["pic"]
+    assert made._deadline_s(clip, None) == 4 * 3600, "its task's own, not the server's 600 s"
+    assert made._deadline_s(clip, 3600) == 3600, "the job's, where shorter"
+    assert made._deadline_s(clip, 10 * 3600) == 4 * 3600, "never longer than its task's"
+    assert made._deadline_s(pic, None) == 600 and made._deadline_s(pic, 30) == 30
+    for bad in (0, -1, True, "3600", float("nan")):
+        with pytest.raises(BadInput, match="deadline_s"):
+            made._deadline_s(clip, bad)
+
+
+def test_a_clip_past_its_deadline_stops_between_steps_said_as_its_deadline():
+    clock = [100.0]
+
+    def slow():
+        clock[0] += 400
+        return False
+
+    made, machine = server(clock=lambda: clock[0])
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    with pytest.raises(DeadlinePassed, match="deadline"):
+        made.predict("clip", ask(steps=50), slow, deadline_s=1000)
+    assert machine.pipelines["/models/clip"].steps_done < 50
+    assert made.builds["clip"].busy == 0 and not made.builds["clip"].worker.locked() and made._alone is None
+
+
+@pytest.mark.parametrize("deadline", [0, -5, 7 * 86400 + 1, "long", True])
+def test_a_plan_naming_a_deadline_out_of_bounds_is_that_builds_failure(deadline):
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", deadline_s=deadline)))
+    row = made.describe()["data"][0]
+    assert not row["loaded"] and "deadline" in row["error"] and machine.loaded == []
+
+
+def test_without_pyav_a_clips_build_is_refused_before_it_loads(monkeypatch):
+    monkeypatch.setattr(pytorch_server, "encoder_missing", lambda: "this engine's environment holds no video encoder")
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
+    rows = {r["id"]: r for r in made.describe()["data"]}
+    assert "no video encoder" in rows["clip"]["error"] and not rows["clip"]["loaded"]
+    assert rows["pic"]["loaded"], "a picture's build needs no encoder"
+    assert machine.loaded == ["/models/pic"]
+
+
+# --- the clip, its steps and its encoding ---
+
+
+def test_a_clip_is_drawn_with_the_tasks_inputs_encoded_and_reads_back_as_asked():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    seen = []
+    out = made.predict("clip", ask(width=96, height=64, frames=8, negative_prompt="fog", guidance=4.0), never_gone,
+                       progress=lambda done, total: seen.append((done, total)))
+    call = machine.pipelines["/models/clip"].calls[-1]
+    assert call == {"prompt": "a red kite over the sea", "negative_prompt": "fog", "steps": 3, "width": 96,
+                    "height": 64, "frames": 8, "guidance": 4.0, "output_type": "np"}
+    assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)], "each step said as it ends, the first before it starts"
+    assert set(out) == {"video", "format", "frames", "fps", "width", "height", "seed", "steps", "seconds"}
+    assert (out["format"], out["frames"], out["width"], out["height"], out["fps"], out["seed"], out["steps"]) == \
+        ("mp4", 5, 96, 64, 8, 7, 3), "the frames the pipeline made (Wan rounds 8 to 5), not the count asked"
+    assert read_clip(base64.b64decode(out["video"])) == (5, 96, 64, "h264")
+
+
+def test_the_clips_codec_is_one_name_and_each_named_encodes_a_clip_that_reads_back():
+    """D264: changing the codec is changing `CLIP_CODEC`; each it names works with the installed PyAV."""
+    assert pytorch_server.CLIP_CODEC == "libx264"
+    frames = numpy.zeros((3, 32, 48, 3), dtype=numpy.uint8)
+    for codec, (container, name) in {"libx264": ("mp4", "h264"), "libvpx-vp9": ("webm", "vp9"),
+                                     "libsvtav1": ("mp4", "av1")}.items():
+        try:
+            av.codec.Codec(codec, "w")
+        except Exception:  # noqa: BLE001 — an encoder this PyAV's build does not carry
+            continue
+        clip, made_as, count, width, height = pytorch_server.encode_clip(frames, 8, lambda: None, codec=codec)
+        assert made_as == container and (count, width, height) == (3, 48, 32)
+        assert read_clip(clip)[0] == 3 and read_clip(clip)[3] in (name, "libdav1d", "libvpx-vp9"), codec
+    with pytest.raises(pytorch_server.OutputFault, match="even"):
+        pytorch_server.encode_clip(numpy.zeros((1, 33, 48, 3), dtype=numpy.uint8), 8, lambda: None)
+
+
+def test_an_mp4_clip_has_its_index_at_its_front_so_a_player_starts_before_it_is_all_in():
+    clip, *_ = pytorch_server.encode_clip(numpy.zeros((3, 32, 32, 3), dtype=numpy.uint8), 8, lambda: None)
+    assert clip.find(b"moov") < clip.find(b"mdat")
+
+
+def test_a_clip_is_cancelled_between_steps_when_its_caller_goes_and_what_it_held_is_given_back():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", takes=2 * GB)))
+    looks = []
+
+    def goes_after_two_steps():
+        looks.append(1)
+        return len(looks) > 3  # the look before the first step, then one after each
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("clip", ask(steps=20), goes_after_two_steps)
+    assert machine.pipelines["/models/clip"].steps_done == 1 + 2, \
+        "the warm-up's step, then the clip's first two: stopped at the end of the step it was seen gone"
+    build = made.builds["clip"]
+    assert build.busy == 0 and not build.worker.locked() and not build.running and build.extra == 0
+    assert made._alone is None
+    assert made.runtime.cache == 0, "what the run took went back to the machine"
+
+
+def test_a_clip_whose_caller_goes_while_it_is_encoded_stops_between_frames():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    looks = []
+
+    def goes_while_encoding():
+        looks.append(1)
+        return len(looks) > 1 + 3 + 2  # before the first step, after each of three, then two frames
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("clip", ask(frames=9), goes_while_encoding)
+    assert machine.pipelines["/models/clip"].steps_done == 1 + 3, \
+        "the warm-up's step and every step of the clip ran; the stop came in the encoding"
+
+
+# --- memory: by pixels and frames, its frames counted, the first of a size alone (D263) ---
+
+
+def test_a_clips_frames_are_counted_beside_what_it_takes_on_the_gpu():
+    """The frames the pipeline hands back are the server's own memory, which Metal's figure does
+    not see: a clip whose GPU share fits is still refused where its frames do not."""
+    made, machine = server(available=40 * GB, reserve=4 * GB)
+    made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB)))
+    build = made.builds["clip"]
+    build.peak = build.held + 20 * GB  # what a clip may take at most, from its figure
+    build.by_clip[(1280 * 704, 121)] = 10 * GB  # measured once
+    machine.free = 16 * GB  # 12 GB beyond the reserve: the GPU share fits, not with its frames
+    frames = pytorch_server.clip_frames_bytes(1280 * 704, 121)
+    assert 3 * GB < frames < 4 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 13\.\d GB — what its size takes, with 3\.\d GB of it for its frames") as refused:
+        made.predict("clip", ask(width=1280, height=704, frames=121), never_gone)
+    # The figures it was refused by, for the pool's request log (D261).
+    assert refused.value.figures == {"need_bytes": 10 * GB + frames, "available_bytes": 16 * GB,
+                                     "reserve_bytes": 4 * GB, "kept_bytes": 0}
+
+
+def test_a_clip_below_a_size_measured_is_counted_at_that_figure_scaled_by_pixels_and_frames():
+    made, _ = server()
+    made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB)))
+    build = made.builds["clip"]
+    build.peak = build.held + 20 * GB
+    build.by_clip[(1280 * 704, 121)] = 16 * GB
+    build.by_clip[(64 * 64, 5)] = 1 * GB
+    half = build.clip_working(640 * 704, 121)
+    assert half == 8 * GB, "half the pixels, half the figure"
+    assert build.clip_working(1280 * 704, 121) == 16 * GB, "a size measured, at what it took"
+    assert build.clip_working(64 * 64, 3) == 1 * GB, "fewer frames: not scaled down by frames, only by pixels"
+    assert build.clip_working(1280 * 704, 25) == 16 * GB
+    assert build.clip_working(96 * 64, 5) >= 1 * GB, "never below a smaller clip measured"
+    assert build.clip_working(1280 * 704, 241) is None, "more frames than any measured: never measured, alone"
+    assert build.clip_working(1920 * 1088, 121) is None, "more pixels than any measured: alone"
+
+
+def test_the_first_clip_of_a_size_runs_alone_and_then_its_size_is_known():
+    """D263: a clip of a size never measured here waits for what runs to end, nothing else begins
+    while it waits and runs, and what it took is then what that size is counted at."""
+    made, machine = server(available=40 * GB, reserve=4 * GB)
+    made.apply_plan(plan(clip=clip_entry("clip", need=10 * GB, takes=3 * GB), pic=picture_entry("pic", 6 * GB),
+                         other=picture_entry("other", 4 * GB)))
+    drawing = machine.pipelines["/models/pic"]
+    drawing.hold = threading.Event()
+    picture = threading.Thread(target=made.predict, args=("pic", {"prompt": "x", "steps": 1}, never_gone))
+    picture.start()
+    assert drawing.inside.wait(5)
+    answers = {}
+    clip = threading.Thread(target=lambda: answers.setdefault("clip", made.predict("clip", ask(), never_gone)))
+    clip.start()
+    deadline = time.monotonic() + 5
+    while made._alone is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert made._alone is made.builds["clip"], "it claimed the machine while the picture ran"
+    assert machine.pipelines["/models/clip"].calls[1:] == [], "and waits for the picture to end"
+    with pytest.raises(DoesNotFit, match="runs alone"):
+        made.predict("other", {"prompt": "y", "steps": 1}, never_gone)
+    drawing.hold.set()
+    picture.join(5)
+    clip.join(10)
+    assert answers["clip"]["frames"] == 5
+    build = made.builds["clip"]
+    assert build.by_clip == {(64 * 64, 5): 3 * GB}, "measured: it ran alone"
+    assert made._alone is None
+    # Now its size is known: it runs beside a picture, counted at what it took.
+    drawing.hold = threading.Event()
+    drawing.inside.clear()
+    picture = threading.Thread(target=made.predict, args=("pic", {"prompt": "x", "steps": 1}, never_gone))
+    picture.start()
+    assert drawing.inside.wait(5)
+    assert made.predict("clip", ask(), never_gone)["frames"] == 5
+    assert picture.is_alive(), "it ran beside the picture, not after it"
+    assert made._alone is None
+    drawing.hold.set()
+    picture.join(5)
+
+
+def test_a_clip_of_a_size_never_measured_that_does_not_fit_even_alone_is_refused_with_the_numbers():
+    made, machine = server(available=40 * GB, reserve=4 * GB)
+    made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB)))
+    machine.free = 4 * GB + 1 * GB  # 1 GB beyond the reserve
+    with pytest.raises(DoesNotFit, match="the build's whole figure, a size not measured here"):
+        made.predict("clip", ask(width=1280, height=704, frames=121), never_gone)
+    assert made._alone is None and not made.builds["clip"].running
+
+
+def test_a_clip_waiting_to_run_alone_stops_when_its_caller_goes():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
+    drawing = machine.pipelines["/models/pic"]
+    drawing.hold = threading.Event()
+    picture = threading.Thread(target=made.predict, args=("pic", {"prompt": "x", "steps": 1}, never_gone))
+    picture.start()
+    assert drawing.inside.wait(5)
+    looks = []
+
+    def goes_soon():
+        looks.append(1)
+        return len(looks) > 5
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("clip", ask(), goes_soon)
+    assert made._alone is None, "its claim on the machine let go"
+    drawing.hold.set()
+    picture.join(5)
+
+
+def test_a_clip_that_waited_for_what_ran_to_end_still_waits_for_the_machines_figure_to_settle():
+    """D222's wait counts from when what it waited for ended: the machine's figure lags what was
+    just given back, and a clip that waited long must not be refused at its first look."""
+    made, machine = server(settle_s=0.5)
+    made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
+    drawing = machine.pipelines["/models/pic"]
+    drawing.hold = threading.Event()
+    picture = threading.Thread(target=made.predict, args=("pic", {"prompt": "x", "steps": 1}, never_gone))
+    picture.start()
+    assert drawing.inside.wait(5)
+    answers = {}
+    clip = threading.Thread(target=lambda: answers.setdefault("clip", made.predict("clip", ask(), never_gone)))
+    clip.start()
+    stage_one.until(lambda: made._alone is not None)
+    time.sleep(0.7)  # longer than the settling wait, from when the clip came
+    machine.free = made.reserve  # what the picture gave back is not counted yet
+    drawing.hold.set()
+    picture.join(5)
+    threading.Timer(0.2, lambda: setattr(machine, "free", 40 * GB)).start()
+    clip.join(10)
+    assert answers.get("clip", {}).get("frames") == 5, "it waited for the figure, then ran"
+
+
+def test_a_clip_for_a_build_not_loaded_waits_for_a_clip_running_alone_rather_than_being_refused():
+    made, machine = server()
+    made.apply_plan(plan(a=clip_entry("a"), b=clip_entry("b", pinned=False)))
+    first = machine.pipelines["/models/a"]
+    first.hold = threading.Event()
+    running = threading.Thread(target=made.predict, args=("a", ask(), never_gone))
+    running.start()
+    assert first.inside.wait(5) and made._alone is made.builds["a"]
+    answers = {}
+    waiting = threading.Thread(target=lambda: answers.setdefault("b", made.predict("b", ask(), never_gone)))
+    waiting.start()
+    time.sleep(0.3)
+    assert waiting.is_alive() and not made.builds["b"].loaded, "it waits; nothing loads while a clip runs alone"
+    first.hold.set()
+    running.join(5)
+    waiting.join(10)
+    assert answers["b"]["frames"] == 5
+
+
+def test_the_first_clip_of_a_build_whose_load_was_not_measured_is_counted_at_the_plans_figure():
+    """Not measured, what the build holds was taken as its whole figure, leaving nothing as its
+    working memory: its first clip, alone, is counted at the plan's figure, not at its frames alone."""
+    made, machine = server(available=40 * GB, reserve=4 * GB)
+    made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB)))
+    build = made.builds["clip"]
+    build.measured, build.known_held, build.held = False, 0, build.need
+    machine.free = 4 * GB + 6 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 13\.0 GB — the build's whole figure"):
+        made.predict("clip", ask(), never_gone)
+    machine.free = 4 * GB + 14 * GB
+    assert made.predict("clip", ask(), never_gone)["frames"] == 5
+
+
+def test_a_clips_figure_is_kept_even_where_its_builds_load_was_not_measured():
+    made, _ = server()
+    made.apply_plan(plan(clip=clip_entry("clip", takes=2 * GB)))
+    made.builds["clip"].measured = False  # loaded beside another build's request
+    made.predict("clip", ask(), never_gone)
+    assert made.builds["clip"].by_clip == {(64 * 64, 5): 2 * GB}, "else every clip of it would run alone"
+
+
+def test_what_each_clip_size_took_is_kept_across_a_restart_for_the_same_build_only(tmp_path):
+    path = tmp_path / "plan.json"
+    made, _ = server(plan_path=str(path))
+    raw = plan(clip=clip_entry("clip", takes=2 * GB))
+    path.write_bytes(raw)
+    made.read_plan_if_changed()
+    made.predict("clip", ask(), never_gone)
+    kept = json.loads((tmp_path / "plan.json.sizes.json").read_text())
+    assert kept["builds"]["clip"]["by_clip"] == {f"{64 * 64}:5": 2 * GB}
+    again, _ = server(plan_path=str(path))
+    again.read_plan_if_changed()
+    assert again.builds["clip"].by_clip == {(64 * 64, 5): 2 * GB}
+    other = plan(clip=clip_entry("clip", takes=2 * GB, dtype="float16"))
+    path.write_bytes(other)
+    third, _ = server(plan_path=str(path))
+    third.read_plan_if_changed()
+    assert third.builds["clip"].by_clip == {}, "another build under the same name knows nothing"
+
+
+@pytest.mark.parametrize("kept", [{"4096:5": 1}, {"4096": 1, "x:5": 2, "4096:0": 3, "4096:5": -1, "4096:5:1": 4}])
+def test_clip_figures_are_read_only_in_their_own_shape(kept):
+    found = pytorch_server._kept_by_clip(kept)
+    assert found == ({(4096, 5): 1} if kept == {"4096:5": 1} else {})
+
+
+# --- a clip's build in turns (D262) ---
+
+
+class WanText:
+    """Wan's text half: encodes the prompt and the negative one, as its pipeline does."""
+
+    def __call__(self, prompt=None, negative_prompt=None, max_sequence_length=512, num_frames=81):
+        raise AssertionError("the text half never draws")
+
+    def encode_prompt(self, prompt, negative_prompt=None, do_classifier_free_guidance=True, max_sequence_length=226):
+        self.asked = (prompt, negative_prompt, do_classifier_free_guidance, max_sequence_length)
+        negative = f"negative:{negative_prompt or ''}" if do_classifier_free_guidance else None
+        return f"embeds:{prompt}", negative
+
+
+class WanDrawing:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, num_inference_steps=50, num_frames=81, **kwargs):
+        self.calls.append({**kwargs, "num_inference_steps": num_inference_steps, "num_frames": num_frames})
+        return types.SimpleNamespace(frames=numpy.zeros((1, wan_frames(num_frames), 32, 32, 3), dtype=numpy.float32))
+
+
+WAN_INDEX = {"_class_name": "WanImageToVideoPipeline", "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+             "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+             "image_processor": ["transformers", "CLIPImageProcessor"],
+             "transformer": ["diffusers", "WanTransformer3DModel"], "transformer_2": [None, None],
+             "vae": ["diffusers", "AutoencoderKLWan"]}
+
+
+def test_a_clips_build_in_turns_encodes_both_prompts_alone_and_draws_from_them_with_its_picture(tmp_path):
+    (tmp_path / "model_index.json").write_text(json.dumps(WAN_INDEX))
+    loads = []
+
+    def load(entry, runtime, leave_out=()):
+        loads.append(frozenset(leave_out))
+        return WanText() if "transformer" in leave_out else WanDrawing()
+
+    entry = {**clip_entry("wan", pipeline="WanImageToVideoPipeline"), "path": str(tmp_path), "turns": ["text_encoder"]}
+    made = pytorch_server.ClipInTurns(entry, Runtime(), load=load)
+    assert loads[0] == {"text_encoder", "tokenizer"}, "the image half keeps its image processor"
+    picture = object()
+    made(prompt="a kite", negative_prompt="fog", num_inference_steps=4, width=64, height=64, num_frames=5,
+         guidance_scale=5.0, generator="g", image=picture, output_type="np")
+    assert loads[1] == {"transformer", "vae", "image_processor"}, "the text half alone: no drawing models"
+    drawn = made.image.calls[-1]
+    assert drawn["prompt_embeds"] == "embeds:a kite" and drawn["negative_prompt_embeds"] == "negative:fog"
+    assert drawn["image"] is picture and drawn["num_frames"] == 5 and drawn["output_type"] == "np"
+    assert "prompt" not in drawn and "negative_prompt" not in drawn, "the image half is never given the text"
+    made(prompt="a kite", num_inference_steps=4, width=64, height=64, num_frames=5, guidance_scale=1.0)
+    assert "negative_prompt_embeds" not in made.image.calls[-1], "unguided: no negative prompt to draw from"
+    out = pytorch_server.text_to_video(made, ask(), Runtime(), lambda *_: None)
+    assert out["frames"] == 5 and out["steps"] == 3
+
+
+def test_every_pipeline_a_task_may_load_in_turns_has_its_encoding_here():
+    for name, task in pytorch_builds.tasks().items():
+        assert set(task["in_turns"]["pipelines"]) <= set(pytorch_server.ENCODERS), name
+
+
+# --- over HTTP: the stream of step events (D262) ---
+
+
+@pytest.fixture
+def http_server(monkeypatch):
+    monkeypatch.setattr(pytorch_server, "KEEPALIVE_S", 0.05)
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", step_delay_s=0.04), slow=clip_entry("slow", step_delay_s=0.3)))
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
+    listening.shutdown()
+
+
+def stream_lines(url, body):
+    with httpx.Client(base_url=url, timeout=10) as client, client.stream("POST", "/v1/predict", json=body) as answer:
+        assert answer.status_code == 200 and answer.headers["content-type"] == "application/x-ndjson"
+        return [json.loads(line) for line in answer.iter_lines() if line.strip()]
+
+
+def test_a_clip_asked_with_progress_streams_its_steps_keep_alives_and_then_the_clip(http_server):
+    made, machine, url = http_server
+    lines = stream_lines(url, {"model": "clip", "inputs": ask(steps=6), "progress": True, "deadline_s": 3600})
+    steps = [line for line in lines if "step" in line]
+    assert steps == [{"step": n, "steps": 6} for n in range(7)]
+    assert {} in lines, "a keep-alive between steps"
+    last = lines[-1]
+    assert last["model"] == "clip" and last["outputs"]["format"] == "mp4"
+    assert read_clip(base64.b64decode(last["outputs"]["video"]))[:3] == (5, 64, 64)
+
+
+def test_a_refusal_before_the_stream_begins_is_a_plain_answer(http_server):
+    _, _, url = http_server
+    with httpx.Client(base_url=url, timeout=10) as client:
+        refused = client.post("/v1/predict", json={"model": "clip", "inputs": {**ask(), "frames": 999}, "progress": True})
+        assert refused.status_code == 400 and "frames is from 1 to 241" in refused.json()["error"]["message"]
+        missing = client.post("/v1/predict", json={"model": "nobody", "inputs": ask(), "progress": True})
+        assert missing.status_code == 404
+
+
+def test_a_clip_that_cannot_be_handed_back_is_the_runs_failure_not_a_machine_with_no_room(http_server, monkeypatch):
+    """Running it again would make the same clip: said as `model_fault`, which the runner fails
+    the job on, never `not_loaded`, which it would queue again."""
+    _, _, url = http_server
+    monkeypatch.setattr(pytorch_server, "MOST_CLIP_BYTES", 10)
+    lines = stream_lines(url, {"model": "clip", "inputs": ask(), "progress": True})
+    assert lines[-1]["error"]["type"] == "model_fault" and "more than this server hands back" in \
+        lines[-1]["error"]["message"]
+
+
+def test_a_clips_line_is_written_in_pieces_and_reads_back_as_one_json_line():
+    video = base64.b64encode(bytes(range(256)) * 9000).decode()
+    answer = {"model": "m", "outputs": {"video": video, "format": "mp4", "frames": 5}}
+    length, parts = pytorch_server._line_parts(answer)
+    pieces = list(parts)
+    assert len(pieces) > 3 and sum(len(p) for p in pieces) == length
+    assert json.loads(b"".join(pieces)) == answer and b"".join(pieces).endswith(b"\n")
+    error = {"error": {"message": "x", "type": "deadline"}}
+    length, parts = pytorch_server._line_parts(error)
+    assert json.loads(b"".join(parts)) == error
+
+
+def test_a_deadline_passed_mid_stream_is_said_as_a_deadline(http_server):
+    _, _, url = http_server
+    lines = stream_lines(url, {"model": "slow", "inputs": ask(steps=20), "progress": True, "deadline_s": 0.5})
+    assert lines[-1]["error"]["type"] == "deadline" and "deadline" in lines[-1]["error"]["message"]
+
+
+def test_closing_the_connection_mid_stream_cancels_the_clip_between_steps(http_server):
+    made, machine, url = http_server
+    with httpx.Client(base_url=url, timeout=10) as client:
+        with client.stream("POST", "/v1/predict", json={"model": "slow", "inputs": ask(steps=40),
+                                                        "progress": True}) as answer:
+            for line in answer.iter_lines():
+                if json.loads(line).get("step", 0) >= 1:
+                    break  # the job was deleted: the runner closes the engine's connection
+    build = made.builds["slow"]
+    deadline = time.monotonic() + 10
+    while (build.busy or build.worker.locked()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert build.busy == 0 and not build.worker.locked() and made._alone is None
+    assert machine.pipelines["/models/slow"].steps_done < 40, "stopped between steps, not run to its end"
+
+
+# --- end to end: the real server behind a pool, through the stage-1 job runner (D256, D262) ---
+
+
+def test_the_run_a_job_asks_of_a_clip_build_is_its_tasks_deadline_or_max_run_s_whichever_is_shorter():
+    """What the runner sends the engine as `deadline_s`, and waits (a minute more): never past what
+    the task names, which is what the engine stops at."""
+    clip = types.SimpleNamespace(engine="pytorch", task="text-to-video")
+    assert videos.run_seconds(clip, VideoJobsConfig()) == 4 * 3600
+    assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=8 * 3600)) == 4 * 3600, "the task's own is the most"
+    assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=1800)) == 1800
+    assert videos.run_seconds(types.SimpleNamespace(engine="container", task=None),
+                              VideoJobsConfig(max_run_s=8 * 3600)) == 8 * 3600
+
+
+def test_the_pools_clip_bounds_by_default_ask_nothing_the_task_refuses():
+    settings = VideoJobsConfig()
+    assert settings.max_side == SHAPE["width"]["max"] == SHAPE["height"]["max"]
+    assert settings.max_frames == SHAPE["frames"]["max"]
+    assert settings.fps <= SHAPE["fps"]["max"]
+    assert settings.max_run_s <= TASK["deadline_s"]
+
+
+@pytest.fixture
+def real_engine(monkeypatch):
+    """The real `pytorch` server, its build a stand-in Wan pipeline, listening where a pool reaches it."""
+    monkeypatch.setattr(pytorch_server, "KEEPALIVE_S", 0.05)
+    made, machine = server()
+    made.apply_plan(plan(clipper=clip_entry("clipper", step_delay_s=0.02)))
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
+    listening.shutdown()
+
+
+def engine_pool(monkeypatch, url):
+    """Stage 1's pool, its `mac` host the real server rather than the fake predict server."""
+    monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
+    return pool_harness(
+        [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch"), EngineSpec(id="box", resident={"llama:7b"})],
+        model_set=["clips", "llama"], catalog={"clips": {"variants": [stage_one.CLIPPER]}},
+        pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, "fps": 8}},
+        host_overrides={"mac": {"models": ["clips"], "transport": {"base_url": url},
+                                "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
+                        "box": {"models": ["llama"]}},
+        extra_config={"auth": {"app_keys": [APP_KEY]}},
+    )
+
+
+def test_a_job_runs_on_the_real_server_its_steps_reach_the_job_and_its_clip_reads_back(monkeypatch, real_engine):
+    made, machine, url = real_engine
+    pipeline = machine.pipelines["/models/clipper"]
+    pipeline.step_delay_s = 0.1
+    seen = []
+    with engine_pool(monkeypatch, url) as pool:
+        stage_one.ready(pool)
+        started = stage_one.start(pool, seconds="1", size="96x64", seed=11)
+        assert started.status_code == 202, started.text
+        job = started.json()
+        deadline = time.monotonic() + 60
+        with pool.client() as client:
+            while time.monotonic() < deadline:
+                said = client.get(f"/v1/videos/{job['id']}").json()
+                seen.append(said["progress"])
+                if said["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.02)
+            assert said["status"] == "completed", said
+            clip = client.get(f"/v1/videos/{job['id']}/content")
+        assert clip.status_code == 200 and clip.headers["content-type"] == "video/mp4"
+        assert read_clip(clip.content) == (5, 96, 64, "h264"), "8 frames asked (1 s at 8 a second); Wan made 5"
+    assert any(0 < p < 100 for p in seen), f"its steps reached the job as progress: {sorted(set(seen))}"
+    assert seen[-1] == 100
+    call = pipeline.calls[-1]
+    assert (call["width"], call["height"], call["frames"]) == (96, 64, 8)
+    assert made.builds["clipper"].busy == 0 and made._alone is None
+
+
+def test_a_job_deleted_while_it_runs_on_the_real_server_stops_it_between_steps(monkeypatch, real_engine):
+    made, machine, url = real_engine
+    pipeline = machine.pipelines["/models/clipper"]
+    pipeline.step_delay_s = 0.2
+    before = pipeline.steps_done
+    with engine_pool(monkeypatch, url) as pool:
+        stage_one.ready(pool)
+        job = stage_one.start(pool, seconds="1", size="96x64").json()
+        stage_one.until(lambda: pipeline.steps_done > before, timeout=20)
+        with pool.client() as client:
+            assert client.delete(f"/v1/videos/{job['id']}").status_code == 200
+        build = made.builds["clipper"]
+        stage_one.until(lambda: build.busy == 0 and not build.worker.locked(), timeout=15)
+    assert pipeline.steps_done - before < 50, "stopped between steps, not run to the pipeline's 50"
+    assert made._alone is None

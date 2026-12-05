@@ -32,7 +32,8 @@ import anyio
 import httpx
 from fastapi.responses import JSONResponse, Response
 
-from .. import clip_store, sealing, video_jobs
+from .. import clip_store, pytorch_builds, sealing, video_jobs
+from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
 from ..engines import VIDEO, kinds_of
@@ -62,6 +63,11 @@ _MOST_REFUSAL_BYTES = 64 * 1024
 #: A line of an engine's answer longer than this is read off the event loop: a step or a keep-alive
 #: is a few bytes, a clip megabytes.
 _SMALL_LINE_BYTES = 64 * 1024
+#: The kinds of error line that say the machine had no room or no build for the job now, not that the
+#: job cannot be made (D262): the job is queued again, as for the engine's `503`.
+_ROOM_TYPES = frozenset({"does_not_fit", "not_loaded"})
+#: How much longer than the deadline it sends the runner waits on an engine (D262).
+RUN_MARGIN_S = 60.0
 #: The most jobs a list answers with: a key never has more than its limits allow.
 LIST_LIMIT = 100
 #: The most clips opened at once by one router: each is held whole in memory while it is opened.
@@ -82,6 +88,18 @@ def _answer(content: Any, status: int = 200) -> JSONResponse:
 def store_for(state: Any) -> clip_store.ClipStore:
     """The clip store, where the configuration says now: `video-clips/` beside the database."""
     return clip_store.of(state.config, state.db.path)
+
+
+def run_seconds(variant: Any, settings: Any) -> float:
+    """The longest one run of a job may take (D262): `videos.max_run_s`, or the deadline the
+    build's task names on its engine (`pytorch_tasks.json`) where that is shorter — the one the
+    engine itself stops at. Sent to the engine, which stops at the shorter of its own and this."""
+    run_s = float(settings.max_run_s)
+    if getattr(variant, "engine", None) == PYTORCH_ENGINE:
+        own = pytorch_builds.tasks().get(getattr(variant, "task", None) or "", {}).get("deadline_s")
+        if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0:
+            run_s = min(run_s, float(own))
+    return run_s
 
 
 def video_engines(state: Any) -> frozenset[str]:
@@ -415,8 +433,9 @@ class VideoRunner:
         The clip and its media type; `_Lost` where the host was lost, `_Failed` where the job fails."""
         settings = self.settings
         tag = assignment.variant.tag
+        run_s = run_seconds(assignment.variant, settings)
         body = await asyncio.to_thread(lambda: json.dumps({"model": tag, "inputs": inputs, "progress": True,
-                                                           "deadline_s": settings.max_run_s}).encode())
+                                                           "deadline_s": run_s}).encode())
         connect = self.state.config.pool.upstream_connect_timeout_s
         request = assignment.host.client.build_request(
             "POST", PREDICT_PATH, content=body,
@@ -429,15 +448,17 @@ class VideoRunner:
         # A clip comes as base64 in one line: a third more than its bytes, and its fields.
         most_line = most * 4 // 3 + 64 * 1024
         try:
-            async with asyncio.timeout(settings.max_run_s):
+            # A minute past what the engine was sent: its own deadline, said as an error line, comes
+            # first, and a clip finished at the last step is not cut off on its way.
+            async with asyncio.timeout(run_s + RUN_MARGIN_S):
                 upstream = await assignment.host.client.send(request, stream=True)
                 try:
                     return await self._read(upstream, job_id, most, most_line)
                 finally:
                     await upstream.aclose()
         except TimeoutError as exc:
-            raise _Failed("deadline", f"the clip was not made within {settings.max_run_s:g} s (videos.max_run_s); "
-                                      "it was not run again") from exc
+            raise _Failed("deadline", f"the clip was not made within {run_s:g} s (videos.max_run_s, or its task's own "
+                                      "deadline); it was not run again") from exc
         except httpx.ReadTimeout as exc:
             raise _Lost(f"the engine said nothing for {settings.event_timeout_s:g} s") from exc
         except httpx.HTTPError as exc:
@@ -523,6 +544,13 @@ class VideoRunner:
         if "error" in event:
             error = event["error"]
             message = error.get("message") if isinstance(error, dict) else error
+            if isinstance(error, dict) and error.get("type") == "deadline":
+                # The engine's own deadline — its task's, or the one sent — passed between two steps.
+                raise _Failed("deadline", f"its engine stopped it at its deadline: {str(message)[:500]}")
+            if isinstance(error, dict) and error.get("type") in _ROOM_TYPES:
+                # What the engine answers `503` before its stream begins, said once it has begun (it
+                # begins at its first keep-alive): taken as that `503` is, never as the job's failure.
+                raise _Lost(f"its engine could not run it now: {str(message)[:500]}")
             raise _Failed("engine_failed", f"its engine could not make it: {str(message)[:500]}")
         outputs = event.get("outputs")
         video = outputs.get("video") if isinstance(outputs, dict) else None

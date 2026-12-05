@@ -25,8 +25,9 @@ class FakePredictServer:
         self.received: list[tuple[str, dict[str, Any]]] = []
         #: A text-to-video build (S25): how it answers a clip asked with `progress` — `ok` (its steps,
         #: then the clip), `whole` (the clip alone, no steps), `drop` (the connection cut after its
-        #: first step), `silent` (no line at all until let go), `error` (an error line), `refuse`
-        #: (a 400), `crash` (a 500), `junk` (a line that is not JSON).
+        #: first step), `silent` (no line at all until let go), `error` (an error line), `no_room`
+        #: (an error line saying the machine has no room now), `refuse` (a 400), `crash` (a 500),
+        #: `junk` (a line that is not JSON).
         self.video_mode = "ok"
         self.video_steps = 4
         self.video_step_delay_s = 0.0
@@ -85,6 +86,10 @@ class FakePredictServer:
                     await asyncio.sleep(self.video_step_delay_s)
                 if self.video_mode == "error":
                     yield json.dumps({"error": {"message": "out of memory at frame 9"}}).encode() + b"\n"
+                    return
+                if self.video_mode == "no_room":
+                    yield json.dumps({"error": {"message": "does_not_fit: a clip needs 20 GB",
+                                                "type": "does_not_fit"}}).encode() + b"\n"
                     return
                 if self.video_mode == "junk":
                     yield b"this is not json\n"
