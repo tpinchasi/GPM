@@ -258,7 +258,9 @@ error, until the agent starts it again on its next pass.
 `DIFFUSERS_DISABLE_REMOTE_CODE=1` (diffusers 0.43.0, the locked version, reads it) and the
 libraries' caches in the state directory; the server itself removes `TRUST_REMOTE_CODE`, `HF_TOKEN`
 and diffusers' opt-in quantiser switch from its environment and sets the offline names again before
-either library is imported. It needs no token: it reads nothing from the hub. Run by an owner's own
+either library is imported. **Nothing is compiled** (D271): the server sets `TORCH_COMPILE_DISABLE=1`,
+`TORCHDYNAMO_DISABLE=1` and AudioSeal's `NO_TORCH_COMPILE=1` before `torch` is imported, so a
+library's `torch.compile` hands back the function eagerly. It needs no token: it reads nothing from the hub. Run by an owner's own
 Python (`engine_binary`), it looks — without importing anything — for the libraries no set may hold
 (D218: `kernels`, `bitsandbytes`, `peft`, a quantiser's) and, finding one, loads nothing and says why.
 

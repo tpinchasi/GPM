@@ -26,7 +26,7 @@ only, with the task's concrete pipeline class from the list — never `Diffusion
 (`use_safetensors=True`), `local_files_only=True`, `trust_remote_code=False` passed explicitly,
 `attn_implementation="sdpa"`; the hub is offline (`HF_HUB_OFFLINE=1`), diffusers' remote code
 switched off (`DIFFUSERS_DISABLE_REMOTE_CODE=1`) and `TRUST_REMOTE_CODE` removed, before either
-library is imported.
+library is imported. Nothing is compiled: PyTorch's compiler is off before `torch` is imported (D271).
 
 **A build loads only where it fits** (D215, D220): the memory it needs (the pool's figure, the
 agent's own measurement, or D207's estimate — the plan says) must fit both what is left of the
@@ -181,6 +181,11 @@ OFFLINE_ENVIRONMENT = {
     "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DIFFUSERS_DISABLE_REMOTE_CODE": "1",
     "HF_HUB_DISABLE_TELEMETRY": "1",
 }
+#: No library a build loads compiles its code (D271): PyTorch's compiler off as `torch` is imported
+#: — `torch.compile` then hands back the function it was given — and AudioSeal's own switch, read
+#: as its modules are defined. A compile on Metal can fail where the same code runs eagerly, and
+#: takes minutes no load or first request is counted for.
+COMPILE_ENVIRONMENT = {"TORCH_COMPILE_DISABLE": "1", "TORCHDYNAMO_DISABLE": "1", "NO_TORCH_COMPILE": "1"}
 #: Names never left in the server's environment, whatever started it.
 REMOVED_ENVIRONMENT = ("TRUST_REMOTE_CODE", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "DIFFUSERS_SDNQ_TRANSFORMERS")
 #: A class name the server never loads, whatever a plan says: the factories that pick a class from
@@ -247,11 +252,12 @@ class DeadlinePassed(Cancelled):
 
 def harden_environment(environ: Any = None) -> None:
     """Before diffusers or transformers is imported: the hub offline, remote code off, and no
-    credential or switch that would turn it on (D216 (3))."""
+    credential or switch that would turn it on (D216 (3)); and nothing compiled (D271)."""
     environ = os.environ if environ is None else environ
     for name in REMOVED_ENVIRONMENT:
         environ.pop(name, None)
     environ.update(OFFLINE_ENVIRONMENT)
+    environ.update(COMPILE_ENVIRONMENT)
 
 
 # --- inputs (the task's shape, D216 (4)) ---

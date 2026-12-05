@@ -535,6 +535,15 @@ def test_the_environment_is_offline_with_remote_code_off_before_either_library_i
     assert "\nimport torch" not in source and "\nimport diffusers" not in source, "imported only once hardened"
 
 
+def test_nothing_a_build_loads_is_compiled():
+    # AudioSeal compiles its SEANet lazily; on Metal the recompile for a second length failed
+    # VoxCPM2's load (2026-12-05). PyTorch's own switches, and AudioSeal's, are set with the rest.
+    environ = {"TORCH_COMPILE_DISABLE": "0", "PATH": "/usr/bin"}
+    pytorch_server.harden_environment(environ)
+    assert environ["TORCH_COMPILE_DISABLE"] == "1" and environ["TORCHDYNAMO_DISABLE"] == "1"
+    assert environ["NO_TORCH_COMPILE"] == "1", "AudioSeal's own, read as its modules are defined"
+
+
 def test_the_server_imports_nothing_of_the_agent():
     source = pathlib.Path(pytorch_server.__file__).read_text()
     assert "gpm_agent" not in source and "from ." not in source

@@ -678,8 +678,14 @@ class PytorchFacts:
                               and not p.rsplit("/", 1)[-1].startswith(pytorch_builds.OWN_PREFIX))
         if len(texts_wanted) > MOST_JSON_FILES:
             raise pytorch_builds.Refused("the repository holds more JSON files than a pipeline's")
-        if any(sizes[p] > pytorch_builds.MAX_JSON_BYTES for p in texts_wanted):
-            raise pytorch_builds.Refused("a JSON file of the repository is larger than the check reads")
+        too_large = [p for p in texts_wanted if sizes[p] > pytorch_builds.MAX_JSON_BYTES]
+        if too_large:
+            raise pytorch_builds.Refused(
+                f"{pytorch_builds.shown(too_large[0], pytorch_builds._PLAIN_PATH)} ({sizes[too_large[0]]:,} bytes) is "
+                f"larger than a JSON file the check reads ({pytorch_builds.MAX_JSON_BYTES:,} bytes)")
+        if sum(sizes[p] for p in texts_wanted) > pytorch_builds.MAX_JSON_TOTAL_BYTES:
+            raise pytorch_builds.Refused(f"the repository's JSON files hold more than the check reads "
+                                         f"({pytorch_builds.MAX_JSON_TOTAL_BYTES:,} bytes)")
         if texts_wanted:
             async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=texts_wanted,
                                                  into=directory.name, revision=spec["revision"], mark_complete=False):
