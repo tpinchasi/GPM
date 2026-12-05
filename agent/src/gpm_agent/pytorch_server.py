@@ -166,7 +166,12 @@ class ModelFault(RuntimeError):
 
 
 class DoesNotFit(RuntimeError):
-    """The build needs more memory than the machine can give it now (D215): answered 503."""
+    """The build needs more memory than the machine can give it now (D215): answered 503, with the
+    figures it was refused by (D261) — numbers only, for the pool's request log."""
+
+    def __init__(self, message: str, figures: Optional[dict[str, Optional[int]]] = None) -> None:
+        super().__init__(message)
+        self.figures = {k: int(v) for k, v in (figures or {}).items() if v is not None}
 
 
 class Cancelled(Exception):
@@ -912,6 +917,9 @@ class Build:
         #: references together (D242) — kept apart from `by_pixels`, which is a picture's alone, and
         #: across a restart in the server's sizes file, as `by_pixels` is (D252).
         self.by_total: dict[int, int] = {}
+        #: The same requests by the pixels of their picture and of their references apart (D261):
+        #: what references take beyond the picture alone, past the largest size seen.
+        self.by_split: dict[tuple[int, int], int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
         self.known_held = 0
@@ -955,7 +963,7 @@ class Build:
         """`working_for`, for a request that sends reference pictures of `references` pixels (D242)."""
         if not self.loaded:
             return 0
-        return _sized_with(self.by_pixels, self.working, pixels, references, self.by_total)
+        return _sized_with(self.by_pixels, self.working, pixels, references, self.by_total, self.by_split)
 
     def working_for(self, pixels: Optional[int]) -> int:
         """What a request for a picture of `pixels` may take beyond what the build holds (D233):
@@ -1039,6 +1047,24 @@ def _kept_by_size(kept: Any) -> dict[int, int]:
     return known
 
 
+#: How far past the reference pixels a request with references was measured with its rate of
+#: references is used (D261): twice as many.
+SPLIT_REACH = 2
+
+
+def _kept_by_split(kept: Any) -> dict[tuple[int, int], int]:
+    """Figures by the pixels of a picture and of its references, as the sizes file keeps them —
+    `"<picture>+<references>"`, bytes as a whole number — any entry not of that shape left out."""
+    known: dict[tuple[int, int], int] = {}
+    if isinstance(kept, dict):
+        for key, took in kept.items():
+            picture, plus, references = key.partition("+") if isinstance(key, str) else ("", "", "")
+            if plus and all(p.isascii() and p.isdecimal() and int(p) > 0 for p in (picture, references)) \
+                    and type(took) is int and took >= 0:
+                known[(int(picture), int(references))] = took
+    return known
+
+
 def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
     """What a picture of `pixels` takes beyond what its build holds, from what sizes were seen to
     take (D233), never more than `whole`."""
@@ -1056,17 +1082,22 @@ def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
 
 
 def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], references: int,
-                by_total: Optional[dict[int, int]] = None) -> int:
+                by_total: Optional[dict[int, int]] = None,
+                by_split: Optional[dict[tuple[int, int], int]] = None) -> int:
     """What a request may take beyond what its build holds where it sends reference pictures of
     `references` pixels in all (D242), from what pictures alone took (`by_pixels`) and what
-    requests with references took by the pixels of both (`by_total`). The references are read by
-    the same model beside the picture it draws, so within the sizes seen the request is counted as
-    one picture of both together. Past the largest seen (D252): the picture alone, at what its
-    size takes, and its references at the most a request with references was seen to take per
-    pixel — before any was, at the most a picture alone took per pixel — and never below the
-    request's pixels at that rate; where nothing was measured, the whole figure taken as a picture
-    of `REFERENCE_PIXELS`'s, scaled by pixels, and never below it. It may be more than the whole
-    figure."""
+    requests with references took by the pixels of both (`by_total`) and of each apart
+    (`by_split`). The references are read by the same model beside the picture it draws, so within
+    the sizes seen the request is counted as one picture of both together.
+
+    Past the largest seen, the picture alone at what its size takes, and its references beside it
+    at the most per pixel references were seen to take beyond their picture alone — where a request
+    with references was measured with its picture's pixels apart (D261) — and never below what a
+    smaller picture, or a smaller request with references, took. Before any was measured so (D252): references at the most
+    a whole request with references was seen to take per pixel — before any was, at the most a
+    picture alone took per pixel — never below the request's pixels at that rate; and where nothing
+    was measured, the whole figure taken as a picture of `REFERENCE_PIXELS`'s, scaled by pixels,
+    never below it. It may be more than the whole figure."""
     by_total = by_total or {}
     # A picture of as many pixels takes at least what a picture and its references of that many
     # together do: the same to attend over, and more to decode. So both are what was seen.
@@ -1083,9 +1114,28 @@ def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], re
     if not seen:
         # Nothing measured: the whole figure is the picture's alone already — taken as a megapixel's.
         return max(whole, -(-whole * (drawn + references) // REFERENCE_PIXELS))
+    # D252's count: references at the most a whole request with references was seen to take per
+    # pixel (before any was, a picture alone's), never below all its pixels at that rate, nor below
+    # what any smaller picture or request with references took — every size seen is smaller here.
     per_size, per_took = max((by_total or by_pixels).items(), key=lambda item: item[1] / item[0])
     beside = -(-per_took * references // per_size)
-    return max(_sized(by_pixels, whole, drawn) + beside, -(-per_took * (drawn + references) // per_size))
+    cautious = max(_sized(by_pixels, whole, drawn) + beside, -(-per_took * (drawn + references) // per_size),
+                   max(seen.values()))
+    # Only a split whose picture's size alone is known from what was measured says what its
+    # references took beyond it — past every picture seen, `_sized` gives the whole figure, and the
+    # difference would be nothing measured (D261).
+    covered = max(by_pixels, default=0)
+    splits = [(p, r, took) for (p, r), took in (by_split or {}).items() if 0 < p <= covered and r > 0]
+    if not splits:
+        return cautious
+    # What a reference pixel took beyond its picture alone, at the most any such request did: a
+    # request measured mostly of references counts them at their own rate, never at nothing.
+    rate_p, rate_r = max(((max(took - _sized(by_pixels, whole, p), 0), r) for p, r, took in splits),
+                         key=lambda item: item[0] / item[1])
+    measured = max(_sized(by_pixels, whole, drawn) + -(-rate_p * references // rate_r), max(seen.values()))
+    # Used for up to twice the reference pixels it was measured with; further, a light measurement
+    # says too little, and the count is the higher of the two — never lower for one pixel more.
+    return measured if references <= SPLIT_REACH * max(r for _, r, _ in splits) else max(measured, cautious)
 
 
 #: What makes a build the one it is, loaded the way it is: the fields of its plan entry a figure
@@ -1216,6 +1266,7 @@ class Server:
                     made = self.builds[tag]
                     made.by_pixels, made.known_held, made.known_load = self._known_sizes(kept, tag, entry)
                     made.by_total = self._known_totals(kept, tag, entry)
+                    made.by_split = self._known_splits(kept, tag, entry)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -1265,6 +1316,13 @@ class Server:
         return {} if record is None else _kept_by_size(record.get("by_total"))
 
     @staticmethod
+    def _known_splits(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> dict[tuple[int, int], int]:
+        """What requests with reference pictures took in an earlier run, by the pixels of their
+        picture and of their references apart (D261) — only for the same build."""
+        record = Server._kept_record(kept, tag, entry)
+        return {} if record is None else _kept_by_split(record.get("by_split"))
+
+    @staticmethod
     def _kept_record(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> Optional[dict[str, Any]]:
         record = kept.get(tag)
         if not isinstance(record, dict) or record.get("build") not in (_identity(entry), _identity_before(entry)):
@@ -1281,7 +1339,8 @@ class Server:
             with self._state:
                 builds = {tag: {"build": _identity(b.entry), "held": b.known_held, "load": b.known_load,
                                 "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())},
-                                "by_total": {str(s): v for s, v in sorted(b.by_total.items())}}
+                                "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
+                                "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())}}
                           for tag, b in self.builds.items()
                           if (b.by_pixels or b.by_total or b.known_held) and b.fault is None}
             try:
@@ -1465,7 +1524,11 @@ class Server:
                         need, budget, counted - sum(b.figure for b in yielding),
                         None if available is None else available + sum(b.held for b in yielding),
                         self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
-                    raise DoesNotFit(problem)
+                    over_budget = budget is not None and need > budget - self.reserve - counted
+                    raise DoesNotFit(problem, {"need_bytes": need if need_now is None or over_budget else min(need, need_now),
+                                               "available_bytes": available, "reserve_bytes": self.reserve,
+                                               "kept_bytes": working, "budget_bytes": budget,
+                                               "counted_bytes": counted})
                 log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
                 freed += yielding[0].held
                 self._unload(yielding[0])
@@ -1557,7 +1620,9 @@ class Server:
                     whole = answered and not answering and _guided(checked)
                     self._end_request(build, began, before, pixels if whole and not references else None,
                                       pixels + references if whole and references else None,
-                                      counts=not answering and (whole or not references))
+                                      counts=not answering and (whole or not references),
+                                      split=(pixels, references) if whole and references and pixels and named
+                                      else None)
             finally:
                 build.last_used = self.clock()
                 build.worker.release()
@@ -1605,11 +1670,14 @@ class Server:
                 raise DoesNotFit(
                     f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds{sized}; "
                     f"the machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
-                    f"({gb(available)} available, {gb(self.reserve)} reserved{running})")
+                    f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
+                    {"need_bytes": need, "available_bytes": available, "reserve_bytes": self.reserve,
+                     "kept_bytes": others})
             self.sleep(SETTLE_POLL_S)
 
     def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int],
-                     pixels: Optional[int] = None, total: Optional[int] = None, counts: bool = True) -> None:
+                     pixels: Optional[int] = None, total: Optional[int] = None, counts: bool = True,
+                     split: Optional[tuple[int, int]] = None) -> None:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's
         figure where it is more, and what its picture's size takes (D233); the cache goes back to
         the machine (D220)."""
@@ -1628,9 +1696,15 @@ class Server:
             if pixels is not None and pixels > 0 and took > build.by_pixels.get(pixels, -1):
                 build.by_pixels[pixels] = took
                 self._save_sizes()
+            saved = False
             if total is not None and took > build.by_total.get(total, -1):
                 build.by_total[total] = took  # with reference pictures: by all their pixels (D242)
-                self._save_sizes()  # kept across a restart (D252)
+                saved = True  # kept across a restart (D252)
+            if split is not None and took > build.by_split.get(split, -1):
+                build.by_split[split] = took  # and by the picture's and the references' apart (D261)
+                saved = True
+            if saved:
+                self._save_sizes()
 
     def give_back(self) -> None:
         """Once a failed or cancelled request's exception has been handled: what its frames held —
@@ -1722,7 +1796,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             except BadInput as exc:
                 self._send(400, {"error": {"message": str(exc), "type": "bad_input"}})
             except DoesNotFit as exc:
-                self._send(503, {"error": {"message": str(exc), "type": "does_not_fit"}})
+                self._send(503, {"error": {"message": str(exc), "type": "does_not_fit", "memory": exc.figures}})
             except Cancelled as exc:
                 ran_and_failed = True
                 self._send(504, {"error": {"message": str(exc), "type": "cancelled"}})

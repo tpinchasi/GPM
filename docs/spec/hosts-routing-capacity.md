@@ -933,6 +933,13 @@ it). Measures built on output tokens read only the kinds that produce them. It i
 console, for idle detection, for corrupt-output counters, and for the offline join described in
 §4.3. It contains **no prompt or completion text**.
 
+**Why an engine refused** (D261): where an engine answers `4xx` or `5xx` with a JSON error, the
+router keeps its code as `reason` where it is one (lowercase letters and `_`, at most 40) and, where
+the error carries memory figures (`error.memory`, the `pytorch` engine's `does_not_fit`), writes them
+as `detail` itself from the numbers alone — `needs 13.44 GB; available 8.64 GB; reserved 2.00 GB; kept
+for other requests 0.00 GB`. The engine's own words are never kept: they may repeat what the app sent.
+At most 64 KB of the refusal is read for it.
+
 The router only writes it, off its request path. **The supervisor folds it into hourly stats**
 (D194, [supervisor.md](supervisor.md) §4.1) — per app, model, host, provider and kind — and
 **prunes it** after `stats.keep_requests_days` (default 30, D195), never a row not yet folded and

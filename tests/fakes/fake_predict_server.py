@@ -8,7 +8,7 @@ import asyncio
 import base64
 import json
 import threading
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -39,6 +39,9 @@ class FakePredictServer:
         self.video_asked = 0
         self.video_cancelled = 0
         self.video_made = 0
+        #: Set: every predict is refused with this status and body (D261), as an engine refuses one
+        #: that does not fit.
+        self.refuse_with: Optional[tuple[int, dict[str, Any]]] = None
         self.app = Starlette(routes=[
             Route("/health", self._health, methods=["GET"]),
             Route("/v1/predict", self._predict, methods=["POST"]),
@@ -97,6 +100,8 @@ class FakePredictServer:
     async def _predict(self, request: Request) -> Response:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
+        if self.refuse_with is not None:
+            return JSONResponse(self.refuse_with[1], status_code=self.refuse_with[0])
         inputs = body.get("inputs") or {}
         if body.get("progress") and "frames" in inputs:
             return await self._video(body)
