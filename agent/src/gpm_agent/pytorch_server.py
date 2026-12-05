@@ -2276,6 +2276,10 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
+                if self.close_connection:
+                    # Said, so a client keeping the connection for its next request does not
+                    # send that one into a connection this server is about to close.
+                    self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(data)
             except OSError:
@@ -2438,11 +2442,13 @@ class _Stream:
         outputs, or the error) and the stream's end."""
         with self.lock:
             self.ended = True
-            self.handler.close_connection = True
             if not self.started:
+                # Refused before its first line: a plain answer of known length, after which the
+                # connection stays open for the caller's next request, as any other answer's does.
                 self.started = True
                 self.handler._send(status, answer)
                 return
+            self.handler.close_connection = True
             self._write(*_line_parts(answer))
             if not self.broken:
                 try:

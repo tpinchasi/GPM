@@ -15,6 +15,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -115,13 +116,17 @@ http.server.ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
 
 
 def free_ports(count: int = 3) -> int:
-    """A port with the `count - 1` above it free too: the router's, and its engines' (D96)."""
-    for _ in range(100):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            base = probe.getsockname()[1]
-        if base + count > 65535:
-            continue
+    """A port with the `count - 1` above it free too: the router's, and its engines' (D96).
+
+    Taken below both Linux's (32768 and up) and macOS's (49152 and up) ephemeral ranges, so no
+    socket's own port — another test's, or a connection's — is handed out among them between this
+    probe and the server binding; and from a slot of its own for each xdist worker, so two
+    workers never probe the same ports."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]
+    low = 20000 + (int(worker) % 40 if worker.isdigit() else 0) * 300
+    bases = list(range(low, low + 300 - count, count))
+    random.shuffle(bases)
+    for base in bases:
         try:
             for port in range(base, base + count):
                 with socket.socket() as taken:

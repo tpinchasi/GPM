@@ -13,6 +13,8 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
+import socket
 import threading
 import time
 import types
@@ -691,13 +693,54 @@ def test_a_clip_asked_with_progress_streams_its_steps_keep_alives_and_then_the_c
     assert read_clip(base64.b64decode(last["outputs"]["video"]))[:3] == (5, 64, 64)
 
 
-def test_a_refusal_before_the_stream_begins_is_a_plain_answer(http_server):
+def test_a_refusal_before_the_stream_begins_is_a_plain_answer(http_server, monkeypatch):
     _, _, url = http_server
+    monkeypatch.setattr(pytorch_server, "KEEPALIVE_S", 30)  # no keep-alive line goes out before it
     with httpx.Client(base_url=url, timeout=10) as client:
         refused = client.post("/v1/predict", json={"model": "clip", "inputs": {**ask(), "frames": 999}, "progress": True})
         assert refused.status_code == 400 and "frames is from 1 to 241" in refused.json()["error"]["message"]
         missing = client.post("/v1/predict", json={"model": "nobody", "inputs": ask(), "progress": True})
         assert missing.status_code == 404
+
+
+def test_a_refusal_before_the_stream_begins_leaves_the_connection_open_for_the_next_request(http_server, monkeypatch):
+    """A plain refusal is a whole answer of known length: the connection carries the caller's next
+    request, as the pool's router — which keeps its connections — sends it. Asked on one raw
+    socket, which retries nothing, unlike a client library."""
+    _, _, url = http_server
+    monkeypatch.setattr(pytorch_server, "KEEPALIVE_S", 30)  # no keep-alive line goes out before it
+    host, port = url.split("//", 1)[1].rstrip("/").split(":")
+
+    def post(raw, body: dict) -> str:
+        data = json.dumps(body).encode()
+        raw.sendall(b"POST /v1/predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: %d\r\n\r\n%s" % (len(data), data))
+        head, _, rest = raw.recv(65536).partition(b"\r\n\r\n")
+        length = int(re.search(rb"content-length: *(\d+)", head.lower()).group(1))
+        while len(rest) < length:
+            more = raw.recv(65536)
+            assert more, "the server closed the connection before the whole answer"
+            rest += more
+        return head.decode().lower()
+
+    with socket.create_connection((host, int(port)), timeout=10) as raw:
+        first = post(raw, {"model": "clip", "inputs": {**ask(), "frames": 999}, "progress": True})
+        assert first.startswith("http/1.1 400") and "connection: close" not in first
+        time.sleep(0.3)  # time for a server that meant to close it to have closed it
+        second = post(raw, {"model": "nobody", "inputs": ask(), "progress": True})
+        assert second.startswith("http/1.1 404")
+
+
+def test_a_body_too_large_says_it_closes_the_connection(http_server):
+    """The body is never read, so the connection cannot carry another request: said in the
+    answer, so a client that keeps connections does not send its next one into it."""
+    _, _, url = http_server
+    host, port = url.split("//", 1)[1].rstrip("/").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as raw:
+        raw.sendall(b"POST /v1/predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                    b"Content-Length: %d\r\n\r\n{}" % (pytorch_server.MAX_BODY + 1))
+        head = raw.recv(65536).split(b"\r\n\r\n", 1)[0].decode().lower()
+    assert head.startswith("http/1.1 413") and "\r\nconnection: close" in head
 
 
 def test_a_clip_that_cannot_be_handed_back_is_the_runs_failure_not_a_machine_with_no_room(http_server, monkeypatch):

@@ -1,9 +1,34 @@
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 import pytest
+
+
+def pytest_configure(config):
+    """`GPM_TEST_SHARD` read once, at start, where a wrong value stops the run with its reason."""
+    shard = os.environ.get("GPM_TEST_SHARD", "").strip()
+    config._gpm_shard = None
+    if shard:
+        number, _, count = shard.partition("/")
+        if not (number.isdigit() and count.isdigit() and 1 <= int(number) <= int(count)):
+            raise pytest.UsageError(f"GPM_TEST_SHARD={shard!r}: say which share of how many, as 2/16")
+        config._gpm_shard = (int(number), int(count))
+
+
+def pytest_collection_modifyitems(config, items):
+    """One share of the suite when `GPM_TEST_SHARD` says which (`2/16`: the second of sixteen), so
+    CI runs the shares as parallel jobs. Every collected test lands in exactly one share — dealt in
+    turn in collection order, which is the same in every job and every xdist worker — so the
+    shares together are the whole suite, and each holds a slice of every file's slow tests."""
+    if config._gpm_shard is None:
+        return
+    index, total = config._gpm_shard
+    kept = [item for at, item in enumerate(items) if at % total == index - 1]
+    config.hook.pytest_deselected(items=[item for at, item in enumerate(items) if at % total != index - 1])
+    items[:] = kept
 
 
 @pytest.fixture(autouse=True)
