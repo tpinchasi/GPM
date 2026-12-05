@@ -148,6 +148,9 @@ const api = {
   readBalances: (account) => call("POST", "/pool/balances/read", account ? { account } : {}),
   setBalance: (kind, id, usd) => call("PUT", `/pool/balances/${kind}/${encodeURIComponent(id)}`, { usd }),
   clearBalance: (kind, id) => call("DELETE", `/pool/balances/${kind}/${encodeURIComponent(id)}`),
+  // Voices apps registered (S24, D254): listed without a name or a sample, removed by id.
+  voices: (includeDeleted) => call("GET", `/pool/voices?include_deleted=${includeDeleted ? "true" : "false"}`),
+  removeVoice: (id) => call("DELETE", `/pool/voices/${encodeURIComponent(id)}`),
   // Renting, set up once an account is in (S14, D172).
   renting: () => call("GET", "/pool/renting"),
   setUpRenting: (body) => call("POST", "/pool/renting/setup", body),
@@ -7153,6 +7156,76 @@ screens.config = async () => {
   ];
 };
 
+// --- voices apps registered (S24, D253 to D255) ---
+//
+// What the operator may know of a voice: whose it is, how long and how large, when it came, and
+// that its app attested the speaker's consent — never its name or its sample, which are sealed
+// under the key that registered it. The operator may remove any; its row stays, saying who
+// attested what and when.
+
+const voicesView = { removed: false };
+
+// Whose a voice is, in words: a named app key's app, the configured app key, or a workload's keys.
+function voiceOwner(voice) {
+  if (voice.app) return voice.app;
+  return voice.workload ? "the workload's keys" : "the configured app key";
+}
+const voiceSize = (bytes) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round((bytes || 0) / 1e3))} KB`);
+const VOICE_GONE = { app: "by its app", operator: "by the operator", key_revoked: "with its key", not_kept: "never kept" };
+
+function voicesSettings(settings, usage) {
+  const who = [settings.shared ? "the shared pool's app keys" : null, ...(settings.workloads || []).map((w) => `workload ${w}`)].filter(Boolean);
+  return el("div", { class: "panel" },
+    el("p", {}, !settings.enabled ? "Registering is off on this pool (pool.voices.enabled): apps can still list and delete what they registered."
+      : who.length ? `Registering is on for ${who.join(", ")}.` : "Registering is on, but for no key yet: name the shared pool or a workload (pool.voices)."),
+    el("p", { class: "muted small-text" },
+      `${usage.voices} voice(s) kept, ${voiceSize(usage.bytes)} of ${settings.max_mb} MB. Each app keeps at most ${settings.max_per_app} `
+      + `voices and ${settings.max_mb_per_app} MB, and registers at most ${settings.max_registrations_per_day} a day; `
+      + `a sample is at most ${settings.max_sample_mb} MB. Settings are in the configuration (pool.voices).`));
+}
+
+screens.voices = async () => {
+  const listed = await api.voices(voicesView.removed);
+  const voices = listed.voices || [];
+  const showGone = voicesView.removed;
+  const remove = (voice) => async (event) => {
+    const ok = await confirmAction({
+      title: `Remove voice ${voice.id}?`,
+      body: `Its sample is deleted now, for ${voiceOwner(voice)} too: its app can no longer speak in it, nor see it in its list. `
+        + "Its row stays, saying who attested consent and when.",
+      okLabel: "Remove",
+    });
+    if (ok) run(event.target, () => api.removeVoice(voice.id));
+  };
+  return [
+    el("h1", {}, "Voices"),
+    el("p", { class: "muted" },
+      "Voices apps registered to be spoken in, each with its app's statement that the speaker agreed. A voice is sealed under the key "
+      + "that registered it, so neither its name nor its sample can be read here — only whose it is, its size and when it came. "
+      + "Revoking a key, a workload's key passing its time or its workload ending removes its voices."),
+    voicesSettings(listed.settings || {}, listed.usage || { voices: 0, bytes: 0 }),
+    el("label", { class: "remember" },
+      el("input", { type: "checkbox", checked: showGone || undefined,
+        onchange: (event) => { voicesView.removed = event.target.checked; render(); } }),
+      el("span", {}, "Show voices removed too")),
+    voices.length ? el("table", { "data-voices": "" },
+      el("thead", {}, el("tr", {}, ["Voice", "App", "Workload", "Length", "Size", "Format", "Consent", "Registered",
+        ...(showGone ? ["Removed"] : []), ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, voices.map((voice) => el("tr", { "data-voice": voice.id },
+        el("td", { class: "mono" }, voice.id),
+        el("td", {}, voiceOwner(voice)),
+        el("td", {}, voice.workload || el("span", { class: "muted" }, "shared")),
+        el("td", { class: "numbers" }, `${Number(voice.seconds || 0).toFixed(1)} s`),
+        el("td", { class: "numbers" }, voiceSize(voice.bytes)),
+        el("td", {}, voice.format),
+        el("td", {}, pill(voice.consent, voice.consent === "attested" ? "ok" : "warn")),
+        el("td", { class: "muted" }, shortWhen(voice.created_at)),
+        showGone ? el("td", { class: "muted" }, voice.deleted_at ? `${shortWhen(voice.deleted_at)} ${VOICE_GONE[voice.deleted_why] || voice.deleted_why || ""}` : "—") : null,
+        el("td", {}, voice.deleted_at ? null : el("button", { class: "small danger", onclick: remove(voice) }, "Remove"))))))
+      : el("p", { class: "muted" }, showGone ? "No voice was ever registered on this pool." : "No voice is kept on this pool."),
+  ];
+};
+
 // --- try a model (D241) ---
 //
 // An app's request, sent from this page straight to the router with an app key typed here: what
@@ -7243,6 +7316,23 @@ function tryShortened(value) {
   return value;
 }
 
+// A refusal in the words it came in: the pool's own is {error, reason, detail} (the reason the
+// narrower name, where it gives one); a format's own is {error: {type, code, message}}.
+function tryRefusal(status, payload) {
+  const refusal = payload?.error && typeof payload.error === "object" ? payload.error : null;
+  const name = refusal ? (refusal.code || refusal.type || status) : (payload?.reason || payload?.error || status);
+  const words = refusal ? refusal.message : payload?.detail;
+  return `${name}${words ? `: ${words}` : ""}`;
+}
+
+// What a file answered is saved as: the name the request chose (speech in its format), or one
+// from its type.
+const TRY_SUFFIXES = { "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "audio/flac": "flac", "audio/pcm": "pcm",
+  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4" };
+function tryFileName(type, chosen) {
+  return chosen || `answer.${TRY_SUFFIXES[type] || (type.split("/")[1] || "bin").replace(/[^a-z0-9]/g, "")}`;
+}
+
 function tryMediaNode({ type, url }) {
   return type.startsWith("image/") ? el("img", { src: url, alt: "The picture answered", class: "try-picture" })
     : type.startsWith("video/") ? el("video", { src: url, controls: true, class: "try-picture" })
@@ -7250,7 +7340,7 @@ function tryMediaNode({ type, url }) {
 }
 
 // What to draw for an answer, by what the answer says it is.
-async function tryShow(response, seconds) {
+async function tryShow(response, seconds, download) {
   const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   const headers = [...response.headers.entries()].filter(([name]) => name.startsWith("x-gpm-"));
   const facts = el("div", { class: "kv numbers" },
@@ -7261,15 +7351,12 @@ async function tryShow(response, seconds) {
   if (type.startsWith("image/") || type.startsWith("audio/") || type.startsWith("video/")) {
     const url = URL.createObjectURL(await response.blob());
     tryDraft.urls.push(url);
-    parts.push(tryMediaNode({ type, url }));
+    parts.push(tryMediaNode({ type, url }),
+      el("p", {}, el("a", { href: url, download: tryFileName(type, download), class: "try-download" }, "Download")));
   } else if (type === "application/json" || type.endsWith("+json")) {
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      // The pool's own refusal is {error: its name, detail: its words}; a format's own is {error: {type, message}}.
-      const refusal = payload?.error && typeof payload.error === "object" ? payload.error : null;
-      const name = refusal ? (refusal.type || refusal.code || response.status) : (payload?.error || response.status);
-      const words = refusal ? refusal.message : payload?.detail;
-      parts.push(el("p", { class: "error" }, `${name}${words ? `: ${words}` : ""}`));
+      parts.push(el("p", { class: "error" }, tryRefusal(response.status, payload)));
     } else {
       const media = tryMediaIn(payload);
       // A picture given as a link (a hosted API's own): shown from where it is.
@@ -7297,11 +7384,96 @@ function tryForm(status) {
   const send = el("button", { class: "primary" }, "Send");
   const stop = el("button", { hidden: true }, "Stop");
   const fields = {};
+  // Where a speech request's voice comes from: one of the build's own by name, or one the typed
+  // key registered, by its id (S24).
+  let voiceFrom = "built-in";
 
   const text = (name, label, attrs = {}) => {
     fields[name] = el(attrs.rows ? "textarea" : "input", { ...attrs });
     return el("label", { class: "field" }, el("span", {}, label), fields[name]);
   };
+  const choice = (name, label, options, chosen) => {
+    fields[name] = el("select", {}, options.map(([value, words]) => el("option", { value, selected: value === chosen }, words)));
+    return el("label", { class: "field" }, el("span", {}, label), fields[name]);
+  };
+
+  // The one way this screen reaches the router: with the typed app key alone. The admin key is
+  // never sent there, not even by a slip of the hand.
+  const typedKey = () => {
+    if (!tryDraft.key.trim()) throw new Error("Type an app key first: the request is sent as that app's.");
+    if (tryDraft.key.trim() === ADMIN_KEY) throw new Error("That is the admin key. Type an app key: the router takes no other, and the admin key is never sent to it.");
+    return tryDraft.key.trim();
+  };
+  const toRouter = (path, { method = "POST", json, form, signal } = {}) => {
+    typedKey();
+    return fetch(where + path, {
+      method,
+      headers: { Authorization: `Bearer ${tryDraft.key.trim()}`, ...(json ? { "Content-Type": "application/json" } : {}) },
+      body: json ? JSON.stringify(json) : form,
+      signal,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+  };
+
+  // A speech build's inputs: the text, a voice, a format and a speed. The voices offered by name
+  // are the build's own where the pool knows them (any other may be typed); a registered voice is
+  // offered where the model has a build on the pool's own machines — the only kind that speaks
+  // one — and registering is on, and the key's own are listed from the router with that key.
+  const speechInputs = () => {
+    const builds = (status.catalog || {})[tryDraft.model] || [];
+    const named = [...new Set(builds.flatMap((build) => build.voices || []))];
+    const local = builds.some((build) => build.engine === "pytorch" && (build.kinds || []).includes("speech"));
+    // Filled in only where every speech build of the model speaks it first: a model served both
+    // here and by a hosted API would otherwise be sent a name one of them refuses.
+    const firsts = new Set(builds.filter((build) => (build.kinds || []).includes("speech")).map((build) => (build.voices || [])[0]));
+    const first = firsts.size === 1 ? [...firsts][0] || "" : "";
+    voiceFrom = "built-in";
+    const builtIn = el("div", {},
+      text("voice", "Voice", { list: "try-voice-names", value: first, placeholder: "the build's own default",
+        autocomplete: "off", spellcheck: "false" }),
+      el("datalist", { id: "try-voice-names" }, named.map((name) => el("option", { value: name }))));
+    const said = el("p", { class: "muted small-text" });
+    const mine = el("select", { hidden: true, onchange: () => { if (mine.value) fields.voiceId.value = mine.value; } });
+    const find = el("button", { class: "small" }, "Find this key's voices");
+    find.onclick = async () => {
+      find.disabled = true;
+      refill(said, "Asking the router…");
+      try {
+        const response = await toRouter("/v1/audio/voices", { method: "GET" });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) { refill(said, el("span", { class: "error" }, tryRefusal(response.status, payload))); return; }
+        const found = Array.isArray(payload?.data) ? payload.data : [];
+        refill(mine, el("option", { value: "" }, found.length ? "Choose one…" : "None"),
+          found.map((voice) => el("option", { value: voice.id },
+            `${voice.name ?? "(no name)"} · ${Number(voice.seconds || 0).toFixed(1)} s · ${voice.id}`)));
+        mine.hidden = !found.length;
+        refill(said, found.length ? `${found.length} voice(s) this key registered.` : "This key has registered no voice.");
+      } catch (error) {
+        refill(said, el("span", { class: "error" }, error.message));
+      } finally {
+        find.disabled = false;
+      }
+    };
+    const registered = el("div", { hidden: true },
+      text("voiceId", "Registered voice id", { placeholder: "voice_…", autocomplete: "off", spellcheck: "false", class: "mono" }),
+      el("div", { class: "row" }, find, mine), said);
+    const from = local && status.voices?.enabled
+      ? el("label", { class: "field" }, el("span", {}, "Voice from"), el("select", {
+          onchange: (event) => {
+            voiceFrom = event.target.value;
+            builtIn.hidden = voiceFrom !== "built-in";
+            registered.hidden = voiceFrom !== "registered";
+          } },
+        el("option", { value: "built-in" }, "The build's own voices"),
+        el("option", { value: "registered" }, "A voice this key registered")))
+      : null;
+    return [text("prompt", "What to say", { rows: 4 }),
+      el("div", { class: "form-grid" }, from, builtIn, registered,
+        choice("format", "Format", [["mp3", "mp3"], ["opus", "opus (Ogg)"], ["wav", "wav"], ["flac", "flac"]], "mp3"),
+        text("speed", "Speed", { type: "number", min: "0.25", max: "4", step: "0.05", value: "1" }))];
+  };
+
   const drawInputs = () => {
     for (const name of Object.keys(fields)) delete fields[name];
     const kind = tryDraft.kind;
@@ -7313,8 +7485,7 @@ function tryForm(status) {
       : kind === "transcribe" ? el("div", { class: "form-grid" },
           text("file", "A recording", { type: "file", accept: "audio/*,video/*" }),
           text("language", "Its language (optional)", { placeholder: "en" }))
-      : kind === "speech" ? [text("prompt", "What to say", { rows: 4 }),
-          el("div", { class: "form-grid" }, text("voice", "Voice (optional)", {}))]
+      : kind === "speech" ? speechInputs()
       : kind === "embed" ? text("prompt", "Text", { rows: 3 })
       : kind === "rerank" ? [text("query", "The question", {}), text("documents", "Documents, one a line", { rows: 5 })]
       : kind === "predict" ? text("inputs", "inputs, as JSON", { rows: 6, class: "mono", spellcheck: "false" })
@@ -7359,7 +7530,20 @@ function tryForm(status) {
         for (const file of chosen) images.push({ image_url: await asDataUrl(file) });
         return { json: { ...json, images }, path: "/v1/images/edits" };
       }
-      case "speech": return { json: { model, input: value("prompt"), ...(value("voice") ? { voice: value("voice") } : {}) } };
+      case "speech": {
+        const format = value("format") || "mp3";
+        const json = { model, input: value("prompt"), response_format: format };
+        if (voiceFrom === "registered") {
+          if (!value("voiceId")) throw new Error("Name the registered voice by its id, or find this key's voices.");
+          json.voice = { id: value("voiceId") };  // as OpenAI names a custom voice (D269)
+        } else if (value("voice")) {
+          json.voice = value("voice");
+        }
+        const speed = Number(value("speed") || "1");
+        if (!Number.isFinite(speed)) throw new Error("Speed is a number, from 0.25 to 4.");
+        if (speed !== 1) json.speed = speed;
+        return { json, download: `speech.${format}` };
+      }
       case "embed": return { json: { model, input: value("prompt") } };
       case "rerank": return { json: { model, query: value("query"), documents: value("documents").split("\n").map((d) => d.trim()).filter(Boolean) } };
       case "predict": return { json: { model, inputs: JSON.parse(value("inputs") || "{}") } };
@@ -7381,9 +7565,7 @@ function tryForm(status) {
     let asked;
     send.disabled = true;  // before anything is awaited: a chosen picture is read first
     try {
-      if (!tryDraft.key.trim()) throw new Error("Type an app key first: the request is sent as that app's.");
-      // The admin key is never sent to the router, not even by a slip of the hand.
-      if (tryDraft.key.trim() === ADMIN_KEY) throw new Error("That is the admin key. Type an app key: the router takes no other, and the admin key is never sent to it.");
+      typedKey();
       asked = await request();
     } catch (error) {
       refill(answer, el("p", { class: "error" }, error.message));
@@ -7402,18 +7584,11 @@ function tryForm(status) {
     refill(answer, el("p", { class: "muted" }, `Asking ${tryDraft.model} on ${path}…`));
     try {
       // To the router, with the app key alone: the admin key is never sent there.
-      const response = await fetch(where + path, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${tryDraft.key.trim()}`, ...(asked.json ? { "Content-Type": "application/json" } : {}) },
-        body: asked.json ? JSON.stringify(asked.json) : asked.form,
-        signal: leaving.signal,
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-      });
+      const response = await toRouter(path, { json: asked.json, form: asked.form, signal: leaving.signal });
       const took = waited();
       clearInterval(ticking);
       try {
-        refill(answer, ...await tryShow(response, took));
+        refill(answer, ...await tryShow(response, took, asked.download));
       } catch (error) {
         // Answered, but not in a shape this screen draws: said as that, not as a router out of reach.
         if (error.name === "AbortError") throw error;
@@ -7462,7 +7637,7 @@ screens.try = (status) => {
   // Drawn once and kept: the screen is drawn again whenever the console refreshes or the operator
   // comes back to it, and a typed prompt, a chosen file and an answer being listened to must stay
   // as they are. Made again — the answer before it let go — only when what it offers changes.
-  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog]);
+  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog, status.voices]);
   if (!tryDraft.node || tryDraft.drawnFor !== drawnFor) {
     if (tryDraft.asking) return [...about, tryDraft.node];  // never under a request in flight
     for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);

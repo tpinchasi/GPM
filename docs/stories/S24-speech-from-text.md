@@ -4,7 +4,7 @@
 > gpm-server 0.87.0); the speech task, its packages and local speech on `/v1/audio/speech` (D265 to
 > D269, gpm-server 0.91.0, gpm-agent 0.42.0). Stage 1's live check passed on the experiment's branch;
 > the speech build's private repository now holds its watermark and Hebrew folders (17deaafc…);
-> **nothing speaks on a pool until the live check runs**. Stage 5 dropped at the owner's word; stage 6 open. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
+> **nothing speaks on a pool until the live check runs**. Stage 5 dropped at the owner's word; stage 6's console part built against fakes (D270, gpm-server 0.92.0), its chat-app part open. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
 > (speech on OpenAI's path from hosted APIs, D224–D225) and D245 (what the pool keeps, sealed under
 > the app's own key).
 >
@@ -221,7 +221,12 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
 4. **Built** (D269), against fakes. Local speech by translation on `/v1/audio/speech`, with
    watermarking and the Hebrew step; registered voices opened with the request's key.
 5. **Dropped** at the owner's word (2026-12-05): no hosted Gemini fallback for Hebrew speech.
-6. The console's Try a model and the chat app: a "speak this" tool and voice registration. Needs:
+6. The console's Try a model and the chat app: a "speak this" tool and voice registration. **The
+   console part built** (D270, gpm-server 0.92.0), against fakes: Try a model offers a speech build
+   — the text, a voice by name (the build's own, from the status) or one the typed key registered
+   (listed from the router with that key), a format and a speed — and plays the answer with a
+   download link; the Voices screen lists and removes voices over D254's control API, no verb
+   added. **The chat app's part is open.** Needs:
    the console's Try a model to offer a speech build (text, a voice — built-in or one of the key's —
    a format, playing the answer) and the operator's voices screen (D255's list, on the control API
    already); the chat app a "speak this" tool on `/v1/audio/speech` and a form to register a voice
