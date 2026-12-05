@@ -89,7 +89,9 @@ jobs:
           enable-cache: true
       - run: uv python install ${{ matrix.python }}
       - run: uv sync --python ${{ matrix.python }}
-      - run: uv run pytest -q
+      # In parallel, one process per core (pytest-xdist, a dev dependency): the suite took 18
+      # minutes run one test at a time. A test must not lean on running alone.
+      - run: uv run pytest -q -n auto
 
   windows:
     # The pool, the client and the agent run on Windows too: the router and supervisor under an
