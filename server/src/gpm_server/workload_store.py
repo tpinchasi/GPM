@@ -383,6 +383,21 @@ class WorkloadStore:
         )
         return {r["hashed"]: KeyGrant(workload=r["workload"], not_after=r["not_after"]) for r in rows}
 
+    def live_key_hashes(self) -> set[str]:
+        """The hashes of keys that reach their workload now: not past their time, of workloads not
+        ended — what a voice's key must be among to be kept (S24, D255)."""
+        rows = self.db.query(
+            "SELECT k.hashed FROM workload_keys k JOIN workloads w ON w.name = k.workload "
+            "WHERE (k.not_after IS NULL OR k.not_after > ?) AND w.state != 'ended'", (time.time(),))
+        return {r["hashed"] for r in rows}
+
+    def dead_key_hashes(self) -> set[str]:
+        """The hashes of keys that reach nothing any more: past their time, or of workloads ended."""
+        rows = self.db.query(
+            "SELECT k.hashed FROM workload_keys k JOIN workloads w ON w.name = k.workload "
+            "WHERE (k.not_after IS NOT NULL AND k.not_after <= ?) OR w.state = 'ended'", (time.time(),))
+        return {r["hashed"] for r in rows}
+
     def revision(self) -> float:
         """Changes when any workload or key does — the router's cheap "anything new?"."""
         a = self.db.query("SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM workloads")[0]

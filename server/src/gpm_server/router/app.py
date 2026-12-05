@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from .. import media, picture_links, plan_assistant, translate
+from .. import media, picture_links, plan_assistant, translate, voices
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -1300,6 +1300,91 @@ def create_app(
         await realtime.relay(state, websocket, who, tuple(workload_models) if workload_models is not None else None,
                              still_allowed, hosted_ids)
 
+    # --- voices an app registers, with consent (S24, D253) ---
+    #
+    # An app's own: registered, listed and deleted with the key that registered them, and only
+    # with it — what is kept is sealed under that key (D254). Registering is off unless the
+    # operator turns it on for the request's workload; listing and deleting never are, so an app
+    # can always see and remove what it gave. Everything that touches the store runs off the loop.
+
+    async def _voice_caller(request: Request, named: Optional[str]) -> tuple[Optional[Identity], Optional[Response]]:
+        """Who registers, lists or deletes a voice: an app key or a workload's key, admitted as an
+        inference request is — never a provisioning key, never the pool's own chat."""
+        who = await _who(state, request)
+        if who is None:
+            return None, _error(401, "unauthorized", detail="missing or invalid app key")
+        if who.provisioner is not None:
+            return None, _error(403, "forbidden", "provisioning_key",
+                                "a provisioning key creates workloads; voices are registered with an app's or a "
+                                "workload's key")
+        if who.app == plan_assistant.APP:
+            return None, _error(403, "forbidden", "pool_own_key", "the pool's own chat registers no voices")
+        if named is not None and named != who.workload:
+            return None, _error(403, "forbidden", "wrong_workload", f"this key is not for workload {named!r}")
+        if who.workload is not None:
+            spec = state.registry.workloads.get(who.workload)
+            if spec is not None and not _peer_certificate_matches(request, spec.cert_fingerprint):
+                return None, _error(403, "forbidden", "client_certificate_required",
+                                    f"workload {who.workload!r} is reached with its client certificate; "
+                                    "this connection did not present it")
+            if _workload_now(who.workload)[0] not in ("preparing", "serving"):
+                return None, _error(503, "workload_ended", "workload_ended",
+                                    f"workload {who.workload!r} has ended; its key no longer reaches anything")
+        return who, None
+
+    async def _register_voice(request: Request, named: Optional[str], body: bytes) -> Response:
+        """`POST /v1/audio/voices`: a form with `name`, `audio_sample`, `consent: true` and,
+        optionally, `transcript` — answered with the voice's id."""
+        who, refused = await _voice_caller(request, named)
+        if refused is not None:
+            return refused
+        settings = state.config.pool.voices
+        if not settings.allows(who.workload):
+            return _error(403, "forbidden", "voices_off",
+                          "this pool keeps no voices for this key's workload; its operator turns it on (pool.voices)")
+        if len(request.headers.getlist("content-type")) > 1:
+            return _error(400, "bad_request", "bad_upload", "the request carries more than one Content-Type header")
+        store = state.voices()
+        try:
+            form = await asyncio.to_thread(voices.read_form, request.headers.get("content-type", ""), body,
+                                           int(settings.max_sample_mb * 1_000_000))
+            made = await asyncio.to_thread(store.register, _token(request), who.workload, who.app, form, settings)
+        except voices.VoiceRefused as no:
+            return _error(no.status, no.error, no.reason, no.detail)
+        return JSONResponse(made, headers={"X-GPM-Contract": CONTRACT_VERSION})
+
+    async def _list_voices(request: Request, named: Optional[str]) -> Response:
+        who, refused = await _voice_caller(request, named)
+        if refused is not None:
+            return refused
+        found = await asyncio.to_thread(state.voices().mine, _token(request), who.workload)
+        return JSONResponse({"object": "list", "data": found}, headers={"X-GPM-Contract": CONTRACT_VERSION})
+
+    async def _delete_voice(request: Request, named: Optional[str], voice_id: str) -> Response:
+        who, refused = await _voice_caller(request, named)
+        if refused is not None:
+            return refused
+        if not await asyncio.to_thread(state.voices().delete_mine, _token(request), who.workload, voice_id):
+            return _error(404, "not_found", "no_such_voice", "this key registered no voice by that id")
+        return JSONResponse({"id": voice_id, "object": "audio.voice.deleted", "deleted": True},
+                            headers={"X-GPM-Contract": CONTRACT_VERSION})
+
+    @app.get(voices.PATH)
+    async def list_voices(request: Request) -> Response:
+        return await _list_voices(request, None)
+
+    @app.get("/w/{name}" + voices.PATH)
+    async def workload_list_voices(request: Request, name: str) -> Response:
+        return await _list_voices(request, name)
+
+    @app.delete(voices.PATH + "/{voice_id}")
+    async def delete_voice(request: Request, voice_id: str) -> Response:
+        return await _delete_voice(request, None, voice_id)
+
+    @app.delete("/w/{name}" + voices.PATH + "/{voice_id}")
+    async def workload_delete_voice(request: Request, name: str, voice_id: str) -> Response:
+        return await _delete_voice(request, name, voice_id)
+
     @app.post("/{full_path:path}")
     async def inference(request: Request, full_path: str) -> Response:
         """A request on Anthropic's format is answered in it: the pool's own refusals take that
@@ -1368,7 +1453,12 @@ def create_app(
             if not handed_on:
                 state.give_back_request_bytes(held)
         try:
-            response = await _inference(request, full_path, body)
+            # A voice's registration is read once, here, under the same bounds as any upload.
+            named, path = _workload_prefix("/" + full_path)
+            if path == voices.PATH:
+                response = await _register_voice(request, named, body)
+            else:
+                response = await _inference(request, full_path, body)
         except BaseException:
             state.give_back_request_bytes(held)
             raise

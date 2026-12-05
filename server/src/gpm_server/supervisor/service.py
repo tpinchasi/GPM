@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, strategies
+from .. import hosted_credentials, strategies, voices
 from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_host
 from ..config import (
     AUTO_ENGINE,
@@ -53,6 +53,8 @@ from .upgrades import EngineUpgrades
 log = logging.getLogger("gpm.supervisor")
 #: Programs' requests answered per look of the watcher, and per pass (D117).
 REQUESTS_PER_LOOK = 4
+#: How often the voices whose key reaches nothing any more are removed, and stray files swept (S24).
+VOICES_SWEEP_S = 30.0
 
 
 def _size_words(size: int) -> str:
@@ -255,6 +257,9 @@ class Supervisor:
 
         self.stats = Stats(Database(database.path), lambda: self.config)
         self._stats_task: Optional[asyncio.Task] = None
+        self._voices_task: Optional[asyncio.Task] = None
+        #: The voices' sweep reads and writes on a connection of its own, as the stats do (S24).
+        self._voices_db = Database(database.path)
 
     def _build_fleet(self, config: PoolConfig, given: Optional[dict] = None) -> None:
         """The rented half of the pool, from the file's `rented` section: one plug-in per
@@ -410,6 +415,42 @@ class Supervisor:
             self._request_watcher = asyncio.create_task(self._watch_requests(), name="gpm:provisioning")
         if self._stats_task is None:
             self._stats_task = asyncio.create_task(self._keep_stats(), name="gpm:stats")
+        if self._voices_task is None:
+            self._voices_task = asyncio.create_task(self._keep_voices(), name="gpm:voices")
+
+    def voices(self, database: Optional[Database] = None) -> "voices.VoiceStore":
+        """The voices apps registered (S24), where the configuration says they are kept now."""
+        database = database or self.db
+        return voices.VoiceStore(database, voices.directory_for(self.config.pool.voices.directory, database.path))
+
+    def forget_unreached_voices(self) -> list[str]:
+        """Remove the voices whose key reaches nothing now — revoked, past its time, its workload
+        ended (D255) — and sweep files no voice owns. Whether registering is on or not: what is
+        sealed under a key that is gone can never be opened again. A key store that cannot be read
+        removes nothing. On a connection of its own, as the stats are: a wait for the router's write
+        lock here never holds up a pass or the control API."""
+        store = self.voices(self._voices_db)
+        try:
+            reaching = voices.reaching_keys(self.config, self._voices_db)
+            revoked = voices.revoked_keys(self._voices_db)
+        except Exception:  # noqa: BLE001 - a part of the keys is never judged against
+            log.exception("the keys could not be read; no voice is removed this time")
+            return []
+        gone = store.forget_unreached(reaching, revoked)
+        if gone:
+            self.events.record("voices_removed", f"{len(gone)} voice(s) removed: the key that registered them "
+                                                 "reaches nothing any more", numbers={"voice_ids": gone})
+        store.sweep()
+        return gone
+
+    async def _keep_voices(self) -> None:
+        """`forget_unreached_voices` every `VOICES_SWEEP_S`, in a thread, beside the passes."""
+        while not self._stopping:
+            try:
+                await asyncio.to_thread(self.forget_unreached_voices)
+            except Exception:  # noqa: BLE001 - never worth stopping the supervisor for; tried again
+                log.exception("removing voices whose key is gone failed; tried again next time")
+            await asyncio.sleep(VOICES_SWEEP_S)
 
     async def _keep_stats(self) -> None:
         """Fold the request log and the spend ledger into the hourly stats, and prune what retention
@@ -560,6 +601,11 @@ class Supervisor:
             self._stats_task.cancel()
             with contextlib.suppress(BaseException):
                 await self._stats_task
+        if self._voices_task is not None:
+            self._voices_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._voices_task
+        self._voices_db.close()
         self.stats.db.close()
         await self.directory.aclose()
         await self.balances.aclose()

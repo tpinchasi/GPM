@@ -98,6 +98,14 @@ class AppKeyStore:
         return {r["hashed"]: r["app"] for r in self.db.query(
             "SELECT hashed, app FROM app_keys WHERE revoked_at IS NULL")}
 
+    def hashes_of(self, key_ids: list[str]) -> set[str]:
+        """The hashes of these keys: what a revoked key's voices are found by (S24, D255)."""
+        if not key_ids:
+            return set()
+        marks = ",".join("?" * len(key_ids))
+        return {r["hashed"] for r in self.db.query(f"SELECT hashed FROM app_keys WHERE key_id IN ({marks})",
+                                                   tuple(key_ids))}
+
     def revision(self) -> float:
         """A cheap "has anything changed?" for the router's background read."""
         row = self.db.query("SELECT COUNT(*) AS n, MAX(updated_at) AS t FROM app_keys")[0]

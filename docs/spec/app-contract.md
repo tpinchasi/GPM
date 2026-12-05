@@ -120,6 +120,30 @@ within 15 seconds (`key_revoked`, `workload_ended`). Client secrets, WebRTC and 
 build carries `X-GPM-Translated`; what it cannot do — `n` over 1, a style — is `400
 unsupported_feature`, or dropped with `X-GPM-Unsupported: drop`; a stream is refused either way.
 
+**Voices an app registers** (S24, D253 to D255; an addition — the contract version is
+unchanged). Where the operator has turned it on for the key's workload (`pool.voices`; off by
+default), an app registers a voice once, from a short recording of a person who agreed to it:
+
+- `POST /v1/audio/voices` (`/w/<name>/…` for a workload), a `multipart/form-data` form: `name`
+  (one line, 1–64 characters), `audio_sample` (a file: WAV, FLAC or MP3, 5 to 60 seconds, 8 to
+  48 kHz, mono or stereo, at most `pool.voices.max_sample_mb`, 16 MB), **`consent: true`** — the
+  app's statement that the speaker agreed; the pool records who said so, and cannot know more —
+  and optionally `transcript`, what the sample says. Any other field is refused. Answered
+  `{"id": "voice_…", "object": "audio.voice", "name", "created_at", "seconds", "bytes"}`.
+- `GET /v1/audio/voices` lists the voices **this key** registered; `DELETE /v1/audio/voices/{id}`
+  deletes one. Both answer whether registering is on or not.
+- **A voice is the key's that registered it.** It is sealed under that key: another key — another
+  app's, or this app's next one — neither finds nor opens it. **Revoking a key deletes its voices**,
+  and so does its passing its time or its workload ending; **an app that rotates its key registers
+  its voices again** with the new one.
+- Each app — a named key's app, the configured app key, or a workload — has caps on its voices and
+  their bytes, and the pool on all of them; past one, `507`, and nothing is removed to make room.
+  It may register so many a day, deleted ones counted (`429`).
+  The operator sees each voice's app, size, length and date — never its name or its sample — and
+  can remove any.
+
+A voice is named in a speech request as OpenAI writes it, `{"id": "voice_…"}` (S24 stage 4).
+
 **Pictures and sound travel inside the request.** A chat message may carry an image (an
 `image_url` part whose URL is a `data:` URL, an `input_image` part, or Ollama's `images`) or
 sound (an `input_audio` part), and the pool sends it only to a build that accepts that input. So
@@ -172,6 +196,12 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
 | `400` | `unknown_option` | `X-GPM-Priority`, `X-GPM-Keep-On` or `X-GPM-Substitute` names a value not on its list — refused rather than treated as none, so a misspelt option never passes (D201) | raise `PoolRequestError` |
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
+| `400` | `consent_required`, `unknown_field`, `invalid_field`, `sample_missing`, `bad_audio`, `sample_length` | A voice's registration (D253): no `consent: true`; a field other than `name`, `audio_sample`, `consent`, `transcript`; a name or transcript out of bounds; no sample file; a sample that is not WAV, FLAC or MP3 read plainly from its header, or outside 8–48 kHz, mono or stereo; one under 5 or over 60 seconds | raise `PoolRequestError` |
+| `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices`) | raise `PoolRequestError` |
+| `404` | `no_such_voice` | This key registered no voice by that id — another key's voice included | raise `PoolRequestError` |
+| `413` | `sample_too_large` | A voice's sample is over `pool.voices.max_sample_mb` | raise `PoolRequestError` |
+| `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
+| `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
 | `404` | `model_not_in_pool` | The model is not in this pool's declared set; it will not be loaded on demand | raise `PoolRequestError` |
 | `503` | `queue_timeout` | All workers busy for longer than the queue limit. Where a hosted API had answered busy, the body's `provider` says what it last said — `{host, status, message}` — and `detail` repeats it (D229); so does `no_eligible_host` where a provider's refusal left no host | wait and retry |
@@ -203,7 +233,8 @@ response headers are never relayed, to anyone: the router alone says which brows
 
 ## 3. Keys
 
-- **App key** — permits inference and `GET /pool/status`. Nothing else.
+- **App key** — permits inference and `GET /pool/status` — and registering, listing and deleting
+  its own voices where the operator allows (§2, D253). Nothing else.
   `GET /pool/status` lists each shared host by `host_id` with its `state` and `last_error` — while
   a host's agent fails to prepare a model, its own reason with how often it has tried and when it
   tries next, cleared when the host is ready — and `supervisor: {running, heartbeat_age_s}`:

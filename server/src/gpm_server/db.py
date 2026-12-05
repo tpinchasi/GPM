@@ -433,6 +433,29 @@ CREATE TABLE IF NOT EXISTS assistant_requests (
     answer      TEXT                    -- JSON {plan, readback} or {words, refusals}
 );
 
+-- Voices apps registered, with their consent attested (S24, D253). The sample itself is never
+-- here: it is sealed under the registering key in a file of the voices' own store, and so is the
+-- name the app gave it (`name_sealed`). A row outlives its voice: deleted, it keeps who registered
+-- what, when, with which attestation, and when and why it went — its sealed name dropped.
+CREATE TABLE IF NOT EXISTS voices (
+    voice_id    TEXT PRIMARY KEY,
+    workload    TEXT NOT NULL,          -- '' the shared workload
+    app         TEXT NOT NULL,          -- a named app key's app; '' the configured key or a workload's
+    key_hash    TEXT NOT NULL,          -- the sha256 of the key that registered it, as keys are kept
+    name_sealed BLOB,                   -- sealed under that key; NULL once deleted
+    bytes       INTEGER NOT NULL,       -- what its sealed file holds
+    seconds     REAL NOT NULL,
+    format      TEXT NOT NULL,          -- wav | flac | mp3
+    consent     TEXT NOT NULL,          -- 'attested': the app said the speaker agreed
+    created_at  REAL NOT NULL,
+    deleted_at  REAL,
+    deleted_why TEXT,                   -- app | operator | key_revoked | not_kept
+    -- Since when its key has been found reaching nothing, where nothing says it was revoked (a key
+    -- of the pool's file or environment): its voice goes once that has lasted (D255).
+    unreached_since REAL
+);
+CREATE INDEX IF NOT EXISTS voices_owner ON voices (workload, app, deleted_at);
+
 -- One row per pool. Exactly one supervisor runs at a time (supervisor.md §1).
 CREATE TABLE IF NOT EXISTS supervisor_lock (
     pool       TEXT PRIMARY KEY,

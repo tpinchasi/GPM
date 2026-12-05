@@ -1020,6 +1020,53 @@ class AnswerCacheConfig(BaseModel):
     directory: Optional[str] = None
 
 
+class VoicesConfig(BaseModel):
+    """Voices apps register to be spoken in (S24, D253). Off unless the operator turns it on, and
+    then for the workloads named: cloning a voice is the one speech feature a stolen key could
+    abuse. What is kept is sealed under the key that registered it, in a store of the voices' own
+    that never evicts (D254): full, a registration is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    #: Whether the shared workload's keys — the app key and every named app key — may register.
+    #: Named on its own: turning voices on for one workload never turns them on for every app key.
+    shared: bool = False
+    #: The workloads whose keys may register, by name.
+    workloads: list[str] = Field(default_factory=list)
+    #: The most voices one app keeps at once: a named app key's app, the configured app key, or a
+    #: workload's keys.
+    max_per_app: int = Field(default=10, ge=1, le=1000)
+    #: The most voices one app may register in any 24 hours, deleted ones included: each leaves its
+    #: row for good, so registering and deleting in a loop must not grow the database without end.
+    max_registrations_per_day: int = Field(default=50, ge=1, le=10_000)
+    #: The most one app's voices may take together.
+    max_mb_per_app: float = Field(default=64.0, gt=0, le=100_000)
+    #: The most all voices may take together; full is `507`, and nothing is ever removed to make room.
+    max_mb: float = Field(default=1024.0, gt=0, le=1_000_000)
+    #: The largest one sample may be (a request body is also bound by `pool.max_request_mb`).
+    max_sample_mb: float = Field(default=16.0, gt=0, le=64)
+    #: Where the sealed samples are kept — in a folder of the store's own inside it; unsaid,
+    #: `voices/` beside the pool's database. An absolute path: the router and the supervisor must
+    #: find the same files wherever each was started. Changing it leaves the voices kept before
+    #: where they were: they can no longer be opened.
+    directory: Optional[str] = None
+
+    @field_validator("directory")
+    @classmethod
+    def _absolute(cls, value: Optional[str]) -> Optional[str]:
+        if value and not Path(value).expanduser().is_absolute():
+            raise ValueError("pool.voices.directory is an absolute path (or ~/…): the router and the supervisor "
+                             "must find the same files")
+        return value or None
+
+    def allows(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload (None: the shared one) may register and use voices now."""
+        if not self.enabled:
+            return False
+        return self.shared if workload is None else workload in self.workloads
+
+
 class PoolSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -1043,6 +1090,7 @@ class PoolSettings(BaseModel):
     #: How long a session's host is remembered after its last request.
     session_affinity_idle_s: float = Field(default=1800.0, gt=0, le=86400)
     answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
+    voices: VoicesConfig = Field(default_factory=VoicesConfig)
 
     @field_validator("session_affinity", mode="before")
     @classmethod

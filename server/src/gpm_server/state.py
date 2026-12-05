@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import httpx
 
-from . import picture_links
+from . import picture_links, voices
 from .catalog import for_engine
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
@@ -70,6 +70,7 @@ class RouterState:
         self._answers_off_for: Any = None
         self._build_words_for: Any = None
         self._build_words: dict[str, str] = {}
+        self._voices: Optional[voices.VoiceStore] = None
         self.registry = HostRegistry(
             config, HostTable(database), HostCounters(database), self.dispatcher
         )
@@ -107,6 +108,15 @@ class RouterState:
         if self._answers is None or self._answers.directory != directory:
             self._answers = AnswerCache(directory)
         return self._answers
+
+    def voices(self) -> voices.VoiceStore:
+        """The voices apps registered (S24), in the directory the configuration names now — beside
+        the database unless it says otherwise. Kept whether or not registering is on: turning it
+        off stops new ones, and removes nothing an app still holds the key to."""
+        directory = voices.directory_for(self.config.pool.voices.directory, self.db.path)
+        if self._voices is None or self._voices.directory != directory:
+            self._voices = voices.VoiceStore(self.db, directory)
+        return self._voices
 
     def build_word(self, model: str) -> str:
         """What a model's builds are, as one word (D245) — worked out once for each configuration.
