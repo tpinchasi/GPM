@@ -910,7 +910,7 @@ class Build:
         self.by_pixels: dict[int, int] = {}
         #: What a request with reference pictures took, by the pixels of its picture and its
         #: references together (D242) — kept apart from `by_pixels`, which is a picture's alone, and
-        #: for this run of the server only.
+        #: across a restart in the server's sizes file, as `by_pixels` is (D252).
         self.by_total: dict[int, int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
@@ -955,12 +955,7 @@ class Build:
         """`working_for`, for a request that sends reference pictures of `references` pixels (D242)."""
         if not self.loaded:
             return 0
-        # A picture of as many pixels takes at least what a picture and its references of that
-        # many together do: the same to attend over, and more to decode. So both are what was seen.
-        seen = dict(self.by_pixels)
-        for total, took in self.by_total.items():
-            seen[total] = max(took, seen.get(total, 0))
-        return max(_sized_with(seen, self.working, pixels, references), _sized(self.by_pixels, self.working, pixels))
+        return _sized_with(self.by_pixels, self.working, pixels, references, self.by_total)
 
     def working_for(self, pixels: Optional[int]) -> int:
         """What a request for a picture of `pixels` may take beyond what the build holds (D233):
@@ -1032,6 +1027,18 @@ def _stack() -> str:
     return " ".join([f"python={platform.python_version()}", *found])
 
 
+def _kept_by_size(kept: Any) -> dict[int, int]:
+    """Figures by picture size as the sizes file keeps them — pixels as decimal text, bytes as a
+    whole number — any entry not of that shape left out."""
+    known: dict[int, int] = {}
+    if isinstance(kept, dict):
+        for size, took in kept.items():
+            if isinstance(size, str) and size.isascii() and size.isdecimal() and int(size) > 0 \
+                    and type(took) is int and took >= 0:
+                known[int(size)] = took
+    return known
+
+
 def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
     """What a picture of `pixels` takes beyond what its build holds, from what sizes were seen to
     take (D233), never more than `whole`."""
@@ -1048,23 +1055,37 @@ def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
     return min(whole, max(scaled, smaller))
 
 
-def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], references: int) -> int:
+def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], references: int,
+                by_total: Optional[dict[int, int]] = None) -> int:
     """What a request may take beyond what its build holds where it sends reference pictures of
-    `references` pixels in all (D242): they are read by the same model beside the picture it draws,
-    so the request is counted as one picture of both together. Within the sizes seen, that is
-    `_sized`. Past the largest seen — or where none was, past a picture of `REFERENCE_PIXELS`, taken
-    as what the whole figure is for — it grows with the square of the pixels, as attention over all
-    of them does, and so may be more than the whole figure. `by_pixels` here is every size seen:
-    pictures alone, and pictures with their references by the pixels of both."""
+    `references` pixels in all (D242), from what pictures alone took (`by_pixels`) and what
+    requests with references took by the pixels of both (`by_total`). The references are read by
+    the same model beside the picture it draws, so within the sizes seen the request is counted as
+    one picture of both together. Past the largest seen (D252): the picture alone, at what its
+    size takes, and its references at the most a request with references was seen to take per
+    pixel — before any was, at the most a picture alone took per pixel — and never below the
+    request's pixels at that rate; where nothing was measured, the whole figure taken as a picture
+    of `REFERENCE_PIXELS`'s, scaled by pixels, and never below it. It may be more than the whole
+    figure."""
+    by_total = by_total or {}
+    # A picture of as many pixels takes at least what a picture and its references of that many
+    # together do: the same to attend over, and more to decode. So both are what was seen.
+    seen = dict(by_pixels)
+    for size, took in by_total.items():
+        seen[size] = max(took, seen.get(size, 0))
+    alone = _sized(by_pixels, whole, pixels)
     if references <= 0:
-        return _sized(by_pixels, whole, pixels)
-    largest = max(by_pixels, default=0)
+        return max(_sized(seen, whole, pixels), alone)
+    largest = max(seen, default=0)
     if pixels is not None and pixels > 0 and pixels + references <= largest:
-        return _sized(by_pixels, whole, pixels + references)
-    basis = max(largest, pixels or 0, REFERENCE_PIXELS if not largest else 0)
-    total = (pixels if pixels is not None and pixels > 0 else basis) + references
-    grown = -(-max(whole, by_pixels.get(largest, 0)) * total * total // (basis * basis))
-    return max(grown, _sized(by_pixels, whole, pixels))  # never less than the picture alone is counted at
+        return max(_sized(seen, whole, pixels + references), alone)
+    drawn = pixels if pixels is not None and pixels > 0 else largest or REFERENCE_PIXELS
+    if not seen:
+        # Nothing measured: the whole figure is the picture's alone already — taken as a megapixel's.
+        return max(whole, -(-whole * (drawn + references) // REFERENCE_PIXELS))
+    per_size, per_took = max((by_total or by_pixels).items(), key=lambda item: item[1] / item[0])
+    beside = -(-per_took * references // per_size)
+    return max(_sized(by_pixels, whole, drawn) + beside, -(-per_took * (drawn + references) // per_size))
 
 
 #: What makes a build the one it is, loaded the way it is: the fields of its plan entry a figure
@@ -1194,6 +1215,7 @@ class Server:
                 if fault is None:
                     made = self.builds[tag]
                     made.by_pixels, made.known_held, made.known_load = self._known_sizes(kept, tag, entry)
+                    made.by_total = self._known_totals(kept, tag, entry)
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -1203,7 +1225,7 @@ class Server:
                 pass  # said in the build's error
         self.applied = digest
 
-    # --- what each picture size takes, kept across a restart (D233) ---
+    # --- what each picture size takes, kept across a restart (D233, D252) ---
 
     @property
     def sizes_path(self) -> Optional[str]:
@@ -1226,19 +1248,28 @@ class Server:
     def _known_sizes(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> tuple[dict[int, int], int, int]:
         """What a build's picture sizes took in an earlier run of this server, and what it held and
         its load took (D234) — only where the build is the same one, loaded the same way."""
-        record = kept.get(tag)
-        if not isinstance(record, dict) or record.get("build") not in (_identity(entry), _identity_before(entry)):
+        record = Server._kept_record(kept, tag, entry)
+        if record is None:
             return {}, 0, 0
-        known: dict[int, int] = {}
-        if isinstance(record.get("by_pixels"), dict):
-            for size, took in record["by_pixels"].items():
-                if isinstance(size, str) and size.isascii() and size.isdecimal() and int(size) > 0 \
-                        and type(took) is int and took >= 0:
-                    known[int(size)] = took
+        known = _kept_by_size(record.get("by_pixels"))
         held, load = record.get("held"), record.get("load")
         if not (type(held) is int and type(load) is int and 0 < held <= load):
             held, load = 0, 0
         return known, held, load
+
+    @staticmethod
+    def _known_totals(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> dict[int, int]:
+        """What requests with reference pictures took in an earlier run of this server, by the
+        pixels of the picture and its references together (D252) — only for the same build."""
+        record = Server._kept_record(kept, tag, entry)
+        return {} if record is None else _kept_by_size(record.get("by_total"))
+
+    @staticmethod
+    def _kept_record(kept: dict[str, Any], tag: str, entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+        record = kept.get(tag)
+        if not isinstance(record, dict) or record.get("build") not in (_identity(entry), _identity_before(entry)):
+            return None
+        return record
 
     def _save_sizes(self) -> None:
         """Written whole, by a rename, one save at a time: a reader never sees half of it, and an
@@ -1249,8 +1280,10 @@ class Server:
         with self._saving:
             with self._state:
                 builds = {tag: {"build": _identity(b.entry), "held": b.known_held, "load": b.known_load,
-                                "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())}}
-                          for tag, b in self.builds.items() if (b.by_pixels or b.known_held) and b.fault is None}
+                                "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())},
+                                "by_total": {str(s): v for s, v in sorted(b.by_total.items())}}
+                          for tag, b in self.builds.items()
+                          if (b.by_pixels or b.by_total or b.known_held) and b.fault is None}
             try:
                 partial = f"{self.sizes_path}.partial"
                 with open(partial, "w", encoding="utf-8") as handle:
@@ -1588,16 +1621,16 @@ class Server:
         if alone and build.loaded and build.measured and before is not None and after is not None:
             took = max(after - before, 0)
             if counts:
-                # Not a request with reference pictures that failed or ran unguided: it is counted
-                # by the square of its pixels from the whole figure, and what it took is kept
-                # nowhere to count the next by — raising the figure would count the same request
-                # higher each time it ran (D242).
+                # Not a request with reference pictures that failed or ran unguided: what it took is
+                # kept nowhere to count the next by, so raising the figure would count the same
+                # request higher each time it ran (D242).
                 build.peak = max(build.peak, build.held + took)
             if pixels is not None and pixels > 0 and took > build.by_pixels.get(pixels, -1):
                 build.by_pixels[pixels] = took
                 self._save_sizes()
             if total is not None and took > build.by_total.get(total, -1):
                 build.by_total[total] = took  # with reference pictures: by all their pixels (D242)
+                self._save_sizes()  # kept across a restart (D252)
 
     def give_back(self) -> None:
         """Once a failed or cancelled request's exception has been handled: what its frames held —
