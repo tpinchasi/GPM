@@ -893,6 +893,36 @@ One cost to know: strict priority keeps the slowest local engine permanently bus
 throughput but makes per-request latency uneven. The serving host is recorded per call, so the
 effect is visible.
 
+### 5.1 Jobs: the router's job runner (S25, D257)
+
+A video (app-contract.md §2) is not a request the router holds while the app waits: it is written to
+the `video_jobs` table when it is accepted and answered at once. A **job runner**, a task of each
+router's process, looks every `videos.poll_s`, and while it runs fewer than `videos.max_running`:
+
+1. **Claims** the oldest queued job no runner holds, in one guarded update — a job runs once,
+   whichever router asks first — and takes a worker for it through the same dispatch as any request
+   (§5): the shared workload's ready machines whose build makes clips, never a hosted API, waiting at
+   most 30 s at a time. None free, the job goes back to the queue untried and is looked at again in a
+   while; one that has waited `videos.max_queued_s` since it last went into the queue fails
+   `no_capacity`.
+2. **Runs** it as one `predict` on that build's engine, its step events read as they come
+   (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.
+3. **Keeps** the clip sealed to the job's public key (D258) in the clip store (D259), and
+   completes the job in the same transaction that names the file.
+
+Every few seconds it says it still runs its jobs (`heartbeat_at`); a job it no longer holds —
+removed, or queued again by another router — it stops, closing its engine's connection. A machine
+lost mid-job (a connection cut, a `5xx`, silence past `videos.event_timeout_s`, an answer with no
+clip) queues the job again, until `videos.max_attempts` runs, then fails it `host_lost`. A router
+that stops gives its jobs back at once; one that dies is found quiet after 30 s by any runner, which
+queues them again. A run that breaks off on anything unforeseen gives its job back the same way, and
+at each look the runner gives back any job its router holds with no run of its own: no job is held by
+a run that is gone. Once its engine has answered, a run is not cut off midway — keeping the clip,
+giving the worker back and the log row finish, keeping nothing for a job removed meanwhile. Each run
+is a row of the request log (§6), kind `video`. Once a minute the runner also removes jobs past their
+time with their clips, and any file in the store no job keeps. A clip is opened whole to be served,
+so a router opens and sends at most 4 at once.
+
 ## 6. Request log
 
 Every request is recorded: time, session id if sent, host, worker, model requested, model

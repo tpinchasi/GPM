@@ -2491,6 +2491,34 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         supervisor.events.record("voice_removed", "the operator removed a voice", numbers={"voice_id": voice_id})
         return JSONResponse({"id": voice_id, "removed": True})
 
+    # --- video jobs and the clips kept for them (S25, D259) ---
+
+    @app.get("/pool/videos")
+    async def list_video_jobs() -> JSONResponse:
+        """Every video job and what the clip store holds — never a prompt, a picture or a clip: the
+        operator sees the jobs and the storage they use, not their content."""
+        from ..video_jobs import VideoJobs
+
+        jobs = VideoJobs(supervisor.db)
+        rows, stored = await asyncio.to_thread(lambda: (jobs.all(), jobs.stored_bytes()))
+        return JSONResponse({"jobs": [{**row, "claimed": bool(row["claimed"])} for row in rows],
+                             "store": {"bytes": stored,
+                                       "max_bytes": int(supervisor.config.pool.videos.store_max_mb * 1_000_000)}})
+
+    @app.delete("/pool/videos/{job_id}")
+    async def remove_video_job(job_id: str) -> JSONResponse:
+        """A job removed, with its clip: one running is taken from its runner, which stops its
+        engine at its next look."""
+        from .. import clip_store
+        from ..video_jobs import VideoJobs
+
+        if not await asyncio.to_thread(VideoJobs(supervisor.db).delete, job_id):
+            return _error(404, "not_found", f"no video job {job_id!r}")
+        await asyncio.to_thread(clip_store.of(supervisor.config, supervisor.db.path).remove, job_id)
+        supervisor.events.record("video_job_removed", f"video job {job_id} was removed by the operator",
+                                 numbers={"job": job_id})
+        return JSONResponse({"id": job_id, "removed": True})
+
     # --- stats kept (D194, D196) ---
 
     @app.get("/pool/stats")

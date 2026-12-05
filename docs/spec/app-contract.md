@@ -95,6 +95,7 @@ the kinds it can, and a pool may run several engines (D93):
 | chat, by a picture model's own reader | `/v1/chat/completions` (D243) | a `pytorch` text-to-image build that says `serves: [predict, image, chat]`, where its pipeline holds a model that answers in words: the conversation, with pictures as `data:` addresses in a user's message, answered whole and without sampling, with its usage. At most 32 messages, 16,000 characters and 16 pictures, their pixels together held to four of 1 MP — scaled down alike where they pass it, so a video's frames go as they are (D249); a limit the app does not name is the build's own (512 tokens), one above 2,048 is carried as 2,048. A stream, tools, a link and any role but `system`, `user`, `assistant` are refused; sampling settings are refused by name or dropped where the app allows. OpenAI's chat path alone: the build's own `predict` carries the same request as `ask: answer` wherever the build is served |
 | speech | `/v1/audio/speech` — text spoken, answered as the provider's audio bytes (D224) | hosted APIs (`openai-api`) |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
+| video | `POST /v1/videos`, `GET /v1/videos`, `GET`/`DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content` — a **job**, started and fetched later (D256; below) | a `pytorch` build whose task is `text-to-video` (that task ships with S25 stage 2; until then nothing serves it) |
 
 Only these exact paths are forwarded. A model name resolves to a build that serves the kind
 asked for; a name with no such build is refused `400 kind_not_served`.
@@ -163,6 +164,33 @@ cleanly is `400 bad_upload`.
 build (D179) names its inputs and prepares them (a picture as a base64 string, decoded and resized
 by the pool), a container build (D180) receives them as sent. A picture is never a link.
 
+**A video is a job** (S25, D256 to D259; an addition — the contract version is unchanged).
+`POST /v1/videos` takes `model`, `prompt`, `seconds` and `size` as OpenAI's video API does — JSON, or
+a form as OpenAI's own client sends it — and optionally `input_reference` (one PNG, JPEG or WebP
+picture of at most 4 MB to bring to life: a form's file or a `data:` address, never a link), `seed`,
+`negative_prompt`, `steps` and `guidance`. What it does not name is the pool's default
+(`videos.default_seconds`, `videos.default_size`); a clip is asked at `videos.fps` frames a second.
+Everything is read and bounded before the job is written: a field no engine takes is `400
+unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
+letters, digits and `_.-` counted there, not named); a length,
+size or frame count past the pool's is `400 invalid_field`. Accepted, the job is answered at once,
+`202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
+completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how it is going —
+`queued` (waiting for a machine, or claimed and waiting for its worker), `in_progress` with
+`progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
+message}` (`host_lost` after `videos.max_attempts` runs lost with their machine or the router
+running them, `engine_refused`,
+`engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
+/v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
+`completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
+24 hours from when the job finished; then the job and its clip are gone. `DELETE /v1/videos/{id}`
+removes a job whatever its state — a running one is stopped, its machine's engine between steps —
+and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
+`404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request
+presenting it opens the clip, and the pool cannot. Started with an app key only in this release; a
+workload's key is `403 workload_key`. Nothing is held against a budget: no hosted API makes video
+through the pool yet.
+
 **Every request body has a size limit**, `pool.max_request_mb` (default 24, under the 25 MB
 the engines accept for an upload): over it is `413 request_too_large`, before the body is read.
 
@@ -202,6 +230,10 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `413` | `sample_too_large` | A voice's sample is over `pool.voices.max_sample_mb` | raise `PoolRequestError` |
 | `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
 | `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |
+| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`) or `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
+| `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
+| `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
+| `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
 | `404` | `model_not_in_pool` | The model is not in this pool's declared set; it will not be loaded on demand | raise `PoolRequestError` |
 | `503` | `queue_timeout` | All workers busy for longer than the queue limit. Where a hosted API had answered busy, the body's `provider` says what it last said — `{host, status, message}` — and `detail` repeats it (D229); so does `no_eligible_host` where a provider's refusal left no host | wait and retry |

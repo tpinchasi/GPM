@@ -231,9 +231,10 @@ class EngineNotFound(Exception):
 #: What a request asks a model to do — read from the path it arrived on (D142). `predict` is a
 #: trained model's own inputs and outputs (D178). `image`, `speech` and `realtime` are what hosted
 #: APIs sell besides text (S21): pictures made or edited, text spoken, and a live voice session.
+#: `video` is a clip made as a job (S25, D256): asked on its own paths, never on an engine's.
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
-IMAGE, SPEECH, REALTIME = "image", "speech", "realtime"
-KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME})
+IMAGE, SPEECH, REALTIME, VIDEO = "image", "speech", "realtime", "video"
+KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO})
 #: What a request may carry besides text (D143).
 INPUTS = frozenset({"image", "audio"})
 #: What an engine that does not say serves: what every engine served before kinds existed.
