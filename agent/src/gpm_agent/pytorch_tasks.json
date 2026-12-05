@@ -121,7 +121,7 @@
           "sample_rate": "integer",
           "audio_seconds": "number",
           "seed": "integer",
-          "hebrew": "whether the Hebrew step marked the text's vowels",
+          "hebrew": "whether the Hebrew step read the text: its vowels and stress marked where it had none, then written in Latin letters with its stress",
           "watermarked": "always true",
           "seconds": "number"
         }

@@ -226,10 +226,12 @@ def test_text_past_the_builds_bound_and_a_voice_it_lacks_are_refused_in_openais_
 def test_hebrew_is_given_its_vowels_where_the_build_has_its_step(pool):
     assert speak(pool, input="שלום עולם").status_code == 200
     assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם"
-    assert pool.machine.speaking.model.calls[-1]["text"] == "ש" + VOWEL + "ל" + VOWEL + "ו" + VOWEL + "ם" + VOWEL + \
-        " ע" + VOWEL + "ו" + VOWEL + "ל" + VOWEL + "ם" + VOWEL
+    pointed = "ש" + VOWEL + "ל" + VOWEL + "ו" + VOWEL + "ם" + VOWEL + " ע" + VOWEL + "ו" + VOWEL + "ל" + VOWEL + "ם" + VOWEL
+    assert pool.machine.speaking.model.calls[-1]["text"] == pytorch_server.hebrew_in_latin(pointed, True), \
+        "the step's pointing, handed to the model in Latin letters (D275)"
     assert speak(pool, input="שָׁלוֹם").status_code == 200
-    assert pool.machine.speaking.model.calls[-1]["text"] == "שָׁלוֹם", "the app's own marks are spoken as written"
+    assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם", "the step's model is not run on it"
+    assert pool.machine.speaking.model.calls[-1]["text"] == "Shalóm", "the app's own marks, read in Latin letters"
 
 
 @pytest.mark.parametrize("pool", [{"entry": {"parts": ["watermark"]}}], indirect=True)

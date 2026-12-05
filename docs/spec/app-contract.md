@@ -168,8 +168,11 @@ is unchanged). A `pytorch` text-to-speech build answers OpenAI's `POST /v1/audio
   app allows drops.
 - **Every answer carries an inaudible watermark** (AudioSeal, D266): a detector can tell it was made
   by a machine. No field or setting turns it off.
-- **Hebrew** written without vowel points is given them before it is spoken, where the build has
-  the Hebrew step (D267); text an app pointed itself is spoken as written.
+- **Hebrew**, where the build has the Hebrew step, is read to the model as Latin letters with its
+  stress: text without vowel points is first given them, with its stress and spoken shvas (D267);
+  text an app pointed itself is read from its own points (its ole, U+05AB, marking stress and its
+  meteg, U+05BD, a spoken shva, where it writes them), and a word it left unpointed is spoken as
+  written (D275). What the app sent is what the pool keys its answers on.
 - Free per request: held and charged nothing.
 
 **Pictures and sound travel inside the request.** A chat message may carry an image (an

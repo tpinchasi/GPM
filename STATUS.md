@@ -313,6 +313,11 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   holding an idle model, a `pytorch` request refused `does_not_fit`, and the event
   `model_unloaded_for_room` followed by the request's retry succeeding. Ollama's deferral of a
   `keep_alive: 0` unload behind a running request is unverified (decisions, unverified table).
+- **D275 (Hebrew to the speech model as Latin letters, gpm-agent 0.44.0):** Phonikud's stress and
+  spoken-shva head and the Latin table have run only against fakes. The live check that chose it
+  used a hand-made romanization; the next one sends Hebrew through the pool, unpointed and pointed,
+  and transcribes each answer back with ivrit.ai's Whisper.
+
 - **S24 stages 2 and 4 (D265 to D269):** no speech build has loaded through the pool. Outside it, on the processor: the server's own loaders accept the prepared `watermark/` and `hebrew/`, the converted generator is bit-identical to the package's own, the mark survives MP3 and Opus on one sample, and Phonikud points real text. A registered voice spoken through the pool has run against fakes only.
 - **S16:** a Windows PC with an NVIDIA card installing ONNX Runtime's CUDA set; renting a private
   container image on Vast or RunPod; a rented machine reading a private hub repository. Whether a
@@ -397,6 +402,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-05 | **D275 built against fakes** (branch `feat/hebrew-romanized-speech`, gpm-agent 0.44.0, gpm-server 0.93.1; merged on the owner's "push it and merge when green"): the speech task's Hebrew step reads Phonikud's third head (stress, spoken shva — label order and threshold read from Phonikud's own source) and hands the model the pointing as Latin letters with the stressed vowel accented, from one table; an app's own pointing is romanized the same way. Amends D267 on the owner's "build it in the pool" after a live check transcribed pointed Hebrew back garbled and a careful romanization word for word. gpm-agent 0.43.0, gpm-server 0.92.2 (task list copy). |
 | 2026-12-05 | **D272 to D274 built** in a worktree against fakes (no model, download or network): residency per model (`models` entries `{name, residency}`, the host's the default; `model_residency` in the host table; `residency_of` to the agent; the `pytorch` plan pins per build), the supervisor's room-making watcher (`supervisor/make_room.py`: refusals and their figures from the request log, siblings by the agents' `machine_id`, LRU of idle on-demand models, stop when covered, one round per refusal, 60 s cool-down, 120 s since load; events `model_unloaded_for_room` and `room_not_made`) and the eighth agent verb `POST /models/unload` (Ollama `keep_alive: 0`, the `pytorch` server's `/v1/unload`; whisper.cpp, ONNX, vLLM and containers refuse `cannot_unload_alone`). gpm-server 0.93.0, gpm-agent 0.43.0. Reviewed again after a rebase on #178 (D271) |
 | 2026-12-05 | **D252 built** on the owner's "build 1 and 2", after a gpm-chat edit was refused by D242's square: what a request with reference pictures took is kept across a restart, and past what was seen is scaled by pixels. In parallel, on the owner's word, subagents started: the FLUX edit-quality diagnosis (gpm-chat), the driver-allocated vs footprint question, S25 stage 1 (the job path) and S24 stage 3 (the voice registry), each against fakes in its own worktree. |
 | 2026-12-05 | **S24 stage 3 built against fakes** (the voice registry: D253 to D255, gpm-server 0.87.0), in a worktree for the main session to review, renumber and merge. No speech package admitted, the `pytorch` task list untouched; no model, download or network. `tests/test_voices.py` covers registration, the switch per workload, refusals, caps (concurrent registrations included), deletion by app and operator, revocation and the sweep, and the header reader. |

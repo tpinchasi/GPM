@@ -468,7 +468,9 @@ or MP3 — kind, length, rate and channels from its header, bounded before it is
 by libsndfile, refused unless it opened it as that kind, and no further than its header said (an
 MP3 may decode up to four frames short: its encoder's delay and padding) — and written afresh for the
 package to read. It answers `audio` (base64, in `format`), `format`, `sample_rate`,
-`audio_seconds`, `seed`, `hebrew`, `watermarked` (always true: the AudioSeal mark is applied after
+`audio_seconds`, `seed`, `hebrew` (whether the Hebrew step read the text: Hebrew is pointed by
+Phonikud where it has no marks, with its stress and spoken shvas, D267, and handed to the model as
+Latin letters with the stressed vowel accented, D275), `watermarked` (always true: the AudioSeal mark is applied after
 the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`. Its
 sizes record names the task's packages' versions too (D265 (5)). **A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size

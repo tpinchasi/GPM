@@ -1402,11 +1402,11 @@ _SEANET_FIELDS = {"channels": (1, 1), "dimension": (1, 512), "n_filters": (1, 12
 _SEANET_WORDS = {"activation": ("ELU",), "norm": ("none",), "pad_mode": ("constant", "reflect", "replicate"),
                  "causal": (False, True), "true_skip": (False, True)}
 
-#: Hebrew (D267): the letters, and any mark written on them — vowel points, the shin and sin dots,
-#: cantillation — but not the block's punctuation (maqaf U+05BE, paseq U+05C0, sof pasuq U+05C3,
-#: nun hafukha U+05C6), which unpointed text is written with too. A text with Hebrew letters and no
-#: marks is given its vowels before it is spoken; one an app wrote its own marks into is spoken as
-#: it wrote them.
+#: Hebrew (D267, D275): the letters, and any mark written on them — vowel points, the shin and sin
+#: dots, cantillation — but not the block's punctuation (maqaf U+05BE, paseq U+05C0, sof pasuq
+#: U+05C3, nun hafukha U+05C6), which unpointed text is written with too. A text with Hebrew letters
+#: and no marks is given its vowels before it is read; one an app wrote its own marks into is read
+#: from its marks. Either way it is then written in Latin letters with its stress (D275).
 _HEBREW_LETTER = re.compile("[\u05d0-\u05ea]")
 _HEBREW_MARK = re.compile("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]")
 #: What one of Phonikud's vowel classes may be: nothing, its word for a letter read as a vowel
@@ -1421,9 +1421,215 @@ _HEBREW_SIZES = {"vocab_size": 4096, "hidden_size": 1024, "num_hidden_layers": 2
 
 
 def wants_vowels(text: str) -> bool:
-    """Whether a text is given its vowels before it is spoken (D267): it holds Hebrew letters and no
+    """Whether a text is given its vowels before it is read (D267): it holds Hebrew letters and no
     mark an app wrote on them. Told by the script — OpenAI's request names no language."""
     return bool(_HEBREW_LETTER.search(text)) and not _HEBREW_MARK.search(text)
+
+
+#: The marks Hebrew read aloud in Latin letters reads (D275), by their Unicode names.
+_SHVA, _DAGESH, _SIN_DOT = "\u05b0", "\u05bc", "\u05c2"
+_HOLAM, _HOLAM_FOR_VAV, _PATAH, _KAMATZ, _HATAF_KAMATZ = "\u05b9", "\u05ba", "\u05b7", "\u05b8", "\u05b3"
+#: How a text is read aloud, marked as Phonikud's own package marks it (D275): ole (U+05AB) on the
+#: letter whose vowel is stressed, meteg (U+05BD) on a letter whose shva is spoken. The Hebrew step
+#: writes them from its model; an app that points its own text may write them too.
+_STRESS, _SPOKEN_SHVA = "\u05ab", "\u05bd"
+
+#: Hebrew read aloud in Latin letters (D275) — the whole table, in one place. Each vowel point's
+#: vowel (qamats is "a", qamats qatan "o"); each letter's sound with no mark that changes it (alef
+#: and ayin carry only their vowel; a vav or yud read as a vowel, and a word's last he, are rules of
+#: `_word_in_latin`); the sound a dagesh gives (b, k, p — kaf with one, and qof, are both "k") and a
+#: geresh (ג׳ ז׳ צ׳; ת׳ is "t").
+_LATIN_VOWELS = {"\u05b1": "e", "\u05b2": "a", "\u05b3": "o", "\u05b4": "i", "\u05b5": "e", "\u05b6": "e",
+                 "\u05b7": "a", "\u05b8": "a", "\u05b9": "o", "\u05ba": "o", "\u05bb": "u", "\u05c7": "o"}
+_LATIN_LETTERS = {"א": "", "ב": "v", "ג": "g", "ד": "d", "ה": "h", "ו": "v", "ז": "z", "ח": "kh", "ט": "t",
+                  "י": "y", "כ": "kh", "ך": "kh", "ל": "l", "מ": "m", "ם": "m", "נ": "n", "ן": "n", "ס": "s",
+                  "ע": "", "פ": "f", "ף": "f", "צ": "ts", "ץ": "ts", "ק": "k", "ר": "r", "ש": "sh", "ת": "t"}
+_LATIN_WITH_DAGESH = {"ב": "b", "כ": "k", "ך": "k", "פ": "p", "ף": "p"}
+_LATIN_WITH_GERESH = {"ג": "j", "ז": "zh", "צ": "ch", "ץ": "ch"}
+#: Hebrew punctuation between words, in its Latin form: maqaf a hyphen, sof pasuq a full stop, paseq
+#: a comma, nun hafukha nothing, a geresh or gershayim no word holds an apostrophe or a quotation mark.
+_LATIN_PUNCTUATION = str.maketrans({"\u05be": "-", "\u05c3": ".", "\u05c0": ",", "\u05c6": "", "\u05f3": "'",
+                                    "\u05f4": '"'})
+_ACUTE = str.maketrans("aeiou", "áéíóú")
+#: A Hebrew word as the reading in Latin letters takes it: letters, each with its marks, a geresh
+#: after a letter it changes (Hebrew's or an apostrophe; the letter's marks before it or after),
+#: and gershayim between two letters.
+_MARKS = "[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]*"
+_HEBREW_WORD = re.compile(f"(?:(?:[גזצץת]{_MARKS}['\u05f3]{_MARKS}|[\u05d0-\u05ea]{_MARKS}(?:\u05f3{_MARKS})?)"
+                          f"(?:[\"\u05f4](?=[\u05d0-\u05ea]))?)+")
+_HEBREW_UNIT = re.compile(f"([\u05d0-\u05ea])({_MARKS})(['\u05f3]?)({_MARKS})")
+#: Where Phonikud's package says a word's first shva is spoken when nothing marks it: under one of
+#: these letters, or before a guttural (its `mark_vocal_shva`).
+_SPOKEN_FIRST, _GUTTURAL = "למנרי", "אהע"
+
+
+def _word_in_latin(word: str, predicted: bool) -> str:
+    """One pointed Hebrew word read aloud in Latin letters, its stressed vowel with an acute accent
+    (D275). A shva is spoken where meteg marks it — and, in a text the step did not point
+    (`predicted` false), where Phonikud's package says a word's first one is; any other shva is
+    silent. The stress is where ole marks it — on that letter's vowel, else the next vowel, else
+    the one before — and else the word's last syllable; a word of one syllable has no mark."""
+    units = [(m.group(1), m.group(2) + m.group(4), bool(m.group(3))) for m in _HEBREW_UNIT.finditer(word)]
+    n = len(units)
+    points = [next((mark for mark in marks if mark in _LATIN_VOWELS), None) for _, marks, _ in units]
+    # The pieces of the word, each [text, the letter it is of, kind]: a consonant "c"; a syllable's
+    # vowel "v", which may be stressed; "e", a syllable's vowel never stressed (a spoken shva, a
+    # patah genuvah's a); and "g", a vowel no syllable of its own (a diphthong's i).
+    pieces: list[list[Any]] = []
+
+    def spoken(at: int) -> bool:
+        marks = units[at][1]
+        if _SHVA not in marks:
+            return False
+        if _SPOKEN_SHVA in marks:
+            return True
+        return not predicted and at == 0 and (units[0][0] in _SPOKEN_FIRST or (n > 1 and units[1][0] in _GUTTURAL))
+
+    def vowel(at: int) -> None:
+        point = points[at]
+        if point == _KAMATZ and at + 1 < n and _HATAF_KAMATZ in units[at + 1][1]:
+            pieces.append(["o", at, "v"])  # qamats before hataf qamats is read "o"
+        elif point is not None:
+            pieces.append([_LATIN_VOWELS[point], at, "v"])
+        elif spoken(at):
+            pieces.append(["e", at, "e"])
+
+    at = 0
+    while at < n:
+        letter, marks, geresh = units[at]
+        point, last, dagesh = points[at], at == n - 1, _DAGESH in marks
+        following = units[at + 1] if not last else None
+        if letter == "ו":
+            if _HOLAM_FOR_VAV in marks or (point == _HOLAM and (at == 0 or points[at - 1] is not None
+                                                                 or _SHVA in units[at - 1][1])):
+                pieces += [["v", at, "c"], ["o", at, "v"]]  # a vav that is a consonant before holam
+            elif point == _HOLAM:
+                pieces.append(["o", at, "v"])  # holam male: the vav is the vowel
+            elif dagesh and point is None and _SHVA not in marks:
+                pieces.append(["u", at, "v"])  # shuruk
+            elif point is not None or _SHVA in marks:
+                pieces.append(["v", at, "c"])
+                if at == 0 and point is None:
+                    pieces.append(["e", at, "e"])  # a word's first vav under shva: "and", spoken
+                else:
+                    vowel(at)
+            elif following is not None and following[0] == "ו":
+                # Two vavs, the first unmarked: one consonant "v", read with the second's vowel.
+                pieces.append(["v", at, "c"])
+                second = at + 1
+                if points[second] is not None:
+                    pieces.append([_LATIN_VOWELS[points[second]], second, "v"])
+                elif _DAGESH in following[1] and _SHVA not in following[1]:
+                    pieces.append(["u", second, "v"])
+                elif spoken(second):
+                    pieces.append(["e", second, "e"])
+                at += 2
+                continue
+            elif following is None:
+                pieces.append(["v", at, "c"])  # a word's last vav, unmarked: a consonant
+            # else: an unmarked vav inside a word is a letter read as a vowel the points left out
+            at += 1
+            continue
+        if letter == "י" and point is None and _SHVA not in marks and not dagesh and at > 0:
+            before = pieces[-1] if pieces else None
+            if following is not None and following[0] == "ו" and (
+                    points[at + 1] == _HOLAM or (_DAGESH in following[1] and points[at + 1] is None
+                                                 and _SHVA not in following[1])):
+                pieces.append(["y", at, "c"])  # before a vav read as a vowel (holam male, shuruk): "y"
+            elif units[at - 1][0] == "י" and (points[at - 1] is not None or _DAGESH in units[at - 1][1]):
+                pass  # the second yud of a pair, its consonant said by the first: silent
+            elif before is None or before[2] in "ce":
+                pieces.append(["i", at, "v"])  # a yud read as the vowel the points left out
+            elif before[2] == "v" and before[0] != "i" and not (
+                    before[0] == "a" and following is not None and following[0] == "ו" and at + 1 == n - 1
+                    and not following[1]):
+                pieces.append(["i", at, "g"])  # a diphthong: ei, ai, oi, ui
+            # else silent: after "i" (hiriq male), or the yud of a word's last "-av" (qamats, yud, vav)
+            at += 1
+            continue
+        if letter == "ה" and last and point is None and not dagesh and _SHVA not in marks:
+            break  # a word's last he, with no mapiq, is not heard
+        if geresh and letter in _LATIN_WITH_GERESH:
+            consonant = _LATIN_WITH_GERESH[letter]
+        elif dagesh and letter in _LATIN_WITH_DAGESH:
+            consonant = _LATIN_WITH_DAGESH[letter]
+        elif letter == "ש":
+            consonant = "s" if _SIN_DOT in marks else "sh"
+        else:
+            consonant = _LATIN_LETTERS[letter]
+        if last and point == _PATAH and letter in "חעה" and any(piece[2] == "v" for piece in pieces):
+            pieces.append(["a", at, "e"])  # patah genuvah: its vowel before its consonant
+            if consonant:
+                pieces.append([consonant, at, "c"])
+            break
+        if consonant:
+            pieces.append([consonant, at, "c"])
+        vowel(at)
+        at += 1
+
+    syllables = [piece for piece in pieces if piece[2] in "ve"]
+    if len(syllables) > 1:
+        vowels = [(index, piece[1]) for index, piece in enumerate(pieces) if piece[2] == "v"]
+        stressed = [index for index, (_, marks, _) in enumerate(units) if _STRESS in marks]
+        target = None
+        if stressed:
+            owner = stressed[-1]
+            target = next((index for index, of in vowels if of >= owner), None)
+            if target is None:
+                target = next((index for index, of in reversed(vowels) if of < owner), None)
+        if target is None and vowels:
+            target = vowels[-1][0]
+        if target is not None:
+            text = pieces[target][0]
+            pieces[target][0] = text[0].translate(_ACUTE) + text[1:]
+    return "".join(piece[0] for piece in pieces)
+
+
+def hebrew_in_latin(text: str, predicted: bool) -> str:
+    """Hebrew read aloud as Latin letters with stress (D275): each pointed Hebrew word written as it
+    is said — its stressed vowel with an acute accent — a word that begins a sentence with a capital,
+    Hebrew punctuation in its Latin form, and everything else (spaces, punctuation, Latin words,
+    digits) as it was. `predicted`: the text was pointed by the Hebrew step, whose marks say every
+    spoken shva; else it is an app's own pointing, where a word with no marks at all is left as
+    written (the app pointed what it meant to)."""
+    out: list[str] = []
+    at = 0
+    quoted = False  # an apostrophe opened a quotation that no apostrophe has closed yet
+    ends = ""  # the last character said that a sentence's start is told by
+
+    def between(gap: str, start: int) -> None:
+        nonlocal quoted, ends
+        for offset, character in enumerate(gap):
+            if character == "'":
+                # Opening where it starts the text or follows a space or bracket; else closing.
+                where = start + offset
+                quoted = where == 0 or text[where - 1].isspace() or text[where - 1] in "([«“‘\""
+        said = gap.translate(_LATIN_PUNCTUATION)
+        out.append(said)
+        kept = said.rstrip(" \"'([«“‘")
+        if kept:
+            ends = kept[-1]
+
+    for match in _HEBREW_WORD.finditer(text):
+        between(text[at:match.start()], at)
+        at = match.end()
+        word, closing = match.group(0), ""
+        if quoted and word.endswith("'"):
+            # A word's last apostrophe after ג ז צ ץ ת, inside a quotation an apostrophe opened, closes
+            # it ('אֶרֶץ'), and is no geresh.
+            word, closing, quoted = word[:-1], "'", False
+        if not predicted and not _HEBREW_MARK.search(word):
+            latin = word
+        else:
+            # A word that says nothing (a lone silent letter) is said as nothing, not as Hebrew.
+            latin = _word_in_latin(word, predicted)
+            if latin and ends in ("", ".", "!", "?", "…"):
+                latin = latin[:1].upper() + latin[1:]
+        out.append(latin + closing)
+        if latin:
+            ends = latin[-1]
+    between(text[at:], at)
+    return "".join(out)
 
 
 def _fill(torch: Any, model: Any, files: list[tuple[str, str]], strict: bool, what: str) -> None:
@@ -1601,10 +1807,12 @@ def load_watermark(folder: str, runtime: Any) -> Watermark:
 
 
 class HebrewVowels:
-    """Phonikud's model, loaded (D267): a Hebrew text given its vowel points and its shin and sin
-    dots, each letter's from the model's own classes — and nothing else of it changed. Its other
-    outputs (stress, a spoken shva, a prefix's end) are marks for a reader of phonemes, not of
-    letters, and are not written."""
+    """Phonikud's model, loaded (D267, D275): a Hebrew text given its vowel points and its shin and
+    sin dots, each letter's from the model's own classes, and the two marks of its third head that
+    say how the text is read aloud, in the marks Phonikud's own package writes: ole (U+05AB) on a
+    letter whose vowel is stressed, and meteg (U+05BD) on a letter whose shva is spoken — only on a
+    shva, where Phonikud's writes it wherever its head says so. Nothing else of the text is changed.
+    The head's third output (a prefix's end) is not written."""
 
     def __init__(self, model: Any, tokenizer: Any, torch: Any, device: str, vowels: list[str]) -> None:
         self.model, self.tokenizer, self.torch, self.device, self.vowels = model, tokenizer, torch, device, vowels
@@ -1615,9 +1823,11 @@ class HebrewVowels:
         offsets = list(encoded.offsets)
         ids = torch.tensor([encoded.ids], dtype=torch.long, device=self.device)
         with torch.inference_mode():
-            vowel_logits, shin_logits = self.model({"input_ids": ids, "attention_mask": torch.ones_like(ids),
-                                                    "token_type_ids": torch.zeros_like(ids)})
+            vowel_logits, shin_logits, read_logits = self.model(
+                {"input_ids": ids, "attention_mask": torch.ones_like(ids), "token_type_ids": torch.zeros_like(ids)})
         vowels, dots = vowel_logits.argmax(-1)[0].tolist(), shin_logits.argmax(-1)[0].tolist()
+        # Each of the head's outputs is a logit, said where it is above 0 — Phonikud's own reading.
+        read = (read_logits[0] > 0).tolist()
         out, at = [], 0
         for index, (start, end) in enumerate(offsets):
             if end - start != 1:
@@ -1629,17 +1839,26 @@ class HebrewVowels:
                 out.append(letter)
                 continue
             vowel = self.vowels[vowels[index]]
+            vowel = "" if vowel == _MAT_LECT else vowel
             dot = _SHIN_DOTS[dots[index]] if letter == "ש" else ""
-            out.append(letter + dot + ("" if vowel == _MAT_LECT else vowel))
+            stressed, spoken = read[index][_READ_STRESS], read[index][_READ_SPOKEN_SHVA]
+            out.append(letter + dot + vowel + (_STRESS if stressed else "")
+                       + (_SPOKEN_SHVA if spoken and _SHVA in vowel else ""))
         out.append(text[at:])
         return "".join(out)
+
+
+#: Phonikud's third head (`mlp`): three logits a character — its vowel is stressed, its shva is
+#: spoken, it ends a prefix — in that order, each said where it is above 0 (Phonikud's own
+#: `get_predictions_from_output`).
+_READ_STRESS, _READ_SPOKEN_SHVA = 0, 1
 
 
 def _phonikud_model(torch: Any, transformers: Any, config: Any, vowels: int) -> Any:
     """Phonikud's model by this server's own code (D267) — a BERT encoder, the library's concrete
     class, and three heads, as its weights name them: `menaked.nikud_cls` (each letter's vowel),
-    `menaked.shin_cls` (shin or sin) and `mlp` (stress, a spoken shva, a prefix's end — loaded so
-    every weight in the file is the model's, and not used)."""
+    `menaked.shin_cls` (shin or sin) and `mlp` (stress, a spoken shva, a prefix's end: the first two
+    read since D275)."""
 
     class PhonikudModel(torch.nn.Module):
         def __init__(self) -> None:
@@ -1651,9 +1870,9 @@ def _phonikud_model(torch: Any, transformers: Any, config: Any, vowels: int) -> 
             self.mlp = torch.nn.Sequential(torch.nn.Linear(config.hidden_size, 256), torch.nn.ReLU(),
                                            torch.nn.Linear(256, 3))
 
-        def forward(self, inputs: dict[str, Any]) -> tuple[Any, Any]:
+        def forward(self, inputs: dict[str, Any]) -> tuple[Any, Any, Any]:
             hidden = self.bert(**inputs).last_hidden_state
-            return self.menaked.nikud_cls(hidden), self.menaked.shin_cls(hidden)
+            return self.menaked.nikud_cls(hidden), self.menaked.shin_cls(hidden), self.mlp(hidden)
 
     return PhonikudModel()
 
@@ -1771,8 +1990,10 @@ def encode_speech(samples: Any, rate: int, kind: str) -> tuple[bytes, int]:
 def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
     """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
     `voice_sample` where the router set one — written to a private directory for the package to
-    read, and removed after. A Hebrew text without marks is given its vowels first where the build
-    has its Hebrew step (D267); then spoken, brought to the speed asked, **always marked** with the
+    read, and removed after. Where the build has its Hebrew step, a text with Hebrew letters is
+    first given its vowels, stress and spoken shvas where it has no marks (D267), and its Hebrew —
+    the step's pointing or the app's own — written in Latin letters with its stress (D275); then
+    spoken, brought to the speed asked, **always marked** with the
     build's watermark — no input or setting goes around it (D266) — and encoded as asked (D269).
     The package calls back after no step of its own, so a request is stopped between the stages,
     and never inside one."""
@@ -1795,10 +2016,14 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     kind = inputs.get("format") or "wav"
     speed = float(inputs.get("speed") or 1.0)
     started = time.monotonic()
-    hebrew = speaking.hebrew is not None and wants_vowels(text)
+    hebrew = speaking.hebrew is not None and bool(_HEBREW_LETTER.search(text))
     if hebrew:
-        step()
-        text = speaking.hebrew(text)
+        predicted = wants_vowels(text)
+        if predicted:
+            step()
+            text = speaking.hebrew(text)
+        # A text whose Hebrew says nothing aloud (a lone silent letter) is handed over as it was.
+        text = hebrew_in_latin(text, predicted).strip() or text
     step()
     import tempfile
 

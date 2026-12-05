@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 import struct
 import sys
 import types
@@ -38,6 +39,9 @@ GB = 10**9
 TASK = "text-to-speech"
 SHAPE = pytorch_builds.tasks()[TASK]["speech"]["inputs"]
 REPO = "someone/voxcpm2-speech"
+#: Phonikud's marks for how a text is read (D275): ole on the letter whose vowel is stressed, meteg
+#: on a letter whose shva is spoken.
+STRESS, SPOKEN = "\u05ab", "\u05bd"
 
 
 # --- the repository's check (D265, D266, D267) ---
@@ -423,20 +427,40 @@ def test_a_built_in_voice_is_its_seed_and_any_other_name_is_refused(monkeypatch)
                                       None, lambda: None)
 
 
-def test_hebrew_without_marks_is_given_its_vowels_where_the_build_has_its_step(monkeypatch):
+def test_hebrew_without_marks_is_given_its_vowels_and_read_to_the_model_in_latin_letters(monkeypatch):
+    """The step points the text (D267), and what the model is handed is that pointing written in
+    Latin letters with its stress — never the pointed Hebrew (D275)."""
     stand_in_soundfile(monkeypatch)
     loaded = speaking()
     out = pytorch_server.text_to_speech(loaded, {"text": "שלום, עולם"}, None, lambda: None)
     assert loaded.hebrew.calls == ["שלום, עולם"] and out["hebrew"] is True
-    assert loaded.model.calls[-1]["text"] == "".join(c + VOWEL if "א" <= c <= "ת" else c for c in "שלום, עולם")
+    pointed = "".join(c + VOWEL if "א" <= c <= "ת" else c for c in "שלום, עולם")
+    said = loaded.model.calls[-1]["text"]
+    assert said == pytorch_server.hebrew_in_latin(pointed, True) == "Shalavamá, avalamá"
+    assert not re.search("[\u0590-\u05ff]", said), "no Hebrew letter or mark reaches the model"
 
 
-@pytest.mark.parametrize("text", ["Hello", "שָׁלוֹם", "שלום עולםּ"])
-def test_text_with_no_hebrew_letters_or_with_the_apps_own_marks_is_spoken_as_written(monkeypatch, text):
+@pytest.mark.parametrize("text", ["Hello", "Hello, world 42!"])
+def test_text_with_no_hebrew_letters_is_spoken_as_written(monkeypatch, text):
     stand_in_soundfile(monkeypatch)
     loaded = speaking()
     out = pytorch_server.text_to_speech(loaded, {"text": text}, None, lambda: None)
     assert loaded.hebrew.calls == [] and out["hebrew"] is False and loaded.model.calls[-1]["text"] == text
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("שָׁלוֹם", "Shalóm"),
+    ("לְךָ, Dana", "Lekhá, Dana"),
+    (f"מָחָ{STRESS}ר", "Makhár"),
+    (f"עֶ{STRESS}רֶב טוֹב", "Érev tov"),
+])
+def test_text_the_app_pointed_is_read_from_its_own_marks_without_the_model(monkeypatch, text, said):
+    """An app's marks win (D267): the step's model is not run, and the app's own pointing — with
+    its ole for stress where it wrote one, else the last syllable — is what is written in Latin."""
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    out = pytorch_server.text_to_speech(loaded, {"text": text}, None, lambda: None)
+    assert loaded.hebrew.calls == [] and out["hebrew"] is True and loaded.model.calls[-1]["text"] == said
 
 
 @pytest.mark.parametrize("text", ["בית־ספר גדול", "פסוק׀ אחד׃"])
@@ -456,11 +480,12 @@ def test_text_of_spaces_alone_is_nothing_to_speak(monkeypatch):
     assert loaded.model.calls == []
 
 
-def test_a_build_without_its_hebrew_step_speaks_hebrew_as_written(monkeypatch):
+@pytest.mark.parametrize("text", ["שלום", "שָׁלוֹם"])
+def test_a_build_without_its_hebrew_step_speaks_hebrew_as_written(monkeypatch, text):
     stand_in_soundfile(monkeypatch)
     loaded = speaking(hebrew=False)
-    out = pytorch_server.text_to_speech(loaded, {"text": "שלום"}, None, lambda: None)
-    assert out["hebrew"] is False and loaded.model.calls[-1]["text"] == "שלום"
+    out = pytorch_server.text_to_speech(loaded, {"text": text}, None, lambda: None)
+    assert out["hebrew"] is False and loaded.model.calls[-1]["text"] == text
 
 
 def test_the_formats_are_what_the_engines_libraries_write(monkeypatch):
@@ -948,19 +973,12 @@ def test_the_hebrew_step_writes_vowels_and_shin_dots_on_hebrew_letters_and_nothi
             return types.SimpleNamespace(ids=[1, 234, 222, 36, 85, 2],
                                          offsets=[(0, 0), (0, 1), (1, 2), (2, 3), (3, 4), (0, 0)])
 
-    class Logits:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def argmax(self, axis):
-            return [types.SimpleNamespace(tolist=lambda: self.rows)]
-
     seen = {}
 
     class Model:
         def __call__(self, inputs):
             seen.update(inputs)
-            return Logits([0, 1, 4, 2, 3, 0]), Logits([0, 1, 0, 0, 0, 0])
+            return Logits([0, 1, 4, 2, 3, 0]), Logits([0, 1, 0, 0, 0, 0]), Read([[-1, -1, -1]] * 6)
 
     torch = types.SimpleNamespace(
         long="long", inference_mode=lambda: __import__("contextlib").nullcontext(),
@@ -971,6 +989,57 @@ def test_the_hebrew_step_writes_vowels_and_shin_dots_on_hebrew_letters_and_nothi
     assert step(text) == "ש\u05c2\u05b7ם a", "sin dot and patah on the shin, the mem read as written, the rest as it was"
     assert seen["input_ids"] == ("ids", (1, 234, 222, 36, 85, 2), "long", "mps")
     assert seen["attention_mask"][0] == "ones" and seen["token_type_ids"][0] == "zeros"
+
+
+class Logits:
+    """A head's logits as the step reads them: the class of each token by `argmax`."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def argmax(self, axis):
+        return [types.SimpleNamespace(tolist=lambda: self.rows)]
+
+
+class Read:
+    """Phonikud's third head's logits for one text: three a token (stress, spoken shva, a prefix's
+    end), each said where it is above 0."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __getitem__(self, index):
+        assert index == 0
+        return self
+
+    def __gt__(self, other):
+        return types.SimpleNamespace(tolist=lambda: [[value > other for value in row] for row in self.rows])
+
+
+def test_the_hebrew_step_writes_phonikuds_stress_and_spoken_shva_from_its_third_head():
+    """The head's first output is a stressed vowel (ole), its second a spoken shva (meteg, written
+    only on a shva), its third a prefix's end (not written) — each where its logit is above 0, as
+    Phonikud's own package reads it (D275)."""
+    text = "לך מה"
+
+    class Tokenizer:
+        def encode(self, said):
+            return types.SimpleNamespace(ids=[1, 10, 11, 12, 13, 14, 2],
+                                         offsets=[(0, 0), (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (0, 0)])
+
+    class Model:
+        def __call__(self, inputs):
+            return (Logits([0, 1, 2, 0, 3, 0, 0]), Logits([0] * 7),
+                    Read([[0, 0, 0], [-2, 3, 5], [4, -1, -1], [-1, -1, -1], [-1, 2, -1], [0.5, -1, 9], [0, 0, 0]]))
+
+    torch = types.SimpleNamespace(
+        long="long", inference_mode=lambda: __import__("contextlib").nullcontext(),
+        tensor=lambda rows, dtype, device: rows, ones_like=lambda ids: ids, zeros_like=lambda ids: ids)
+    step = pytorch_server.HebrewVowels(Model(), Tokenizer(), torch, "mps", ["", "\u05b0", "\u05b8", "\u05b7"])
+    pointed = step(text)
+    assert pointed == f"ל\u05b0{SPOKEN}ך\u05b8{STRESS} מ\u05b7ה{STRESS}", \
+        "spoken shva on the lamed, stress on the kaf; no meteg on the mem, which has no shva"
+    assert pytorch_server.hebrew_in_latin(pointed, True) == "Lekhá ma"
 
 
 def test_the_hebrew_step_reads_its_tokenizer_from_its_own_file(tmp_path):
