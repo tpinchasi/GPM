@@ -313,12 +313,17 @@ loaded whole, not in turns. Any other build answers `400`, `this build takes no 
 before it is loaded or its memory counted. The request is counted as one picture of its own pixels and
 its references' together (each on the 16-pixel grid) — a request naming no size as the largest picture
 seen, or a megapixel where that is less: at what that size takes within the sizes seen, and past the
-largest seen as its picture alone and its references beside it, at the most a request with references
-was seen to take per pixel (before any was, a picture's), and never below all its pixels at that rate —
-where nothing was seen, the whole figure taken as a megapixel's, scaled by pixels — which may be more
-than the build's whole figure (D252). One that failed or ran
+largest seen as its picture alone and its references beside it — at the most per pixel references were
+measured to take beyond their picture alone (D261) — from requests that named their size, whose picture's
+size a picture alone was measured at or under, for up to twice the reference pixels each was measured
+with and past that the higher of this and the count below — never below what a smaller picture or
+request with references took; otherwise, at the
+most a whole request with references was seen to take per pixel (before any was, a picture's), and
+never below all its pixels at that rate nor what any size seen took (D252, D261) — where nothing was seen, the whole figure taken as a
+megapixel's, scaled by pixels — which may be more than the build's whole figure. One that failed or ran
 unguided is kept nowhere and does not raise the build's figure. What it took is kept apart from what a
-picture's size takes, by the pixels of both, across a restart in the same sizes file (D252), and is
+picture's size takes, by the pixels of both (`by_total`) and by its picture's and its references' apart
+(`by_split`, `"<picture>+<references>"`), across a restart in the same sizes file (D252, D261), and is
 what the next such request of as many pixels is counted at. The server takes a body of 24 MB.
 
 **A build that also answers in words** (D243): where a modular build keeps a component whose class the
@@ -418,7 +423,9 @@ working memory of every other build with a request running, counted whole, since
 taken cannot be told apart. Where it has not, the figure is read again each second for up to 30 s
 (D222): macOS counts memory a load or a request just used available only once it has aged those
 pages from active to inactive, some 20 seconds later. Only then, or when the request's deadline
-comes, is it answered `503 does_not_fit` with the numbers rather than run into swap; a caller that
+comes, is it answered `503 does_not_fit` with the numbers rather than run into swap — in words, and as
+figures under `error.memory` (`need_bytes`, `available_bytes`, `reserve_bytes`, `kept_bytes`; a refused
+load adds `budget_bytes` and `counted_bytes`), which the router writes into the request log (D261); a caller that
 goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. For 5 seconds after
 a request was refused at the end of a whole wait, the requests queued behind it on the same build
 are checked once and refused at once, not made to wait in turn. A build with no request seen goes

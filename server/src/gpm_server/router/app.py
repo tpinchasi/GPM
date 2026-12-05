@@ -463,6 +463,40 @@ def dropped_header(names: Any) -> str:
     return "".join(c if " " <= c <= "~" else "?" for c in said)[:1000]
 
 
+#: An engine's refusal read for the request log: at most this much of its answer.
+_REFUSAL_BYTES = 64 * 1024
+#: The figures an engine may give with a refusal for memory (D261), as the log writes them.
+_MEMORY_FIGURES = (("need_bytes", "needs"), ("available_bytes", "available"), ("reserve_bytes", "reserved"),
+                   ("kept_bytes", "kept for other requests"), ("budget_bytes", "budget"),
+                   ("counted_bytes", "counted for loaded builds"))
+
+
+def engine_refusal(status: int, body: bytes) -> dict[str, str]:
+    """Why an engine refused, for the request log (D261): its error's code as `reason`, where it
+    is a code (`does_not_fit`), and its memory figures as `detail`, written here from numbers alone.
+    The engine's own words are never kept: they may repeat what the app sent."""
+    if status < 400 or not body or len(body) > _REFUSAL_BYTES:
+        return {}
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError, RecursionError):
+        return {}
+    if not isinstance(error, dict):
+        return {}
+    said: dict[str, str] = {}
+    code = error.get("type")
+    if isinstance(code, str) and 0 < len(code) <= 40 and code.replace("_", "").isalpha() and code.isascii() \
+            and code.islower():
+        said["reason"] = code
+    memory = error.get("memory")
+    if isinstance(memory, dict):
+        parts = [f"{words} {memory[key] / 1e9:.2f} GB" for key, words in _MEMORY_FIGURES
+                 if type(memory.get(key)) is int and 0 <= memory[key] < 1 << 50]
+        if parts:
+            said["detail"] = "; ".join(parts)
+    return said
+
+
 def _downstream_headers(
     upstream: httpx.Response,
     assignment: Assignment,
@@ -2470,6 +2504,8 @@ def create_app(
         rewriter = translation.stream() if (translation is not None and upstream.status_code < 400
                                             and engine.is_streaming(path, body)) else None
         whole: Optional[bytearray] = bytearray() if (translation is not None and rewriter is None) else None
+        # An engine's refusal, read for the request log's code and figures (D261): a few kilobytes.
+        refusal_body: Optional[bytearray] = bytearray() if upstream.status_code >= 400 else None
 
         async def stream() -> AsyncIterator[bytes]:
             outcome = "ok"
@@ -2485,6 +2521,8 @@ def create_app(
                     head.extend(chunk[:_USAGE_TAIL_BYTES])
                     tail.extend(chunk)
                     del tail[:-_USAGE_TAIL_BYTES]
+                    if refusal_body is not None:
+                        refusal_body.extend(chunk[:_REFUSAL_BYTES + 1 - len(refusal_body)])
                     if whole is not None:
                         whole.extend(chunk)
                     elif rewriter is not None:
@@ -2496,6 +2534,8 @@ def create_app(
                         head.extend(chunk[:_USAGE_TAIL_BYTES - len(head)])
                     tail.extend(chunk)
                     del tail[:-_USAGE_TAIL_BYTES]
+                    if refusal_body is not None and len(refusal_body) <= _REFUSAL_BYTES:
+                        refusal_body.extend(chunk[:_REFUSAL_BYTES + 1 - len(refusal_body)])
                     if whole is not None:
                         whole.extend(chunk)
                     elif rewriter is not None:
@@ -2567,6 +2607,7 @@ def create_app(
                         concurrency=concurrency,
                         model_concurrency=model_concurrency,
                         **charged,
+                        **(engine_refusal(upstream.status_code, bytes(refusal_body)) if refusal_body is not None else {}),
                     )
 
         # Ahead of a stream only the most it may cost can be said; what it cost is in the request

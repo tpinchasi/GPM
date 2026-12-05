@@ -543,6 +543,10 @@ _ADDED_COLUMNS = {
                              ("ok_cost_usd", "REAL NOT NULL DEFAULT 0")],
     "request_log": [
         ("cache", "TEXT"),
+        # Why an engine refused, in figures only, built by the router from the numbers the engine
+        # sent — never its words, which may repeat what the app sent (D261): a refusal for memory
+        # says what was needed and what was available.
+        ("detail", "TEXT"),
         # Judging a host by throughput needs what it generated, not only how long it took:
         # latency alone cannot tell a slow machine from a long answer (D67).
         ("tokens_out", "INTEGER"),
@@ -758,6 +762,8 @@ class RequestRecord:
     budget: Optional[str] = None
     #: What the answer cache made of it (D248): `hit`, `miss`, or None — not one it keeps.
     cache: Optional[str] = None
+    #: Why an engine refused, in figures only (D261): `reason` is its code (`does_not_fit`).
+    detail: Optional[str] = None
 
 
 class RequestLog:
@@ -771,8 +777,8 @@ class RequestLog:
                 ts, request_id, session_id, host_id, worker_id, model_requested,
                 model_served, runtime_class, queue_wait_ms, latency_ms, status_code,
                 outcome, reason, tokens_out, generate_ms, workload, borrowed, concurrency, model_concurrency,
-                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache, detail
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.ts,
@@ -804,6 +810,7 @@ class RequestLog:
                 record.route,
                 record.budget,
                 record.cache,
+                record.detail,
             ),
         )
 

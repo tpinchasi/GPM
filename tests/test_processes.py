@@ -363,19 +363,25 @@ def test_stopping_while_a_restart_is_due_starts_nothing(tmp_path, monkeypatch):
     supervised = cli.SupervisorChild(config, str(tmp_path / "pool.yaml"), "info")
     spawned = []
     real_spawn = supervised._spawn
+    stopped = threading.Event()
+
+    def stop():
+        supervised.stop()
+        stopped.set()
 
     def spawn():
         child = real_spawn()
-        spawned.append(child)
+        spawned.append((child, supervised._stopping.is_set()))
         if len(spawned) == 3:
-            threading.Thread(target=supervised.stop).start()
+            threading.Thread(target=stop).start()
             time.sleep(0.2)  # stop() waits for this start to finish, then stops what it started
         return child
 
     supervised._spawn = spawn
     supervised.start()
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and not supervised._stopping.is_set():
-        time.sleep(0.05)
+    assert stopped.wait(60)
     time.sleep(0.5)
-    assert len(spawned) == 3, "nothing started once stop() had begun"
+    # A start stop() waited for may still come — a busy machine lets the restart loop take the lock
+    # first, and stop() then stops that child — but none once stop() has begun: it says so under
+    # the same lock the restart loop starts a child under.
+    assert not any(after for _, after in spawned), "nothing started once stop() had begun"

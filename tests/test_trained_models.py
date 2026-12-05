@@ -387,3 +387,48 @@ def test_gpm_config_apply_with_yes_confirms_turning_containers_on(tmp_path, monk
 def test_declarations_that_mean_the_same_are_alike():
     same = {**ONNX_BUILD, "serves": ["predict"]}
     config({CLASSIFIER: {"variants": [ONNX_BUILD]}, "pets-too": {"variants": [same]}})
+
+
+def test_an_engines_refusal_is_logged_by_its_code_and_figures_never_its_words(monkeypatch):
+    """Found when a picture was refused for memory over and over (2026-12-05): the log said 503 and
+    nothing else, so why could only be worked out again by hand (D261)."""
+    with trained_pool(monkeypatch) as pool:
+        agent = Agent("onnx")
+        make_ready(pool, agent, ONNX_FILE)
+        pool.engines["box"].fake.refuse_with = (503, {"error": {
+            "message": "does_not_fit: a request to drawer needs 13.4 GB — the prompt was SECRET WORDS",
+            "type": "does_not_fit",
+            "memory": {"need_bytes": 13_440_000_000, "available_bytes": 8_640_000_000,
+                       "reserve_bytes": 2_000_000_000, "kept_bytes": 0, "budget_bytes": None, "junk": "x"}}})
+        with pool.client() as client:
+            response = client.post("/v1/predict", json={"model": CLASSIFIER, "inputs": {"image": "aGVsbG8="}})
+        assert response.status_code == 503
+        for _ in range(100):
+            rows = pool.database.query("SELECT status_code, reason, detail FROM request_log ORDER BY id DESC LIMIT 1")
+            if rows and rows[0]["status_code"] == 503:
+                break
+            time.sleep(0.02)
+        row = rows[0]
+        assert row["reason"] == "does_not_fit"
+        assert row["detail"] == ("needs 13.44 GB; available 8.64 GB; reserved 2.00 GB; "
+                                 "kept for other requests 0.00 GB")
+        assert "SECRET" not in (row["detail"] or "") and "SECRET" not in (row["reason"] or "")
+
+
+@pytest.mark.parametrize("status, body, said", [
+    (200, b'{"error": {"type": "does_not_fit"}}', {}),
+    (503, b"not json", {}),
+    (503, b'{"error": "a string"}', {}),
+    (503, b'{"error": {"type": "Not A Code"}}', {}),
+    (503, b'{"error": {"type": "x\\ny"}}', {}),
+    (503, '{"error": {"type": "א"}}'.encode(), {}),
+    (503, b'{"error": {"type": "' + b"a" * 41 + b'"}}', {}),
+    (500, b'{"error": {"type": "engine_failed", "memory": {"need_bytes": true, "available_bytes": -1}}}',
+     {"reason": "engine_failed"}),
+    (503, b'{"error": {"memory": {"need_bytes": 1000000000}}}', {"detail": "needs 1.00 GB"}),
+    (503, b"[1, 2]", {}),
+    (503, b'{"error": {"type": "does_not_fit"}}' + b" " * 70000, {}),
+])
+def test_only_a_code_and_numbers_are_read_from_a_refusal(status, body, said):
+    from gpm_server.router.app import engine_refusal
+    assert engine_refusal(status, body) == said
