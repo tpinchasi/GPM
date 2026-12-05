@@ -237,11 +237,12 @@ def plan_changes(
             changes.append(Change("host_agent", detail))
         if old.residency != new.residency:
             if new.residency == "on_demand":
-                detail = (f"host {host_id!r} becomes on-demand: it is routable once the model set is on disk, "
-                          "the engine loads a model on first use, and an evicted model no longer takes it out of routing")
+                detail = (f"host {host_id!r} becomes on-demand: each of its models is routable once it is on disk, "
+                          "the engine loads a model on first use, and an evicted model is no longer taken out of routing")
             else:
-                detail = (f"host {host_id!r} becomes pinned: it is routable only while the whole model set is loaded, "
-                          "and leaves routing at the next probe if it is not")
+                detail = (f"host {host_id!r} becomes pinned: each of its models is routable only while it is loaded, "
+                          "and one that is not leaves routing at the next probe; the host leaves with it only "
+                          "where it can serve no other")
             changes.append(Change("host_residency", detail))
         for name in sorted(set(candidate.models_held_by(new)) & set(current.models_held_by(old))):
             was, now = old.residency_of(name), new.residency_of(name)
@@ -255,7 +256,8 @@ def plan_changes(
                     "and routable for it only while it is loaded (D272)")))
         if old.models != new.models:
             changes.append(Change("host_models", _host_models_words(host_id, current.models_held_by(old),
-                                                                    candidate.models_held_by(new), new)))
+                                                                    candidate.models_held_by(new), new,
+                                                                    _takes_models_by_restart(candidate, new))))
         if not old.transport.allow_insecure and new.transport.allow_insecure:
             changes.append(Change(
                 "allow_insecure",
@@ -268,7 +270,10 @@ def plan_changes(
         changes.append(Change(
             "model_set",
             f"the model set changes from {current.pool.model_set} to {candidate.pool.model_set}; "
-            "hosts are re-prepared one at a time, and any that cannot hold the new set leave the pool",
+            "each host is asked for its new models, and serves those it already can while the rest are "
+            "fetched — a model is routed to a machine only once it can be served there; a machine that can "
+            "serve none of its models leaves routing until one is ready, and a rented one, or one whose engine "
+            "takes a new model only by restarting, until all are",
         ))
     if current.catalog != candidate.catalog:
         changes.append(Change("catalog", "the catalog changes; affected (host, model) pairs are re-prepared and resolution changes on the next request"))
@@ -470,10 +475,27 @@ def _setting_change(path: str, old: dict[str, Any], new: dict[str, Any]) -> str:
     return f"changes from {before!r} to {after!r}"
 
 
-def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str], host: Any) -> str:
+def _takes_models_by_restart(config: PoolConfig, host: Any) -> bool:
+    """Whether an engine this host may run takes a new model only by restarting what serves the
+    others (D160; ONNX's one server), which keeps such a host out of routing until its whole set is
+    served (D277). Under `auto`, either engine its agent may choose."""
+    from .engines import EngineNotFound, get_engine, takes_models_by_restart
+
+    for name in config.engines_of(host):
+        try:
+            if takes_models_by_restart(get_engine(name)):
+                return True
+        except EngineNotFound:
+            continue
+    return False
+
+
+def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str], host: Any,
+                       by_restart: bool = False) -> str:
     """What a host's own list of models changing means (D89, D260): what it is asked to hold from
     now, and what it no longer is — whose files stay where they are, since an agent never deletes
-    what it was not asked to (host-agent spec)."""
+    what it was not asked to (host-agent spec). Its other models keep being served while a new one
+    comes (D277), except on an engine that takes a model only by restarting."""
     if host.kind == "hosted":
         return f"hosted API {host_id!r} will serve {list(after)}"
     added = [m for m in after if m not in before]
@@ -483,7 +505,11 @@ def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str]
     if added:
         said.append(f"{', '.join(added)} {'is' if len(added) == 1 else 'are'} added"
                     + ("; its agent fetches what is not on its disk" if agent is not None and agent.manage_models
-                       else "; no agent manages its models, so the host is out of routing until its engine holds them"))
+                       else "; no agent manages its models, so its engine must be given them")
+                    + ("; the host may be out of routing until its engine serves every one of its models, "
+                       "since its engine may take a new model only by restarting" if by_restart and before else
+                       "; each is routed to it once it can be served there, and the models it already serves "
+                       "stay in routing meanwhile" if before else ""))
     if dropped:
         said.append(f"{', '.join(dropped)} {'is' if len(dropped) == 1 else 'are'} no longer asked of it"
                     + ("; its files stay on the machine until deleted under its agent on the Hosts screen"

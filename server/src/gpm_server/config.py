@@ -720,11 +720,12 @@ class HostConfig(BaseModel):
     #: the pool asks — its 5-minute cache, renewed free on every use — wherever the request does
     #: not say itself (S12). `false` sends requests as they came.
     cache_prompts: bool = True
-    #: `pinned`: the host is routable only while the whole model set is loaded, and a model
-    #: found evicted takes it out of routing — for a machine dedicated to serving. `on_demand`:
-    #: routable once the set is *on disk*; the engine loads a model on first use and may evict
-    #: it when memory is wanted elsewhere — for a laptop that is also used for other work.
-    #: Either way nothing is ever downloaded because a request asked for it (spec §3).
+    #: `pinned`: each model is routable here only while it is loaded, and one found evicted is
+    #: taken out of routing — for a machine dedicated to serving. `on_demand`: each is routable
+    #: once it is *on disk*; the engine loads a model on first use and may evict it when memory is
+    #: wanted elsewhere — for a laptop that is also used for other work. The host is ready while
+    #: any of its models can be served (D277). Either way nothing is ever downloaded because a
+    #: request asked for it (spec §3).
     #: The engine on this machine, when it is not the pool's (D93). A laptop may run one engine
     #: and rented hosts another: what the machine runs is a fact about the machine, and a pool
     #: that can only hold one engine cannot use both at once.

@@ -238,9 +238,11 @@ class Dispatcher:
             return self.has_ready_host(None)
         if need.steady_kinds:
             # Steady on the operator's machines (S19): those are its hosts.
+            # Serving the model, not merely holding it: a machine of the operator's is ready while
+            # any of its models is (D277), and one still fetching this one is not its host yet.
             return any(
                 h.workload is None and h.kind in need.steady_kinds and h.state is HostState.READY
-                and (need.model in h.variants or need.model in h.literal_variants)
+                and h.serves(need.model)
                 for h in self.hosts
             )
         # Holds the model at all — not "can serve this request": a ready host that lacks the

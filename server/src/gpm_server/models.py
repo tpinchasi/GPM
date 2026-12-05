@@ -23,7 +23,8 @@ class HostState(str, Enum):
     """
 
     READY = "ready"
-    #: Reachable, but the pool's whole model set is not resident yet.
+    #: Reachable, but none of its models can be served yet — or, for a host the pool rents or one
+    #: whose engine takes a model only by restarting, not every one of them (D277).
     PREPARING = "preparing"
     #: On its way out: it keeps the requests it already has and is given no new ones (D53).
     DRAINING = "draining"
@@ -128,6 +129,20 @@ class Host:
         on_demand = {tag for tag in self.available
                      if self.model_residency.get(tag, self.residency) == "on_demand"}
         return self.resident | on_demand
+
+    def serves(self, model: str) -> bool:
+        """Whether a request for `model` may be routed here now: a build of it is servable. A host
+        is ready while any of its models is (D277), so being ready no longer says this one is."""
+        servable = self.servable
+        if any(variant.tag in servable for variant in self.variants.get(model, ())):
+            return True
+        literal = self.literal_variants.get(model)
+        return literal is not None and literal.tag in servable
+
+    def holds_unready(self, model: str) -> bool:
+        """Whether this host holds `model` and cannot serve it yet — its build still being fetched
+        or loaded there, or failed — while it may serve its others (D277)."""
+        return bool(self.variants.get(model)) and not self.serves(model)
 
     @property
     def busy(self) -> int:

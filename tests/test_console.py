@@ -547,11 +547,13 @@ def test_switching_on_allow_insecure_must_be_retyped():
     assert "clear text" in kinds["allow_insecure"].detail
 
 
-def test_a_model_set_change_says_hosts_are_re_prepared():
+def test_a_model_set_change_says_hosts_keep_serving_what_they_can():
     current = parse(BASE_YAML)
     candidate = parse(BASE_YAML.replace(f"model_set: [{MODEL}]", f"model_set: [{MODEL}, m2]"))
     change = [c for c in plan_changes(current, candidate) if c.kind == "model_set"][0]
-    assert "re-prepared one at a time" in change.detail
+    # A model not ready yet no longer takes its host out (D277); the plan says so.
+    assert "serves those it already can" in change.detail
+    assert "leave the pool" not in change.detail
 
 
 def test_raising_the_host_count_must_be_retyped_but_lowering_need_not_be():

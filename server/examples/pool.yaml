@@ -66,10 +66,11 @@ hosts:
     kind: local
     capabilities: [apple-silicon]
     workers: 3
-    # pinned (the default): routable only while the whole model set is loaded, for a machine
-    # dedicated to serving. on_demand: routable once the set is on disk; the engine loads a
-    # model on first use and may evict it — for a machine also used for other work. Neither
-    # ever downloads anything because a request asked.
+    # pinned (the default): each model is routable only while it is loaded, for a machine
+    # dedicated to serving. on_demand: each is routable once it is on disk; the engine loads a
+    # model on first use and may evict it — for a machine also used for other work. A model
+    # still downloading leaves the others serving. Neither ever downloads anything because a
+    # request asked.
     residency: on_demand
     transport:
       type: http
