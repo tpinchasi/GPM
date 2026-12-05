@@ -57,6 +57,17 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Per-model residency and room made across engines, built against fakes** (D272 to D274,
+  gpm-server 0.93.0, gpm-agent 0.43.0, 2026-12-05, branch `feat/model-residency-make-room`,
+  merged on the owner's "build it and merge when green"; owner: "pinned should be in the model level, not engine level", and the supervisor in
+  charge of unloading across engines): a `models` entry may be `{name, residency}`, the host's
+  residency the default; the supervisor reads `does_not_fit` refusals from the request log and
+  unloads idle on-demand models of the other hosts on the same machine (`machine_id` from the
+  agents) through the new verb `POST /agent/v1/models/unload`. Next: restart the pool on it and
+  check a room made on the Mac (see "Not yet run on real hardware").
+  Left for later: a per-model residency toggle on the console (it shows it; the toggle is still
+  per host), per-model residency where every host holds the whole set, and `gpm hostcheck`'s
+  residency check, still per host.
 - **S24's live check on the Mac — in progress** (2026-12-05): the VoxCPM2 speech build at the
   repository's new commit holding `watermark/` and `hebrew/` (17deaafc…), voices on, through the
   pool. Then **S25 stage 3**, the Mac test of Wan 2.2 5B through the pool (approved); then **the
@@ -298,6 +309,10 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D272 to D274:** no room made on a real machine yet. To check on the Mac: `mac-gemma` on demand
+  holding an idle model, a `pytorch` request refused `does_not_fit`, and the event
+  `model_unloaded_for_room` followed by the request's retry succeeding. Ollama's deferral of a
+  `keep_alive: 0` unload behind a running request is unverified (decisions, unverified table).
 - **S24 stages 2 and 4 (D265 to D269):** no speech build has loaded through the pool. Outside it, on the processor: the server's own loaders accept the prepared `watermark/` and `hebrew/`, the converted generator is bit-identical to the package's own, the mark survives MP3 and Opus on one sample, and Phonikud points real text. A registered voice spoken through the pool has run against fakes only.
 - **S16:** a Windows PC with an NVIDIA card installing ONNX Runtime's CUDA set; renting a private
   container image on Vast or RunPod; a rented machine reading a private hub repository. Whether a
@@ -382,6 +397,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-05 | **D272 to D274 built** in a worktree against fakes (no model, download or network): residency per model (`models` entries `{name, residency}`, the host's the default; `model_residency` in the host table; `residency_of` to the agent; the `pytorch` plan pins per build), the supervisor's room-making watcher (`supervisor/make_room.py`: refusals and their figures from the request log, siblings by the agents' `machine_id`, LRU of idle on-demand models, stop when covered, one round per refusal, 60 s cool-down, 120 s since load; events `model_unloaded_for_room` and `room_not_made`) and the eighth agent verb `POST /models/unload` (Ollama `keep_alive: 0`, the `pytorch` server's `/v1/unload`; whisper.cpp, ONNX, vLLM and containers refuse `cannot_unload_alone`). gpm-server 0.93.0, gpm-agent 0.43.0. Reviewed again after a rebase on #178 (D271) |
 | 2026-12-05 | **D252 built** on the owner's "build 1 and 2", after a gpm-chat edit was refused by D242's square: what a request with reference pictures took is kept across a restart, and past what was seen is scaled by pixels. In parallel, on the owner's word, subagents started: the FLUX edit-quality diagnosis (gpm-chat), the driver-allocated vs footprint question, S25 stage 1 (the job path) and S24 stage 3 (the voice registry), each against fakes in its own worktree. |
 | 2026-12-05 | **S24 stage 3 built against fakes** (the voice registry: D253 to D255, gpm-server 0.87.0), in a worktree for the main session to review, renumber and merge. No speech package admitted, the `pytorch` task list untouched; no model, download or network. `tests/test_voices.py` covers registration, the switch per workload, refusals, caps (concurrent registrations included), deletion by app and operator, revocation and the sweep, and the header reader. |
 | 2026-12-05 | **S25 stage 1 built** in its own worktree, against the fake engine only (no model, download, network or rental): D256 (video as a job on OpenAI's paths, supersedes D224 (5)), D257 (job table, atomic claim, runner, step events, requeue), D258 (clips sealed to the job's public key), D259 (a clip store of its own, amends D245). Control API `GET`/`DELETE /pool/videos`. Reviewed twice by an independent reviewer, every finding fixed or recorded as not held; full suite 4069 passed. Uncommitted; the main session renumbers the decisions and merges. |

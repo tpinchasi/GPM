@@ -47,6 +47,7 @@ from ..providers.base import ProviderAuthError, ProviderError, takes_credential
 from ..transports import SshTunnel, tunnel_maker
 from ..uploads import UploadStore, digest_of
 from . import agents
+from .make_room import RoomMaker
 from .renting import Fleet
 from .upgrades import EngineUpgrades
 
@@ -141,6 +142,28 @@ class SupervisedHost:
     def required_tags(self) -> frozenset[str]:
         """Its preferred variant of every model in the pool's set (spec §3)."""
         return frozenset(variants[0].tag for variants in self.variants.values() if variants)
+
+    def _residency_by_tag(self) -> dict[str, str]:
+        """Each build's residency, by tag (D272): as its model's `models` entry says, else as the
+        host's `residency` says. One build two models name, held two ways, is held pinned: the
+        operator asked for it kept, and nothing unloads it."""
+        found: dict[str, str] = {}
+        for name, variants in self.variants.items():
+            said = self.config.residency_of(name)
+            for variant in variants:
+                if found.get(variant.tag) != "pinned":
+                    found[variant.tag] = said
+        return found
+
+    def residency_of(self, tag: str) -> str:
+        """How this host holds one of its builds (D272)."""
+        return self._residency_by_tag().get(tag, self.config.residency)
+
+    @property
+    def model_residency(self) -> dict[str, str]:
+        """Each build held otherwise than the host's `residency` says, by tag (D272) — what the
+        router routes it by and what the agent is told."""
+        return {tag: said for tag, said in self._residency_by_tag().items() if said != self.config.residency}
 
 
 class Supervisor:
@@ -260,6 +283,15 @@ class Supervisor:
         self._voices_task: Optional[asyncio.Task] = None
         #: The voices' sweep reads and writes on a connection of its own, as the stats do (S24).
         self._voices_db = Database(database.path)
+        #: Room made on a machine several hosts share, after an engine there refused a request
+        #: `does_not_fit` (D273): read from the request log every `pool.make_room.look_every_s`.
+        self.room = RoomMaker(
+            db=database, events=self.events, settings=lambda: self.config.pool.make_room,
+            hosts=lambda: self.hosts,
+            busy=lambda: {host_id: counter.busy for host_id, counter in self.counters.all().items()},
+            unload=lambda host, tag: agents.unload_model(host.agent_endpoint, tag, transport=self._agent_transport),
+        )
+        self._room_task: Optional[asyncio.Task] = None
 
     def _build_fleet(self, config: PoolConfig, given: Optional[dict] = None) -> None:
         """The rented half of the pool, from the file's `rented` section: one plug-in per
@@ -417,6 +449,20 @@ class Supervisor:
             self._stats_task = asyncio.create_task(self._keep_stats(), name="gpm:stats")
         if self._voices_task is None:
             self._voices_task = asyncio.create_task(self._keep_voices(), name="gpm:voices")
+        if self._room_task is None:
+            self._room_task = asyncio.create_task(self._make_room(), name="gpm:make-room")
+
+    async def _make_room(self) -> None:
+        """Look for new `does_not_fit` refusals every `look_every_s`, and make room for them on
+        their machine (D273) — beside the passes, never inside one: the engine's own wait for room
+        has already run (D222), and the app's retry is seconds behind it, where a pass may be ten
+        away. It reads what the last pass learned of each host, and holds no lock."""
+        while not self._stopping:
+            await asyncio.sleep(self.config.pool.make_room.look_every_s)
+            try:
+                await self.room.look()
+            except Exception:  # noqa: BLE001 - never worth stopping the supervisor for; looked again
+                log.exception("making room after a refusal failed; looked again next time")
 
     def voices(self, database: Optional[Database] = None) -> "voices.VoiceStore":
         """The voices apps registered (S24), where the configuration says they are kept now."""
@@ -597,6 +643,10 @@ class Supervisor:
         self._stopping = True
         if self._request_watcher is not None:
             self._request_watcher.cancel()
+        if self._room_task is not None:
+            self._room_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._room_task
         if self._stats_task is not None:
             self._stats_task.cancel()
             with contextlib.suppress(BaseException):
@@ -669,6 +719,7 @@ class Supervisor:
         if self._adoption_pending or (self.fleet is not None and self.fleet.adoption_retry_due):
             await self.adopt_rented()
         await asyncio.gather(*(self._ask_agent(host) for host in self.hosts.values()))
+        self.room.note_loaded()  # when each model was first seen loaded (D273)
         await asyncio.gather(*(self._probe(host) for host in self.hosts.values()))
         for host in self.hosts.values():
             # After the probe, so what it reads of the host is this pass's: one found serving its
@@ -1171,6 +1222,7 @@ class Supervisor:
             models = await agents.hold(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
                 specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags))),
+                residency_of={tag: said for tag, said in host.model_residency.items() if tag in host.required_tags},
             )
             host.agent = dataclasses.replace(host.agent, models=models)
             self._deliver_uploads(host, models)
@@ -1553,7 +1605,8 @@ class Supervisor:
         last = counter.last_request_at if counter is not None else None
         # Only what the pool asked the host to hold counts: a model its owner loaded by hand, or
         # one the configuration dropped, is not the new version's to hold.
-        holds = host.resident if host.config.residency == "pinned" else host.available
+        # A pinned build is held while loaded, an on-demand one while on disk (D272).
+        holds = host.resident | {tag for tag in host.available if host.residency_of(tag) == "on_demand"}
         step = self.upgrades.next_step(
             host.host_id, host.install,
             busy=counter.busy if counter is not None else 0,
@@ -1973,20 +2026,25 @@ class Supervisor:
             else:
                 host.resident = resident
                 host.available = available
-                # A pinned host serves only what is loaded; an on-demand host serves what is
-                # on disk and lets the engine load it on first use. Neither ever downloads.
-                if host.config.residency == "on_demand":
-                    missing = host.required_tags - available
-                    what = "not on disk"
-                else:
-                    missing = host.required_tags - resident
-                    what = "not resident"
+                # A pinned build serves only while it is loaded; an on-demand one while it is on
+                # disk, and the engine loads it on first use — each as its own residency says
+                # (D272). Neither ever downloads.
+                on_demand = {tag for tag in host.required_tags if host.residency_of(tag) == "on_demand"}
+                missing = (on_demand - available) | (host.required_tags - on_demand - resident)
+                what = ("not on disk" if missing <= on_demand else "not resident" if not missing & on_demand
+                        else "not on disk or not resident")
                 if missing:
                     host.state = HostState.PREPARING
                     # The agent's own words, while it fails to fetch or hold one — and how often it
                     # has tried — rather than only that something is missing.
-                    host.last_error = agents.model_trouble(host.agent.models if host.agent else None, missing) or (
+                    said = host.agent.models if host.agent else None
+                    host.last_error = agents.model_trouble(said, missing) or (
                         f"model set {what}: missing {sorted(missing)}")
+                    own = {tag: r for tag, r in host.model_residency.items() if tag in host.required_tags}
+                    if agents.residency_unheard(said, own):
+                        host.last_error += ("; its agent does not take a model's own residency (gpm-agent older than "
+                                            "0.43.0 holds every model as the host's residency says, D272): "
+                                            "upgrade gpm-agent on that machine")
                 else:
                     host.state = HostState.READY
                     host.last_error = None
@@ -2107,6 +2165,7 @@ class Supervisor:
                     available=host.available,
                     observed={tag: tuple(sorted(found)) for tag, found in host.observed.items()},
                     residency=host.config.residency,
+                    model_residency=host.model_residency,
                     engine=self.engine_name_of(host) or self.config.engine,
                     last_error=host.last_error,
                 )

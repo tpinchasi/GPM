@@ -133,6 +133,8 @@ class ContainerFacts:
     #: One build per machine, published at the agent's `engine_url`: several images are several
     #: hosts in the pool's file, as for whisper.cpp.
     serves_one_model = True
+    #: Why it unloads nothing for room (D274): the container holds its build for its whole life.
+    unload_refusal = "a container build holds its model for the container's whole life; its host is always pinned (D148)"
 
     def __init__(self, settings: Any = None, *, docker_transport: Optional[httpx.AsyncBaseTransport] = None,
                  docker_config: Optional[Path] = None, hub_transport: Optional[httpx.AsyncBaseTransport] = None) -> None:

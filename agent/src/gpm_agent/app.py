@@ -41,7 +41,7 @@ from . import facts as facts_module
 from . import platform as host_platform
 from .engine_control import EngineControl
 from .engines import VllmFacts, engine_facts
-from .facts import Probes, disk, gather
+from .facts import Probes, disk, gather, machine_identity
 from .models import ModelWork, Refused
 from .ollama_cards import OllamaCards
 from .ollama_server import ANSWER_TIMEOUT_S as OLLAMA_ANSWER_TIMEOUT_S
@@ -412,6 +412,18 @@ def create_app(
 
     control = EngineControl(settings, engine, engine_client, installer) if engine is not None else None
 
+    #: The machine's identity, kept once read: it does not change while this agent runs (D273).
+    #: One not read is read again with the next facts — a probe may fail once.
+    identity: list[str] = []
+
+    def machine() -> Optional[str]:
+        if not identity:
+            found = machine_identity(probes)
+            if found is None:
+                return None
+            identity.append(found)
+        return identity[0]
+
     async def keep_running() -> None:
         """Start the engine this agent runs when the agent starts, and again whenever it stops."""
         while True:
@@ -484,6 +496,9 @@ def create_app(
         body: dict[str, Any] = {
             "agent": {"version": __version__, "protocol": PROTOCOL_VERSION},
             **gather(probes, settings.models_path),
+            # Which machine this is, as a hash (D273): the pool takes hosts that report the same
+            # one for engines sharing a machine's memory. None where it cannot be read.
+            "machine_id": machine(),
             "engine": described,
             # What the machine's owner allows, so the console can say so before anyone asks.
             "allows": {
@@ -509,6 +524,8 @@ def create_app(
         except ValueError:
             return _error(400, "bad_request", "the body must be JSON")
         try:
+            if act == "unload":
+                return JSONResponse(await work.unload(body))
             return JSONResponse(await (work.apply(body) if act == "apply" else work.delete(body)))
         except Refused as no:
             return _error(no.status, no.error, no.detail)
@@ -584,6 +601,10 @@ def create_app(
     async def delete_model(request: Request) -> JSONResponse:
         return await _models(request, "delete")
 
+    async def unload_model(request: Request) -> JSONResponse:
+        """Unload one idle model the pool named, held on demand (D274): a tag, nothing else."""
+        return await _models(request, "unload")
+
     async def heartbeat(request: Request) -> JSONResponse:
         """Postpone the dead-man timer, on a host the pool created (D63).
 
@@ -610,6 +631,8 @@ def create_app(
             # The tag travels in the body, never the path: tags contain ':' and '/'.
             Route(f"{base}/models", hold_models, methods=["PUT"]),
             Route(f"{base}/models", delete_model, methods=["DELETE"]),
+            # Unload one idle model held on demand, to give its memory back (D274); never a delete.
+            Route(f"{base}/models/unload", unload_model, methods=["POST"]),
             # Restart the engine with the owner's command; optionally after writing settings.
             Route(f"{base}/engine", engine_restart, methods=["POST"]),
             # Postpones a shutdown the pool could equally cause by going silent (D63).

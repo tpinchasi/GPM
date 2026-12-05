@@ -585,6 +585,9 @@ _ADDED_COLUMNS = {
         # per version (D143). A column of its own, so a router from before it reads on unchanged.
         ("observed", "TEXT NOT NULL DEFAULT '{}'"),
         ("residency", "TEXT NOT NULL DEFAULT 'pinned'"),
+        # The builds held otherwise than `residency` says (D272): JSON {tag: pinned|on_demand}. Empty
+        # for every host before it, which is every build held as its host's residency says.
+        ("model_residency", "TEXT NOT NULL DEFAULT '{}'"),
         # A pool may run more than one engine (D93). The default is the engine every pool ran
         # before this column existed, so a table written by an older version reads correctly.
         ("engine", "TEXT NOT NULL DEFAULT 'ollama'"),
@@ -863,6 +866,8 @@ class HostRow:
     #: request to a host whose engine does not serve the path it arrived on.
     engine: str = "ollama"
     lease_id: Optional[str] = None
+    #: The builds held otherwise than `residency` says, by tag (D272).
+    model_residency: dict[str, str] = dataclasses.field(default_factory=dict)
     provider_ref: Optional[dict[str, Any]] = None
     hourly_rate: Optional[float] = None
     last_error: Optional[str] = None
@@ -876,6 +881,18 @@ class HostRow:
     balance_out_at: Optional[float] = None
     #: Bought for a workload's burst, not its base (S19): its answers are when_full's.
     burst: bool = False
+
+
+def _model_residency(raw: Optional[str]) -> dict[str, str]:
+    """The builds held otherwise than their host's residency says (D272), as written — only
+    `pinned` and `on_demand`, so a damaged row reads as every build held as its host says."""
+    try:
+        said = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(said, dict):
+        return {}
+    return {str(tag): value for tag, value in said.items() if value in ("pinned", "on_demand")}
 
 
 def _row_to_host(row: sqlite3.Row) -> HostRow:
@@ -898,6 +915,7 @@ def _row_to_host(row: sqlite3.Row) -> HostRow:
         residency=row["residency"],
         engine=row["engine"],
         lease_id=row["lease_id"],
+        model_residency=_model_residency(row["model_residency"]),
         provider_ref=json.loads(row["provider_ref"]) if row["provider_ref"] else None,
         hourly_rate=row["hourly_rate"],
         last_error=row["last_error"],
@@ -920,8 +938,8 @@ class HostTable:
             INSERT INTO hosts (
                 host_id, kind, transport_type, priority, dial_url, state, workers,
                 capabilities, variants, resident, available, residency, engine, lease_id,
-                provider_ref, hourly_rate, last_error, updated_at, workload, observed, burst
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                provider_ref, hourly_rate, last_error, updated_at, workload, observed, burst, model_residency
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(host_id) DO UPDATE SET
                 kind=excluded.kind, transport_type=excluded.transport_type,
                 priority=excluded.priority, dial_url=excluded.dial_url,
@@ -932,7 +950,8 @@ class HostTable:
                 lease_id=excluded.lease_id,
                 provider_ref=excluded.provider_ref, hourly_rate=excluded.hourly_rate,
                 last_error=excluded.last_error, updated_at=excluded.updated_at,
-                workload=excluded.workload, observed=excluded.observed, burst=excluded.burst
+                workload=excluded.workload, observed=excluded.observed, burst=excluded.burst,
+                model_residency=excluded.model_residency
             """,
             (
                 host.host_id,
@@ -956,6 +975,7 @@ class HostTable:
                 host.workload,
                 json.dumps({tag: sorted(found) for tag, found in sorted(host.observed.items())}),
                 int(host.burst),
+                json.dumps(dict(sorted(host.model_residency.items()))),
             ),
         )
 

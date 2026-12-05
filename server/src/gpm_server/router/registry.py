@@ -272,6 +272,7 @@ class HostRegistry:
             resident=row.resident,
             available=row.available,
             residency=row.residency,
+            model_residency=dict(row.model_residency),
             engine=row.engine,
             last_error=row.last_error,
             workload=row.workload,
@@ -318,6 +319,7 @@ class HostRegistry:
         host.resident = row.resident
         host.available = row.available
         host.residency = row.residency
+        host.model_residency = dict(row.model_residency)
         host.engine = row.engine
         host.last_error = row.last_error
         host.workload = row.workload

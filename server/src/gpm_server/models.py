@@ -91,6 +91,9 @@ class Host:
     #: tag that is on disk but not loaded (the engine then loads it on first use).
     available: frozenset[str] = frozenset()
     residency: str = "pinned"
+    #: The builds held otherwise than `residency` says, by tag (D272): one model on demand on a
+    #: pinned host, or one pinned on an on-demand host.
+    model_residency: dict[str, str] = dataclasses.field(default_factory=dict)
     last_error: Optional[str] = None
     last_probe_at: Optional[float] = None
     #: Counters the router publishes for the supervisor (docs/spec/supervisor.md §1).
@@ -117,11 +120,14 @@ class Host:
 
     @property
     def servable(self) -> frozenset[str]:
-        """The tags a request may be routed here for: what is loaded on a pinned host; what is
-        on disk on an on-demand one, where the engine loads on first use."""
-        if self.residency == "on_demand":
-            return self.available | self.resident
-        return self.resident
+        """The tags a request may be routed here for: a pinned build while it is loaded; an
+        on-demand one while it is on disk, where the engine loads it on first use — each build as
+        its own residency says, else as its host's does (D272)."""
+        if not self.model_residency:
+            return self.available | self.resident if self.residency == "on_demand" else self.resident
+        on_demand = {tag for tag in self.available
+                     if self.model_residency.get(tag, self.residency) == "on_demand"}
+        return self.resident | on_demand
 
     @property
     def busy(self) -> int:

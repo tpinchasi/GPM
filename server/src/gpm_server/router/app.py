@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from .. import media, picture_links, plan_assistant, translate, video_jobs, voices
+from .. import media, picture_links, plan_assistant, refusal_figures, translate, video_jobs, voices
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -465,10 +465,6 @@ def dropped_header(names: Any) -> str:
 
 #: An engine's refusal read for the request log: at most this much of its answer.
 _REFUSAL_BYTES = 64 * 1024
-#: The figures an engine may give with a refusal for memory (D261), as the log writes them.
-_MEMORY_FIGURES = (("need_bytes", "needs"), ("available_bytes", "available"), ("reserve_bytes", "reserved"),
-                   ("kept_bytes", "kept for other requests"), ("budget_bytes", "budget"),
-                   ("counted_bytes", "counted for loaded builds"))
 
 
 def engine_refusal(status: int, body: bytes) -> dict[str, str]:
@@ -488,12 +484,9 @@ def engine_refusal(status: int, body: bytes) -> dict[str, str]:
     if isinstance(code, str) and 0 < len(code) <= 40 and code.replace("_", "").isalpha() and code.isascii() \
             and code.islower():
         said["reason"] = code
-    memory = error.get("memory")
-    if isinstance(memory, dict):
-        parts = [f"{words} {memory[key] / 1e9:.2f} GB" for key, words in _MEMORY_FIGURES
-                 if type(memory.get(key)) is int and 0 <= memory[key] < 1 << 50]
-        if parts:
-            said["detail"] = "; ".join(parts)
+    figures = refusal_figures.written(error.get("memory"))
+    if figures:
+        said["detail"] = figures
     return said
 
 

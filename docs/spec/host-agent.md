@@ -431,7 +431,8 @@ may run a request at any moment; its working memory is its figure less what it h
 of what is available.
 The reserve is `reserve_memory_gb` in the agent's settings; unset, a fifth of the machine's memory
 and at least 4 GB. Where it does not fit, this server's builds that may yield are unloaded first,
-least recently used first: only one the pool did not pin, never one serving a request (D215 (3));
+least recently used first: only one the pool did not pin — the pool pins a build where its residency
+is `pinned`, its own or the host's (D272) — never one serving a request (D215 (3));
 each gives back its figure to the budget, what it holds to the machine (counted even before the
 system shows it) and its working memory. Nothing is unloaded for a build that would not fit even
 with every such build gone. Then, if it still does not fit, it is refused as `does_not_fit`, with
@@ -439,6 +440,12 @@ the numbers — what it needs, what the budget has left and what is available be
 the loaded builds' working memory — as the build's error, never loaded. PyTorch itself is held to
 the same working set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass
 it), so a load the check let through and that grows past it fails rather than swaps.
+
+**Unloading one build when the pool asks** (D274): `POST /v1/unload` with `{model}` unloads that
+build if it is loaded, idle and not pinned, and answers what it gave back (`freed_bytes`, what it
+held idle); a build the plan pins is refused `409 pinned`, one serving a request or holding a request's
+wait is refused `409 busy`, one the plan does not name `404`. Its files stay, it stays in the plan,
+and its next request loads it again; no load or request running then is measured (D220).
 
 **A build that could never fit is not fetched** (D220): before any weights move — after the JSON
 check, when the files chosen and their sizes are known from the listing — a build whose figure is
@@ -921,6 +928,17 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
+**`machine_id`** (D273): a hash identifying the booted machine the agent runs on — the same for every
+agent on one machine, so the pool can tell which of its hosts share memory. It is sha256 of a fixed
+label, the operating system's own machine id (macOS's platform UUID, Linux's `/etc/machine-id`,
+Windows' `MachineGuid`) and the current boot's id (macOS's boot session, Linux's `boot_id`), cut to 16
+hex characters: never the id itself, of no use off the pool, and — on macOS and Linux — new after a
+reboot, so two virtual machines cloned from one image are told apart once booted (Windows gives no boot
+id the agent reads, so there it is the machine's alone). Where no id can be read it is `null`, read
+again with the next facts, and the pool treats the host as alone on its machine. Two containers on one kernel read
+the same boot id but usually different machine ids, and so as different machines: the pool then
+frees no room between them, which errs toward doing nothing.
+
 For `pytorch` (D215 (5), D220): `engine.memory` — the budget (`budget_bytes`, and `budget_from`:
 `metal` or `three quarters of memory`), the owner's reserve, what is available, what its loaded
 builds hold idle (`held_bytes`) and what the fit check counts them at (`counted_bytes`), and the
@@ -944,7 +962,8 @@ silent override in either direction.
 | May, when the pool asks | Why it is bounded |
 |---|---|
 | **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time |
-| **Load, pin, or unload a model** | To make `residency` true: `pinned` loads and pins the whole set; `on_demand` leaves loading to the engine |
+| **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
+| **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
 | **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes |
 | **Delete a model** | Only as an **explicit operator action in the console** — never by the supervisor's own reconciliation, so no configuration change, bug or pass can delete anything. The tag is typed again to confirm; a tag this pool requires on that host is refused; and the agent refuses all deletion when its own configuration says `allow_delete: false`, which the machine's owner sets and the pool cannot change |
 | **Restart the engine, apply engine settings** (parallelism, keep-alive, models held at once) | Only through a command the **operator wrote into the agent's own configuration on that host** — or, for an engine the agent runs itself (§2.3), by restarting its own process with the pool's numbers. The pool can ask for it to be run; it cannot say what it is |
@@ -1014,15 +1033,16 @@ today. The console says the agent is unreachable; nothing is inferred from its s
 
 ## 7. The protocol
 
-Seven verbs, all under `/agent/v1`, all behind the agent key. The list is closed, and a test
+Eight verbs, all under `/agent/v1`, all behind the agent key. The list is closed, and a test
 fails until it is edited on purpose to admit another.
 
 | Verb | Body | Does |
 |---|---|---|
 | `GET /facts` | — | §3 |
-| `PUT /models` | `{tags, residency, specs?}` — `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time, and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error), free disk, the owner's floor, and the surplus. A tag that failed is left alone for a minute, not retried every pass |
+| `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time, and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error), free disk, the owner's floor, and the surplus. A tag that failed is left alone for a minute, not retried every pass |
 | `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands |
 | `DELETE /models` | `{tag}` | §4's deletion, inside its bounds |
+| `POST /models/unload` | `{tag}` and nothing else (D274) | Unloads that model from memory now, if it is loaded, and answers `{tag, unloaded, freed_bytes}` — `unloaded: false` where it was not loaded. Nothing is deleted. Refused: `400 bad_tag`; `404 not_in_set` (not a tag the pool gave this host); `409 model_pinned` (pinned by the pool's residency, by the agent, or by the machine's owner — an Ollama model kept for ever); `409 model_busy` (being pulled, the agent loading a model now, or — for the `pytorch` server — serving a request); `409 cannot_unload_alone`, with the engine's reason, for an engine that cannot unload one model alone; `502 engine_refused`. The supervisor asks it only for D273's room. Per engine: Ollama — a request with `keep_alive: 0` and no prompt, on every server of the machine (§2.4), which Ollama carries out once the model's running requests end; `pytorch` — its server's `/v1/unload`; whisper.cpp — refused, one model is held for the life of the process; ONNX — refused, the server holds the whole set and would be restarted without it; vLLM and a container — refused, the model is the process |
 | `POST /heartbeat` | — | Touches the dead-man timer's file on a host the pool created (D63). No body, and no other bound: it can only *postpone* a shutdown the pool could equally cause by going silent. A machine nobody rented carries no timer, and the verb says so |
 | `PUT /engine/version` | `{version, switch}` and nothing else — `version` is `latest` or a version in the engine's own form; `switch` is a boolean (D151) | Works toward that version in the background — resolving, fetching or building, checking, staging — and answers **at once**, even to a switch, with `engine.install` (§2.3). `switch: true` starts the staged version, or the previous one when that is the version named — a rollback — in the background. Refused: `403 installs_not_allowed` unless the owner set `install_engines: true`; `409 busy` (a switch running), `not_staged`, `foreign_engine` (an engine it did not start holds the port), `older_than_running` (older than the version running, and not the one before it); `400` for anything else in the body |
 | `POST /engine` | `{settings}` — `null`, or `{workers, models_held, context?, cards_per_copy?}` as bounded whole numbers; `cards_per_copy` is 1, 2, 4 or 8, and refused for an engine that cannot split a model (D114) | Writes the engine's start-up environment to the file the owner named, if it changed; runs the owner's restart command; waits for the engine to answer; reports the exit code, the tail of the output, and whether the engine came back — or, for an engine the agent runs itself (§2.3), stores the numbers beside its versions and restarts its own server with them |

@@ -353,6 +353,47 @@ async def test_the_plan_says_the_builds_classes_inputs_memory_and_residency(tmp_
     assert engine._plan()["builds"][TAG]["pinned"] is False
 
 
+async def test_each_build_is_pinned_in_the_plan_as_its_own_residency_says(tmp_path):
+    """D272: only a build the pool holds on demand may yield to another's load (D215 (3)), whatever
+    the rest of the set is held as."""
+    engine = await fetched_engine(tmp_path)
+    engine.set_residency("pinned", {TAG: "on_demand"})
+    assert engine._plan()["builds"][TAG]["pinned"] is False
+    engine._wanted = set()  # never held: an on-demand build is planned all the same, to load on request
+    assert TAG in engine._plan()["builds"]
+    engine.set_residency("on_demand", {TAG: "pinned"})
+    assert TAG not in engine._plan()["builds"], "a pinned build is planned once the agent holds it"
+    engine._wanted = {TAG}
+    assert engine._plan()["builds"][TAG]["pinned"] is True
+
+
+@pytest.mark.parametrize(("status", "body", "outcome"), [
+    (200, {"unloaded": True, "freed_bytes": 7 * GB}, {"unloaded": True, "freed_bytes": 7 * GB}),
+    (409, {"error": {"type": "busy", "message": "drawer has a request in it"}}, "model_busy"),
+    (409, {"error": {"type": "pinned", "message": "drawer is held pinned"}}, "model_pinned"),
+])
+async def test_the_agent_unloads_a_build_through_the_servers_own_unload(tmp_path, monkeypatch, status, body, outcome):
+    from gpm_agent.engines import UnloadRefused
+
+    engine = engine_for(tmp_path)
+    monkeypatch.setattr(engine, "_current", lambda: {"pid": 1})
+    monkeypatch.setattr(engine, "_alive", lambda record: True)
+    asked = []
+
+    def answer(request):
+        asked.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(status, json=body)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://server") as c:
+        if isinstance(outcome, dict):
+            assert await engine.unload(c, TAG) == outcome
+        else:
+            with pytest.raises(UnloadRefused) as refused:
+                await engine.unload(c, TAG)
+            assert refused.value.error == outcome
+    assert asked == [("/v1/unload", {"model": TAG})]
+
+
 async def test_the_pools_figure_stands_unless_the_machine_measured_more_in_that_precision(tmp_path):
     """D219 (4): a measurement is taken after one small made-up input, so it only ever raises what a
     build is taken to need; it is kept by the build's files and its precision."""

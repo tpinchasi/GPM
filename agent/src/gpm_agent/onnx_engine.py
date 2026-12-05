@@ -158,6 +158,11 @@ class OnnxFacts:
     fetches_without_engine = True
     loads_by_restart = False
     splits_across_cards = False
+    #: Why it unloads nothing for room (D274): its server holds every build it was started with,
+    #: and leaving one out means starting it again — every build dropped and reloaded, the requests
+    #: of the others cut — on a host that is always pinned (D148).
+    unload_refusal = ("the ONNX server holds every build it was started with: one cannot be unloaded without "
+                      "restarting it and reloading the rest, and its host is always pinned (D148)")
 
     def __init__(self, settings: Any = None, *, hub_transport: Optional[httpx.AsyncBaseTransport] = None) -> None:
         self.settings = settings

@@ -465,6 +465,36 @@ How a host holds what it was given is its **residency** policy, set per host:
 Hosts the pool creates are always `pinned`: it configures them, so it sets this at creation.
 On the others the policy is verified by test-connection and every probe.
 
+**A model may say its own residency (D272).** Where a host names its models (`models_per_host:
+declared`), an entry is a model's name or `{name, residency}`; a model whose entry says none is held
+as the host's `residency` says, so a file of plain names reads as it always did (one build that two
+of a host's models name, held two ways, is held pinned):
+
+```yaml
+- id: mac-pytorch
+  residency: on_demand          # the default for its models
+  models:
+    - name: flux-3-image-klein  # pinned: loaded and kept, never unloaded for room
+      residency: pinned
+    - voxcpm2                   # on demand, as the host says
+```
+
+Each build is then held, verified and routed by its own residency: the host is `ready` while every
+pinned build is loaded and every on-demand one is on disk; a request is routed to it for a pinned
+build only while that build is loaded, for an on-demand one while it is on disk; and the agent loads
+and pins the pinned builds and leaves the others to the engine. The host table publishes, beside the
+host's `residency`, the builds held otherwise (`model_residency`, by tag), which the router reads. An
+engine that cannot load a model on first use (whisper.cpp, ONNX, a container — D148) takes no model
+on demand, as it takes no host on demand. Where every host holds the whole set (`all`) a host names no
+models, and its residency is its models'.
+
+**Room across the engines of one machine (D273).** Several hosts may share one machine — on a Mac,
+Ollama, whisper.cpp and the `pytorch` engine, each with its own agent — and each engine unloads only
+its own models. When one of them refuses a request `does_not_fit`, the supervisor unloads idle
+on-demand models of the machine's other hosts until the refusal's shortfall is covered (supervisor
+§3.3). Only an on-demand model is ever unloaded for room: pinning a model is how an operator keeps
+it out of this.
+
 On a machine running **one Ollama server per card** (D190, D192), what the pool reads — loaded, on
 disk, healthy — is the router's answer for the machine: a model is loaded only once **every** server
 holds it, and the host answers only while every server does. Under `pinned` the agent pins each

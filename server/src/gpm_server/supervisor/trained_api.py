@@ -208,7 +208,8 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
                 text = set_values(text, (), {"catalog": {name: {"variants": [written]}}})
             text = set_values(text, ("pool",), {"model_set": [*config.pool.model_set, name]})
             for host_id in hosts:
-                text = set_in_list_item(text, "hosts", "id", host_id, {"models": [*(known[host_id].models or []), name]})
+                text = set_in_list_item(text, "hosts", "id", host_id, {
+                    "models": known[host_id].models_as_written([*(known[host_id].models or []), name])})
             if profile is not None:
                 text = with_profile(text, name, *profile)
         except CannotEdit as exc:

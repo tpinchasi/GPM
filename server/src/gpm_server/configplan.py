@@ -243,6 +243,16 @@ def plan_changes(
                 detail = (f"host {host_id!r} becomes pinned: it is routable only while the whole model set is loaded, "
                           "and leaves routing at the next probe if it is not")
             changes.append(Change("host_residency", detail))
+        for name in sorted(set(candidate.models_held_by(new)) & set(current.models_held_by(old))):
+            was, now = old.residency_of(name), new.residency_of(name)
+            # A model following its host's residency is said by `host_residency` above.
+            if was != now and (name in old.model_residency or name in new.model_residency):
+                changes.append(Change("model_residency", (
+                    f"host {host_id!r} holds {name!r} on demand: it is routable for it once it is on disk, its "
+                    "engine loads it on first use and may unload it, and the pool may unload it for room (D272, D273)"
+                    if now == "on_demand" else
+                    f"host {host_id!r} holds {name!r} pinned: loaded and kept loaded, never unloaded for room, "
+                    "and routable for it only while it is loaded (D272)")))
         if old.models != new.models:
             changes.append(Change("host_models", _host_models_words(host_id, current.models_held_by(old),
                                                                     candidate.models_held_by(new), new)))
@@ -398,7 +408,7 @@ _EXPLAINED = (
     "rented.offer_policy.max_download_per_gb", "rented.offer_policy.min_disk_gb",
     "capacity_profiles",
 )
-_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models")
+_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models", "model_residency")
 
 
 def _leaves(value: Any, path: str = "") -> dict[str, Any]:

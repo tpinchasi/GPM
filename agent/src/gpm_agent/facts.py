@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import hashlib
 import os
 import platform
 import re
@@ -277,6 +278,47 @@ def derive_capabilities(found: Optional[list[dict[str, Any]]]) -> Optional[list[
     if found is None:
         return None
     return sorted({entry["kind"] for entry in found})
+
+
+#: What a machine id looks like as the systems keep it: a UUID or 32 hex digits, nothing longer.
+_MACHINE_ID = re.compile(r"^[0-9A-Fa-f-]{16,64}$")
+_PLATFORM_UUID = re.compile(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]{16,64})"')
+#: Mixed into the hash, so the identity the pool sees is GPM's own and matches no other use of the
+#: machine's id; changing it would make every machine look new.
+_MACHINE_SALT = b"gpm-machine-identity-v1:"
+
+
+def machine_identity(probes: Probes) -> Optional[str]:
+    """Which machine this is, so the pool can tell engines that share its memory (D273): a hash of
+    the machine's own id and of this boot — 16 hex digits, the same for every agent on the machine
+    while it runs, saying nothing of the machine itself. None where no id can be read: such a host
+    is never taken to share its machine.
+
+    The id: on macOS the platform UUID (`ioreg`), on Linux `/etc/machine-id` (or D-Bus's copy), on
+    Windows the registry's `MachineGuid`. The boot (macOS's boot session, Linux's boot id) is mixed
+    in where it can be read, so two machines cloned from one image with the same id are told apart.
+    Two containers on one kernel, each with an id of its own, are taken for two machines: the error
+    that unloads nothing."""
+    system = probes.system()
+    found: Optional[str] = None
+    boot: Optional[str] = None
+    if system == "Darwin":
+        match = _PLATFORM_UUID.search(probes.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]) or "")
+        found = match.group(1) if match else None
+        boot = probes.run(["sysctl", "-n", "kern.bootsessionuuid"])
+    elif system == "Windows":
+        said = probes.run(["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"]) or ""
+        words = [w for w in said.split() if _MACHINE_ID.match(w)]
+        found = words[-1] if words else None
+    else:
+        found = probes.read("/etc/machine-id") or probes.read("/var/lib/dbus/machine-id")
+        boot = probes.read("/proc/sys/kernel/random/boot_id")
+    found = (found or "").strip()
+    if not _MACHINE_ID.match(found):
+        return None
+    boot = (boot or "").strip()
+    mixed = found.lower() + (":" + boot.lower() if _MACHINE_ID.match(boot) else "")
+    return hashlib.sha256(_MACHINE_SALT + mixed.encode()).hexdigest()[:16]
 
 
 def gather(probes: Probes, models_path: str) -> dict[str, Any]:

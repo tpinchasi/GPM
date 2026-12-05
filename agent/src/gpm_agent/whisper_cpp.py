@@ -380,6 +380,11 @@ class WhisperCppFacts:
     #: One build at a time: the server serves the one file it was started with, so a desired set
     #: naming two would restart it with each in turn on every pass. Refused in the models verb.
     serves_one_model = True
+    #: Why it unloads nothing for room (D274): its server holds the one file it was started with
+    #: for the life of its process, and its host is always pinned (D148) — stopping it would take
+    #: the host out of service, not free an idle model.
+    unload_refusal = ("whisper.cpp holds its one model for the life of its server, which is always pinned "
+                      "(D148): stopping it would take the host out of service, so nothing is unloaded for room")
 
     def __init__(
         self, settings: Any = None, *, hub_transport: Optional[httpx.AsyncBaseTransport] = None

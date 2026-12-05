@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
-from .engines import EngineRefused, OllamaFacts, cloud_tag
+from .engines import EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
 
 #: A model tag: a name, optionally namespaced, optionally versioned. Never a URL, a path with
 #: dots leading out of anywhere, or anything with a scheme — those are refused before the
@@ -61,6 +61,12 @@ def valid_tag(tag: Any) -> bool:
 class Desired:
     tags: tuple[str, ...] = ()
     residency: str = "on_demand"
+    #: The builds held otherwise than `residency` says, by tag (D272).
+    residency_of: dict[str, str] = dataclasses.field(default_factory=dict)
+
+    def pinned(self, tag: str) -> bool:
+        """Whether the pool holds this build pinned: as its own residency says, else the set's."""
+        return self.residency_of.get(tag, self.residency) == "pinned"
 
 
 class ModelWork:
@@ -134,6 +140,10 @@ class ModelWork:
                           "machine; this agent holds only models on its own disk")
         if residency not in ("pinned", "on_demand"):
             raise Refused(400, "bad_residency", "residency must be pinned or on_demand")
+        residency_of = body.get("residency_of") or {}
+        if not isinstance(residency_of, dict) or not all(
+                tag in tags and said in ("pinned", "on_demand") for tag, said in residency_of.items()):
+            raise Refused(400, "bad_residency", "residency_of names builds of the desired set, each pinned or on_demand")
         if getattr(self.engine, "serves_one_model", False) and len(set(tags)) > 1:
             # Holding each in turn would restart its server on every pass, serving none for long.
             raise Refused(
@@ -156,10 +166,13 @@ class ModelWork:
                 self.engine.set_specs({tag: checker(tag, said) for tag, said in specs.items()})
             except ValueError as exc:
                 raise Refused(400, "bad_specs", str(exc)) from exc
-        self.desired = Desired(tuple(sorted(set(tags))), residency)
+        self.desired = Desired(tuple(sorted(set(tags))), residency,
+                               {tag: said for tag, said in residency_of.items() if said != residency})
         told = getattr(self.engine, "set_residency", None)
         if told is not None:
-            told(residency)  # an engine whose server loads on request serves under either (D216)
+            # An engine whose server loads on request serves under either (D216), each build as
+            # its own residency says (D272).
+            told(residency, dict(self.desired.residency_of))
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._work(), name="gpm-agent:models")
         return await self.snapshot()
@@ -185,6 +198,34 @@ class ModelWork:
         self._remember()
         return await self.snapshot()
 
+    async def unload(self, body: Any) -> dict[str, Any]:
+        """Unload one idle model, to give its memory back to the machine (D274): only a build the
+        pool named for this machine, held on demand, serving no request — and nothing deleted from
+        disk. Its engine loads it again on its next request, as it would after its own eviction."""
+        tag = body.get("tag") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or set(body) != {"tag"} or not (
+                getattr(self.engine, "valid_tag", None) or valid_tag)(tag):
+            raise Refused(400, "bad_tag", "name one plain model tag to unload, and nothing else")
+        if tag not in self.desired.tags:
+            raise Refused(404, "not_in_set", f"{tag} is not in the model set the pool asked this machine to hold; "
+                          "only those are the pool's to unload")
+        unloader = getattr(self.engine, "unload", None)
+        if unloader is None:
+            raise Refused(409, "cannot_unload_alone", getattr(
+                self.engine, "unload_refusal", f"{self.engine.name} cannot unload one model on its own"))
+        if self.desired.pinned(tag) or tag in self.pinned_by_agent:
+            raise Refused(409, "model_pinned", f"{tag} is held pinned here; only a model held on demand is unloaded")
+        if (self.pulling and self.pulling["tag"] == tag) or (self._loading is not None and not self._loading.done()):
+            raise Refused(409, "model_busy", f"{tag} cannot be unloaded while this agent fetches or loads a model")
+        try:
+            done = await unloader(self.client, tag)
+        except UnloadRefused as no:
+            raise Refused(409, no.error, str(no)) from no
+        except (EngineRefused, httpx.HTTPError) as exc:
+            raise Refused(502, "engine_refused", str(exc) or type(exc).__name__) from exc
+        return {"tag": tag, "unloaded": bool(done.get("unloaded")), "freed_bytes": done.get("freed_bytes"),
+                **({"detail": str(done["detail"])[:300]} if done.get("detail") else {})}
+
     async def snapshot(self) -> dict[str, Any]:
         state = await self.engine.describe(self.client)
         on_disk = {m["tag"]: m.get("size_bytes") for m in state.get("models_on_disk", [])}
@@ -199,6 +240,7 @@ class ModelWork:
             # when it is started again (D97). The pool reads this and asks for the restart.
             "loads_by_restart": restarts,
             "residency": self.desired.residency,
+            "residency_of": dict(self.desired.residency_of),
             "busy": any(
                 task is not None and not task.done() for task in (self._task, self._loading)
             ),
@@ -210,6 +252,7 @@ class ModelWork:
                     "on_disk": tag in on_disk,
                     "size_bytes": on_disk.get(tag),
                     "loaded": tag in loaded,
+                    "residency": "pinned" if self.desired.pinned(tag) else "on_demand",
                     "pinned_by_agent": tag in self.pinned_by_agent,
                     "pulling": dict(self.pulling) if self.pulling and self.pulling["tag"] == tag else None,
                     # Downloaded, and waiting for the engine to be started with it — the normal
@@ -259,7 +302,7 @@ class ModelWork:
 
         def wants_loading(tag: str) -> bool:
             return (
-                self.desired.residency == "pinned"
+                self.desired.pinned(tag)
                 and tag in on_disk
                 and not (tag in loaded and tag in self.pinned_by_agent)
                 and self._may_retry(tag)
@@ -312,10 +355,10 @@ class ModelWork:
         if stale:
             self.pinned_by_agent -= stale
             self._remember()
-        # Release what this agent pinned and should no longer hold: everything under
-        # on_demand, and anything that left the set. Only if loaded — releasing loads.
+        # Release what this agent pinned and should no longer hold: every build held on demand
+        # (D272), and anything that left the set. Only if loaded — releasing loads.
         for tag in sorted(self.pinned_by_agent):
-            if self.desired.residency == "on_demand" or tag not in self.desired.tags:
+            if not self.desired.pinned(tag) or tag not in self.desired.tags:
                 if tag in held_anywhere:
                     await self._hold(tag, pinned=False)
                 self.pinned_by_agent.discard(tag)
@@ -329,8 +372,8 @@ class ModelWork:
             # serving the set under `on_demand` too; any other serves nothing it was not told to hold.
             serves_on_request = bool(getattr(self.engine, "loads_on_request", False))
             try:
-                await keep_only(self.client, self.desired.tags if self.desired.residency == "pinned" or serves_on_request
-                                else ())
+                await keep_only(self.client, tuple(tag for tag in self.desired.tags
+                                                   if serves_on_request or self.desired.pinned(tag)))
             except (EngineRefused, httpx.HTTPError, OSError):
                 pass  # still running, and listed as surplus and loaded; tried again next pass
 
