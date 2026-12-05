@@ -59,39 +59,42 @@ class FakePredictServer:
     async def _video(self, body: dict[str, Any]) -> Response:
         """A clip, as the `text-to-video` task's runner is to answer one (S25): a step event a line
         on the held connection, then the clip — or one of the ways an engine fails."""
+        # Read once, as the request arrives: a test that changes the mode once it sees a request
+        # asked changes the next request's, never this one's halfway through its stream.
+        mode = self.video_mode
         self.video_asked += 1
         clip = {"outputs": {"video": base64.b64encode(self.video_clip).decode(), "format": self.video_format,
                             "frames": body["inputs"]["frames"], "seed": 7}}
-        if self.video_mode == "refuse":
+        if mode == "refuse":
             return JSONResponse({"error": {"message": "frames is from 1 to 121", "type": "bad_input"}}, status_code=400)
-        if self.video_mode == "crash":
+        if mode == "crash":
             return JSONResponse({"error": "the server fell over"}, status_code=500)
-        if self.video_mode == "whole":
+        if mode == "whole":
             self.video_made += 1
             return JSONResponse({"model": body.get("model"), **clip})
 
         async def lines():
             try:
-                if self.video_mode == "silent":
+                if mode == "silent":
                     while not self.video_gate.is_set():
                         await asyncio.sleep(0.02)
                 for step in range(1, self.video_steps + 1):
                     yield json.dumps({"step": step, "steps": self.video_steps}).encode() + b"\n"
                     if step == 1:
-                        if self.video_mode == "drop":
+                        if mode == "drop":
                             raise RuntimeError("the machine went away")
                         while not self.video_gate.is_set():
                             await asyncio.sleep(0.02)
                             yield b"{}\n"  # a keep-alive
                     await asyncio.sleep(self.video_step_delay_s)
-                if self.video_mode == "error":
+                if mode == "error":
                     yield json.dumps({"error": {"message": "out of memory at frame 9"}}).encode() + b"\n"
                     return
-                if self.video_mode == "no_room":
+                if mode == "no_room":
                     yield json.dumps({"error": {"message": "does_not_fit: a clip needs 20 GB",
                                                 "type": "does_not_fit"}}).encode() + b"\n"
                     return
-                if self.video_mode == "junk":
+                if mode == "junk":
                     yield b"this is not json\n"
                     return
                 self.video_made += 1

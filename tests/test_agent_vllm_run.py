@@ -258,12 +258,20 @@ class Machine:
         return [argv for argv, _ in self.ran if "vllm-start" in argv]
 
     async def serving(self) -> Optional[set[str]]:
+        """What the router says it serves — given up to ten seconds to answer at all, since on a
+        busy machine a router just started may not answer at once; None if it never does."""
+        deadline = time.monotonic() + 10
         async with httpx.AsyncClient(base_url=self.url, timeout=3) as http:
-            try:
-                answer = await http.get("/v1/models")
-            except httpx.HTTPError:
-                return None
-        return {m["id"] for m in answer.json()["data"]} if answer.status_code == 200 else None
+            while True:
+                try:
+                    answer = await http.get("/v1/models")
+                    if answer.status_code == 200:
+                        return {m["id"] for m in answer.json()["data"]}
+                except httpx.HTTPError:
+                    pass
+                if time.monotonic() >= deadline:
+                    return None
+                await asyncio.sleep(0.1)
 
     async def close(self) -> None:
         vllm_launch.stop(self.models, grace_s=5)

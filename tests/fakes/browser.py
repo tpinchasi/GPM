@@ -125,10 +125,15 @@ class Page:
         raise AssertionError(f"timed out after {within:g}s waiting for {what or expression}")
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def _devtools_port(profile: str) -> Optional[int]:
+    """The port the browser chose for itself, from the file it writes in its profile once it
+    listens — so no port is picked here and let go for another socket to take first."""
+    try:
+        with open(os.path.join(profile, "DevToolsActivePort"), encoding="utf-8") as said:
+            first = said.readline().strip()
+    except OSError:
+        return None
+    return int(first) if first.isdigit() else None
 
 
 @contextlib.contextmanager
@@ -137,14 +142,13 @@ def open_page(url: str) -> Iterator[Page]:
     browser = a_browser()
     if browser is None:
         raise RuntimeError("no browser here")
-    port = _free_port()
     # Leftovers in a profile that is only being thrown away are not a failure: Chrome's helper
     # processes can still be writing to it for a moment after the browser itself has gone. Seen
     # in CI, where the test passed and then failed deleting the profile — once in three runs.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         process = subprocess.Popen(
             [browser, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}",
-             f"--remote-debugging-port={port}", "about:blank"],
+             "--remote-debugging-port=0", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             # Its own process group, so stopping it stops its renderer and GPU helpers too.
             start_new_session=True,
@@ -154,6 +158,10 @@ def open_page(url: str) -> Iterator[Page]:
             deadline = time.monotonic() + 60
             target = None
             while target is None and time.monotonic() < deadline:
+                port = _devtools_port(profile)
+                if port is None:
+                    time.sleep(0.2)
+                    continue
                 try:
                     targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2))
                     target = next((t for t in targets if t.get("type") == "page"), None)
