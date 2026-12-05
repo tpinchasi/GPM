@@ -2,13 +2,13 @@
 /* The GPM console.
  *
  * One more client of the control API: every button here is a call the `pool` CLI can also
- * make. No framework and no build step — the whole page is this file, index.html and
- * console.css, served by the supervisor.
+ * make. No framework and no build step — the whole page is this file, index.html,
+ * console.css and provider-icons.js (the providers' marks, as data), served by the supervisor.
  *
  * The admin key goes out as an Authorization header on each call, never in a URL or a cookie.
  * It is kept for this tab (sessionStorage: a reload keeps it, closing the tab forgets it), or —
  * when the operator ticks "Keep me signed in" — for this browser until Sign out (localStorage).
- * The page's Content-Security-Policy lets no script run here but this file (D137).
+ * The page's Content-Security-Policy lets no script run here but the console's own (D137).
  */
 
 let ADMIN_KEY = null;
@@ -1005,20 +1005,32 @@ const providersView = { tests: {}, data: null, secrets: [], focus: null, opened:
 // Hues far enough apart that two providers' lettermarks never read as one.
 const LETTERMARK_HUES = [215, 160, 275, 25, 340, 190, 45, 120];
 
-// A plug-in's own icon is drawn as an image — never as markup, so it can run nothing. Without
-// one, a lettermark in a colour fixed by the provider's name.
-function providerIcon(p, size = 40) {
+// The providers' own marks the console carries (provider-icons.js, D276), by plug-in type and
+// by hosted preset. Without that file every provider still has its lettermark.
+const BRAND_MARKS = typeof PROVIDER_ICONS === "undefined" ? { rented: {}, hosted: {} } : PROVIDER_ICONS;
+
+// A provider's icon, the size of the text it stands beside, and hidden from a screen reader: the
+// provider's name is always written next to it. A plug-in's own icon first — drawn as an image,
+// never as markup, so it can run nothing — then the provider's mark carried with the console,
+// then a lettermark in a circle. Nothing is loaded from another site (D276). `p` is a plug-in or
+// an account (`type`, `icon`, `display_name`), or a hosted API (`preset`, `display_name`).
+function providerIcon(p) {
   const name = p.display_name || p.type || "?";
   if (p.icon) {
-    return el("img", { class: "provider-icon", width: size, height: size, alt: "",
+    return el("img", { class: "provider-icon", alt: "", "aria-hidden": "true",
       src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.icon)}` });
   }
-  if (p.icon_url && p.icon_url.startsWith("https://")) {
-    // The provider's own logo, from its site: no referrer sent, and the lettermark if it fails.
-    const img = el("img", { class: "provider-icon", width: size, height: size, alt: "", src: p.icon_url,
-      referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => img.replaceWith(providerIcon({ ...p, icon_url: null }, size)), { once: true });
-    return img;
+  const hosted = "preset" in p;
+  const marks = (hosted ? BRAND_MARKS.hosted : BRAND_MARKS.rented) || {};
+  const key = hosted ? p.preset : p.type;
+  const mark = typeof key === "string" && Object.prototype.hasOwnProperty.call(marks, key) ? marks[key] : null;
+  if (mark) {
+    // A fill is the text's colour, one colour, or [light, dark]: one for each surface.
+    const path = ([colour, d]) => (Array.isArray(colour)
+      ? svg("path", { d, class: "themed", style: `--light:${colour[0]};--dark:${colour[1]}` })
+      : svg("path", { d, fill: colour }));
+    return el("span", { class: "provider-icon", "aria-hidden": "true" },
+      svg("svg", { viewBox: mark.box, focusable: "false", "fill-rule": mark.evenodd ? "evenodd" : undefined }, mark.paths.map(path)));
   }
   // "Lambda Cloud" → LC, "RunPod" → RP, "Vast.ai" → V.
   // Only words that start with a letter or digit: "OpenAI (ChatGPT)" → OA, not O(.
@@ -1028,9 +1040,11 @@ function providerIcon(p, size = 40) {
   let turn = 0;
   for (const c of String(p.type || name)) turn = (turn * 31 + c.charCodeAt(0)) % 997;
   const hue = LETTERMARK_HUES[turn % LETTERMARK_HUES.length];
-  return el("div", { class: "provider-icon lettermark", "aria-hidden": "true",
-    style: `--hue:${hue};width:${size}px;height:${size}px;font-size:${Math.round(size * (letters.length > 1 ? 0.38 : 0.48))}px` },
-  letters.toUpperCase());
+  return el("span", { class: "provider-icon lettermark", "aria-hidden": "true" },
+    svg("svg", { viewBox: "0 0 24 24", focusable: "false" },
+      svg("circle", { cx: "12", cy: "12", r: "12", fill: `hsl(${hue}, 60%, 40%)` }),
+      svg("text", { x: "12", y: "12", "text-anchor": "middle", "dominant-baseline": "central", fill: "#fff",
+        "font-size": letters.length > 1 ? "10" : "13", "font-weight": "700" }, letters.toUpperCase())));
 }
 
 const providerLabel = (p) => (p.display_name && p.display_name !== p.connection ? `${p.display_name} (${p.connection})` : p.connection);
@@ -1232,9 +1246,9 @@ function providerCard(p, data) {
   }
   return el("article", { class: `panel provider-card${p.enabled ? "" : " is-off"}`, "data-connection": p.connection,
     "aria-labelledby": `provider-${p.connection}` },
-    el("header", { class: "provider-head" }, providerIcon(p),
+    el("header", { class: "provider-head" },
       el("div", { class: "provider-title" },
-        el("h2", { id: `provider-${p.connection}` }, p.display_name || p.type),
+        el("h2", { id: `provider-${p.connection}` }, providerIcon(p), p.display_name || p.type),
         el("div", { class: "muted mono" }, `${p.connection === p.type ? p.type : `${p.connection} · ${p.type}`} · rents machines`)),
       el("span", { class: `pill status ${health.tone}`, role: "status" }, health.label)),
     el("div", { class: "kv provider-facts" },
@@ -1427,7 +1441,7 @@ function providerDialog() {
   return { dialog, opening: providersView.opened };
 }
 
-const dialogTitle = (text) => el("h2", { id: "provider-dialog-title" }, text);
+const dialogTitle = (...parts) => el("h2", { id: "provider-dialog-title" }, ...parts);
 
 let secretCount = 0;
 function secretField(label, hint) {
@@ -1492,7 +1506,7 @@ function credentialDialog(p, data) {
     } catch (error) { refill(result, el("p", { class: "error" }, error.message)); }
   };
   fill(form,
-    el("header", { class: "provider-head" }, providerIcon(p, 32), dialogTitle(`${stored ? "Replace" : "Type in"} the credential for ${providerLabel(p)}`)),
+    el("header", { class: "provider-head" }, dialogTitle(`${stored ? "Replace" : "Type in"} the credential for `, providerIcon(p), providerLabel(p))),
     p.holds ? el("p", { class: "muted" }, `The pool holds ${p.holds} host(s) or volume(s) here, so the new credential must see them — a key to another account is refused.`) : null,
     secret.node,
     result,
@@ -1540,7 +1554,7 @@ function editProviderDialog(p) {
     }
   };
   fill(form,
-    el("header", { class: "provider-head" }, providerIcon(p, 32), dialogTitle(`Settings for ${providerLabel(p)}`)),
+    el("header", { class: "provider-head" }, dialogTitle("Settings for ", providerIcon(p), providerLabel(p))),
     el("div", { class: "field" }, el("label", { for: "provider-prior" }, "Interruptions expected per hour"), prior,
       el("small", { id: "provider-prior-hint", class: "muted" }, "For a machine with no history here, how often an interruptible host is taken away. Empty uses the pool's default.")),
     el("div", { class: "field" }, el("label", { for: "provider-settings" }, "Plug-in settings"), settings,
@@ -1578,8 +1592,7 @@ function providerChoices({ rented, hosted }) {
 
 function pluginTile(p, { chosen = false, busy = false, onclick }) {
   return el("button", { type: "button", class: `plugin-tile${chosen ? " chosen" : ""}`, disabled: busy || undefined, onclick },
-    providerIcon(p, 36),
-    el("div", {}, el("strong", {}, p.display_name),
+    el("div", {}, el("strong", {}, providerIcon(p), p.display_name),
       el("div", { class: "muted small-text" }, busy === p.type ? "Loading…"
         : p.loaded ? p.type : `Separate package ${p.package}${p.version ? ` ${p.version}` : ""}. Choosing it loads its code into the pool.`),
       p.loaded ? capabilityRows(p.capabilities, { compact: true }) : null));
@@ -1587,8 +1600,7 @@ function pluginTile(p, { chosen = false, busy = false, onclick }) {
 
 function presetTile(p, { chosen = false, onclick }) {
   return el("button", { type: "button", class: `plugin-tile${chosen ? " chosen" : ""}`, onclick },
-    providerIcon({ display_name: p.name }, 36),
-    el("div", {}, el("strong", {}, p.name),
+    el("div", {}, el("strong", {}, providerIcon({ preset: p.id, display_name: p.name }), p.name),
       el("div", { class: "muted small-text" }, p.custom ? p.note : `${hostedFormat(p.engine)} format${p.note ? ` — ${p.note}` : ""}`)));
 }
 
@@ -1649,7 +1661,7 @@ function addProviderDialog(data, plugin = null) {
       draft.problem = null; draft.step = 3; draft.tested = null; draw(); test();
     };
     fill(form,
-      el("header", { class: "provider-head" }, providerIcon(p, 32), el("div", {}, el("strong", {}, p.display_name), capabilityRows(p.capabilities, { compact: true }))),
+      el("header", { class: "provider-head" }, el("div", {}, el("strong", {}, providerIcon(p), p.display_name), capabilityRows(p.capabilities, { compact: true }))),
       el("div", { class: "field" }, el("label", { for: "provider-name" }, "Name in this pool"), name,
         el("small", { id: "provider-name-hint", class: "muted" }, "How hosts, spend and decisions name this account. It cannot be reused for another provider later.")),
       p.takes_credential
@@ -1728,7 +1740,7 @@ function addProviderDialog(data, plugin = null) {
       : secret.input.value.trim() ? "typed in — kept by the supervisor, never shown again" : "from the supervisor's environment";
     return [
       el("div", { class: "kv" },
-        el("div", { class: "k" }, "provider"), el("div", {}, draft.plugin.display_name),
+        el("div", { class: "k" }, "provider"), el("div", {}, providerIcon(draft.plugin), draft.plugin.display_name),
         el("div", { class: "k" }, "name"), el("div", { class: "mono" }, draft.name),
         el("div", { class: "k" }, "credential"), el("div", {}, credential)),
       el("label", { class: "pick option", for: "provider-on" }, on, "Search and rent from it now"),
@@ -1741,7 +1753,8 @@ function addProviderDialog(data, plugin = null) {
   function draw() {
     if (!current() && draft.step !== 1) return;
     const body = draft.step === 1 ? choose() : draft.step === 2 ? account() : draft.step === 3 ? testing() : saving();
-    refill(dialog, dialogTitle(draft.step === 1 ? "Add a provider" : `Add a provider — ${draft.plugin.display_name}`), stepper(), ...body.filter(Boolean));
+    refill(dialog, draft.step === 1 ? dialogTitle("Add a provider")
+      : dialogTitle("Add a provider — ", providerIcon(draft.plugin), draft.plugin.display_name), stepper(), ...body.filter(Boolean));
     if (draft.step === 2) (dialog.querySelector("input[data-secret]") || dialog.querySelector("#provider-name"))?.focus();
   }
   dialog.showModal();
@@ -1927,9 +1940,9 @@ function hostedCard(h, data) {
     el("button", { class: "small danger", onclick: (e) => removeHosted(e.target, h) }, "Remove")];
   return el("article", { class: `panel provider-card hosted-card${h.disabled ? " is-off" : ""}`, "data-hosted": h.id,
     "aria-labelledby": `hosted-${h.id}` },
-    el("header", { class: "provider-head" }, providerIcon({ display_name: name }),
+    el("header", { class: "provider-head" },
       el("div", { class: "provider-title" },
-        el("h2", { id: `hosted-${h.id}` }, name),
+        el("h2", { id: `hosted-${h.id}` }, providerIcon({ preset: h.preset, display_name: name }), name),
         el("div", { class: "muted mono" }, `${h.provider ? `${h.id} · ` : ""}hosted API, ${h.format} format`)),
       el("span", { class: `pill status ${health.tone}`, role: "status" }, health.label)),
     el("div", { class: "kv provider-facts" },
@@ -2005,7 +2018,7 @@ function hostedSettingsDialog(h) {
     }
   };
   fill(form,
-    el("header", { class: "provider-head" }, providerIcon({ display_name: name }, 32), dialogTitle(`Settings for ${name}`)),
+    el("header", { class: "provider-head" }, dialogTitle("Settings for ", providerIcon({ preset: h.preset, display_name: name }), name)),
     el("div", { class: "field" }, el("label", { for: "hosted-settings-workers" }, "Requests at once"), workers,
       el("small", { id: "hosted-settings-workers-hint", class: "muted" },
         "The most this pool sends it at the same time; more wait their turn. The provider's own rate limits still apply. Takes effect at once.")),
@@ -2331,7 +2344,7 @@ function addHostedDialog(data, preset = null) {
       draft.problem = null; draft.step = 3; draft.tested = null; draw(); test();
     };
     fill(form,
-      el("header", { class: "provider-head" }, providerIcon({ display_name: p.name }, 32), el("div", {}, el("strong", {}, p.name),
+      el("header", { class: "provider-head" }, el("div", {}, el("strong", {}, providerIcon({ preset: p.id, display_name: p.name }), p.name),
         el("div", { class: "muted small-text" }, `${hostedFormat(p.engine)} format`))),
       el("div", { class: "field" }, el("label", { for: "hosted-id" }, "Name in this pool"), id,
         el("small", { id: "hosted-id-hint", class: "muted" }, "How hosts, spend and decisions name this API.")),
@@ -2412,7 +2425,7 @@ function addHostedDialog(data, preset = null) {
     };
     return [
       el("div", { class: "kv" },
-        el("div", { class: "k" }, "provider"), el("div", {}, draft.preset.name),
+        el("div", { class: "k" }, "provider"), el("div", {}, providerIcon({ preset: draft.preset.id, display_name: draft.preset.name }), draft.preset.name),
         el("div", { class: "k" }, "name"), el("div", { class: "mono" }, draft.id),
         el("div", { class: "k" }, "address"), el("div", { class: "mono" }, draft.base_url),
         el("div", { class: "k" }, "key"), el("div", {}, "typed in — kept by the supervisor, never shown again"),
@@ -2426,7 +2439,9 @@ function addHostedDialog(data, preset = null) {
   function draw() {
     if (!current() && draft.step !== 1) return;
     const parts = [choose, key, testing, models, saving][draft.step - 1]();
-    refill(dialog, dialogTitle(draft.step === 1 ? "Add a provider" : `Add a provider — ${draft.preset.name}`), stepper(), ...parts.filter(Boolean));
+    refill(dialog, draft.step === 1 ? dialogTitle("Add a provider")
+      : dialogTitle("Add a provider — ", providerIcon({ preset: draft.preset.id, display_name: draft.preset.name }), draft.preset.name),
+    stepper(), ...parts.filter(Boolean));
     if (draft.step === 2) (dialog.querySelector("input[data-secret]") || dialog.querySelector("#hosted-id"))?.focus();
   }
   if (preset) pickPreset(preset);

@@ -13,3 +13,23 @@ Unless required by applicable law or agreed to in writing, software distributed
 under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
+
+--------------------------------------------------------------------------------
+Providers' marks in the console (server/src/gpm_server/console/static/provider-icons.js)
+
+The console draws each provider's own mark beside its name. The marks are the
+trademarks of their owners, shown only to name each provider's service; they are
+not covered by the Apache License above, and their use implies no endorsement.
+Path data is copied unchanged from these files (downloaded 2026-12-05):
+
+- Anthropic, Google Gemini, Ollama, OpenRouter, DeepSeek: Simple Icons 16.39.0
+  (https://simpleicons.org, https://github.com/simple-icons/simple-icons),
+  released under CC0 1.0 Universal; the npm package
+  https://registry.npmjs.org/simple-icons/-/simple-icons-16.39.0.tgz.
+- Vast.ai: Vast.ai's press kit, https://vast.ai/press-kit (vast_logo.zip).
+- RunPod: RunPod's brand kit, https://www.runpod.io/brandkit (Runpod Logos.zip).
+- OpenAI: OpenAI's brand page, https://openai.com/brand/ (openai-logos.zip).
+- Together AI: Together AI's brand page, https://www.together.ai/brand
+  (together-ai-logo-suite.zip).
+- DeepInfra: DeepInfra's media center, https://deepinfra.com/media-center
+  (DeepInfra Logo Pack.zip).

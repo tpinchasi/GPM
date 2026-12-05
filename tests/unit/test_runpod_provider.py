@@ -1043,7 +1043,7 @@ def test_how_it_presents_itself():
 
     shown = presentation(RunPodProvider, "runpod")
     assert shown["display_name"] == "RunPod" and shown["interface_version"] == "2"
-    assert shown["icon_url"] and shown["icon_url"].startswith("https://")
+    assert shown["icon_url"] is None  # its mark is the console's own (D276)
     assert shown["endpoint_settings"] == ["base_url", "graphql_url"]
     assert shown["offered"] is True and shown["takes_credential"] is True
     caps = shown["capabilities"]

@@ -282,9 +282,9 @@ the engine, the models) to do both in one request.
 
 A summary across accounts (how many, how many searching, hosts held, burn) with **Add provider**
 and **Check every account**, then a card per connection, every card laid out alike so two read
-side by side — the provider's **icon** (its plug-in's own SVG, or the provider's logo loaded from its own site
-with no referrer sent — the provider then sees the console's address; else, or if it fails to
-load, a lettermark in a colour fixed by its name), its name and connection, and one status badge, the most pressing
+side by side — the provider's **icon** beside its name, at the size of the text (its plug-in's own SVG; else the
+provider's own mark, carried with the console in `provider-icons.js` by plug-in type and hosted preset;
+else a lettermark in a circle — nothing is loaded from another site, D276), its name and connection, and one status badge, the most pressing
 first (*needs a credential*, *credential refused*, *cannot be reached*, *off*, *search quota
 used up*, *searches failing*, *searching*):
 - its type, and what it can do: on demand; interruptible, by bid or spot price; park; dead-man

@@ -671,12 +671,16 @@ def test_a_plugin_that_fails_in_its_own_way_never_takes_the_screen_down(pool):
     assert put.status_code == 400 and put.json()["error"] == "plugin_failed"
 
 
-def test_a_logo_address_is_offered_only_over_https():
-    """The owner's choice: a provider's logo loaded from its own site (D134) — https only, and
-    nothing a page could be steered with."""
-    from gpm_server.providers import VastProvider
+def test_a_logo_address_is_reported_only_over_https():
+    """A plug-in may still declare a logo's address (D134); it is reported to API clients — https
+    only, and nothing a page could be steered with — and the console never loads it (D276)."""
+    from gpm_server.providers import RunPodProvider, VastProvider, VerdaProvider
 
-    assert presentation(VastProvider, "vast")["icon_url"] == "https://vast.ai/icon.png"
+    # The built-in plug-ins point at no other site: the console carries their marks itself.
+    for builtin in (VastProvider, RunPodProvider, VerdaProvider):
+        assert presentation(builtin, builtin.name)["icon_url"] is None, builtin
+    assert presentation(type("P", (FakeProvider,), {"icon_url": "https://example.com/logo.png"}), "p")["icon_url"] \
+        == "https://example.com/logo.png"
     for bad in ("http://vast.ai/icon.png", "javascript:alert(1)", 'https://x/" onerror="x', None, 3):
         plugin = type("P", (FakeProvider,), {"icon_url": bad})
         assert presentation(plugin, "p")["icon_url"] is None, bad

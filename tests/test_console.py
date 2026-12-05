@@ -127,7 +127,7 @@ def unbalanced(source: str) -> str | None:
     return None
 
 
-@pytest.mark.parametrize("name", ["app.js"])
+@pytest.mark.parametrize("name", ["app.js", "provider-icons.js"])
 def test_the_console_script_parses(name):
     """It is served to a browser and never imported by Python, so nothing else would tell us."""
     source = (STATIC / name).read_text()
@@ -230,7 +230,7 @@ def test_the_console_is_never_served_from_a_stale_cache(console):
     broken script — a plain reload revalidates the page, not its scripts, unless told to."""
     _, url, _, _ = console
     with httpx.Client(base_url=url, timeout=30) as anonymous:
-        for path in ("/ui/", "/ui/app.js", "/ui/console.css"):
+        for path in ("/ui/", "/ui/app.js", "/ui/provider-icons.js", "/ui/console.css"):
             response = anonymous.get(path)
             assert response.headers.get("cache-control") == "no-cache", path
             assert "etag" in response.headers, path  # so "ask every time" is a cheap 304
