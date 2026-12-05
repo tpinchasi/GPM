@@ -164,6 +164,9 @@ def test_a_model_not_served_here_is_404_and_a_body_that_is_not_json_400(server):
 
 
 def test_a_picture_that_decodes_to_too_many_pixels_is_refused(server, monkeypatch):
+    # The server sets Pillow's own limit, which is the whole process's: put back afterwards, or
+    # every later picture test in this worker is refused as a decompression bomb.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
     monkeypatch.setattr(onnx_server, "MAX_PIXELS", 100)
     answer = predict(server, "owner/pets/model.onnx", {"image": picture((1, 2, 3), size=(64, 64))})
     assert answer.status_code == 400 and "too large" in answer.json()["error"]["message"]
