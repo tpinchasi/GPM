@@ -1,5 +1,5 @@
 {
-  "about": "The tasks of the engine pytorch (D216): for each, its library, the files it fetches beside the tokenizers' own, the roles of its repositories, the pipelines it may load in turns and its predict shape. Each task is a decision. Which pipelines and classes it accepts is what its libraries ship, read from pytorch_classes.json (D236). The agent's package carries the same files, held equal by a test; neither the pool nor the hub can widen them.",
+  "about": "The tasks of the engine pytorch (D216): for each, its library, the files it fetches beside the tokenizers' own, the roles of its repositories, the pipelines it may load in turns, its own deadline where it has one, and its predict shape. Each task is a decision. Which pipelines and classes it accepts is what its libraries ship, read from pytorch_classes.json (D236) — or, for a task its library registers no pipelines for (text-to-video), the pipelines named here, each a decision (D262). The agent's package carries the same files, held equal by a test; neither the pool nor the hub can widen them.",
   "tasks": {
     "text-to-image": {
       "library": "diffusers",
@@ -40,6 +40,50 @@
           "seed": "integer",
           "width": "integer",
           "height": "integer",
+          "steps": "integer",
+          "seconds": "number"
+        }
+      }
+    },
+    "text-to-video": {
+      "library": "diffusers",
+      "roles": ["main"],
+      "models": [],
+      "pipelines": ["WanPipeline", "WanImageToVideoPipeline"],
+      "deadline_s": 14400,
+      "in_turns": {
+        "about": "A clip's text encoder is used once for a run of minutes or hours, so a build of these pipelines is always loaded in turns where both halves fit (D262): the video model held, the text encoders (these classes) loaded for the prompt and freed before drawing, leaving their memory to the frames.",
+        "always": true,
+        "pipelines": ["WanPipeline", "WanImageToVideoPipeline"],
+        "encoders": ["UMT5EncoderModel"]
+      },
+      "start_picture": {
+        "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. Any other build refuses a picture before it is loaded or its memory counted.",
+        "pipelines": ["WanImageToVideoPipeline"]
+      },
+      "files": ["*.safetensors", "*.json"],
+      "predict": {
+        "progress": "a step event a line while it runs, then the clip (D262)",
+        "inputs": {
+          "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 4000},
+          "negative_prompt": {"type": "text"},
+          "image": {"type": "picture", "max_bytes": 4194304},
+          "width": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
+          "height": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
+          "frames": {"type": "integer", "required": true, "min": 1, "max": 241},
+          "fps": {"type": "integer", "min": 1, "max": 120},
+          "steps": {"type": "integer", "min": 1, "max": 100},
+          "guidance": {"type": "number", "min": 0, "max": 50},
+          "seed": {"type": "integer", "min": 0, "max": 9223372036854775807}
+        },
+        "outputs": {
+          "video": "base64 mp4 or webm",
+          "format": "mp4 or webm",
+          "frames": "integer",
+          "fps": "integer",
+          "width": "integer",
+          "height": "integer",
+          "seed": "integer",
           "steps": "integer",
           "seconds": "number"
         }

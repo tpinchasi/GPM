@@ -342,19 +342,64 @@ refused; what it took is kept nowhere. A build with no such component answers `4
 questions in words`, before it is loaded. A build's remembered figures are kept under a digest of the
 fields that decide how it is loaded and of no other, so a new ability never forgets them.
 
-**A clip, for a video job** (D257; what the `text-to-video` task's runner answers when it ships
-with S25 stage 2 — until then no build names that task). The router's job runner asks one run of a
-job as `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`: `inputs` are
-`prompt`, `width`, `height`, `frames`, `fps`, and `negative_prompt`, `image` (one picture, read as a
-reference picture is), `steps`, `guidance` and `seed` where the app asked; `deadline_s` bounds the
-task's own deadline. It is answered `application/x-ndjson`, one JSON object a line, as it goes:
-`{"step": n, "steps": total}` after each step, a line at least once a minute through a step longer
-than that (any other object, `{}`, is a keep-alive), and last `{"outputs": {"video": <base64>,
-"format": "mp4" | "webm", ...}}` or `{"error": {"message"}}`. A whole JSON answer with no steps is
-taken too. The pool takes a `4xx` or an `error` line as the job failing; a `5xx`, a connection cut,
-nothing said for `videos.event_timeout_s` or an answer ending before its clip as the machine lost,
-and runs the job again elsewhere or later. Its caller going away — the app removed the job, or the
-router stopped — is the engine's to stop between steps.
+**A clip, for a video job** (D257, D262). The router's job runner asks one run of a job as
+`POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`. The `text-to-video`
+task's pipelines are named on its list — `WanPipeline`, and `WanImageToVideoPipeline`, the one that
+starts from a picture (`start_picture`); diffusers keeps no list of its video pipelines, so the task
+names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
+`negative_prompt`, `width` and `height` (64 to 1,920, multiples of 16), `frames` (1 to 241), `fps`
+(1 to 120; 24 unsaid), `steps` (1 to 100), `guidance` (0 to 50), `seed`, and `image` — one picture,
+read as a reference picture is (D242: at most 4 MB of base64, 16 megapixels declared, scaled down to a
+megapixel), after every other input is checked and before the build is loaded; a build whose pipeline
+does not start from a picture answers `400` `this build takes no picture to start from`, and one whose
+pipeline does answers `400` to a request without one (it is warmed up with a plain picture). The answer's
+`outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
+one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds`.
+
+It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (4 hours for
+`text-to-video`), never past the request's `deadline_s`; the router sends the shorter of
+`videos.max_run_s` and that deadline, and waits a minute longer, so the engine's own is said. Asked with `progress`, it is answered
+`application/x-ndjson`, chunked, one JSON object a line: `{"step": n, "steps": total}` before the first
+step and after each, `{}` every 15 seconds meanwhile, and last `{"model", "outputs"}` or
+`{"error": {"message", "type"}}`. The stream begins at its first line, so a request refused before
+then — a bad input, a build it does not serve — is a plain answer with its status; one refused after
+is an error line of the same `type`. The pool takes a `4xx` or an `error` line as the job failing — an
+error of type `deadline` as `deadline`, and one of type `does_not_fit` or `not_loaded` as the `503` it
+stands for, the job run again (a clip that cannot be handed back — frames of the wrong shape, over the
+server's 1 GiB — is `model_fault`, the job's failure); a `5xx`, a connection cut, nothing said for `videos.event_timeout_s`
+or an answer ending before its clip as the machine lost, and runs the job again elsewhere or later. A
+whole JSON answer with no steps is taken too. **Its caller going away** — the app removed the job, or
+the router stopped — stops it between two steps, or between two frames while they are encoded; **the
+pipeline's last pass, which decodes its frames, is not stopped**, so a cancel may land only after it,
+minutes later on a slow machine.
+
+**A clip's memory** (D263): a clip's build is loaded at its whole figure, like a picture's. Before it
+runs, the machine must have available, beyond the reserve and the working memory of other builds' running
+requests, what the clip takes on the GPU and what its frames take in the server's own memory — 32 bytes
+for each pixel of each frame, the most the frames take as the pipeline hands them back and as they are
+encoded, which Metal's figure does not see. What it takes on the GPU is kept by **pixels and frames**:
+a size measured, at what it took; one with no more pixels and no more frames than a size measured, the
+nearest such size's figure scaled down by pixels alone (not by frames), never below what a smaller clip
+took, never above the build's working memory or the most a clip was measured to take. **A size never
+measured here runs alone**: it waits — up to its deadline, its caller there — until no other load or
+request runs in the server; from the moment it starts to wait until it ends, every other load and
+picture request of another build is refused `does_not_fit` (`a clip of … runs alone`) rather than
+queued, and another build's clip, loaded or not, waits for it up to its own deadline; it is counted at the
+build's whole working memory and its frames, and what it took is then that size's figure, kept across
+a restart in the sizes file (`by_clip`, keyed `pixels:frames`) under the same rules as a picture's —
+what the process grew by from just before the run, kept whether or not the build's load was measured. A
+clip that ran unguided, failed or was cancelled is kept nowhere. A clip's build is always loaded in
+turns (`in_turns.always`) where its halves fit, whichever is the larger — counted at the larger half's
+figure — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
+the encoder freed, and the frames drawn from the embeddings — so a Wan build in turns takes a
+`negative_prompt`.
+
+**A clip's encoding** (D264): the frames are encoded in the server's own process by PyAV, which the
+engine's locked set carries, one frame at a time, to H.264 (`libx264`, quality 18, `yuv420p`) in an MP4
+whose index is at its front, written to a temporary file of the server's own and read back; the codec
+is one named constant (`CLIP_CODEC`; `libvpx-vp9` in WebM and `libsvtav1` in MP4 are the others it
+knows). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
+owner's own Python — makes every clip build that build's error, before it is loaded.
 
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
@@ -432,8 +477,9 @@ are checked once and refused at once, not made to wait in turn. A build with no 
 by its load's figure or the plan's (D220). **After a request** — answered, failed or cancelled — its peak
 is read, kept for its picture's size where it ran alone (D233), and the cache emptied, and emptied again once a failure's exception has been handled. Each
 request
-runs to a deadline of 10 minutes — its wait for another build's load and for the worker included; a
-load once begun runs to its end — and is stopped
+runs to a deadline of 10 minutes, or its task's own where the task names one (a clip's, above), never
+past a `deadline_s` the request sends (a positive number of seconds, else `400`) — its wait for another
+build's load and for the worker included; a load once begun runs to its end — and is stopped
 between steps — the pipeline calls back after each — when the deadline passes or its caller has
 closed the connection (`504`). `404` for a build it does not serve, `503` for one that does not fit
 (`does_not_fit`) or would not load, `413` for a body over 1 MB (the connection then closed).
@@ -593,10 +639,11 @@ fourth number (`2.15.0.1`, D240), which a machine moves to as to a newer version
 :all: --no-deps --isolated`, from one index (`--index-url`; `GPM_PYPI_INDEX` as for vLLM), and the
 pool's own server copied beside it. A set holds PyTorch, diffusers, transformers, safetensors and
 accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow, and
-torchvision (transformers' video processors, which some text processors hold, D240) — with what
-those depend on; **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
+torchvision (transformers' video processors, which some text processors hold, D240), and PyAV (`av`,
+a clip's encoder, D264) — with what those depend on; **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. A version is kept only if its interpreter imports torch,
-diffusers, transformers, safetensors and Pillow and says the version. It is refused, saying why,
+diffusers, transformers, safetensors and Pillow — and PyAV, where its set holds it — and says the
+version. It is refused, saying why,
 before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is
 the newest version the agent has a set for.
 

@@ -748,6 +748,7 @@ def stand_ins(extra=()):
         ("protobuf", "7.36.2"): "protobuf-7.36.2-cp310-abi3-macosx_11_0_universal2.whl",
         ("pillow", "13.0.0"): "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
         ("torchvision", "0.29.2"): "torchvision-0.29.2-cp312-cp312-macosx_11_0_arm64.whl",
+        ("av", "19.0.2"): "av-19.0.2-cp312-abi3-macosx_14_0_arm64.whl",
         **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
     }
     asked = []
@@ -767,8 +768,10 @@ def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     compile, files, asked = stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
     assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
-    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 10 and locked["size_bytes"] == 10 * 10**8
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 11 and locked["size_bytes"] == 11 * 10**8
     assert locked["versions"]["torchvision"] == "0.29.2" and locked["release"] == "2.15.0"
+    assert locked["versions"]["av"] == "19.0.2", "D264: PyAV, a clip's encoder, is asked for with the rest"
+    assert "av" in asked[0][0]
     assert TOOL.file_name(locked) == "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
 
 
@@ -1058,6 +1061,43 @@ def test_the_plan_names_a_build_in_turns_by_its_text_encoders(tmp_path, monkeypa
     monkeypatch.setattr(engine, "_tree_checked",
                         lambda tag, spec, directory: checked(int(6.9 * GB), name="StableDiffusionXLPipeline"))
     assert "turns" not in engine._plan()["builds"][TAG]
+    assert "deadline_s" not in engine._plan()["builds"][TAG] and "start_picture" not in engine._plan()["builds"][TAG], \
+        "a picture's build is planned as before"
+
+
+def a_clip(size, encoders, name="WanPipeline"):
+    return pytorch_builds.Checked(task="text-to-video", class_name=name, files=(), size_bytes=size,
+                                  encoder_bytes=encoders, encoders=("text_encoder",))
+
+
+def test_a_clips_build_is_planned_in_turns_even_where_it_fits_whole_with_its_own_deadline(tmp_path, monkeypatch):
+    """D262: Wan 2.2 5B on a 48 GB Mac fits whole (about 24 GB), but its text encoder (11.4 GB) is
+    used once for a run of hours: it is planned in turns, leaving that memory to the frames. Its plan
+    says its task's own deadline, and whether its pipeline starts from a picture."""
+    clip_spec = {**SPEC, "task": "text-to-video", "dtype": "bfloat16"}
+    engine = engine_for(tmp_path, spec=clip_spec, reserve_memory_gb=2)
+    engine._metal_budget = int(40.2 * GB)
+    spec = checked_spec(TAG, clip_spec)
+    need, turns = engine._planned(spec, tmp_path / "wan", a_clip(int(24.2 * GB), int(11.4 * GB)))
+    assert turns and need == pytorch_engine.memory_estimate_bytes(int(24.2 * GB) - int(11.4 * GB))
+    # A small build whose text encoder is the larger half (Wan 2.1 1.3B: 3 GB beside UMT5's 11.4 GB)
+    # is in turns too, at its text half's figure, so its text turn is inside what it is counted at.
+    need, turns = engine._planned(spec, tmp_path / "small", a_clip(int(14.4 * GB), int(11.4 * GB)))
+    assert turns and need == pytorch_engine.memory_estimate_bytes(int(11.4 * GB))
+    whole_picture = checked(int(24.2 * GB), int(11.4 * GB))
+    assert not engine._planned(checked_spec(TAG, SPEC), tmp_path / "flux", whole_picture)[1], \
+        "a picture's build that fits whole is still loaded whole (D235)"
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: a_clip(int(24.2 * GB), int(11.4 * GB)))
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["task"] == "text-to-video" and build["turns"] == ["text_encoder"]
+    assert build["deadline_s"] == 4 * 3600 and build["start_picture"] is False
+    assert build["inputs"] == pytorch_builds.tasks()["text-to-video"]["predict"]["inputs"]
+    monkeypatch.setattr(engine, "_tree_checked",
+                        lambda tag, spec, directory: a_clip(int(60 * GB), int(11.4 * GB), "WanImageToVideoPipeline"))
+    assert engine._plan()["builds"][TAG]["start_picture"] is True, "its pipeline is on the task's list"
 
 
 # --- a build sized at the precision it loads in (D238) ---

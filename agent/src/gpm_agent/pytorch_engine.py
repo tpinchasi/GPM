@@ -428,12 +428,20 @@ class PytorchFacts:
         change with one."""
         size, encoders = self._loaded_sizes(spec, directory, checked)
         whole = self._need(spec, directory, size)
-        if not checked.encoder_bytes or self._never_fits(memory_estimate_bytes(size)) is None:
+        # A task whose list says `always` (a clip's, D262) is taken in turns wherever its halves
+        # fit, whole or not: its text encoder is used once for a run of hours, and its memory is
+        # the frames'.
+        always = bool((pytorch_builds.tasks().get(spec["task"], {}).get("in_turns") or {}).get("always"))
+        if not checked.encoder_bytes or (not always and self._never_fits(memory_estimate_bytes(size)) is None):
             return whole, False
         image = memory_estimate_bytes(size - encoders)
+        text = memory_estimate_bytes(encoders)
         # The image half is the one held and measured by picture size (D233): a pipeline whose text
-        # half is the larger is not taken in turns.
-        if image < memory_estimate_bytes(encoders) or self._never_fits(image) is not None:
+        # half is the larger is not taken in turns — unless its task says `always`, when it needs the
+        # larger of its halves, so its text turn is inside its figure too.
+        if always and image < text:
+            image = text
+        if image < text or self._never_fits(image) is not None:
             return whole, False
         # Never the pool's figure, which is the whole build's (D215 (2)): the estimate of its image
         # half, or what this machine measured it to need in turns, under a key of its own.
@@ -802,6 +810,12 @@ class PytorchFacts:
                 "memory_bytes": int(need),
                 "pinned": residency == "pinned" and tag not in released,
             }
+            if task.get("deadline_s"):
+                # Its own deadline (a clip's, D262), bounded on the machine by what each request says.
+                builds[tag]["deadline_s"] = task["deadline_s"]
+            if "start_picture" in task:
+                # Whether it starts a clip from a picture sent in (D262): its pipeline on the task's list.
+                builds[tag]["start_picture"] = checked.class_name in (task["start_picture"].get("pipelines") or ())
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
             if checked.modular is not None:
@@ -1046,7 +1060,8 @@ class InstalledServer:
                     return f"{program} is not there"
                 checked = await self.run([str(program), "-I", "-c",
                                           "import torch, diffusers, transformers, safetensors, PIL; import importlib.util; "
-                                          "importlib.util.find_spec('torchvision') and __import__('torchvision')"],
+                                          "importlib.util.find_spec('torchvision') and __import__('torchvision')"
+                                          "; importlib.util.find_spec('av') and __import__('av')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

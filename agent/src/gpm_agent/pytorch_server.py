@@ -11,6 +11,10 @@ plan again whenever the agent rewrites it, and answers
   the plan it has read, and the machine's memory as it counts it;
 - `POST /v1/predict` — `{"model": tag, "inputs": {...}}` → `{"model": tag, "outputs": {...}}`, the
   task's inputs checked against its shape (the agent's `pytorch_tasks.json`) and anything else refused.
+  Asked with `"progress": true`, it answers `application/x-ndjson` once the run is under way: a step
+  event a line (`{"step": n, "steps": total}`), a keep-alive (`{}`) every `KEEPALIVE_S` between
+  them, and last the answer (`{"model", "outputs"}`) or `{"error": {"message", "type"}}` (D262).
+  A refusal said before its first line is a plain answer, as without it.
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -40,8 +44,16 @@ after it — answered, failed or cancelled — the peak it reached is read (Meta
 memory, its cache included, before the cache is emptied), raises the build's figure where it is
 more, and the cache is emptied so the memory goes back to the machine.
 
-One worker per build. A request runs to a deadline and is cancelled between steps when its caller
-goes. This module imports nothing from the agent: it is copied into the private environment and run
+One worker per build. A request runs to a deadline — the server's, or its task's own (a clip's),
+never past what the request says (D262) — and is cancelled between steps when its caller goes.
+
+**A clip** (`text-to-video`, D262–D264) is a run of minutes or hours: its steps are streamed as
+they come, its memory is counted by its pixels and frames — the frames handed back counted beside
+what the GPU takes — and the first run of a size never measured here runs alone; its frames are
+encoded to a clip with PyAV, in this process, cancellable between frames. The library's own pass
+that decodes the frames, after the last step, cannot be stopped.
+
+This module imports nothing from the agent: it is copied into the private environment and run
 there with `python -I`.
 """
 
@@ -63,11 +75,12 @@ import select
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Collection, Optional
+from typing import Any, Callable, Collection, Iterable, Iterator, Optional
 
 log = logging.getLogger("gpm-pytorch-server")
 
@@ -100,8 +113,16 @@ ANSWER_PIXELS_A_TOKEN = 256
 ANSWER_PROMPT_TOKENS = 8192
 #: The grid a pipeline pads a reference picture to: what it is counted at.
 REFERENCE_GRID = 16
-#: How long one request may run, waiting for its build's worker and its load included.
+#: How long one request may run, waiting for its build's worker and its load included — where its
+#: task names no deadline of its own (D262).
 DEADLINE_S = 600.0
+#: The longest deadline a task may name; a plan saying more is the build's failure.
+MOST_DEADLINE_S = 7 * 86400.0
+#: How often a streamed answer says it is still there when it has nothing else to say (D262): well
+#: within the time the pool waits for a line before it takes the machine for lost.
+KEEPALIVE_S = 15.0
+#: What a streamed answer is: one JSON object a line.
+NDJSON = "application/x-ndjson"
 #: How long a request that does not fit waits for the machine's figure to settle before it is
 #: refused (D222): `vm_stat`'s pages lag — macOS ages pages a load or a request just used from
 #: active to inactive over some 20 seconds, and only then counts them available (the 2026-11-30
@@ -118,6 +139,33 @@ SETTLED_SHORT_S = 5.0
 PLAN_POLL_S = 0.5
 #: What a build is loaded for when no request asked: one made-up input, the least work there is.
 WARM_UP = {"prompt": "a test", "steps": 1, "width": 256, "height": 256, "seed": 0}
+
+#: The task that makes a clip from words, or from a picture to start from (S25, D262).
+TEXT_TO_VIDEO = "text-to-video"
+#: A clip's warm-up: one frame, one step — and encoded, so a load also proves the encoder.
+CLIP_WARM_UP = {"prompt": "a test", "steps": 1, "width": 256, "height": 256, "frames": 1, "fps": 8, "seed": 0}
+#: The frames a second a clip is encoded at where the request names none.
+CLIP_FPS = 24
+#: What a clip is encoded with (D264): **one name to change** — `libx264` (H.264 in MP4),
+#: `libvpx-vp9` (VP9 in WebM) or `libsvtav1` (AV1 in MP4). Each with its container and the
+#: settings it is run at: near-lossless for what a model drew, at an encoder's usual speed.
+CLIP_CODEC = "libx264"
+CLIP_ENCODERS: dict[str, dict[str, Any]] = {
+    "libx264": {"format": "mp4", "options": {"crf": "18", "preset": "medium"}},
+    "libvpx-vp9": {"format": "webm", "options": {"crf": "30", "b": "0", "deadline": "good", "cpu-used": "4"}},
+    "libsvtav1": {"format": "mp4", "options": {"crf": "30"}},
+}
+#: An MP4's index written at its front, so a player starts before the whole clip is in (D264).
+CLIP_CONTAINER_OPTIONS = {"mp4": {"movflags": "+faststart"}}
+#: What a clip's frames take in this process's own memory, beyond the GPU's, in bytes for each
+#: pixel of each frame (D263): at the most, while the pipeline turns its decoded frames into the
+#: array it hands back — the frames copied off the GPU at 16 bits (three colours, 6), made float32
+#: (12) and stacked into one array (12 more) — and then the encoder's copies, the clip and its base64
+#: answer (under 3 for noise, the hardest picture to compress, measured); counted beside what the
+#: GPU takes, which Metal's figure does not see.
+CLIP_BYTES_A_PIXEL = 32
+#: The largest clip this server hands back; past it the run fails rather than holds more.
+MOST_CLIP_BYTES = 1024 * 1024 * 1024
 #: The share of the machine's memory taken as the budget until Metal's figure is read (D215 (1)).
 UNREAD_BUDGET_SHARE = 0.75
 GB = 1e9
@@ -165,6 +213,11 @@ class ModelFault(RuntimeError):
     """The build could not be loaded or run: answered 500, or 503 where it is not loaded."""
 
 
+class OutputFault(RuntimeError):
+    """What a run made cannot be handed back — frames of the wrong shape, a clip too large: the
+    run's failure (`500`, `model_fault`), which running it again would not mend (D262)."""
+
+
 class DoesNotFit(RuntimeError):
     """The build needs more memory than the machine can give it now (D215): answered 503, with the
     figures it was refused by (D261) — numbers only, for the pool's request log."""
@@ -174,8 +227,16 @@ class DoesNotFit(RuntimeError):
         self.figures = {k: int(v) for k, v in (figures or {}).items() if v is not None}
 
 
+class RunningAlone(DoesNotFit):
+    """Refused because another build's clip runs alone (D263): a clip waits for it instead."""
+
+
 class Cancelled(Exception):
     """The caller went, or the deadline passed, between two steps."""
+
+
+class DeadlinePassed(Cancelled):
+    """The request's deadline passed (D262): said as such, so a job is not run again for it."""
 
 
 def harden_environment(environ: Any = None) -> None:
@@ -190,27 +251,29 @@ def harden_environment(environ: Any = None) -> None:
 # --- inputs (the task's shape, D216 (4)) ---
 
 
-def read_picture(data: Any, name: str, most_bytes: int) -> Any:
+def read_picture(data: Any, name: str, most_bytes: int, one: bool = False) -> Any:
     """One reference picture (D242), from base64 to an RGB image of at most `REFERENCE_PIXELS`:
     its length held before it is decoded, its format one of three read by name, its declared size
-    held before its pixels are read, turned as its camera says, flattened onto white."""
+    held before its pixels are read, turned as its camera says, flattened onto white. `one`: the
+    input is a single picture (a clip's to start from, D262), and its refusals say so."""
+    name = name if one else f"each of {name}"
     if not isinstance(data, str) or not data or len(data) > (most_bytes + 2) // 3 * 4:
-        raise BadInput(f"each of {name} is a picture as base64, of at most {most_bytes // (1024 * 1024)} MB")
+        raise BadInput(f"{name} is a picture as base64, of at most {most_bytes // (1024 * 1024)} MB")
     try:
         raw = base64.b64decode(data, validate=True)
     except ValueError:
-        raise BadInput(f"each of {name} is a picture as base64") from None
+        raise BadInput(f"{name} is a picture as base64") from None
     from PIL import Image, ImageOps
 
     try:
         picture = Image.open(io.BytesIO(raw), formats=PICTURE_FORMATS)
         width, height = picture.size
         if width < 1 or height < 1 or width * height > PICTURE_DECLARED_PIXELS:
-            raise BadInput(f"each of {name} is a picture of at most {PICTURE_DECLARED_PIXELS // 1_000_000} megapixels")
+            raise BadInput(f"{name} is a picture of at most {PICTURE_DECLARED_PIXELS // 1_000_000} megapixels")
         if max(width, height) > PICTURE_SIDES_RATIO * min(width, height):
-            raise BadInput(f"each of {name} is a picture no more than {PICTURE_SIDES_RATIO} times as long as it is wide")
+            raise BadInput(f"{name} is a picture no more than {PICTURE_SIDES_RATIO} times as long as it is wide")
         if getattr(picture, "n_frames", 1) != 1:
-            raise BadInput(f"each of {name} is one still picture")
+            raise BadInput(f"{name} is one still picture")
         if width * height > REFERENCE_PIXELS:
             # A JPEG is decoded at a half, a quarter or an eighth where that still holds the size it
             # is scaled to: less held while it is read.
@@ -230,11 +293,11 @@ def read_picture(data: Any, name: str, most_bytes: int) -> Any:
             scale = (REFERENCE_PIXELS / (width * height)) ** 0.5
             picture = picture.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.LANCZOS)
         if picture.width * picture.height > REFERENCE_PIXELS:
-            raise BadInput(f"each of {name} is a PNG, JPEG or WebP picture")
+            raise BadInput(f"{name} is a PNG, JPEG or WebP picture")
     except BadInput:
         raise
     except Exception:  # noqa: BLE001 — whatever a file that is not a picture makes a decoder say
-        raise BadInput(f"each of {name} is a PNG, JPEG or WebP picture") from None
+        raise BadInput(f"{name} is a PNG, JPEG or WebP picture") from None
     return picture
 
 
@@ -313,6 +376,7 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(inputs, dict):
         raise BadInput("`inputs` is an object of the task's input names to their values")
     read: dict[str, Any] = {}
+    later: list[tuple[str, Any, dict[str, Any]]] = []
     unknown = sorted(set(inputs) - set(shape))
     if unknown:
         raise BadInput(f"inputs this task does not take: {', '.join(str(u)[:40] for u in unknown[:10])}")
@@ -343,8 +407,14 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(value, list) or not 1 <= len(value) <= most:
                 raise BadInput(f"{name} is a list of 1 to {most} pictures, each as base64")
             read[name] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES)) for item in value]
+        elif kind == "picture":
+            later.append((name, value, rule))
         else:
             raise ModelFault(f"the task's shape declares {name!r} of a type this server does not read")
+    for name, value, rule in later:
+        # One picture (a clip's to start from, D262), held to D242's bounds as each of those is —
+        # decoded only once every other input has been held to its shape.
+        read[name] = read_picture(value, name, int(rule.get("max_bytes") or PICTURE_BYTES), one=True)
     return {name: read.get(name, value) for name, value in inputs.items() if value is not None}
 
 
@@ -589,10 +659,25 @@ def _encode_flux2_klein(pipeline: Any, prompt: str) -> dict[str, Any]:
     return found
 
 
+def _encode_wan(pipeline: Any, prompt: str, negative_prompt: Optional[str] = None, guided: bool = True) -> dict[str, Any]:
+    """Wan's prompt, encoded as its own pipeline encodes it, at its own longest sequence — and the
+    negative prompt's too (the empty one where none is sent) where the clip is drawn with guidance,
+    since the drawing half has no encoder to make it (D262)."""
+    length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
+    embeds, negative = pipeline.encode_prompt(prompt=prompt, negative_prompt=negative_prompt,
+                                              do_classifier_free_guidance=guided, max_sequence_length=length)
+    found = {"prompt_embeds": embeds}
+    if guided:
+        found["negative_prompt_embeds"] = negative
+    return found
+
+
 #: How each pipeline that may be loaded in turns encodes a prompt apart from drawing (D235). Each
 #: family is a decision; the task's `in_turns` list names no pipeline missing here, held by a test.
-ENCODERS: dict[str, Callable[[Any, str], dict[str, Any]]] = {"FluxPipeline": _encode_flux,
-                                                              "Flux2KleinPipeline": _encode_flux2_klein}
+ENCODERS: dict[str, Callable[..., dict[str, Any]]] = {"FluxPipeline": _encode_flux,
+                                                      "Flux2KleinPipeline": _encode_flux2_klein,
+                                                      "WanPipeline": _encode_wan,
+                                                      "WanImageToVideoPipeline": _encode_wan}
 
 
 def _index(entry: dict[str, Any]) -> dict[str, Any]:
@@ -616,11 +701,7 @@ class InTurns:
         self.encoders = frozenset(entry["turns"])
         if not self.encoders or not self.encoders <= set(index):
             raise ModelFault("the plan names text encoders the build does not have")
-        #: The tokenizers go with the encoders; the image model's half has no use for them.
-        self.text = self.encoders | {key for key, value in index.items() if value[0] == "transformers"}
-        #: The models that draw, set aside while the encoders run; a scheduler holds no weights.
-        self.drawing = frozenset(key for key, value in index.items()
-                                 if value[0] == "diffusers" and not str(value[1]).endswith("Scheduler"))
+        self.text, self.drawing = self._halves(index)
         #: The most the process held at any point of the last turn, and whether that turn is one to
         #: measure: it began with the image half held and ran to its end. The server takes both once
         #: (`taken`), so a later request that never ran a turn is not measured by this one's.
@@ -630,6 +711,15 @@ class InTurns:
         #: The steps the pipeline draws in when a request names none: its own call's default.
         steps = inspect.signature(type(self.image).__call__).parameters.get("num_inference_steps")
         self.default_steps: Optional[int] = steps.default if steps is not None and isinstance(steps.default, int) else None
+
+    def _halves(self, index: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+        """The text half's components, and the drawing half's that hold weights. The tokenizers
+        go with the encoders; the image model's half has no use for them. The models that draw are
+        set aside while the encoders run; a scheduler holds no weights."""
+        text = self.encoders | {key for key, value in index.items() if value[0] == "transformers"}
+        drawing = frozenset(key for key, value in index.items()
+                            if value[0] == "diffusers" and not str(value[1]).endswith("Scheduler"))
+        return frozenset(text), drawing
 
     def taken(self) -> Optional[int]:
         """The last turn's highest point, once — None where it is not one to measure."""
@@ -645,6 +735,15 @@ class InTurns:
                  callback_on_step_end: Any = None) -> Any:
         """A picture drawn by the image half from the encoded prompt — what the request did not say
         left to the pipeline's own defaults, as it would draw whole (D237)."""
+        asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+                 "guidance_scale": guidance_scale, "generator": generator,
+                 "callback_on_step_end": callback_on_step_end}
+        return self._turn(lambda encoders: ENCODERS[self.entry["pipeline"]](encoders, prompt), asked)
+
+    def _turn(self, encode: Callable[[Any], dict[str, Any]], asked: dict[str, Any]) -> Any:
+        """One turn: the image half set aside, the prompt encoded by the text half alone (`encode`),
+        the text half freed, and the image half loaded again to draw from the embeddings with what
+        was `asked` — what is None left to the pipeline's own defaults."""
         began_held = self.image is not None
         self.reached, self.whole_turn = self._held(), False
         self.image = None
@@ -656,7 +755,7 @@ class InTurns:
             # through the drawing, and the two halves would be held at once.
             inference = getattr(self.runtime, "inference", None)
             with inference() if inference is not None else contextlib.nullcontext():
-                embeds = ENCODERS[self.entry["pipeline"]](encoders, prompt)
+                embeds = encode(encoders)
             self.reached = max(self.reached, self._held())
         finally:
             del encoders
@@ -664,15 +763,41 @@ class InTurns:
             self.runtime.release()
         try:
             self.image = self.load(self.entry, self.runtime, leave_out=self.text)
-            asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
-                     "guidance_scale": guidance_scale, "generator": generator,
-                     "callback_on_step_end": callback_on_step_end}
             answer = self.image(**embeds, **{name: value for name, value in asked.items() if value is not None})
         finally:
             del embeds
         self.reached = max(self.reached, self._held())
         self.whole_turn = began_held
         return answer
+
+
+class ClipInTurns(InTurns):
+    """A clip's build, loaded in turns wherever both halves fit (D262): its text encoder is used
+    once for a run of minutes or hours, and its memory is the frames'. As a picture's in turns
+    (D235), but it takes a negative prompt (encoded with the prompt) and a picture to start from,
+    and the image half keeps any other component the libraries' transformers make (an image
+    processor), which the text half has no use for."""
+
+    def _halves(self, index: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+        text = self.encoders | {key for key, value in index.items()
+                                if value[0] == "transformers" and key.startswith("tokenizer")}
+        drawing = frozenset(key for key, value in index.items()
+                            if key not in text and not str(value[1]).endswith("Scheduler"))
+        return frozenset(text), drawing
+
+    def __call__(self, prompt: str, negative_prompt: Optional[str] = None, num_inference_steps: Optional[int] = None,
+                 width: Optional[int] = None, height: Optional[int] = None, num_frames: Optional[int] = None,
+                 guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
+                 callback_on_step_end: Any = None, output_type: Optional[str] = None) -> Any:
+        """A clip drawn by the image half from the encoded prompts. Guided unless the request says
+        a guidance of 1 or less, as the pipeline itself is."""
+        guided = guidance_scale is None or guidance_scale > 1
+        encoding = ENCODERS[self.entry["pipeline"]]
+        asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+                 "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
+                 "callback_on_step_end": callback_on_step_end, "output_type": output_type}
+        return self._turn(lambda encoders: encoding(encoders, prompt, negative_prompt=negative_prompt, guided=guided),
+                          asked)
 
 
 class ModularDrawing:
@@ -764,7 +889,7 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     if entry.get("modular"):
         return load_modular(entry, runtime)
     if entry.get("turns"):
-        return InTurns(entry, runtime)
+        return ClipInTurns(entry, runtime) if entry["task"] == TEXT_TO_VIDEO else InTurns(entry, runtime)
     return load_pipeline(entry, runtime)
 
 
@@ -869,8 +994,143 @@ def _stopping(after_each_token: Callable[..., bool]) -> Any:
     return StoppingCriteriaList([Each()])
 
 
+def encoder_missing() -> Optional[str]:
+    """Why this environment cannot encode a clip — PyAV not installed in it — or None. Found,
+    never imported (D264)."""
+    import importlib.util
+
+    try:
+        return None if importlib.util.find_spec("av") is not None else (
+            "this engine's environment holds no video encoder (PyAV): a text-to-video build needs a PyTorch set "
+            "that holds it (D264)")
+    except (ImportError, ValueError):
+        return "this engine's environment holds no video encoder (PyAV) that can be found (D264)"
+
+
+def _frame_pixels(frame: Any, numpy: Any) -> Any:
+    """One frame as the pipeline handed it back — a picture, or an array of height × width ×
+    colours, floats from 0 to 1 or bytes — as an array of bytes, three colours."""
+    if hasattr(frame, "convert"):
+        return numpy.asarray(frame.convert("RGB"), dtype=numpy.uint8)
+    array = numpy.asarray(frame)
+    if array.ndim != 3 or array.shape[2] not in (3, 4):
+        raise OutputFault("the pipeline's frames are not pictures of height × width × colours")
+    if array.dtype == numpy.uint8:
+        return numpy.ascontiguousarray(array[:, :, :3])
+    return (numpy.clip(array[:, :, :3], 0.0, 1.0) * 255.0 + 0.5).astype(numpy.uint8)
+
+
+def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CLIP_CODEC) -> tuple[bytes, str, int, int, int]:
+    """A clip's frames encoded with PyAV, in this process (D264): the frames are what the pipeline
+    made — no bytes from outside reach the encoder — written to a file of the server's own making
+    (an MP4's index is moved to its front, which needs a file) and read back. `step` is called
+    before each frame and raises `Cancelled` to stop there. The clip, its format, and its frames,
+    width and height."""
+    import av
+    import numpy
+
+    spec = CLIP_ENCODERS[codec]
+    container_format = spec["format"]
+    with tempfile.TemporaryDirectory(prefix="gpm-clip-") as folder:
+        path = os.path.join(folder, f"clip.{container_format}")
+        container = av.open(path, mode="w", format=container_format,
+                            options=dict(CLIP_CONTAINER_OPTIONS.get(container_format, {})))
+        count, width, height, finished = 0, 0, 0, False
+        try:
+            stream = None
+            for frame in frames:
+                step()
+                pixels = _frame_pixels(frame, numpy)
+                if stream is None:
+                    height, width = int(pixels.shape[0]), int(pixels.shape[1])
+                    if width % 2 or height % 2:
+                        raise OutputFault(f"the pipeline's frames are {width}x{height}; a clip's sides are even")
+                    stream = container.add_stream(codec, rate=int(fps))
+                    stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+                    stream.options = dict(spec["options"])
+                elif (int(pixels.shape[0]), int(pixels.shape[1])) != (height, width):
+                    raise OutputFault("the pipeline's frames are not all one size")
+                for packet in stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")):
+                    container.mux(packet)
+                count += 1
+            if stream is None:
+                raise OutputFault("the pipeline made no frames")
+            for packet in stream.encode():
+                container.mux(packet)
+            finished = True
+        finally:
+            if finished:
+                container.close()
+            else:
+                with contextlib.suppress(Exception):  # a clip broken off: its file goes with the folder
+                    container.close()
+        size = os.path.getsize(path)
+        if size > MOST_CLIP_BYTES:
+            raise OutputFault(f"the clip came to {size / 1e6:.0f} MB, more than this server hands back")
+        with open(path, "rb") as handle:
+            clip = handle.read()
+    return clip, container_format, count, width, height
+
+
+def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
+    """One clip, as the task's shape says (D262): `step(done, total)` is called after every step —
+    the streamed progress — and before each frame is encoded, and raises `Cancelled` to stop the
+    run there. The pipeline's own pass that decodes its frames, after its last step, is not
+    stopped. The frames are let go once encoded, before the clip is put in its answer."""
+    accepts = inspect.signature(pipeline.__call__).parameters
+    seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
+    kwargs: dict[str, Any] = {"prompt": inputs["prompt"], "generator": runtime.generator(seed)}
+    for said, name in (("steps", "num_inference_steps"), ("width", "width"), ("height", "height"),
+                       ("frames", "num_frames"), ("guidance", "guidance_scale"), ("negative_prompt", "negative_prompt")):
+        if said in inputs:
+            if name not in accepts:
+                raise BadInput(f"this build takes no {said}")
+            kwargs[name] = inputs[said]
+    if inputs.get("image") is not None:
+        if "image" not in accepts:
+            raise BadInput("this build takes no picture to start from")
+        kwargs["image"] = inputs["image"]
+    if "output_type" in accepts:
+        kwargs["output_type"] = "np"
+    steps = kwargs.get("num_inference_steps")
+    if steps is None and "num_inference_steps" in accepts:
+        default = accepts["num_inference_steps"].default
+        steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
+    total = steps if isinstance(steps, int) and not isinstance(steps, bool) and steps > 0 else None
+    if "callback_on_step_end" in accepts:
+        def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            step(index + 1, total)
+            return tensors
+
+        kwargs["callback_on_step_end"] = each_step
+    step(0, total)
+    started = time.monotonic()
+    made = pipeline(**kwargs)
+    frames = made.frames[0]
+    del made
+    fps = int(inputs.get("fps") or CLIP_FPS)
+    clip, container_format, count, width, height = encode_clip(frames, fps, step)
+    del frames
+    seconds = time.monotonic() - started
+    return {"video": base64.b64encode(clip).decode("ascii"), "format": container_format, "frames": count, "fps": fps,
+            "width": width, "height": height, "seed": seed, "steps": steps, "seconds": round(seconds, 3)}
+
+
 #: Each task's runner. Each further task is a decision (D216 (4)).
-RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image}
+RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video}
+#: What each task's build is warmed up with at its load: the least work there is.
+WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: CLIP_WARM_UP}
+
+
+def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
+    """The made-up input a build is warmed up with: its task's, and for a pipeline that starts
+    from a picture — which it requires — a plain one of the warm-up's size (D262)."""
+    inputs = WARM_UPS[entry["task"]]
+    if entry.get("start_picture"):
+        from PIL import Image
+
+        inputs = {**inputs, "image": Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))}
+    return inputs
 
 
 
@@ -920,12 +1180,19 @@ class Build:
         #: The same requests by the pixels of their picture and of their references apart (D261):
         #: what references take beyond the picture alone, past the largest size seen.
         self.by_split: dict[tuple[int, int], int] = {}
+        #: For each clip asked (its pixels a frame, and its frames): the most a clip of that size
+        #: took on the GPU beyond what the build holds — one that answered, ran alone and with
+        #: guidance (D263) — kept as `by_pixels` is.
+        self.by_clip: dict[tuple[int, int], int] = {}
         #: What it held idle, and what its load and warm-up took at their peak, in its last measured
         #: load — kept across a restart, as `by_pixels` is: what a load for a known size needs (D234).
         self.known_held = 0
         self.known_load = 0
         #: Whether a request is running in its pipeline now (past its worker and its memory check).
         self.running = False
+        #: What the clip running in it now takes in the server's own memory beside the GPU's — its
+        #: frames (D263) — counted for the other builds' requests and loads while it runs.
+        self.extra = 0
         #: Until when a request to it is checked once, not waited for: a request just waited the
         #: whole settling time and was refused (D222).
         self.short_until = 0.0
@@ -973,6 +1240,16 @@ class Build:
         size larger than any seen, or a request that names none, is counted at the whole figure."""
         return _sized(self.by_pixels, self.working, pixels) if self.loaded else 0
 
+    def clip_working(self, pixels: int, frames: int) -> Optional[int]:
+        """What a clip of `frames` frames of `pixels` each may take on the GPU beyond what the build
+        holds (D263), from the clips measured — None where no clip of at least its pixels and at
+        least its frames was: a size never measured here, which runs alone."""
+        if not self.loaded:
+            return 0
+        # Never more than the build's working memory — or what a clip was measured to take, which
+        # after a restart may be more than the figure the plan gives (its peak is not kept).
+        return _sized_clip(self.by_clip, max(self.working, max(self.by_clip.values(), default=0)), pixels, frames)
+
     def load_need(self, pixels: Optional[int]) -> int:
         """What loading it for a picture of `pixels` needs of the machine's available memory (D234):
         the larger of its load's own peak and what it holds plus what that picture takes — where
@@ -1015,6 +1292,16 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     if turns is not None and (not isinstance(turns, list) or not turns
                               or not all(isinstance(k, str) and _IDENTIFIER.match(k) for k in turns)):
         raise ModelFault(f"{tag}: the plan names its text encoders by something other than component names")
+    deadline = entry.get("deadline_s")
+    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                                 or not 0 < deadline <= MOST_DEADLINE_S):
+        raise ModelFault(f"{tag}: the plan's deadline is not a number of seconds up to {MOST_DEADLINE_S:.0f}")
+    if not isinstance(entry.get("start_picture", False), bool):
+        raise ModelFault(f"{tag}: the plan says whether it starts from a picture by something other than true or false")
+    if entry["task"] == TEXT_TO_VIDEO:
+        missing = encoder_missing()
+        if missing:
+            raise ModelFault(f"{tag}: {missing}")
     return entry
 
 
@@ -1063,6 +1350,42 @@ def _kept_by_split(kept: Any) -> dict[tuple[int, int], int]:
                     and type(took) is int and took >= 0:
                 known[(int(picture), int(references))] = took
     return known
+
+
+def _kept_by_clip(kept: Any) -> dict[tuple[int, int], int]:
+    """Figures by clip size as the sizes file keeps them — `pixels:frames` as decimal text, bytes
+    as a whole number — any entry not of that shape left out."""
+    known: dict[tuple[int, int], int] = {}
+    if isinstance(kept, dict):
+        for size, took in kept.items():
+            pixels, _, frames = size.partition(":") if isinstance(size, str) else ("", "", "")
+            if all(part.isascii() and part.isdecimal() and int(part) > 0 for part in (pixels, frames)) \
+                    and type(took) is int and took >= 0:
+                known[(int(pixels), int(frames))] = took
+    return known
+
+
+def _sized_clip(by_clip: dict[tuple[int, int], int], whole: int, pixels: int, frames: int) -> Optional[int]:
+    """What a clip takes on the GPU beyond what its build holds, from the clips measured (D263):
+    a size measured, at what it took; else, below a clip measured with at least its pixels and at
+    least its frames, the nearest such clip's figure scaled down by pixels alone — not by frames:
+    a pipeline's decoder may take much the same for few frames as for many — and never below what
+    a clip of no more pixels and no more frames took; never more than `whole`. None where no clip
+    at or above it was measured."""
+    smaller = max((took for (p, f), took in by_clip.items() if p <= pixels and f <= frames), default=0)
+    if (pixels, frames) in by_clip:
+        return min(whole, max(by_clip[(pixels, frames)], smaller))
+    larger = [(p, f) for p, f in by_clip if p >= pixels and f >= frames]
+    if not larger:
+        return None
+    nearest = min(larger)  # the fewest pixels at or above its own, then the fewest frames
+    scaled = -(-by_clip[nearest] * pixels // nearest[0])
+    return min(whole, max(scaled, smaller))
+
+
+def clip_frames_bytes(pixels: int, frames: int) -> int:
+    """What a clip's frames take in the server's own memory, beyond the GPU's (D263)."""
+    return pixels * frames * CLIP_BYTES_A_PIXEL
 
 
 def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:
@@ -1202,6 +1525,9 @@ class Server:
         #: Metal's figure is the whole process's (D220).
         self._active = 0
         self._starts = 0
+        #: The build whose clip, of a size never measured here, runs alone — or waits for what runs
+        #: now to end so that it may (D263). While it is set no other load or request begins.
+        self._alone: Optional[Build] = None
         self.why_not: Optional[str] = runtime.unavailable() if runtime is not None else "PyTorch is not loaded"
         #: The libraries' versions the sizes' figures are kept for (D233).
         self.stack = _stack()
@@ -1267,6 +1593,8 @@ class Server:
                     made.by_pixels, made.known_held, made.known_load = self._known_sizes(kept, tag, entry)
                     made.by_total = self._known_totals(kept, tag, entry)
                     made.by_split = self._known_splits(kept, tag, entry)
+                    record = self._kept_record(kept, tag, entry)
+                    made.by_clip = {} if record is None else _kept_by_clip(record.get("by_clip"))
             self._drop_retired()
         for build in [b for b in list(self.builds.values())
                       if b.pinned and not b.loaded and b.fault is None and (b.error is None or asked_again)]:
@@ -1340,9 +1668,11 @@ class Server:
                 builds = {tag: {"build": _identity(b.entry), "held": b.known_held, "load": b.known_load,
                                 "by_pixels": {str(s): v for s, v in sorted(b.by_pixels.items())},
                                 "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
-                                "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())}}
+                                "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())},
+                                **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())}}
+                                   if b.by_clip else {})}
                           for tag, b in self.builds.items()
-                          if (b.by_pixels or b.by_total or b.known_held) and b.fault is None}
+                          if (b.by_pixels or b.by_total or b.by_clip or b.known_held) and b.fault is None}
             try:
                 partial = f"{self.sizes_path}.partial"
                 with open(partial, "w", encoding="utf-8") as handle:
@@ -1387,8 +1717,9 @@ class Server:
         return sum(b.figure for b in self._loaded())
 
     def working(self) -> int:
-        """What the loaded builds' requests may take beyond what they hold idle."""
-        return sum(b.working for b in self._loaded())
+        """What the loaded builds' requests may take beyond what they hold idle — and a running
+        clip's frames (D263)."""
+        return sum(b.working + b.extra for b in self._loaded())
 
     def memory(self) -> dict[str, Any]:
         budget, source = self.budget()
@@ -1426,18 +1757,39 @@ class Server:
         if self.runtime is not None:
             self.runtime.release()
 
-    def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None, pixels: Optional[int] = None) -> None:
+    def _acquire(self, lock: Any, until: Optional[float], gone: Callable[[], bool], waiting: str) -> None:
+        """`lock`, waited for until `until` (by the server's clock; for ever where None), looking each
+        second whether the caller went: a request may wait hours for a clip's worker (D262), and
+        one whose caller left must not hold its thread that long. `Cancelled` either way."""
+        if until is None:
+            lock.acquire()
+            return
+        while True:
+            left = until - self.clock()
+            if lock.acquire(timeout=max(0.0, min(1.0, left))):
+                return
+            if gone():
+                raise Cancelled("the caller went")
+            if self.clock() >= until:
+                raise DeadlinePassed(f"the request's deadline passed while {waiting}")
+
+    def ensure_loaded(self, build: Build, *, wait_s: Optional[float] = None, pixels: Optional[int] = None,
+                      gone: Callable[[], bool] = lambda: False) -> None:
         """Load `build` where it fits, unloading the least recently used builds that may yield
         first; `DoesNotFit` or `ModelFault` otherwise, said in the build's error too. A build
         already loaded is served at once, never behind another's load; `wait_s` bounds the wait
-        for another load to end (`Cancelled` past it)."""
+        for another load to end (`Cancelled` past it, or when the caller goes)."""
         if build.loaded:
             return
-        if not self._loading.acquire(timeout=-1 if wait_s is None else max(0.0, wait_s)):
-            raise Cancelled("the request's deadline passed while another build was loading")
+        self._acquire(self._loading, None if wait_s is None else self.clock() + wait_s, gone,
+                      "another build was loading")
         try:
             if build.loaded:
                 return
+            alone = self._alone
+            if alone is not None and alone is not build:
+                raise RunningAlone(f"does_not_fit: a clip of {alone.tag} of a size not yet measured here is running "
+                                 "alone on this machine (D263); nothing else is loaded until it ends")
             if build.leaving:
                 raise ModelFault(f"{build.tag} is no longer planned here")
             if build.fault is not None:
@@ -1451,11 +1803,15 @@ class Server:
                 self._make_room(build, pixels)
                 self._loading_need = build.load_need(pixels)
                 with self._state:
+                    alone = self._alone
+                    if alone is not None and alone is not build:
+                        raise RunningAlone(f"does_not_fit: a clip of {alone.tag} of a size not yet measured here is "
+                                         "running alone on this machine (D263); nothing else is loaded until it ends")
                     began = self._begin()
                 before = self._allocated()
                 pipeline = self.loader(build.entry, self.runtime)
                 # Loaded means answered: one made-up input before it is served (D179's rule).
-                RUNNERS[build.entry["task"]](pipeline, WARM_UP, self.runtime, lambda: None)
+                RUNNERS[build.entry["task"]](pipeline, warm_up_of(build.entry), self.runtime, lambda *_: None)
                 # The peak of its load and warm-up — Metal's driver-allocated memory, its cache
                 # included — then the cache given back, and what it holds idle (D220).
                 peak = self._reached(pipeline)
@@ -1545,24 +1901,39 @@ class Server:
 
     # --- requests ---
 
-    def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None) -> dict[str, Any]:
+    def _deadline_s(self, build: Build, asked: Any) -> float:
+        """How long a request may run (D262): its task's own deadline (a clip's), else the server's —
+        never past what the request says, which may only shorten it."""
+        limit = float(build.entry.get("deadline_s") or self.deadline_s)
+        if asked is None:
+            return limit
+        if isinstance(asked, bool) or not isinstance(asked, (int, float)) or not asked > 0 or asked != asked:
+            raise BadInput("`deadline_s` is a number of seconds above 0")
+        return min(limit, float(asked))
+
+    def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
+                progress: Optional[Callable[[int, Optional[int]], None]] = None,
+                deadline_s: Any = None) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
-        words from the component of it that gives one (D243)."""
+        words from the component of it that gives one (D243). `progress(done, total)` is told each
+        step a clip's run takes (D262); `deadline_s` shortens its deadline."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
-        deadline = self.clock() + self.deadline_s
         with self._state:
             build = self.builds.get(tag) if isinstance(tag, str) else None
             if build is None:
                 raise LookupError(f"{str(tag)[:200]} is not served here")
             build.busy += 1
         try:
+            deadline = self.clock() + self._deadline_s(build, deadline_s)
             answering = ask == ANSWER
             if answering and not build.entry.get("answers"):
                 # Said before the build is loaded: a refusal of the request itself (D243).
                 raise BadInput("this build answers no questions in words")
             checked = checked_inputs(inputs, (build.entry["answers"]["inputs"] if answering
                                               else build.entry.get("inputs")) or {})
+            if not answering and build.entry.get("task") == TEXT_TO_VIDEO:
+                return self._clip(build, checked, gone, deadline, progress)
             size = None if answering else _size(checked)
             pixels = size[0] * size[1] if size else None
             references = 0 if answering else reference_pixels(checked.get("images"))
@@ -1589,17 +1960,11 @@ class Server:
             # Loaded for the picture and its references together: a size not named, or the two past
             # every size seen, is the whole figure there (D234).
             self.ensure_loaded(build, wait_s=deadline - self.clock(),
-                               pixels=pixels + references if pixels is not None and named else None)
-            if not build.worker.acquire(timeout=max(0.0, deadline - self.clock())):
-                raise Cancelled("the deadline passed while the build's worker was busy")
+                               pixels=pixels + references if pixels is not None and named else None, gone=gone)
+            self._acquire(build.worker, deadline, gone, "the build's worker was busy")
             try:
                 build.last_used = self.clock()
-
-                def step() -> None:
-                    if self.clock() > deadline:
-                        raise Cancelled("the request's deadline passed")
-                    if gone():
-                        raise Cancelled("the caller went")
+                step = self._stepper(deadline, gone)
 
                 began, before, answered = self._start_request(build, gone, deadline, size, references,
                                                               pixels if references or answering else None), None, False
@@ -1631,6 +1996,157 @@ class Server:
                 build.busy -= 1
                 self._drop_retired()
 
+    def _stepper(self, deadline: float, gone: Callable[[], bool],
+                 progress: Optional[Callable[[int, Optional[int]], None]] = None) -> Callable[..., None]:
+        """What a runner calls after each step (and a clip's before each frame it encodes): it
+        raises `Cancelled` where the deadline passed or the caller went, and tells `progress` the
+        step done, where it is told one."""
+        def step(done: Optional[int] = None, total: Optional[int] = None) -> None:
+            if self.clock() > deadline:
+                raise DeadlinePassed("the request's deadline passed")
+            if gone():
+                raise Cancelled("the caller went")
+            if progress is not None and done is not None:
+                progress(done, total)
+
+        return step
+
+    def _clip(self, build: Build, checked: dict[str, Any], gone: Callable[[], bool], deadline: float,
+              progress: Optional[Callable[[int, Optional[int]], None]]) -> dict[str, Any]:
+        """One clip (D262, D263): refused before the build is loaded where it sends a picture its
+        pipeline does not start from; loaded at its whole figure; counted by its pixels and frames,
+        its frames' own memory beside the GPU's; run alone where its size was never measured here."""
+        if checked.get("image") is not None and not build.entry.get("start_picture"):
+            raise BadInput("this build takes no picture to start from")
+        if checked.get("image") is None and build.entry.get("start_picture"):
+            raise BadInput("this build makes a clip from a picture: send `image`")
+        pixels, frames = int(checked["width"]) * int(checked["height"]), int(checked["frames"])
+        while True:
+            # A clip waits — its caller there, up to its deadline — for another build's clip running
+            # alone to end, rather than be refused its load meanwhile (D263 (3)).
+            self._wait_alone(build, deadline, gone)
+            try:
+                self.ensure_loaded(build, wait_s=deadline - self.clock(), gone=gone)
+                break
+            except RunningAlone:
+                continue  # refused for another build's clip running alone: wait for it, then again
+        self._acquire(build.worker, deadline, gone, "the build's worker was busy")
+        try:
+            build.last_used = self.clock()
+            step = self._stepper(deadline, gone, progress)
+            began, alone = self._start_clip(build, gone, deadline, pixels, frames)
+            before, answered = None, False
+            try:
+                if isinstance(build.pipeline, InTurns):
+                    build.pipeline.taken()  # a turn's reading is this request's only if it runs one
+                before = self._allocated()
+                answer = text_to_video(build.pipeline, checked, self.runtime, step)
+                answered = True
+                return answer
+            finally:
+                try:
+                    # Only a whole clip drawn with guidance says what its size takes, as a picture's (D233).
+                    whole = answered and _guided(checked)
+                    self._end_request(build, began, before, counts=whole, clip=(pixels, frames) if whole else None)
+                finally:
+                    with self._state:
+                        build.extra = 0
+                        if self._alone is build:
+                            self._alone = None
+                if alone:
+                    log.info("%s: a clip of %d frames of %d pixels ran alone (%s)", build.tag, frames, pixels,
+                             "measured" if (pixels, frames) in build.by_clip else "not measured")
+        finally:
+            build.last_used = self.clock()
+            build.worker.release()
+
+    def _wait_alone(self, build: Build, deadline: float, gone: Callable[[], bool]) -> None:
+        """Until no other build's clip runs alone; `Cancelled` when the caller goes, `DeadlinePassed`."""
+        while True:
+            with self._state:
+                holder = self._alone
+            if holder is None or holder is build:
+                return
+            if gone():
+                raise Cancelled("the caller went")
+            if self.clock() >= deadline:
+                raise DeadlinePassed(f"the request's deadline passed while a clip of {holder.tag} ran alone")
+            self.sleep(SETTLE_POLL_S)
+
+    def _start_clip(self, build: Build, gone: Callable[[], bool], deadline: float, pixels: int,
+                    frames: int) -> tuple[tuple[bool, int], bool]:
+        """Before a clip runs (D263): what it takes on the GPU — a size measured, or one below a
+        size measured — and its frames' own memory must fit what the machine has beyond the reserve
+        and other builds' running requests, as a picture's must (D220, D222). A size never measured
+        here **runs alone**: it waits — its caller there, its deadline not passed — until no other
+        load or request runs in this server, and while it waits and runs no other begins; it is
+        counted at the build's whole figure and its frames, against all that is available. Its
+        mark, and whether it runs alone."""
+        now = self.clock()
+        settle_until = min(now if now < build.short_until else now + self.settle_s, deadline)
+        cpu = clip_frames_bytes(pixels, frames)
+        claimed = waited = False
+        try:
+            while True:
+                if waited:
+                    # What ran has just ended: the machine's figure lags what it gave back (D222),
+                    # so the wait for it to settle starts now, not when this clip arrived.
+                    now, waited = self.clock(), False
+                    settle_until = min(now + self.settle_s, deadline)
+                available = self.available()
+                with self._state:
+                    gpu = build.clip_working(pixels, frames)
+                    alone = gpu is None
+                    holder = self._alone
+                    if holder is not None and holder is not build:
+                        blocked: Optional[str] = f"a clip of {holder.tag} runs alone"
+                    elif alone and self._active > 0:
+                        # Claimed now, so nothing else begins while what runs ends.
+                        self._alone, claimed = build, True
+                        blocked = "other requests are running"
+                    else:
+                        blocked = None
+                        # Alone, at the build's whole working memory — or, where its load was not
+                        # measured (what it holds was taken as its whole figure), the plan's figure.
+                        whole = (build.working if build.measured
+                                 else max(build.working, build.need - build.known_held))
+                        need = (whole if alone else gpu) + cpu
+                        others = 0 if alone else sum(b.working + b.extra for b in self._loaded()
+                                                     if b is not build and b.running)
+                        if available is None or need <= available - self.reserve - others:
+                            build.running, build.extra = True, cpu
+                            # Alone, it holds the server until `_clip` lets it go after the run.
+                            self._alone = build if alone else self._alone
+                            claimed = False
+                            return self._begin(), alone
+                if gone():
+                    raise Cancelled("the caller went")
+                if blocked is not None:
+                    # Waiting for another to end is not a memory refusal: it waits up to its deadline.
+                    if self.clock() >= deadline:
+                        raise DeadlinePassed(f"the request's deadline passed while {blocked}")
+                    self.sleep(SETTLE_POLL_S)
+                    waited = True
+                    continue
+                if self.clock() >= settle_until:
+                    if settle_until > now:
+                        build.short_until = self.clock() + SETTLED_SHORT_S
+                    running = f", {gb(others)} kept for requests running in other builds" if others else ""
+                    counted = "the build's whole figure, a size not measured here" if alone else "what its size takes"
+                    raise DoesNotFit(
+                        f"does_not_fit: a clip of {frames} frames of {pixels / 1e6:.2f} megapixels on {build.tag} needs "
+                        f"{gb(need)} — {counted}, with {gb(cpu)} of it for its frames; the machine has "
+                        f"{gb(max(available - self.reserve - others, 0))} available beyond its reserve "
+                        f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
+                        {"need_bytes": need, "available_bytes": available, "reserve_bytes": self.reserve,
+                         "kept_bytes": others})
+                self.sleep(SETTLE_POLL_S)
+        finally:
+            if claimed:
+                with self._state:
+                    if self._alone is build:
+                        self._alone = None
+
     def _start_request(self, build: Build, gone: Callable[[], bool] = lambda: False,
                        deadline: Optional[float] = None,
                        size: Optional[tuple[int, int]] = None, references: int = 0,
@@ -1654,8 +2170,12 @@ class Server:
         while True:
             available = self.available()
             with self._state:
+                holder = self._alone
+                if holder is not None and holder is not build:
+                    raise DoesNotFit(f"does_not_fit: a clip of {holder.tag} of a size not yet measured here runs alone "
+                                     "on this machine (D263); no other request runs until it ends")
                 need = build.working_with(pixels, references)
-                others = sum(b.working for b in self._loaded() if b is not build and b.running)
+                others = sum(b.working + b.extra for b in self._loaded() if b is not build and b.running)
                 if not (need > 0 and available is not None and need > available - self.reserve - others):
                     build.running = True
                     return self._begin()
@@ -1677,10 +2197,11 @@ class Server:
 
     def _end_request(self, build: Build, began: tuple[bool, int], before: Optional[int],
                      pixels: Optional[int] = None, total: Optional[int] = None, counts: bool = True,
-                     split: Optional[tuple[int, int]] = None) -> None:
+                     split: Optional[tuple[int, int]] = None,
+                     clip: Optional[tuple[int, int]] = None) -> None:
         """After a request — answered, failed or cancelled: the peak it reached raises its build's
-        figure where it is more, and what its picture's size takes (D233); the cache goes back to
-        the machine (D220)."""
+        figure where it is more, and what its picture's size takes (D233), or its clip's (D263); the
+        cache goes back to the machine (D220)."""
         after = self._reached(build.pipeline)
         self._release()
         with self._state:
@@ -1704,6 +2225,14 @@ class Server:
                 build.by_split[split] = took  # and by the picture's and the references' apart (D261)
                 saved = True
             if saved:
+                self._save_sizes()
+        if alone and build.loaded and clip is not None and before is not None and after is not None:
+            # A clip's figure is what its run grew by from just before it, so it is kept whether or
+            # not its build's load was measured — else every clip of a build loaded beside another
+            # request would run alone until it was loaded again (D263).
+            took = max(after - before, 0)
+            if took > build.by_clip.get(clip, -1):
+                build.by_clip[clip] = took  # by its pixels and frames, kept across a restart
                 self._save_sizes()
 
     def give_back(self) -> None:
@@ -1788,32 +2317,166 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
-            ran_and_failed = False
-            try:
-                outputs = server.predict(body["model"], body.get("inputs"), self.gone, body.get("ask"))
-            except LookupError as exc:
-                self._send(404, {"error": {"message": str(exc)}})
-            except BadInput as exc:
-                self._send(400, {"error": {"message": str(exc), "type": "bad_input"}})
-            except DoesNotFit as exc:
-                self._send(503, {"error": {"message": str(exc), "type": "does_not_fit", "memory": exc.figures}})
-            except Cancelled as exc:
-                ran_and_failed = True
-                self._send(504, {"error": {"message": str(exc), "type": "cancelled"}})
-            except ModelFault as exc:
-                self._send(503, {"error": {"message": str(exc), "type": "not_loaded"}})
-            except Exception as exc:  # noqa: BLE001 — one request's failure is its own, never the server's
-                ran_and_failed = True
-                log.exception("a request to %s failed", body["model"][:200])
-                self._send(500, {"error": {"message": f"the model failed to run: {exc.__class__.__name__}: "
-                                           f"{str(exc)[:300]}", "type": "model_fault"}})
-            else:
-                self._send(200, {"model": body["model"], "outputs": outputs})
+            if body.get("progress") is True:
+                self._streamed(body)
+                return
+            status, answer, ran_and_failed = _outcome(
+                body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone, body.get("ask"),
+                                                      deadline_s=body.get("deadline_s")))
+            self._send(status, answer)
+            del answer
             if ran_and_failed:
                 # Outside the handler: the exception, its traceback and the frames it kept are gone.
                 server.give_back()
 
+        def _streamed(self, body: dict[str, Any]) -> None:
+            """A request asked with `progress` (D262): its steps a line each once it is under way,
+            a keep-alive between them, its answer or error last. Refused before its first line, it
+            is answered as without `progress`."""
+            stream = _Stream(self)
+            stream.begin()
+            try:
+                status, answer, ran_and_failed = _outcome(
+                    body["model"], lambda: server.predict(body["model"], body.get("inputs"), stream.gone,
+                                                          body.get("ask"), progress=stream.step,
+                                                          deadline_s=body.get("deadline_s")))
+            finally:
+                stream.stop()
+            stream.finish(status, answer)
+            del answer
+            if ran_and_failed:
+                server.give_back()
+
     return Handler
+
+
+def _outcome(model: str, run: Callable[[], dict[str, Any]]) -> tuple[int, dict[str, Any], bool]:
+    """A request's answer — its status, its body, and whether it ran and failed (what it held is
+    given back once the exception is gone) — whatever `run` did."""
+    try:
+        outputs = run()
+    except LookupError as exc:
+        return 404, {"error": {"message": str(exc)}}, False
+    except BadInput as exc:
+        return 400, {"error": {"message": str(exc), "type": "bad_input"}}, False
+    except DoesNotFit as exc:
+        return 503, {"error": {"message": str(exc), "type": "does_not_fit", "memory": exc.figures}}, False
+    except DeadlinePassed as exc:
+        return 504, {"error": {"message": str(exc), "type": "deadline"}}, True
+    except Cancelled as exc:
+        return 504, {"error": {"message": str(exc), "type": "cancelled"}}, True
+    except ModelFault as exc:
+        return 503, {"error": {"message": str(exc), "type": "not_loaded"}}, False
+    except Exception as exc:  # noqa: BLE001 — one request's failure is its own, never the server's
+        log.exception("a request to %s failed", model[:200])
+        return 500, {"error": {"message": f"the model failed to run: {exc.__class__.__name__}: {str(exc)[:300]}",
+                               "type": "model_fault"}}, True
+    return 200, {"model": model, "outputs": outputs}, False
+
+
+class _Stream:
+    """A streamed answer (D262), chunked on the held connection: begun at its first line — a step,
+    or a keep-alive every `KEEPALIVE_S` — so that what is refused before it is a plain answer.
+    Written from the request's thread and the keep-alive's, one line at a time; a write that fails
+    says the caller went."""
+
+    def __init__(self, handler: Any) -> None:
+        self.handler = handler
+        self.lock = threading.Lock()
+        self.started = self.ended = self.broken = False
+        self._stopping = threading.Event()
+        self._beat: Optional[threading.Thread] = None
+
+    def begin(self) -> None:
+        self._beat = threading.Thread(target=self._keep_alive, name="keep-alive", daemon=True)
+        self._beat.start()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        if self._beat is not None:
+            self._beat.join()
+
+    def _keep_alive(self) -> None:
+        while not self._stopping.wait(KEEPALIVE_S):
+            self.line({})
+
+    def gone(self) -> bool:
+        return self.broken or self.handler.gone()
+
+    def step(self, done: int, total: Optional[int]) -> None:
+        self.line({"step": done, "steps": total} if total else {})
+
+    def line(self, event: dict[str, Any]) -> None:
+        data = json.dumps(event, separators=(",", ":")).encode() + b"\n"
+        with self.lock:
+            if not self.ended:
+                self._write(len(data), [data])
+
+    def _write(self, length: int, parts: Iterable[bytes]) -> None:
+        """Under `lock`: the headers first, once; then one chunk of `length` bytes, its `parts`
+        written one at a time, so that a clip's line is never put together whole."""
+        if self.broken:
+            return
+        handler = self.handler
+        try:
+            if not self.started:
+                self.started = True
+                handler.send_response(200)
+                handler.send_header("Content-Type", NDJSON)
+                handler.send_header("Transfer-Encoding", "chunked")
+                handler.send_header("Connection", "close")
+                handler.end_headers()
+            handler.wfile.write(b"%x\r\n" % length)
+            for part in parts:
+                handler.wfile.write(part)
+            handler.wfile.write(b"\r\n")
+        except OSError:
+            self.broken = True  # the caller went
+
+    def finish(self, status: int, answer: dict[str, Any]) -> None:
+        """The answer, last: a plain one where nothing was streamed yet; else its line (the
+        outputs, or the error) and the stream's end."""
+        with self.lock:
+            self.ended = True
+            self.handler.close_connection = True
+            if not self.started:
+                self.started = True
+                self.handler._send(status, answer)
+                return
+            self._write(*_line_parts(answer))
+            if not self.broken:
+                try:
+                    self.handler.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    self.broken = True
+
+
+#: What a clip's base64 is made of: characters JSON writes as they are.
+BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+#: The size of each piece a clip's base64 is written in.
+LINE_PIECE = 1024 * 1024
+
+
+def _line_parts(answer: dict[str, Any]) -> tuple[int, Iterator[bytes]]:
+    """An answer as one JSON line — its length, and its bytes in parts: a clip's base64, all of it
+    characters JSON writes as they are, is written in pieces from the string it already is, never
+    copied whole into the line (D263 counts the one copy)."""
+    outputs = answer.get("outputs")
+    video = outputs.get("video") if isinstance(outputs, dict) else None
+    if not isinstance(video, str) or not BASE64.fullmatch(video):
+        line = json.dumps(answer, separators=(",", ":")).encode() + b"\n"
+        return len(line), iter([line])
+    framed = json.dumps({**answer, "outputs": {**outputs, "video": ""}}, separators=(",", ":"))
+    head, tail = framed.split('"video":""', 1)
+    first, last = (head + '"video":"').encode(), ('"' + tail).encode() + b"\n"
+
+    def parts() -> Iterator[bytes]:
+        yield first
+        for at in range(0, len(video), LINE_PIECE):
+            yield video[at:at + LINE_PIECE].encode("ascii")
+        yield last
+
+    return len(first) + len(video) + len(last), parts()
 
 
 class _HTTPServer(ThreadingHTTPServer):
