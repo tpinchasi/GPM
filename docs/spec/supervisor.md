@@ -284,6 +284,23 @@ lock of the prune's own — folding and `GET /pool/stats` go on beside it:
 
 `null` keeps a table for ever; `keep_rollups_days` is never shorter than `keep_requests_days`.
 
+### 4.2 Voices whose key is gone (S24, D255)
+
+Every 30 s, in a thread beside the passes and on a database connection of its own, the
+supervisor removes each voice an app registered (app-contract.md §2) whose key no longer reaches
+anything; sealed under that key, it could never be opened again. A key the database says is
+gone — a named key revoked, a workload key past its time or of a workload ended — loses its voices
+at once. A key that is only absent from the keys that reach something (the configured app keys,
+the named app keys not revoked, the workload keys not past their time of workloads not ended) — a
+key of the pool's file or environment — is marked, and its voices go once it has been found
+absent for 10 minutes: the router may read the file a moment before the supervisor, and a key
+found again is unmarked. Where any key store cannot be read, nothing is removed. The voice's
+row stays, marked `key_revoked`; an event `voices_removed` lists them. The same sweep removes
+files in the voices' folder that no kept voice owns, and marks `not_kept` a row older than 10
+minutes whose file was never written. It runs whether registering is on or not.
+Revoking a named app key on the control API removes its voices at once, without waiting for it.
+The `voices` table is never pruned: its rows are who attested what.
+
 ## 5. Rented hosts — when to rent
 
 Everything in §5–§9 applies only to rented hosts, inside a lease that allows renting. Each
@@ -647,6 +664,16 @@ router:
     max_mb: 2048                               # the whole on disk; the oldest go first
     max_entry_mb: 16                           # the largest one answer kept
     directory: null                            # unsaid: `answer-cache/` beside the pool's database; entries go in a folder of the cache's own inside it
+  voices:                                      # S24, D253–D255; off unless enabled: voices apps register, with consent
+    enabled: false
+    shared: false                              # the shared workload's app keys may register: named on its own
+    workloads: []                              # and these workloads' keys
+    max_per_app: 10                            # voices one app keeps at once
+    max_mb_per_app: 64                         # what one app's voices take together
+    max_registrations_per_day: 50              # per app, deleted ones counted: past it, 429
+    max_mb: 1024                               # all of them; full is 507, nothing is ever evicted
+    max_sample_mb: 16                          # one sample (5–60 s of WAV, FLAC or MP3)
+    directory: null                            # an absolute path; unsaid: `voices/` beside the pool's database; sealed files in a folder of the store's own inside it
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

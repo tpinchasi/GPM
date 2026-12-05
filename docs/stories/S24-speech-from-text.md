@@ -1,7 +1,8 @@
 # S24 — Speech from text on the pool's own machines, in a voice the app registers
 
-> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04), for review. Nothing is
-> built. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
+> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04), for review. **Stage 3, the
+> voice registry, is built against fakes** (2026-12-05, D253 to D255, gpm-server 0.87.0);
+> nothing speaks yet — stages 1 and 2 wait for the owner's word on downloads. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
 > (speech on OpenAI's path from hosted APIs, D224–D225) and D245 (what the pool keeps, sealed under
 > the app's own key).
 >
@@ -180,8 +181,9 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
    VoxCPM2's Hebrew disappoints.
 2. The decisions recorded for the winner, AudioSeal and Phonikud; the `text-to-speech` task, serving
    `speech` only.
-3. The voice registry, off by default: `/v1/audio/voices`, its own sealed store, attestation,
-   deletion, revocation, per-app caps, the operator's list; against fakes.
+3. **Built** (D253 to D255). The voice registry, off by default: `/v1/audio/voices`, its own
+   sealed store, attestation, deletion, revocation, per-app caps, the operator's list (control
+   API; the console's screen is stage 6); against fakes.
 4. Local speech by translation on `/v1/audio/speech`, with watermarking and the Hebrew step.
 5. The Gemini fallback, only if stage 1 found no local model good enough.
 6. The console's Try a model and the chat app: a "speak this" tool and voice registration.

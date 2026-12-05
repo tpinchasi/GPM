@@ -2434,7 +2434,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if revoked:
             supervisor.events.record("app_key_revoked", f"app {name!r}'s keys were revoked ({len(revoked)})",
                                      numbers={"app": name, "key_ids": revoked})
-        return JSONResponse({"app": name, "revoked": revoked})
+        return JSONResponse({"app": name, "revoked": revoked, "voices_removed": await _forget_voices_of(revoked)})
 
     @app.delete("/pool/apps/{name}/keys/{key_id}")
     async def revoke_app_key(name: str, key_id: str) -> JSONResponse:
@@ -2444,7 +2444,52 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if revoked:
             supervisor.events.record("app_key_revoked", f"a key of app {name!r} was revoked",
                                      numbers={"app": name, "key_ids": revoked})
-        return JSONResponse({"app": name, "revoked": revoked})
+        return JSONResponse({"app": name, "revoked": revoked, "voices_removed": await _forget_voices_of(revoked)})
+
+    async def _forget_voices_of(key_ids: list[str]) -> int:
+        """A revoked key's voices go with it, now (D255): sealed under it, they can never be opened
+        again. Any way a key stops reaching anything else is followed by the supervisor's sweep."""
+        if not key_ids:
+            return 0
+        try:
+            hashes = await asyncio.to_thread(named_app_keys.hashes_of, key_ids)
+            gone = await asyncio.to_thread(supervisor.voices().forget_keys, hashes)
+        except Exception:  # noqa: BLE001 - the key is revoked either way; the sweep removes them next
+            log.exception("a revoked key's voices could not be removed now; the supervisor's sweep removes them")
+            return 0
+        if gone:
+            supervisor.events.record("voices_removed", f"{len(gone)} voice(s) removed with the key that registered them",
+                                     numbers={"voice_ids": gone})
+        return len(gone)
+
+    # --- voices apps registered (S24, D253) ---
+
+    @app.get("/pool/voices")
+    async def list_voices(include_deleted: bool = False, limit: int = 1000) -> JSONResponse:
+        """The newest `limit` voices kept (at most 10 000), by workload, app, size, length and date —
+        never a name, a sample or the key that registered it, which only that key opens. With
+        `include_deleted`, the rows of voices gone too: who attested what, when, and when and why it
+        went."""
+        store = supervisor.voices()
+        settings = supervisor.config.pool.voices
+        listed = await asyncio.to_thread(store.listed, include_deleted, min(max(limit, 1), 10_000))
+        usage = await asyncio.to_thread(store.usage)
+        return JSONResponse({
+            "voices": listed, "usage": usage,
+            "settings": {"enabled": settings.enabled, "shared": settings.shared, "workloads": settings.workloads,
+                         "max_per_app": settings.max_per_app, "max_mb_per_app": settings.max_mb_per_app,
+                         "max_registrations_per_day": settings.max_registrations_per_day,
+                         "max_mb": settings.max_mb, "max_sample_mb": settings.max_sample_mb},
+        })
+
+    @app.delete("/pool/voices/{voice_id}")
+    async def remove_voice(voice_id: str) -> JSONResponse:
+        """Remove a voice, whoever registered it: its sample goes; its row — who attested it, when —
+        stays, marked removed by the operator."""
+        if not await asyncio.to_thread(supervisor.voices().remove, voice_id):
+            return _error(404, "not_found", f"no voice {voice_id!r} is kept")
+        supervisor.events.record("voice_removed", "the operator removed a voice", numbers={"voice_id": voice_id})
+        return JSONResponse({"id": voice_id, "removed": True})
 
     # --- stats kept (D194, D196) ---
 
