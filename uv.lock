@@ -377,7 +377,7 @@ provides-extras = ["certs", "video"]
 
 [[package]]
 name = "gpm-server"
-version = "0.88.1"
+version = "0.89.0"
 source = { editable = "server" }
 dependencies = [
     { name = "cryptography" },

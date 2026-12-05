@@ -2318,6 +2318,38 @@ class PoolConfig(BaseModel):
         servable = self._servable_by(host)
         return servable[:1]
 
+    def models_held_elsewhere(self, host_id: str) -> set[str]:
+        """The models something other than this configured host holds or names: another host — a
+        hosted API, and one out of service, included (D113) — the rented hosts, a model profile,
+        or `rented.models`. A model this host stops holding leaves the pool's set only where
+        nothing here names it (D260): every one of these would refuse a set without it, or serve
+        it."""
+        held: set[str] = set()
+        for host in self.hosts:
+            if host.id != host_id:
+                held.update(self.models_held_by(host))
+        if self.rented is not None:
+            if self.rented.set_up:
+                held.update(self._rented_models())
+            for models in self.rented.model_profiles.values():
+                held.update(models)
+            if self.rented.models is not None:
+                held.update(self.rented.models)
+        return held
+
+    def build_for_host(self, host: "HostConfig", name: str, engine: str,
+                       capabilities: Optional[Iterable[str]] = None) -> Optional["Variant"]:
+        """The build of `name` this host would serve on `engine`: the first in the catalog's order
+        its platform runs, named for that engine (or for any), of a kind the engine serves — the
+        rule `_servable_by` and the resolver read (D93, D142). A model with no entry is its own
+        name. None where it has none."""
+        caps = set(host.capabilities if capabilities is None else capabilities)
+        entry = self.catalog.get(name)
+        variants = entry.variants if entry else [Variant(tag=name)]
+        kinds = self.engine_kinds(engine)
+        return next((v for v in variants
+                     if set(v.requires) <= caps and _for_engine(v, engine) and v.kinds() & kinds), None)
+
     def hosted_only(self, name: str) -> bool:
         """A model whose every build is a hosted API's — Claude, GPT — which no machine can run:
         never placed on, rented for or planned onto a machine (D165)."""

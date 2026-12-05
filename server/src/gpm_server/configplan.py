@@ -243,6 +243,9 @@ def plan_changes(
                 detail = (f"host {host_id!r} becomes pinned: it is routable only while the whole model set is loaded, "
                           "and leaves routing at the next probe if it is not")
             changes.append(Change("host_residency", detail))
+        if old.models != new.models:
+            changes.append(Change("host_models", _host_models_words(host_id, current.models_held_by(old),
+                                                                    candidate.models_held_by(new), new)))
         if not old.transport.allow_insecure and new.transport.allow_insecure:
             changes.append(Change(
                 "allow_insecure",
@@ -395,7 +398,7 @@ _EXPLAINED = (
     "rented.offer_policy.max_download_per_gb", "rented.offer_policy.min_disk_gb",
     "capacity_profiles",
 )
-_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency")
+_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models")
 
 
 def _leaves(value: Any, path: str = "") -> dict[str, Any]:
@@ -455,6 +458,27 @@ def _setting_change(path: str, old: dict[str, Any], new: dict[str, Any]) -> str:
     if after in _UNSET and before not in _UNSET:
         return f"is removed (it was {before!r})"
     return f"changes from {before!r} to {after!r}"
+
+
+def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str], host: Any) -> str:
+    """What a host's own list of models changing means (D89, D260): what it is asked to hold from
+    now, and what it no longer is — whose files stay where they are, since an agent never deletes
+    what it was not asked to (host-agent spec)."""
+    if host.kind == "hosted":
+        return f"hosted API {host_id!r} will serve {list(after)}"
+    added = [m for m in after if m not in before]
+    dropped = [m for m in before if m not in after]
+    agent = host.agent
+    said = [f"host {host_id!r} will hold {list(after)}"]
+    if added:
+        said.append(f"{', '.join(added)} {'is' if len(added) == 1 else 'are'} added"
+                    + ("; its agent fetches what is not on its disk" if agent is not None and agent.manage_models
+                       else "; no agent manages its models, so the host is out of routing until its engine holds them"))
+    if dropped:
+        said.append(f"{', '.join(dropped)} {'is' if len(dropped) == 1 else 'are'} no longer asked of it"
+                    + ("; its files stay on the machine until deleted under its agent on the Hosts screen"
+                       if agent is not None else ""))
+    return "; ".join(said)
 
 
 def _where(agent: Any) -> str:

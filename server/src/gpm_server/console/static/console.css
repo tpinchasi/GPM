@@ -168,6 +168,8 @@ ol.steps { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-dire
 ol.steps li { display: flex; gap: 10px; align-items: flex-start; }
 ol.steps li .pill { min-width: 1.9em; text-align: center; font-weight: 700; }
 dialog.provider-dialog { max-width: 640px; width: calc(100% - 32px); }
+/* Models on this machine (D260): a model's variants side by side, with whether each fits. */
+dialog.host-models-dialog { max-width: 880px; }
 dialog.provider-dialog .field { margin: 12px 0; }
 dialog.provider-dialog .field input:not([type=checkbox]), dialog.provider-dialog textarea { width: 100%; }
 dialog.provider-dialog .row.tight { margin-top: 0; flex-wrap: nowrap; }

@@ -96,6 +96,8 @@ const api = {
   searchModels: (q) => call("GET", `/pool/models/search?${new URLSearchParams({ q })}`),
   refreshDirectory: () => call("POST", "/pool/directory/refresh"),
   setHostService: (id, disabled) => call("PATCH", `/pool/config/hosts/${encodeURIComponent(id)}`, { disabled }),
+  hostModels: (id) => call("GET", `/pool/config/hosts/${encodeURIComponent(id)}/models`),
+  setHostModels: (id, body) => call("PUT", `/pool/config/hosts/${encodeURIComponent(id)}/models`, body),
   removeHost: (id, confirm) => call("DELETE", `/pool/config/hosts/${encodeURIComponent(id)}`, confirm === undefined ? {} : { confirm }),
   restartEngine: (hostId, applySettings) =>
     call("POST", `/pool/hosts/${hostId}/engine/restart`, { confirm: hostId, apply_settings: applySettings }),
@@ -554,9 +556,9 @@ function autoEngineLine(host) {
   return el("div", { class: "muted", title: reasons.join("\n") }, text);
 }
 
-screens.hosts = (status) => [
+screens.hosts = async (status) => [
   el("h1", {}, "Hosts"),
-  el("p", { class: "muted" }, "Hosts you configured, rather than rented. Take one out of service or remove it here; hosted model APIs are added on Providers, and other hosts on the Configuration screen. Rented hosts are released from Rented capacity."),
+  el("p", { class: "muted" }, "Hosts you configured, rather than rented. Choose the models each of your machines holds, take one out of service or remove it here; hosted model APIs are added on Providers, and other hosts on the Configuration screen. Rented hosts are released from Rented capacity."),
   el("table", {},
     el("thead", {}, el("tr", {},
       el("th", {}, "Host"), el("th", {}, "Kind"), el("th", {}, "Engine"), el("th", {}, "Transport"), el("th", {}, "State"),
@@ -582,6 +584,7 @@ screens.hosts = (status) => [
         host.tunnel ? el("div", { class: "muted mono" }, `:${host.tunnel.local_port} · ${host.tunnel.restarts} restart(s)`) : null),
       el("td", { class: "num" }, host.requests_served ?? 0),
       el("td", {}, hostControls(host)))))),
+  ...await machineModelsPanels(status),
   ...status.hosts.filter((host) => host.agent).map(agentPanel),
   el("h2", {}, "Test connection"),
   hostTestForm(),
@@ -3717,6 +3720,302 @@ function hostControls(host) {
   return el("div", { class: "row" }, host.out_of_funds ? fundsRestoredButton(host.host_id) : null, service, remove);
 }
 
+// --- models on this machine (D260) ---
+//
+// What each machine of the operator's own holds, chosen here: a model from the pool's catalog, or
+// one found on the model hub or in Ollama's library, added with its build in one write — the
+// catalog, the pool's set and the host's list together, as the file needs them — and taken off
+// again. Every save shows "Saving it will:" first. Hosted APIs choose their models on Providers;
+// rented machines are bought for profiles, under Rented capacity.
+
+const MODEL_STATE_PILL = { loaded: "ok", "on disk": "ok", loading: "warn", downloading: "warn", failed: "bad", "not here yet": "warn", "no build": "bad" };
+const RESIDENCY_WORDS = {
+  pinned: "Pinned: routed to only while every model it holds is loaded, and kept loaded — for a machine that only serves.",
+  on_demand: "On demand: routed to once its models are on disk; the engine loads one on first use and may unload it when memory is wanted elsewhere — for a machine also used for other work.",
+};
+
+async function machineModelsPanels(status) {
+  const machines = (status.hosts || []).filter((host) => host.kind !== "hosted");
+  if (!machines.length) return [];
+  const views = await Promise.all(machines.map((host) =>
+    api.hostModels(host.host_id).catch((error) => ({ host_id: host.host_id, error: error.message, code: error.code }))));
+  // A pool started without a file has nothing to write a machine's models into: said once.
+  if (views.every((view) => view.code === "no_config_file")) {
+    return [el("p", { class: "muted" }, "This pool was not started from a configuration file, so the models each machine holds are set where it was started.")];
+  }
+  return views.map((view) => machineModelsPanel(view));
+}
+
+// Whether a build of this size fits the machine, as its agent said the machine is — words, never a
+// gate: judged by the download, which a model takes at least as much memory as, often more.
+function fitWords(sizeGb, machine, residency) {
+  if (!sizeGb) return ["unknown", "its size is not known yet"];
+  if (!machine || !machine.known) return ["unknown", "the machine's agent has not said what it has"];
+  const bytes = sizeGb * 1e9;
+  const free = machine.disk_free_bytes;
+  if (free != null && bytes > free) return ["does not fit", `${sizeGb} GB to download and ${gigabytes(free)} free on its disk`];
+  const card = machine.card_memory_bytes;
+  if (card) {
+    return bytes <= card ? ["fits", `about ${sizeGb} GB on its ${gigabytes(card)} card`]
+      : ["does not fit", `about ${sizeGb} GB, larger than its ${gigabytes(card)} card`];
+  }
+  const total = machine.memory_total_bytes, available = machine.memory_available_bytes;
+  if (total == null || available == null) return ["unknown", "the machine's agent did not say its memory"];
+  if (bytes <= available) return ["fits", `about ${sizeGb} GB beside what is loaded — ${gigabytes(available)} of memory free`];
+  if (bytes <= total) {
+    return ["does not fit beside what is loaded", `about ${sizeGb} GB, ${gigabytes(available)} free of ${gigabytes(total)}; it would fit alone`
+      + (residency === "on_demand" ? " — on demand, the engine can unload another model to make room" : "")];
+  }
+  return ["does not fit", `about ${sizeGb} GB, more than this machine's ${gigabytes(total)} of memory`];
+}
+
+function fitCell(sizeGb, view) {
+  const [verdict, detail] = fitWords(sizeGb, view.machine, view.residency);
+  return el("td", { title: "Judged by the download: a model takes at least that much memory loaded, often more" },
+    pill(verdict, verdict === "fits" ? "ok" : verdict === "unknown" ? "" : verdict === "does not fit" ? "bad" : "warn"),
+    el("div", { class: "muted" }, detail));
+}
+
+const buildWords = (build) => (build
+  ? [build.tag, build.engine, build.precision].filter(Boolean).join(" · ")
+  : "no build it can serve");
+const sizeWords = (gb) => (gb ? `${gb} GB` : "—");
+
+// The plan first, then the write (`planThenSave`): the whole new list, any builds new to the catalog
+// among it, or the residency.
+const saveHostModels = (id, body, title, okLabel) =>
+  planThenSave((extra) => api.setHostModels(id, { ...body, ...(extra || {}) }), title, okLabel);
+
+function machineModelsPanel(view) {
+  const id = view.host_id;
+  if (view.error) {
+    return el("div", { class: "panel", "data-machine-models": id }, el("h2", {}, `Models on ${id}`),
+      el("p", { class: "error" }, view.error));
+  }
+  const names = view.models.map((m) => m.name);
+  const wholeSet = view.edits === "pool_set";
+  const remove = (m) => (e) => run(e.target, () => saveHostModels(id, { models: names.filter((n) => n !== m.name) },
+    wholeSet ? `Take ${m.name} out of the pool's set?` : `Take ${m.name} off ${id}?`, wholeSet ? "Take it out" : "Take it off"));
+  const rows = view.models.map((m) => el("tr", {},
+    el("td", { class: "mono" }, m.name),
+    el("td", { class: "mono muted" }, buildWords(m.build)),
+    el("td", { class: "num" }, sizeWords(m.build && m.build.size_gb)),
+    el("td", {}, pill(m.state, MODEL_STATE_PILL[m.state] || "warn"),
+      el("div", { class: "muted" }, m.detail || ""),
+      m.state === "downloading" && m.total
+        ? el("div", { class: "burn" }, el("div", { style: `width:${(Math.min(1, m.completed / m.total) * 100).toFixed(1)}%` }))
+        : null),
+    el("td", {}, names.length > 1 || wholeSet
+      ? el("button", { class: "small", onclick: remove(m) }, wholeSet ? "Take out of the set" : "Take off")
+      : el("span", { class: "muted", title: "A machine holds at least one model: take the host out of service or remove it instead" }, "the only one"))));
+  const other = view.residency === "on_demand" ? "pinned" : "on_demand";
+  const residency = el("div", { class: "kv" },
+    el("div", { class: "k" }, "residency"),
+    el("div", {}, el("strong", {}, view.residency === "on_demand" ? "on demand" : "pinned"), " ",
+      el("button", { class: "small", onclick: (e) => run(e.target, () => saveHostModels(id, { residency: other },
+        `Make ${id} ${other === "on_demand" ? "on demand" : "pinned"}?`)),
+        ...(other === "on_demand" && !view.may_load_on_demand
+          ? { disabled: true, title: `${view.engine} cannot load a model on first use, so this machine is pinned` } : {}) },
+        other === "on_demand" ? "Make it on demand" : "Make it pinned"),
+      el("div", { class: "muted" }, RESIDENCY_WORDS.pinned),
+      el("div", { class: "muted" }, RESIDENCY_WORDS.on_demand)));
+  return el("div", { class: "panel", "data-machine-models": id },
+    el("h2", {}, `Models on ${id} `, el("span", { class: "muted" }, `· ${view.engine}`),
+      view.disabled ? el("span", {}, " ", pill("out of service", "warn")) : null),
+    wholeSet ? el("p", { class: "muted" },
+      "Every machine in this pool holds the pool's whole set (pool.models_per_host: all), so this list is the set: a model added here is asked of every machine, and one taken out leaves the pool — every machine, and any hosted API that served it. To give each machine models of its own, set pool.models_per_host to declared and name each machine's models on the Configuration screen.") : null,
+    rows.length ? el("table", {},
+      el("thead", {}, el("tr", {}, ...["Model", "Build", "Size", "State", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, rows)) : el("p", { class: "muted" }, "None yet."),
+    el("div", { class: "row" },
+      el("button", { class: "primary small", onclick: () => hostModelsDialog(view) }, wholeSet ? "Add a model to the set…" : "Add a model…")),
+    residency);
+}
+
+const hostModelsSearch = { query: "", results: null, loading: false, error: null, names: {} };
+
+function hostModelsDialog(view) {
+  const id = view.host_id;
+  let dialog = document.getElementById("host-models-dialog");
+  if (!dialog) {
+    dialog = el("dialog", { id: "host-models-dialog", class: "provider-dialog host-models-dialog", "aria-labelledby": "host-models-title" });
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => { if (!dialog.open) dialog.replaceChildren(); });
+  }
+  const s = hostModelsSearch;
+  s.error = null;
+  const names = view.models.map((m) => m.name);
+  const sources = view.sources || {};
+  const engine = sources.engine || view.engine;
+  const problem = el("p", { class: "error", role: "alert", hidden: true });
+  const say = (text) => { problem.textContent = text || ""; problem.hidden = !text; };
+  const results = el("div", {});
+  const known = () => ((state.status && state.status.engine && state.status.engine.pool_variants) || []);
+
+  // One click adds the model and, where it is new to the catalog, its build — after the plan.
+  const add = async (button, name, build) => {
+    say(null);
+    name = (name || "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(name)) { say(`"${name}" cannot be a model's name: letters, digits, '.', '_', ':', '-' and '/'`); return; }
+    if (names.includes(name)) { say(`${name} is already on ${id}`); return; }
+    const label = button.textContent;
+    button.disabled = true; button.textContent = "planning…";
+    try {
+      const saved = await saveHostModels(id, { models: [...names, name], add: build ? [{ name, ...build }] : [] },
+        view.edits === "pool_set" ? `Add ${name} to the pool's set?` : `Add ${name} to ${id}?`, "Add it");
+      if (saved) { dialog.close(); await refresh(); }
+    } catch (error) {
+      say(error.message);
+    } finally {
+      button.disabled = false; button.textContent = label;
+    }
+  };
+
+  const catalog = view.candidates.length
+    ? el("table", { class: "builds" },
+        el("thead", {}, el("tr", {}, ...["Model", "Build", "Size", "Fits?", ""].map((h) => el("th", {}, h)))),
+        el("tbody", {}, view.candidates.map((c) => el("tr", {},
+          el("td", { class: "mono" }, c.name), el("td", { class: "mono muted" }, buildWords(c.build)),
+          el("td", { class: "num" }, sizeWords(c.build.size_gb)), fitCell(c.build.size_gb, view),
+          el("td", {}, el("button", { class: "small", onclick: (e) => add(e.target, c.name, null) }, "Add"))))))
+    : el("p", { class: "muted" }, `Nothing else in the pool's catalog is a model ${engine} can run here.`);
+
+  const fetchesAsWritten = (tag) => {
+    if (!sources.fetch_pattern) return true;
+    try { return new RegExp(sources.fetch_pattern).test(tag); } catch { return true; }
+  };
+  // Drawn again as each size is measured: a name being typed keeps its focus and caret.
+  const drawResults = () => {
+    const active = document.activeElement;
+    const group = active && results.contains(active) ? active.dataset.group : null;
+    const caret = group ? [active.selectionStart, active.selectionEnd] : null;
+    refill(results, ...searchResults());
+    if (!group) return;
+    const again = [...results.querySelectorAll("input[data-group]")].find((input) => input.dataset.group === group);
+    if (again) { again.focus(); again.setSelectionRange(...caret); }
+  };
+  const searchResults = () => {
+    if (s.loading) return [el("p", { class: "muted" }, "Searching…")];
+    if (s.error) return [el("p", { class: "error" }, s.error)];
+    if (!s.results) return [];
+    const out = [];
+    if (sources.hub) {
+      out.push(el("h4", {}, "On the model hub"));
+      if (s.results.hub_problem) out.push(el("p", { class: "error" }, s.results.hub_problem));
+      let shown = 0;
+      for (const group of s.results.hub || []) {
+        const variants = (group.variants || []).filter((x) => fetchesAsWritten(x.repo)).slice(0, SHOWN_VARIANTS);
+        if (!variants.length) continue;
+        if (++shown > SHOWN_GROUPS) break;
+        const inPool = known().find((p) => variants.some((x) => x.repo === p.tag));
+        const nameBox = el("input", { type: "text", class: "mono", style: "width:14rem", "aria-label": "name in the pool",
+          "data-group": group.model,
+          value: inPool ? inPool.model : (s.names[group.model] ?? group.model.split("/").pop().toLowerCase()),
+          oninput: (ev) => { s.names[group.model] = ev.target.value; } });
+        if (inPool) nameBox.disabled = true;
+        const does = DOES.find((o) => o.key === TASK_DOES[group.task]);
+        out.push(el("div", { class: "hub-group" },
+          el("div", { class: "row", style: "margin-top:0" }, el("strong", { class: "mono" }, group.model),
+            group.params_b ? el("span", {}, `${group.params_b} B`) : null, group.task ? pill(group.task) : null,
+            el("span", { style: "margin-left:auto" }), el("span", { class: "muted" }, inPool ? "in the pool as " : "add as "), nameBox),
+          el("table", { class: "builds" },
+            el("thead", {}, el("tr", {}, ...["Variant", "Precision", "Size", "Fits?", ""].map((h) => el("th", {}, h)))),
+            el("tbody", {}, variants.map((x) => {
+              const size = x.size_gb ?? (x.why_not ? null : measure(x.repo, drawResults));
+              return el("tr", {},
+                el("td", { class: "mono" }, x.repo, x.relation === "original" ? el("span", {}, " ", pill("original", "ok")) : null),
+                el("td", {}, x.precision || "?"),
+                el("td", { class: "num" }, size ? `${size} GB` : size === null ? "—" : el("span", { class: "muted" }, "measuring…")),
+                x.why_not ? el("td", { class: "error" }, x.why_not) : fitCell(size, view),
+                el("td", {}, x.why_not ? "—" : el("button", { class: "small", onclick: (e) => add(e.target, nameBox.value,
+                  { tag: x.repo, engine, ...(size ? { size_gb: size } : {}),
+                    ...(does && does.serves ? { serves: does.serves } : {}), ...(does && does.inputs ? { inputs: does.inputs } : {}) }) }, "Add")));
+            })))));
+      }
+      if (!shown) out.push(el("p", { class: "muted" }, `Nothing on the hub matches "${s.query}" as a build ${engine} fetches (${sources.fetch_hint || "a hub repository"}).`));
+    }
+    if (sources.library) {
+      out.push(el("h4", {}, "In Ollama's library",
+        s.results.library_refreshing ? el("span", { class: "muted" }, " · being read now; search again in a minute")
+          : !s.results.library_read ? el("span", {}, " · never read on this pool ",
+            el("button", { class: "small", onclick: async (ev) => {
+              ev.target.disabled = true;
+              try { await api.refreshDirectory(); s.results.library_refreshing = true; } catch (error) { s.error = error.message; }
+              drawResults();
+            } }, "Read it now")) : null));
+      const apple = (view.capabilities || []).includes("apple-silicon");
+      let shown = 0;
+      for (const model of s.results.library || []) {
+        // A cloud tag is answered by Ollama's cloud, billed to the account the machine is signed in
+        // to (D168): never offered here. An MLX tag runs on Apple silicon alone.
+        const tags = (model.tags || []).filter((t) => t.runtime !== "cloud" && (t.runtime !== "mlx" || apple)).slice(0, 12);
+        if (!tags.length) continue;
+        if (++shown > 20) break;
+        out.push(el("div", { class: "hub-group" },
+          el("div", { class: "row", style: "margin-top:0" }, el("strong", { class: "mono" }, model.name),
+            ...(model.capabilities || []).map((c) => pill(c)), el("span", { class: "muted" }, model.description || "")),
+          el("table", { class: "builds" },
+            el("thead", {}, el("tr", {}, ...["Variant", "Size", "Fits?", ""].map((h) => el("th", {}, h)))),
+            el("tbody", {}, tags.map((t) => el("tr", {},
+              el("td", { class: "mono" }, t.name, t.in_pool ? el("span", {}, " ", pill("in the pool", "ok")) : null),
+              el("td", { class: "num" }, sizeWords(t.size_gb)), fitCell(t.size_gb, view),
+              el("td", {}, el("button", { class: "small", onclick: (e) => add(e.target, t.name,
+                { tag: t.name, engine, ...(t.size_gb ? { size_gb: t.size_gb } : {}) }) }, "Add"))))))));
+      }
+      if (!shown) out.push(el("p", { class: "muted" }, `Nothing in the library matches "${s.query}".`));
+    }
+    return out;
+  };
+  const runSearchHere = async () => {
+    if (!s.query.trim()) return;
+    s.loading = true; s.error = null; drawResults();
+    try { s.results = await api.searchModels(s.query.trim()); } catch (error) { s.error = error.message; s.results = null; }
+    s.loading = false;
+    if (dialog.open) drawResults();
+  };
+  const where = [sources.hub ? "on the model hub" : null, sources.library ? "in Ollama's library" : null].filter(Boolean).join(" and ");
+  const search = sources.hub || sources.library ? el("div", {},
+    el("h3", { class: "choice-group" }, `Find another ${where}`),
+    el("div", { class: "row tight" },
+      el("input", { type: "search", class: "finder-search", value: s.query, "aria-label": "search for a model",
+        placeholder: "a model's name, or part of it",
+        oninput: (ev) => { s.query = ev.target.value; }, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); runSearchHere(); } } }),
+      el("button", { type: "button", class: "small", onclick: runSearchHere }, "Search")),
+    results) : null;
+
+  const typedName = el("input", { type: "text", class: "mono", "aria-label": "the model's name in the pool", placeholder: "its name in the pool" });
+  const typedTag = el("input", { type: "text", class: "mono", "aria-label": "its build", placeholder: sources.fetch_hint || "its build" });
+  const typed = sources.typed ? el("div", {},
+    el("h3", { class: "choice-group" }, "Or name its build"),
+    el("p", { class: "muted" }, `A build ${engine} fetches as written: ${sources.fetch_hint || "a build it fetches"}.`),
+    el("div", { class: "row tight" }, typedName, typedTag,
+      el("button", { type: "button", class: "small", onclick: (e) => {
+        const tag = typedTag.value.trim();
+        if (!fetchesAsWritten(tag)) { say(`${engine} does not fetch "${tag}" as written: it takes ${sources.fetch_hint}`); return; }
+        add(e.target, typedName.value || tag, { tag, engine });
+      } }, "Add"))) : null;
+
+  refill(dialog,
+    el("h2", { id: "host-models-title" }, view.edits === "pool_set" ? "Add a model to the pool's set" : `Add a model to ${id}`),
+    el("p", { class: "muted" }, `${id} runs ${engine}. `,
+      view.machine && view.machine.known
+        ? `Its agent says: ${gigabytes(view.machine.memory_available_bytes)} of memory free of ${gigabytes(view.machine.memory_total_bytes)}`
+          + (view.machine.card_memory_bytes ? `, a ${gigabytes(view.machine.card_memory_bytes)} card` : "")
+          + `, ${gigabytes(view.machine.disk_free_bytes)} free on its disk. Whether a model fits is a guess from its download, said, never a gate.`
+        : "Its agent has not said what the machine has, so whether a model fits is not known."),
+    problem,
+    el("h3", { class: "choice-group" }, "From the pool's catalog"),
+    catalog,
+    search,
+    typed,
+    sources.elsewhere ? el("p", { class: "muted" }, `New models for ${engine}: ${sources.elsewhere}. `,
+      sources.elsewhere_screen ? el("a", { href: `#${sources.elsewhere_screen}`, onclick: () => dialog.close() },
+        sources.elsewhere_screen === "models" ? "Models → Add model" : "Configuration") : null) : null,
+    el("div", { class: "row wizard-nav" }, el("button", { type: "button", onclick: () => dialog.close() }, "Close")));
+  drawResults();
+  if (!dialog.open) dialog.showModal();
+}
+
 // A hosted API whose provider said its money ran out is out of routing until the operator says
 // it is back (D164) — never retried as busy, which would spend every request on a refusal.
 function outOfFundsLine(host) {
@@ -4420,8 +4719,10 @@ screens.models = (status) => {
         el("td", { class: "muted" }, row.served ? row.served.runtime_class : "—"),
         el("td", { class: "muted" }, row.served ? schema(row.served.enforces_schema) : "—"),
         el("td", {}, row.served ? residentPill(row) : pill("not served", "bad")))))),
-    el("p", { class: "muted" }, "Models are added, and the variant each rented machine holds is chosen, under ",
-      el("a", { href: "#rented/engine" }, "Rented capacity → Profiles"), "."),
+    el("p", { class: "muted" }, "The models each of your own machines holds are chosen on ",
+      el("a", { href: "#hosts" }, "Hosts"), ", under Models on that machine — from this catalog, the model hub or Ollama's library. What each rented machine holds is chosen under ",
+      el("a", { href: "#rented/engine" }, "Rented capacity → Profiles"), "; hosted APIs' models on ",
+      el("a", { href: "#providers" }, "Providers"), "; trained models are added below."),
     hubTokensPanel(),
     trainedPanel(status),
   ];
