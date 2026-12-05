@@ -18,7 +18,10 @@ translated answer carries the counts in the app's format.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import re
 import time
 import uuid
 from typing import Any, Optional
@@ -836,6 +839,180 @@ def answer_unsupported(body: bytes) -> list[str]:
 
 
 # ====================================================================================
+# OpenAI's speech request -> a text-to-speech build's speech path (S24, D268, D269)
+# ====================================================================================
+
+#: OpenAI's speech path, and the path a pytorch speech build is asked on: its own, never
+#: `/v1/predict`, which a speech build refuses (D268).
+SPEECH_PATH = "/v1/audio/speech"
+BUILD_SPEECH_PATH = "/v1/speech"
+#: The formats a speech build encodes (its task's `format` input), each as the answer's type.
+#: OpenAI's `aac` is not among them: nothing in the engine's locked set writes it (D269).
+SPEECH_MEDIA_TYPES = {"mp3": "audio/mpeg", "opus": "audio/ogg", "wav": "audio/wav", "flac": "audio/flac",
+                      "pcm": "audio/pcm"}
+#: OpenAI's own default format, carried where a request names none.
+SPEECH_DEFAULT_FORMAT = "mp3"
+#: OpenAI's built-in voices: a speech build has voices of its own, not these. Named, one is refused
+#: — or, where the app allows drops, the build's default voice speaks and the answer says so.
+OPENAI_VOICES = frozenset({"alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer",
+                           "verse", "marin", "cedar"})
+#: A voice an app registered (D253): named as OpenAI names a custom voice, `{"id": "voice_..."}`.
+REGISTERED_VOICE = re.compile(r"^voice_[0-9a-f]{32}$")
+#: Speech fields that need nothing carried when they say this.
+_SPEECH_DEFAULTS = {"stream_format": ("audio",), "instructions": ("",)}
+_SPEECH_HARMLESS = frozenset({"user"})
+
+
+def _speech_max_characters() -> int:
+    """The longest text a speech build reads in one request: its task's own bound."""
+    from . import pytorch_builds
+
+    rule = pytorch_builds.tasks()["text-to-speech"]["speech"]["inputs"]["text"]
+    return int(rule["max_length"])
+
+
+def registered_voice(body: bytes) -> Optional[str]:
+    """The registered voice a speech request names (`"voice": {"id": "voice_..."}`), or None where
+    it names a built-in one or none. An object that is anything else is `ValueError`: a voice is a
+    name or one id, and nothing in it is passed on unread."""
+    asked = json.loads(body)
+    voice = asked.get("voice") if isinstance(asked, dict) else None
+    if not isinstance(voice, dict):
+        return None
+    if set(voice) != {"id"} or not isinstance(voice["id"], str) or not REGISTERED_VOICE.fullmatch(voice["id"]):
+        raise ValueError('a registered voice is named `{"id": "voice_<32 hex>"}` and nothing beside it')
+    return voice["id"]
+
+
+def speech_to_build_request(body: bytes, *, lenient: bool = False,
+                            sample: Optional[dict[str, Any]] = None) -> tuple[bytes, list[str]]:
+    """OpenAI's `{"model", "input", "voice", "response_format", "speed"}` as a speech build's
+    `{"model", "inputs"}` (D269). A built-in voice by its name; a registered voice by the sample the
+    router opened for it (`sample`: `voice_sample`, and `voice_sample_text` where its app gave a
+    transcript) — never a sample from the request, which has no field for one. A stream of events
+    is refused whatever the app allows: the speech comes whole. One of OpenAI's own voices, AAC,
+    `instructions` and any other field are refused by name, or dropped where the app allows."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("the body is not a JSON object")
+    if asked.get("stream_format") not in (None, "audio"):
+        raise Unsupported(["stream_format (speech made on the pool's machines comes whole)"])
+    text = asked.get("input")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("`input` is the text to speak")
+    most = _speech_max_characters()
+    if len(text) > most:
+        raise ValueError(f"`input` is at most {most} characters for a build on the pool's machines")
+    missing = _Missing(lenient)
+    inputs: dict[str, Any] = {"text": text}
+    voice = asked.get("voice")
+    if isinstance(voice, dict):
+        if sample is None:
+            raise ValueError("a registered voice is spoken in only once the pool has opened it")
+        inputs.update(sample)
+    elif isinstance(voice, str):
+        if voice.lower() in OPENAI_VOICES:
+            missing.add(f"voice {voice!r} (one of OpenAI's; a build here speaks in its own voices, or a registered one)")
+        elif REGISTERED_VOICE.fullmatch(voice):
+            raise ValueError('a registered voice is named `{"id": "' + voice + '"}`')
+        else:
+            inputs["voice"] = voice
+    elif voice is not None:
+        raise ValueError('`voice` is a voice\'s name, or `{"id": "voice_..."}`')
+    kind = asked.get("response_format")
+    if kind is None:
+        inputs["format"] = SPEECH_DEFAULT_FORMAT
+    elif isinstance(kind, str) and kind in SPEECH_MEDIA_TYPES:
+        inputs["format"] = kind
+    else:
+        missing.add(f"response_format {kind!r} (a build here writes {', '.join(SPEECH_MEDIA_TYPES)}; "
+                    f"dropped, it answers in {SPEECH_DEFAULT_FORMAT})")
+        inputs["format"] = SPEECH_DEFAULT_FORMAT
+    for key, value in asked.items():
+        if key in ("model", "input", "voice", "response_format", "stream_format") or key in _SPEECH_HARMLESS:
+            continue
+        if key == "speed" and value is not None:
+            inputs["speed"] = value  # its range is read with the request's facts, as OpenAI's is
+        elif key == "seed" and isinstance(value, int) and not isinstance(value, bool):
+            inputs["seed"] = value
+        elif key in _SPEECH_DEFAULTS and value in _SPEECH_DEFAULTS[key]:
+            continue
+        elif key == "speed":
+            continue
+        else:
+            missing.add(key)
+    dropped = missing.done()
+    return _dumps({"model": asked.get("model"), "inputs": inputs}), dropped
+
+
+def build_to_speech_response(body: bytes) -> tuple[bytes, str]:
+    """A speech build's answer as OpenAI's: the audio's own bytes, and their type."""
+    answer = json.loads(body)
+    outputs = answer.get("outputs") if isinstance(answer, dict) else None
+    if not isinstance(outputs, dict) or not isinstance(outputs.get("audio"), str) \
+            or outputs.get("format") not in SPEECH_MEDIA_TYPES:
+        raise ValueError("the build's answer holds no speech")
+    try:
+        audio = base64.b64decode(outputs["audio"], validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("the build's speech is not base64") from None
+    return audio, SPEECH_MEDIA_TYPES[outputs["format"]]
+
+
+class SpeechTranslation:
+    """One request on OpenAI's speech path carried to a speech build, and back (D269). The router
+    opens a registered voice before the host is chosen and gives it here (`speaks_in`); the type
+    of the answer is the format the build wrote."""
+
+    source_path = SPEECH_PATH
+    target_path = BUILD_SPEECH_PATH
+
+    def __init__(self, *, lenient: bool) -> None:
+        self.lenient = lenient
+        self.dropped: list[str] = []
+        self.include_usage = False
+        self.media_type: Optional[str] = None
+        self._sample: Optional[dict[str, Any]] = None
+
+    def speaks_in(self, sample: bytes, transcript: Optional[str]) -> None:
+        """The registered voice's sample, as the router opened it with the request's key (D254)."""
+        self._sample = {"voice_sample": base64.b64encode(sample).decode("ascii"),
+                        **({"voice_sample_text": transcript} if transcript else {})}
+
+    def request(self, body: bytes) -> bytes:
+        out, self.dropped = speech_to_build_request(body, lenient=self.lenient, sample=self._sample)
+        # Said before the answer comes: a whole answer read as a stream has its headers sent first.
+        self.media_type = SPEECH_MEDIA_TYPES[json.loads(out)["inputs"]["format"]]
+        return out
+
+    def response(self, body: bytes) -> bytes:
+        audio, media_type = build_to_speech_response(body)
+        if media_type != self.media_type:
+            raise ValueError("the build wrote another format than the one asked for")
+        return audio
+
+    def stream(self) -> Any:
+        return _Whole()  # never reached: a stream is refused as the request is translated
+
+    def error(self, body: bytes) -> bytes:
+        return error_into(SPEECH_PATH, body)
+
+
+def speech_unsupported(body: bytes) -> list[str]:
+    """What a speech request carries that a speech build cannot take, without translating it for a
+    host. A registered voice is not among them: the router opens it."""
+    try:
+        return speech_to_build_request(body, lenient=True, sample={})[1]
+    except Unsupported as refused:
+        return refused.fields
+    except ValueError as bad:
+        # Said in its own words — a text past the build's bound — so the app knows what to change.
+        return [str(bad)[:300]]
+    except (TypeError, AttributeError):
+        return ["the body"]
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 
@@ -857,7 +1034,7 @@ def error_into(source_path: str, body: bytes) -> bytes:
     if not isinstance(parsed, dict):
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
-    if source_path == CHAT_PATH or source_path in PICTURE_PATHS:
+    if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path == SPEECH_PATH:
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 

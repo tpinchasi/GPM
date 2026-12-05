@@ -659,7 +659,8 @@ def test_a_clips_build_in_turns_encodes_both_prompts_alone_and_draws_from_them_w
 
 def test_every_pipeline_a_task_may_load_in_turns_has_its_encoding_here():
     for name, task in pytorch_builds.tasks().items():
-        assert set(task["in_turns"]["pipelines"]) <= set(pytorch_server.ENCODERS), name
+        # A model package's task (speech, D265) loads nothing in turns.
+        assert set(task.get("in_turns", {}).get("pipelines", ())) <= set(pytorch_server.ENCODERS), name
 
 
 # --- over HTTP: the stream of step events (D262) ---

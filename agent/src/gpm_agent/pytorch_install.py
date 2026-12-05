@@ -62,6 +62,11 @@ IMPORTS = "import torch, diffusers, transformers, safetensors, PIL"
 #: refused at its install, not at a build's first load.
 IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_spec('torchvision') and __import__('torchvision')" \
     + "; importlib.util.find_spec('av') and __import__('av')"
+#: And each model package a set holds (S24, D265, D266: VoxCPM2's and AudioSeal's): imported whole,
+#: the modules a build loads from too, so a version where a dependency one imports was left out of
+#: the set, or does not load beside its PyTorch, is refused at its install.
+IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
+                        "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')")
 
 
 @dataclasses.dataclass(frozen=True)

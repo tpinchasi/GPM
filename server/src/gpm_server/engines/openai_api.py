@@ -339,8 +339,9 @@ def pictures_sent_in(fields: dict[str, Any]) -> int:
 #: one of them sets what the request may cost, or what it carries.
 IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "partial_images", "images", "mask",
                           "response_format"})
-#: The fields the pool reads from a speech request.
-SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format"})
+#: The fields the pool reads from a speech request — and those a speech build's translation
+#: carries (D269): the voice, above all, is read once, so no two readers hear different ones.
+SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format", "voice", "response_format", "seed"})
 #: The most pictures one request may ask for: OpenAI's limit, and the most any provider documents.
 MOST_PICTURES = 10
 #: The pictures an edit may carry: OpenAI's limit of 16, and its mask.

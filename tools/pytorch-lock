@@ -18,7 +18,9 @@ The targets, so far:
 What a set holds is D218's list: PyTorch, the libraries the tasks load with (diffusers,
 transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
 sentencepiece, protobuf, Pillow, torchvision), and PyAV, which encodes a clip (D264) — with whatever
-those depend on. **Never** `kernels`,
+those depend on — and the model packages admitted each by its own decision (`PACKAGES`: VoxCPM2's
+and AudioSeal's, S24), without the dependencies they declare and the engine never imports.
+**Never** `kernels`,
 `bitsandbytes`, any quantiser, or `peft`: a resolution that pulls one in is refused, not written.
 
 Each target resolved by uv as onnx-lock does — wheels only, hashes, one index (`--index-url`, never
@@ -75,6 +77,38 @@ TARGETS = {
 #: the version the version's sets already hold.
 ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow",
         "torchvision", "av")
+#: Model packages the set holds (S24 §1, D265, D266): a model whose code no library
+#: carries, admitted by its own decision — pinned to the version read, and run only by the engine's
+#: own server, never `trust_remote_code`. Each with the dependencies it declares that the engine
+#: never imports — its web demo, its training, its own speech recogniser, its denoiser, its text
+#: normaliser — left out of the resolution: the agent installs with `--no-deps`, so what is left out
+#: is never installed, and the version's install imports the package to hold that nothing it does
+#: import was left out. An override leaves a name out of the whole resolution, not only out of the
+#: package's dependencies: a library of the set that came to need one of them would lose it too, so
+#: the list is read again whenever a library of the set moves.
+PACKAGES = {
+    "voxcpm": ("2.0.3", (
+        # Its web demo (gradio, spaces), its training (datasets, argbind — no wheel at all — matplotlib),
+        # the speech recogniser it transcribes a prompt with (funasr), the denoiser it downloads through
+        # modelscope, the text normaliser (wetext, inflect), and what only those use (addict, simplejson,
+        # sortedcontainers). torchcodec is torchaudio's reader, which VoxCPM2's path never calls: a
+        # voice sample is read by librosa through soundfile.
+        "gradio", "spaces", "datasets", "argbind", "matplotlib", "funasr", "modelscope", "wetext", "inflect",
+        "addict", "simplejson", "sortedcontainers", "torchcodec",
+    )),
+    # AudioSeal's watermark generator (D266): every dependency it declares is imported — omegaconf
+    # by its builder, at the package's import — so none is left out.
+    "audioseal": ("0.2.1", ()),
+}
+
+
+def overrides_for(packages: dict[str, tuple[str, tuple[str, ...]]]) -> tuple[str, ...]:
+    """uv's override lines that leave each package's unused dependencies out: each named with a
+    marker no platform matches."""
+    left_out = sorted({V.normalized(name) for _, without in packages.values() for name in without})
+    return tuple(f"{name} ; sys_platform == 'never'" for name in left_out)
+
+
 #: Projects no set may hold, whatever pulls them in: code fetched from the hub at run time
 #: (`kernels`), quantisers' libraries — a quantised build is out of scope and loads one — and
 #: adapters (`peft`), which load a second model's weights by a name in a file.
@@ -107,9 +141,22 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     system, processor, accelerator, level = TARGETS[target]
     keep = {V.normalized(name): pinned for name, pinned in (keep or {}).items()}
     requirements = [f"torch=={version}", *(f"{name}=={pinned}" for name, pinned in sorted(keep.items()) if name != "torch"),
-                    *(name for name in ALSO if V.normalized(name) not in keep)]
+                    *(name for name in ALSO if V.normalized(name) not in keep),
+                    *(f"{name}=={pinned}" for name, (pinned, _) in sorted(PACKAGES.items()) if V.normalized(name) not in keep)]
+    left_out = {V.normalized(n) for _, without in PACKAGES.values() for n in without}
+    # A revision keeps what was there (D240): a kept pin a package leaves out, or a package kept at
+    # another version than it is admitted at, would move it silently.
+    dropped = sorted(name for name in keep if name in left_out)
+    if dropped:
+        raise LockFailed(f"the set being revised holds {', '.join(dropped)}, which a package's unused dependencies "
+                         "would leave out")
+    moved = sorted(name for name, (pinned, _) in PACKAGES.items() if keep.get(V.normalized(name), pinned) != pinned)
+    if moved:
+        raise LockFailed(f"the set being revised holds {', '.join(moved)} at another version than it is admitted at; "
+                         "a package's new version is not a revision that keeps versions")
     try:
-        compiled = compile(requirements, python, system, processor, level, index, exclude_newer)
+        compiled = compile(requirements, python, system, processor, level, index, exclude_newer,
+                           overrides=overrides_for(PACKAGES))
     except LockFailed as no:
         raise LockFailed(f"{requirements} do not resolve for Python {python} on {target}: {no}") from no
     pins = V.parse_compiled(compiled)
@@ -119,9 +166,12 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     if refused:
         raise LockFailed(f"the resolution for Python {python} on {target} pulls in {', '.join(refused)}, which no "
                          "set may hold (D218)")
-    missing = [name for name in ("torch", *ALSO) if V.normalized(name) not in pins]
+    missing = [name for name in ("torch", *ALSO, *PACKAGES) if V.normalized(name) not in pins]
     if missing:
         raise LockFailed(f"the resolution leaves out {', '.join(missing)}")
+    kept_out = sorted(name for name in pins if V.normalized(name) in left_out)
+    if kept_out:
+        raise LockFailed(f"the resolution holds {', '.join(kept_out)}, which a package's unused dependencies leave out")
     preference = ONNX.macos_tags(python, level)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         listed = dict(zip(pins, pool.map(lambda name: files(name, pins[name][0]), pins)))  # noqa: B905 - both come from `pins`; the tool runs on an older Python too
@@ -141,7 +191,7 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
         "torch": version, "release": release, "python": python, "system": system, "platform": processor, "accelerator": accelerator,
         "macos": level, "index": index, "wheels": len(chosen), "size_bytes": size,
         # The versions of what the tasks load with, for the record and the agent's facts.
-        "versions": {name: pins[V.normalized(name)][0] for name in ("torch", *ALSO)},
+        "versions": {name: pins[V.normalized(name)][0] for name in ("torch", *ALSO, *PACKAGES)},
         "requirements": V.requirements_text(chosen),
     }
 

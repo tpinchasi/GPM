@@ -108,7 +108,10 @@ def cpython_tags(python: str, platforms: list[str]) -> list[tuple[str, str, str]
 
 
 def uv_compile_for(requirements: list[str], python: str, system: str, processor: str, level: str,
-                   index: str, exclude_newer: Optional[str]) -> str:
+                   index: str, exclude_newer: Optional[str], overrides: tuple[str, ...] = ()) -> str:
+    """uv's resolution of `requirements` for one target. `overrides` are uv's override lines — a
+    package's declared dependency named with a marker no platform matches is left out of the
+    resolution (pytorch-lock's model packages: dependencies they declare and never import)."""
     uv = shutil.which("uv")
     if uv is None:
         raise LockFailed("uv is not on PATH: https://docs.astral.sh/uv/")
@@ -123,8 +126,12 @@ def uv_compile_for(requirements: list[str], python: str, system: str, processor:
     with tempfile.TemporaryDirectory(prefix="onnx-lock-") as work:
         source = Path(work) / "requirements.in"
         source.write_text("\n".join(requirements) + "\n")
+        overriding = []
+        if overrides:
+            (Path(work) / "overrides.txt").write_text("\n".join(overrides) + "\n")
+            overriding = ["--overrides", str(Path(work) / "overrides.txt")]
         done = subprocess.run(
-            [uv, "pip", "compile", "--no-config", "--quiet", str(source), "--python-platform", target,
+            [uv, "pip", "compile", "--no-config", "--quiet", str(source), *overriding, "--python-platform", target,
              "--python-version", python, "--generate-hashes", "--only-binary", ":all:", "--no-header",
              "--no-annotate", "--index-url", index, *(["--exclude-newer", exclude_newer] if exclude_newer else [])],
             cwd=work, env=environment, capture_output=True, text=True, check=False,

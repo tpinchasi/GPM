@@ -803,13 +803,22 @@ class PytorchFacts:
                 "pipeline": checked.class_name,
                 # The build's own classes, which its check found on its libraries' lists (D236).
                 "classes": _own_classes(checked),
-                "inputs": task["predict"]["inputs"],
                 # Whether it draws from pictures sent in (D242): its pipeline on the task's list, whole.
                 "reference_pictures": (not turns and checked.class_name
                                        in (task.get("reference_pictures") or {}).get("pipelines", ())),
                 "memory_bytes": int(need),
                 "pinned": residency == "pinned" and tag not in released,
             }
+            if "speech" in task:
+                # A speech build (D268): its speech shape and no predict shape, so the server's
+                # /v1/predict has nothing to take; the parts its files hold; its package's voices.
+                package = next(p for p in task["packages"].values() if p["model"] == checked.class_name)
+                builds[tag].update({
+                    "speech": task["speech"]["inputs"], "deadline_s": task["speech"]["deadline_s"],
+                    "parts": list(pytorch_builds.parts_present(spec["task"], checked.files)),
+                    "voices": package["voices"]})
+            else:
+                builds[tag]["inputs"] = task["predict"]["inputs"]
             if task.get("deadline_s"):
                 # Its own deadline (a clip's, D262), bounded on the machine by what each request says.
                 builds[tag]["deadline_s"] = task["deadline_s"]
@@ -1061,7 +1070,9 @@ class InstalledServer:
                 checked = await self.run([str(program), "-I", "-c",
                                           "import torch, diffusers, transformers, safetensors, PIL; import importlib.util; "
                                           "importlib.util.find_spec('torchvision') and __import__('torchvision')"
-                                          "; importlib.util.find_spec('av') and __import__('av')"],
+                                          "; importlib.util.find_spec('av') and __import__('av')"
+                                          "; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
+                                          "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

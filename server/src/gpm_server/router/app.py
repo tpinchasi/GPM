@@ -515,6 +515,11 @@ def _downstream_headers(
     }
     if translation is not None:
         headers["X-GPM-Translated"] = f"{translation.target_path} -> {translation.source_path}"
+        media_type = getattr(translation, "media_type", None)
+        if media_type and upstream.status_code < 400:
+            # The answer is the audio itself, of the format the request asked for (D269).
+            headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+            headers["content-type"] = media_type
         if translation.dropped:
             # Dropped only because the app asked for it (`X-GPM-Unsupported: drop`), and said here.
             headers["X-GPM-Dropped"] = dropped_header(translation.dropped)
@@ -1742,6 +1747,31 @@ def create_app(
             await record("rejected", status_code=400, reason=refusal[0])
             return _error(400, "bad_request", refusal[0], refusal[1])
 
+        # A registered voice (S24, D269): opened here with the key the request presents, in its
+        # workload — never another key's, never another workload's — before any host is chosen,
+        # and only where the operator keeps voices for that workload.
+        voice: Optional[voices.OpenedVoice] = None
+        if path == translate.SPEECH_PATH:
+            try:
+                voice_id = (await asyncio.to_thread(translate.registered_voice, body)
+                            if len(body) > _READ_OFF_LOOP_BYTES else translate.registered_voice(body))
+            except ValueError as bad:
+                await record("rejected", status_code=400, reason="invalid_voice")
+                return _error(400, "bad_request", "invalid_voice", str(bad))
+            if voice_id is not None:
+                if not state.config.pool.voices.allows(who.workload):
+                    await record("rejected", status_code=403, reason="voices_off")
+                    return _error(403, "forbidden", "voices_off",
+                                  "this pool speaks in no registered voice for this key's workload; its operator "
+                                  "turns it on (pool.voices)")
+                voice = await asyncio.to_thread(state.voices().open, _token(request), who.workload, voice_id)
+                if voice is None:
+                    await record("rejected", status_code=404, reason="no_such_voice")
+                    return _error(404, "not_found", "no_such_voice",
+                                  "this key registered no voice by that id: a voice is spoken in only with the key "
+                                  "that registered it, in its workload — a rotated or revoked key's voices are gone, "
+                                  "and are registered again with the new key")
+
         # A burst its machines cannot meet may spill to a hosted API, within its budget (D165):
         # after `after_s`, holding its worst case before it is sent (D166).
         burst = state.hosted_burst_for(who.workload)
@@ -1790,13 +1820,16 @@ def create_app(
                     )
         # An engine whose provider speaks its own format and serves OpenAI's paths by translating
         # them (Gemini's native API, D231): taken only where what the request carries can be carried.
+        held_back: dict[str, list[str]] = {}  # each translating engine left out, with what it cannot take
         for name in _translating(state, path) - native - translated:
             candidate = state.engines[name]
             missing = [] if lenient else (await asyncio.to_thread(candidate.unsupported, path, body)
                                           if len(body) > _READ_OFF_LOOP_BYTES else candidate.unsupported(path, body))
             if not missing:
                 translated = translated | {name}
-            elif not state.reachable_through(requested, facts.kind, native | translated):
+                continue
+            held_back[name] = missing
+            if not state.reachable_through(requested, facts.kind, native | translated):
                 await record("rejected", status_code=400, reason="unsupported_feature")
                 return _error(
                     400, "bad_request", "unsupported_feature",
@@ -1805,6 +1838,30 @@ def create_app(
                     "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
                 )
         default_max = burst.reserve_max_tokens if burst is not None else translate.DEFAULT_MAX_TOKENS
+        if voice is not None:
+            # Spoken only by a build on the pool's own machines, which the router hands the sample
+            # to: never sent to a hosted API, which would be given the pool's id of it (D269).
+            native = frozenset()
+            translated = frozenset(name for name in translated
+                                   if getattr(state.engines[name], "speaks_registered_voices", False))
+            if not state.reachable_through(requested, facts.kind, translated):
+                local = {name: why for name, why in held_back.items()
+                         if getattr(state.engines[name], "speaks_registered_voices", False)}
+                if local and state.reachable_through(requested, facts.kind, frozenset(local)):
+                    # A build here would speak it, but the request carries what that build cannot take:
+                    # said as such, not as a model with no build here.
+                    fields = sorted({field for why in local.values() for field in why})
+                    await record("rejected", status_code=400, reason="unsupported_feature")
+                    return _error(
+                        400, "bad_request", "unsupported_feature",
+                        f"a registered voice is spoken only by {requested!r}'s build on the pool's own machines, "
+                        f"and the request carries what it cannot take: {'; '.join(fields)}. Remove it, or send "
+                        "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
+                    )
+                await record("rejected", status_code=400, reason="voice_local_only")
+                return _error(400, "bad_request", "voice_local_only",
+                              f"a registered voice is spoken only by a build on the pool's own machines, and "
+                              f"{requested!r} has none here")
 
         # A workload's serving plan (S19, D198) says when its stop-gap may be used and how soon a
         # hosted API may take the request. Without one, today's fields decide, as they always did.
@@ -1841,8 +1898,9 @@ def create_app(
         token = _token(request)
         asked_cache = request.headers.get("x-gpm-cache")
         build = state.build_word(requested) if cache is not None else ""
-        if (cache is not None and token and affinity.named(session_id) is not None
+        if (cache is not None and token and affinity.named(session_id) is not None and voice is None
                 and answers.might(facts.kind, asked_cache)):
+            # Never speech in a registered voice: deleted, its speech is kept nowhere (D269).
             cached = state.config.pool.answer_cache
 
             def read() -> tuple[Optional[answers.Slot], Optional[answers.Kept]]:
@@ -2204,6 +2262,9 @@ def create_app(
                                    stream=engine.is_streaming(path, body))
                                if own is not None else translate.Translation(path, lenient=lenient,
                                                                              default_max_tokens=default_max))
+                if voice is not None:
+                    # The opened sample, handed to the speech build's translation alone (D269).
+                    translation.speaks_in(voice.sample, voice.transcript)
                 source = body
                 if own is not None and state.thinking_of(assignment.variant.tag) == "off":
                     # The build's default, said in the app's format where the app said nothing
@@ -2219,6 +2280,11 @@ def create_app(
                     return _error(400, "bad_request", "unsupported_feature",
                                   f"the request could not be carried to the other API format: {exc}")
                 send_path, send_type = translation.target_path, "application/json"
+            elif voice is not None:
+                await free(assignment, cost=0.0)  # never reached: such a request goes to no native host
+                await record("rejected", status_code=400, reason="voice_local_only")
+                return _error(400, "bad_request", "voice_local_only",
+                              "a registered voice is spoken only by a build on the pool's own machines")
             thinking = state.thinking_of(assignment.variant.tag)
             if thinking is not None and translation is not None and says_thinking(path, body):
                 thinking = None  # the app said, in the format it sent; a dropped field still counts

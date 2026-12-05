@@ -14,7 +14,11 @@ plan again whenever the agent rewrites it, and answers
   Asked with `"progress": true`, it answers `application/x-ndjson` once the run is under way: a step
   event a line (`{"step": n, "steps": total}`), a keep-alive (`{}`) every `KEEPALIVE_S` between
   them, and last the answer (`{"model", "outputs"}`) or `{"error": {"message", "type"}}` (D262).
-  A refusal said before its first line is a plain answer, as without it.
+  A refusal said before its first line is a plain answer, as without it. A speech build is
+  refused on this path (D268);
+- `POST /v1/speech` — the same body, for a speech build alone (S24): text read aloud, in a voice
+  of the build's own or one from a voice sample the router set from a registered voice, every
+  output marked by the build's watermark before it is encoded (D266, D268).
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -123,6 +127,8 @@ MOST_DEADLINE_S = 7 * 86400.0
 KEEPALIVE_S = 15.0
 #: What a streamed answer is: one JSON object a line.
 NDJSON = "application/x-ndjson"
+#: The path a build's task is asked on (D178); a speech build is asked on `SPEECH_PATH` alone.
+PREDICT_PATH = "/v1/predict"
 #: How long a request that does not fit waits for the machine's figure to settle before it is
 #: refused (D222): `vm_stat`'s pages lag — macOS ages pages a load or a request just used from
 #: active to inactive over some 20 seconds, and only then counts them available (the 2026-11-30
@@ -338,6 +344,205 @@ def read_messages(value: Any, name: str, rule: dict[str, Any]) -> list[dict[str,
     return out
 
 
+#: A voice sample (S24, D268): untrusted audio, set only by the router's speech translation from a
+#: voice an app registered. Read only as WAV, FLAC or MP3 — told by its first bytes — its kind,
+#: length, rate and channels read from its header before anything decodes it; anything else is
+#: refused, never decoded. The bounds are the pool's own reader's (`audio_header`), held equal by a
+#: test: what the registry accepted, this reads.
+VOICE_RATES = (8000, 48000)
+VOICE_CHANNELS = 2
+VOICE_BYTES = 16_000_000
+#: What a WAV or FLAC file may carry besides the audio its header counts.
+VOICE_SPARE_BYTES = 65_536
+#: How much less audio than its header counts an MP3 decodes to: its encoder's info frame, delay and
+#: padding, which the header's frames include and a gapless decoder leaves out — up to about 3 300
+#: samples at 44.1 and 48 kHz, found decoding LAME's own files with libsndfile. Four frames of
+#: Layer III. A WAV or FLAC file decodes to what its header says, less nothing but a frame's grace.
+MP3_SHORTFALL = 4 * 1152
+#: What soundfile must say it opened, for each kind the header was read as.
+_DECODED_AS = {"wav": ("WAV", "WAVEX"), "flac": ("FLAC",), "mp3": ("MP3", "MPEG")}
+#: Layer III's bitrates in kbit/s by index — MPEG-1, then MPEG-2 and 2.5 — and its rates by version.
+_MP3_KBPS = {1: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+             2: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
+_MP3_RATES = {3: (44_100, 48_000, 32_000), 2: (22_050, 24_000, 16_000), 0: (11_025, 12_000, 8_000)}
+
+
+def audio_facts(data: bytes, name: str) -> tuple[str, float, int, int]:
+    """A recording's kind, length in seconds, rate and channels, from its header and never decoded
+    — or `BadInput`, in fixed words. The pool's `audio_header.read`, as this server reads it."""
+    import struct
+
+    try:
+        if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+            found = _wav_facts(data, name, struct)
+        elif data[:4] == b"fLaC":
+            found = _flac_facts(data, name)
+        elif data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF and data[1] & 0xE0 == 0xE0):
+            found = _mp3_facts(data, name)
+        else:
+            raise BadInput(f"{name} is not WAV, FLAC or MP3")
+    except BadInput:
+        raise
+    except (struct.error, IndexError, ZeroDivisionError, ValueError):
+        raise BadInput(f"{name}'s header could not be read") from None
+    if not VOICE_RATES[0] <= found[2] <= VOICE_RATES[1]:
+        raise BadInput(f"{name}'s rate is outside {VOICE_RATES[0]}–{VOICE_RATES[1]} Hz")
+    if not 1 <= found[3] <= VOICE_CHANNELS:
+        raise BadInput(f"{name} is neither mono nor stereo")
+    return found
+
+
+def _wav_facts(data: bytes, name: str, struct: Any) -> tuple[str, float, int, int]:
+    at, end, fmt = 12, len(data), None
+    while at + 8 <= end:
+        chunk, size = data[at:at + 4], struct.unpack_from("<I", data, at + 4)[0]
+        body = at + 8
+        if chunk == b"fmt ":
+            if size < 16 or body + size > end:
+                raise BadInput(f"{name}'s format chunk is cut short")
+            code, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", data, body)
+            if code == 0xFFFE:
+                if size < 40:
+                    raise BadInput(f"{name}'s extended format chunk is cut short")
+                code = struct.unpack_from("<H", data, body + 24)[0]
+            if code not in (1, 3) or bits not in (8, 16, 24, 32) or (code == 3 and bits != 32):
+                raise BadInput(f"{name} is not plain PCM or 32-bit float WAV")
+            if rate == 0 or channels < 1 or align != channels * bits // 8 or byte_rate != rate * align:
+                raise BadInput(f"{name}'s format chunk does not add up")
+            fmt = (channels, rate, byte_rate)
+        elif chunk == b"data":
+            if fmt is None:
+                raise BadInput(f"{name}'s data comes before its format")
+            if body + size > end:
+                raise BadInput(f"{name} is shorter than its header says")
+            if end - size > VOICE_SPARE_BYTES:
+                raise BadInput(f"{name} carries more than its audio and a little about it")
+            channels, rate, byte_rate = fmt
+            return "wav", size / byte_rate, rate, channels
+        at = body + size + (size & 1)
+    raise BadInput(f"{name} has no data chunk")
+
+
+def _flac_facts(data: bytes, name: str) -> tuple[str, float, int, int]:
+    if len(data) < 8 + 34:
+        raise BadInput(f"{name} is cut short")
+    if data[4] & 0x7F != 0 or int.from_bytes(data[5:8], "big") != 34:
+        raise BadInput(f"{name} does not start with its stream information")
+    packed = int.from_bytes(data[18:26], "big")
+    rate, channels, total = packed >> 44, ((packed >> 41) & 0x7) + 1, packed & ((1 << 36) - 1)
+    depth = ((packed >> 36) & 0x1F) + 1
+    if rate == 0 or total == 0:
+        raise BadInput(f"{name} does not say its rate or its length")
+    if len(data) > total * channels * ((depth + 7) // 8) + VOICE_SPARE_BYTES:
+        raise BadInput(f"{name} is larger than the length its header says")
+    return "flac", total / rate, rate, channels
+
+
+def _mp3_frame(data: bytes, at: int) -> Optional[tuple[int, int, int, int]]:
+    if at + 4 > len(data):
+        return None
+    head = int.from_bytes(data[at:at + 4], "big")
+    if head >> 21 != 0x7FF:
+        return None
+    version, layer = (head >> 19) & 0x3, (head >> 17) & 0x3
+    rate_index, kbps_index = (head >> 10) & 0x3, (head >> 12) & 0xF
+    if version == 1 or layer != 1 or rate_index == 3 or kbps_index in (0, 15):
+        return None
+    rate = _MP3_RATES[version][rate_index]
+    kbps = _MP3_KBPS[1 if version == 3 else 2][kbps_index]
+    per_frame = 1152 if version == 3 else 576
+    length = (per_frame // 8) * kbps * 1000 // rate + ((head >> 9) & 0x1)
+    return length, per_frame, rate, 1 if (head >> 6) & 0x3 == 3 else 2
+
+
+def _mp3_facts(data: bytes, name: str) -> tuple[str, float, int, int]:
+    at, end = 0, len(data)
+    if data[:3] == b"ID3":
+        if end < 10 or any(b & 0x80 for b in data[6:10]):
+            raise BadInput(f"{name}'s tag is malformed")
+        at = 10 + ((data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]) + (10 if data[5] & 0x10 else 0)
+    first = _mp3_frame(data, at)
+    if first is None:
+        raise BadInput(f"{name} has no layer III frame where its audio should start")
+    _, _, rate, channels = first
+    samples = 0
+    while at < end:
+        if end - at == 128 and data[at:at + 3] == b"TAG":
+            break
+        found = _mp3_frame(data, at)
+        if found is None:
+            raise BadInput(f"{name} holds something other than layer III frames")
+        length, per_frame, frame_rate, _ = found
+        if frame_rate != rate:
+            raise BadInput(f"{name} changes its rate")
+        if at + length > end:
+            break
+        samples += per_frame
+        at += length
+    if samples == 0:
+        raise BadInput(f"{name} holds no whole frame")
+    return "mp3", samples / rate, rate, channels
+
+
+def read_voice_sample(data: Any, name: str, rule: dict[str, Any]) -> Any:
+    """A voice sample, from base64 to one channel written afresh as a WAV file of this server's own
+    (S24, D268): its length held before it is decoded from base64; its kind, length, rate and
+    channels read from its header and held to the shape's bounds before anything decodes it; then
+    decoded by soundfile (libsndfile) as the kind its header says and nothing else — what it opened
+    must be that kind, at that rate and those channels, and no more audio than the header said is
+    ever read. What the model's package reads is the file written here, never the one sent."""
+    most = int(rule.get("max_bytes") or VOICE_BYTES)
+    if not isinstance(data, str) or not data or len(data) > (most + 2) // 3 * 4:
+        raise BadInput(f"{name} is a WAV, FLAC or MP3 file as base64, of at most {most / 1_000_000:g} MB")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise BadInput(f"{name} is a WAV, FLAC or MP3 file as base64") from None
+    kind, seconds, rate, channels = audio_facts(raw, name)
+    shortest, longest = float(rule.get("min_seconds") or 1), float(rule.get("max_seconds") or 60)
+    if not shortest <= seconds <= longest:
+        raise BadInput(f"{name} is {shortest:g} to {longest:g} seconds of speech")
+    # What the header said, and a frame's grace for an MP3 decoder's own padding: never more.
+    limit = int(seconds * rate) + 2304
+    try:
+        import soundfile
+
+        with soundfile.SoundFile(io.BytesIO(raw)) as audio:
+            if audio.format not in _DECODED_AS[kind] or audio.samplerate != rate or audio.channels != channels:
+                raise BadInput(f"{name} is not the {kind.upper()} file its header says")
+            samples = audio.read(frames=limit + 1, dtype="float32", always_2d=True)
+    except BadInput:
+        raise
+    except Exception:  # noqa: BLE001 — whatever a file that is not what its header says makes the decoder say
+        raise BadInput(f"{name} could not be decoded as the {kind.upper()} file its header says") from None
+    if len(samples) > limit:
+        raise BadInput(f"{name} holds more audio than its header says")
+    if len(samples) + (MP3_SHORTFALL if kind == "mp3" else 2304) < int(seconds * rate):
+        raise BadInput(f"{name} holds less audio than its header says")
+    mono = samples.mean(axis=1)
+    return types.SimpleNamespace(wav=wav_bytes(mono, rate), rate=rate, seconds=len(mono) / rate, kind=kind)
+
+
+def wav_bytes(samples: Any, rate: int) -> bytes:
+    """Samples from -1 to 1 as a WAV file: one channel, 16 bits a sample."""
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(int(rate))
+        writer.writeframes(pcm16(samples))
+    return out.getvalue()
+
+
+def pcm16(samples: Any) -> bytes:
+    """Samples from -1 to 1 as 16-bit little-endian integers, no header."""
+    import numpy
+
+    return (numpy.clip(numpy.asarray(samples, dtype=numpy.float64), -1.0, 1.0) * 32767).astype("<i2").tobytes()
+
+
 def held_together(pictures: list[Any], most: int) -> list[Any]:
     """A conversation's pictures scaled down alike, so that together they are counted at no more
     than `most` pixels (D249) — counted as the memory check counts them, on the grid a pipeline pads
@@ -370,9 +575,11 @@ def reference_pixels(pictures: Any) -> int:
     return sum(_up(p.width) * _up(p.height) for p in pictures or ())
 
 
-def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
+def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -> dict[str, Any]:
     """`inputs` held to the task's shape: each a declared name, of its type, within its bounds;
-    the required ones there; anything else refused."""
+    the required ones there; anything else refused. A voice sample (`audio`) is read only for a
+    request on the speech path (`speaking`, D268): no predict shape may take one, whatever a plan
+    says."""
     if not isinstance(inputs, dict):
         raise BadInput("`inputs` is an object of the task's input names to their values")
     read: dict[str, Any] = {}
@@ -409,8 +616,18 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
             read[name] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES)) for item in value]
         elif kind == "picture":
             later.append((name, value, rule))
+        elif kind == "audio":
+            if not speaking:
+                raise ModelFault(f"the task's predict shape declares {name!r} as audio, which only the speech path reads")
+            read[name] = read_voice_sample(value, name, rule)
+        elif kind == "choice":
+            if not isinstance(value, str) or value not in rule.get("of", ()):
+                raise BadInput(f"{name} is one of {', '.join(rule.get('of', ()))}")
         else:
             raise ModelFault(f"the task's shape declares {name!r} of a type this server does not read")
+        needed = rule.get("needs")
+        if needed and inputs.get(needed) is None:
+            raise BadInput(f"{name} goes with {needed}: send them together")
     for name, value, rule in later:
         # One picture (a clip's to start from, D262), held to D242's bounds as each of those is —
         # decoded only once every other input has been held to its shape.
@@ -886,6 +1103,8 @@ def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     """A build as its plan says: a modular pipeline (D239), in turns where the agent planned it so
     (D235), else whole."""
+    if entry.get("task") == SPEECH_TASK:
+        return load_speech(entry, runtime)
     if entry.get("modular"):
         return load_modular(entry, runtime)
     if entry.get("turns"):
@@ -1116,12 +1335,6 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             "width": width, "height": height, "seed": seed, "steps": steps, "seconds": round(seconds, 3)}
 
 
-#: Each task's runner. Each further task is a decision (D216 (4)).
-RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video}
-#: What each task's build is warmed up with at its load: the least work there is.
-WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: CLIP_WARM_UP}
-
-
 def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
     """The made-up input a build is warmed up with: its task's, and for a pipeline that starts
     from a picture — which it requires — a plain one of the warm-up's size (D262)."""
@@ -1132,6 +1345,473 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
         inputs = {**inputs, "image": Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))}
     return inputs
 
+
+# --- speech from text, by a model package (S24: D265 to D269) ---
+
+#: The task a speech build is of: served on `SPEECH_PATH` alone, never on `/v1/predict` (D268).
+SPEECH_TASK = "text-to-speech"
+#: Where the pool's router asks a speech build, by its own translation of OpenAI's speech request.
+SPEECH_PATH = "/v1/speech"
+#: The voice a speech build speaks in where a request names neither a voice nor a sample.
+DEFAULT_VOICE = "default"
+#: How an answer may be encoded: what the engine's own libraries write — WAV by the standard
+#: library, FLAC, MP3 and Ogg Opus by soundfile (libsndfile), and OpenAI's `pcm` — 24 kHz, 16-bit
+#: little-endian samples with no header. Never AAC: nothing in the engine writes it (D269).
+SPEECH_FORMATS = ("wav", "mp3", "opus", "flac", "pcm")
+PCM_RATE = 24_000
+#: soundfile's format and subtype for each kind it writes; Opus takes these rates only.
+_WRITTEN_AS = {"mp3": ("MP3", "MPEG_LAYER_III"), "opus": ("OGG", "OPUS"), "flac": ("FLAC", "PCM_16")}
+_OPUS_RATES = (8000, 12000, 16000, 24000, 48000)
+
+#: The most patches of speech VoxCPM2 generates for one request: 1 000 of 160 ms, 160 s — ample for
+#: the task's 500 characters (about 40 s spoken), and a bound on a runaway generation, which the
+#: package's own cap (six times its text's tokens) leaves at minutes for a long Hebrew text: the whole
+#: output is decoded at once, so what a request takes grows with it.
+VOXCPM2_MAX_LEN = 1000
+#: The longest context a build's config may size its caches for: the package's own. The caches are
+#: made from the config before any weight is read, so a larger figure would be memory no file checks.
+VOXCPM2_MAX_CONTEXT = 8192
+
+#: The rate AudioSeal's generator marks at (D266): an answer at another rate is marked by its
+#: watermark computed at this one and brought back to the answer's rate.
+WATERMARK_RATE = 16_000
+#: The 16 bits every answer of a speech build carries in its watermark: "GP", the same on every
+#: pool — what a detector reads to tell this framework's speech from another's.
+WATERMARK_BITS = (0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0)
+#: The fields of AudioSeal's generator configuration a watermark's config.json may give, and the
+#: bounds that hold what it makes before any weight is read (a config past them is refused).
+_SEANET_FIELDS = {"channels": (1, 1), "dimension": (1, 512), "n_filters": (1, 128), "n_residual_layers": (0, 4),
+                  "kernel_size": (1, 15), "last_kernel_size": (1, 15), "residual_kernel_size": (1, 15),
+                  "dilation_base": (1, 4), "compress": (1, 4), "lstm": (0, 4), "disable_norm_outer_blocks": (0, 8)}
+_SEANET_WORDS = {"activation": ("ELU",), "norm": ("none",), "pad_mode": ("constant", "reflect", "replicate"),
+                 "causal": (False, True), "true_skip": (False, True)}
+
+#: Hebrew (D267): the letters, and any mark written on them — vowel points, the shin and sin dots,
+#: cantillation — but not the block's punctuation (maqaf U+05BE, paseq U+05C0, sof pasuq U+05C3,
+#: nun hafukha U+05C6), which unpointed text is written with too. A text with Hebrew letters and no
+#: marks is given its vowels before it is spoken; one an app wrote its own marks into is spoken as
+#: it wrote them.
+_HEBREW_LETTER = re.compile("[\u05d0-\u05ea]")
+_HEBREW_MARK = re.compile("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]")
+#: What one of Phonikud's vowel classes may be: nothing, its word for a letter read as a vowel
+#: (`<MAT_LECT>`, written as the letter alone), or up to three marks of the vowel-point block.
+_MAT_LECT = "<MAT_LECT>"
+_VOWEL_CLASS = re.compile("^[ְ-ׇ]{0,3}$")
+_SHIN_DOTS = ("ׁ", "ׂ")
+#: The sizes a Hebrew step's model may be made in: Phonikud's own (a 24-layer BERT of 1 024 wide
+#: over 2 048 characters). The model is made from its config before any weight is read.
+_HEBREW_SIZES = {"vocab_size": 4096, "hidden_size": 1024, "num_hidden_layers": 24, "num_attention_heads": 16,
+                 "intermediate_size": 4096, "max_position_embeddings": 2048, "type_vocab_size": 2}
+
+
+def wants_vowels(text: str) -> bool:
+    """Whether a text is given its vowels before it is spoken (D267): it holds Hebrew letters and no
+    mark an app wrote on them. Told by the script — OpenAI's request names no language."""
+    return bool(_HEBREW_LETTER.search(text)) and not _HEBREW_MARK.search(text)
+
+
+def _fill(torch: Any, model: Any, files: list[tuple[str, str]], strict: bool, what: str) -> None:
+    """A model's own tensors filled from safetensors files, one tensor at a time — never a pickle,
+    never a whole second copy: each file's tensors (named in the model by `prefix` and its own name)
+    copied into place, refused where one is not the model's shape or any of the model's is left out;
+    with `strict`, where a file holds one that is not the model's too."""
+    from safetensors import safe_open
+
+    own = model.state_dict()
+    seen: set[str] = set()
+    unexpected: list[str] = []
+    with torch.no_grad():
+        for path, prefix in files:
+            with safe_open(path, framework="pt", device="cpu") as handle:
+                for key in handle.keys():
+                    target = own.get(prefix + key)
+                    if target is None:
+                        unexpected.append(prefix + key)
+                        continue
+                    tensor = handle.get_tensor(key)
+                    if tuple(tensor.shape) != tuple(target.shape):
+                        raise ModelFault(f"{what}'s weight {(prefix + key)[:100]} is not the shape the model's is")
+                    target.copy_(tensor)
+                    seen.add(prefix + key)
+                    del tensor
+    missing = [key for key in own if key not in seen]
+    if missing:
+        raise ModelFault(f"{what}'s weights leave out {len(missing)} of the model's, {missing[0][:100]} first")
+    if unexpected and strict:
+        raise ModelFault(f"{what}'s weights hold {len(unexpected)} the model does not have, {unexpected[0][:100]} first")
+    if unexpected:
+        log.warning("%s: %d weights in its files are not the model's, %s first", what, len(unexpected),
+                    unexpected[0][:100])
+
+
+def _config(path: str, what: str) -> dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        raise ModelFault(f"{what}'s config.json could not be read") from None
+    if not isinstance(config, dict):
+        raise ModelFault(f"{what}'s config.json is not an object")
+    return config
+
+
+class VoxCPM2Speech:
+    """A VoxCPM2 build, loaded, as the runner calls it: text in, samples and their rate out — in a
+    voice from a sample (with its transcript, which helps), or in the model's own."""
+
+    def __init__(self, model: Any, torch: Any) -> None:
+        self.model, self.torch = model, torch
+
+    def speak(self, text: str, sample_path: Optional[str], sample_text: Optional[str], seed: int) -> tuple[Any, int]:
+        # The model draws its noise from PyTorch's own generator, seeded here for the request.
+        self.torch.manual_seed(int(seed))
+        cache = None
+        if sample_path is not None:
+            # With its transcript, the sample is both the voice and the speech the text continues
+            # from — the package's best cloning; without, the voice alone.
+            cache = self.model.build_prompt_cache(
+                prompt_text=sample_text, prompt_wav_path=sample_path if sample_text is not None else None,
+                reference_wav_path=sample_path)
+        wav, _, _ = self.model.generate_with_prompt_cache(
+            target_text=text, prompt_cache=cache, min_len=2, max_len=VOXCPM2_MAX_LEN, inference_timesteps=10,
+            cfg_value=2.0, retry_badcase=True, retry_badcase_max_times=3, retry_badcase_ratio_threshold=6.0)
+        return wav.squeeze(0).float().cpu().numpy(), int(self.model.sample_rate)
+
+
+def load_voxcpm2(entry: dict[str, Any], runtime: Any) -> VoxCPM2Speech:
+    """VoxCPM2 from a build's directory, by its own package's classes (D265): its config read as
+    data and its context held to the package's own; its tokenizer by the concrete class the package
+    names, local files only and no remote code; made on the device in float32; its weights read
+    from the two safetensors files one tensor at a time into the model — never a pickle, never a
+    download, never a second whole copy — and every weight the model has found in them."""
+    path = entry["path"]
+    if entry["dtype"] != "float32":
+        # The package runs VoxCPM2 in float32 on the Mac's GPU (it says half precision drifts
+        # there), and the model is made in float32 before any cast: a half-precision build would
+        # need twice what it is counted at while it loads.
+        raise ModelFault("a VoxCPM2 build loads in float32 on this release's engine; name dtype: float32")
+    for name in ("config.json", "model.safetensors", "audiovae.safetensors"):
+        if not os.path.isfile(os.path.join(path, name)):
+            raise ModelFault(f"the build's directory has no {name}")
+    import torch
+    from transformers import LlamaTokenizerFast
+    from voxcpm.model.voxcpm2 import VoxCPM2Model, VoxCPMConfig
+    from voxcpm.modules.audiovae import AudioVAEV2
+
+    with open(os.path.join(path, "config.json"), encoding="utf-8") as handle:
+        config = VoxCPMConfig.model_validate_json(handle.read())
+    if not isinstance(config.max_length, int) or not 0 < config.max_length <= VOXCPM2_MAX_CONTEXT:
+        raise ModelFault(f"the build's config sizes its context past the package's {VOXCPM2_MAX_CONTEXT}")
+    config.dtype = "float32"
+    tokenizer = LlamaTokenizerFast.from_pretrained(path, local_files_only=True, trust_remote_code=False)
+    # Made on the device, not the processor: the package makes it on the processor first and then
+    # moves it, a second whole copy the server's figure (Metal's) would never see.
+    with torch.device(runtime.device):
+        audio_vae = AudioVAEV2(config=config.audio_vae_config) if config.audio_vae_config else AudioVAEV2()
+        model = VoxCPM2Model(config, tokenizer, audio_vae, None, device=runtime.device)
+    if model.config.dtype != "float32":
+        raise ModelFault(f"the package made this build in {model.config.dtype}, not float32")
+    _fill(torch, model, [(os.path.join(path, "model.safetensors"), ""),
+                         (os.path.join(path, "audiovae.safetensors"), "audio_vae.")], strict=False, what=path)
+    return VoxCPM2Speech(model.eval(), torch)
+
+
+class Watermark:
+    """AudioSeal's generator, loaded (D266): marks samples at any rate with `WATERMARK_BITS` — its
+    watermark computed at `WATERMARK_RATE` and brought back to the samples' rate, added, and the sum
+    held within -1 to 1."""
+
+    def __init__(self, generator: Any, torch: Any, device: str) -> None:
+        self.generator, self.torch, self.device = generator, torch, device
+
+    def __call__(self, samples: Any, rate: int) -> Any:
+        torch = self.torch
+        from torchaudio.functional import resample
+
+        with torch.inference_mode():
+            heard = torch.as_tensor(samples, dtype=torch.float32, device=self.device).reshape(1, 1, -1)
+            low = heard if rate == WATERMARK_RATE else resample(heard, rate, WATERMARK_RATE)
+            message = torch.tensor([WATERMARK_BITS], device=self.device)
+            mark = self.generator.get_watermark(low, sample_rate=WATERMARK_RATE, message=message)
+            if rate != WATERMARK_RATE:
+                mark = resample(mark, WATERMARK_RATE, rate)
+            length = heard.shape[-1]
+            mark = mark[..., :length]
+            if mark.shape[-1] < length:
+                mark = torch.nn.functional.pad(mark, (0, length - mark.shape[-1]))
+            return (heard + mark).clamp(-1.0, 1.0).reshape(-1).float().cpu().numpy()
+
+
+def load_watermark(folder: str, runtime: Any) -> Watermark:
+    """AudioSeal's watermark generator from a build's `watermark/` folder (D266), by its own
+    package's builder: its config read as data, every field one AudioSeal's generator takes and held
+    to bounds before anything is made — weight norm already folded into plain weights by the
+    conversion, so `norm` is `none` — made on the device in float32, and filled from
+    `generator.safetensors`, every weight the model's and every one of the model's there."""
+    what = "the build's watermark"
+    config = _config(os.path.join(folder, "config.json"), what)
+    weights = os.path.join(folder, "generator.safetensors")
+    if not os.path.isfile(weights):
+        raise ModelFault(f"{what} has no generator.safetensors")
+    seanet, decoder = config.get("seanet"), config.get("decoder")
+    if config.get("architecture") != "audioseal_wm" or config.get("nbits") != len(WATERMARK_BITS) \
+            or not isinstance(seanet, dict) or not isinstance(decoder, dict):
+        raise ModelFault(f"{what}'s config is not AudioSeal's {len(WATERMARK_BITS)}-bit generator")
+    expected = {*_SEANET_FIELDS, *_SEANET_WORDS, "ratios", "activation_params", "norm_params"}
+    if set(seanet) != expected:
+        raise ModelFault(f"{what}'s config does not give the generator's fields, and only those")
+    for field, (low, high) in _SEANET_FIELDS.items():
+        if type(seanet[field]) is not int or not low <= seanet[field] <= high:
+            raise ModelFault(f"{what}'s {field} is outside what this server makes")
+    for field, allowed in _SEANET_WORDS.items():
+        if seanet[field] not in allowed or type(seanet[field]) is not type(allowed[0]):
+            raise ModelFault(f"{what}'s {field} is not one this server makes")
+    ratios = seanet["ratios"]
+    if not isinstance(ratios, list) or not 1 <= len(ratios) <= 8 or not all(type(r) is int and 1 <= r <= 16 for r in ratios):
+        raise ModelFault(f"{what}'s ratios are not a short list of small whole numbers")
+    if seanet["activation_params"] != {"alpha": 1.0} or seanet["norm_params"] != {}:
+        raise ModelFault(f"{what}'s activation and norm settings are not AudioSeal's")
+    if decoder != {"final_activation": None, "final_activation_params": None, "trim_right_ratio": 1.0}:
+        raise ModelFault(f"{what}'s decoder settings are not AudioSeal's")
+    import torch
+    from audioseal.builder import AudioSealWMConfig, DecoderConfig, SEANetConfig, create_generator
+
+    with torch.device(runtime.device):
+        generator = create_generator(AudioSealWMConfig(nbits=len(WATERMARK_BITS), seanet=SEANetConfig(**seanet),
+                                                       decoder=DecoderConfig(**decoder)),
+                                     device=torch.device(runtime.device), dtype=torch.float32)
+    _fill(torch, generator, [(weights, "")], strict=True, what=what)
+    return Watermark(generator.eval(), torch, runtime.device)
+
+
+class HebrewVowels:
+    """Phonikud's model, loaded (D267): a Hebrew text given its vowel points and its shin and sin
+    dots, each letter's from the model's own classes — and nothing else of it changed. Its other
+    outputs (stress, a spoken shva, a prefix's end) are marks for a reader of phonemes, not of
+    letters, and are not written."""
+
+    def __init__(self, model: Any, tokenizer: Any, torch: Any, device: str, vowels: list[str]) -> None:
+        self.model, self.tokenizer, self.torch, self.device, self.vowels = model, tokenizer, torch, device, vowels
+
+    def __call__(self, text: str) -> str:
+        torch = self.torch
+        encoded = self.tokenizer.encode(text)
+        offsets = list(encoded.offsets)
+        ids = torch.tensor([encoded.ids], dtype=torch.long, device=self.device)
+        with torch.inference_mode():
+            vowel_logits, shin_logits = self.model({"input_ids": ids, "attention_mask": torch.ones_like(ids),
+                                                    "token_type_ids": torch.zeros_like(ids)})
+        vowels, dots = vowel_logits.argmax(-1)[0].tolist(), shin_logits.argmax(-1)[0].tolist()
+        out, at = [], 0
+        for index, (start, end) in enumerate(offsets):
+            if end - start != 1:
+                continue  # a special token, or a piece of more than one character: left as written
+            out.append(text[at:start])
+            at = end
+            letter = text[start:end]
+            if not _HEBREW_LETTER.match(letter):
+                out.append(letter)
+                continue
+            vowel = self.vowels[vowels[index]]
+            dot = _SHIN_DOTS[dots[index]] if letter == "ש" else ""
+            out.append(letter + dot + ("" if vowel == _MAT_LECT else vowel))
+        out.append(text[at:])
+        return "".join(out)
+
+
+def _phonikud_model(torch: Any, transformers: Any, config: Any, vowels: int) -> Any:
+    """Phonikud's model by this server's own code (D267) — a BERT encoder, the library's concrete
+    class, and three heads, as its weights name them: `menaked.nikud_cls` (each letter's vowel),
+    `menaked.shin_cls` (shin or sin) and `mlp` (stress, a spoken shva, a prefix's end — loaded so
+    every weight in the file is the model's, and not used)."""
+
+    class PhonikudModel(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.bert = transformers.BertModel(config, add_pooling_layer=False)
+            self.menaked = torch.nn.Module()
+            self.menaked.nikud_cls = torch.nn.Linear(config.hidden_size, vowels)
+            self.menaked.shin_cls = torch.nn.Linear(config.hidden_size, len(_SHIN_DOTS))
+            self.mlp = torch.nn.Sequential(torch.nn.Linear(config.hidden_size, 256), torch.nn.ReLU(),
+                                           torch.nn.Linear(256, 3))
+
+        def forward(self, inputs: dict[str, Any]) -> tuple[Any, Any]:
+            hidden = self.bert(**inputs).last_hidden_state
+            return self.menaked.nikud_cls(hidden), self.menaked.shin_cls(hidden)
+
+    return PhonikudModel()
+
+
+def load_hebrew(folder: str, runtime: Any) -> HebrewVowels:
+    """Phonikud's model from a build's `hebrew/` folder (D267): its config read as data — a BERT of
+    no more than Phonikud's own sizes, its vowel and shin classes marks of the vowel-point block —
+    made by this server's own class on the device in float32, filled from `model.safetensors`, every
+    weight the model's and every one of the model's there; its tokenizer read from its `tokenizer.json`
+    by the `tokenizers` library itself — data, one character a token — never by transformers'
+    `BertTokenizerFast`, which builds a tokenizer of whole words from the vocabulary and reads none of
+    the file's own splitting (found running it against Phonikud's own files: every word one unknown
+    token, and no vowel written)."""
+    what = "the build's Hebrew step"
+    config = _config(os.path.join(folder, "config.json"), what)
+    weights = os.path.join(folder, "model.safetensors")
+    for name in ("model.safetensors", "tokenizer.json"):
+        if not os.path.isfile(os.path.join(folder, name)):
+            raise ModelFault(f"{what} has no {name}")
+    if config.get("architectures") != ["PhonikudModel"] or config.get("model_type") != "bert":
+        raise ModelFault(f"{what}'s config is not Phonikud's")
+    for field, most in _HEBREW_SIZES.items():
+        if type(config.get(field)) is not int or not 1 <= config[field] <= most:
+            raise ModelFault(f"{what}'s {field} is outside Phonikud's sizes")
+    vowels, dots = config.get("nikud_classes"), config.get("shin_classes")
+    if not isinstance(vowels, list) or not 1 <= len(vowels) <= 64 or not all(
+            isinstance(v, str) and (v == _MAT_LECT or _VOWEL_CLASS.match(v)) for v in vowels):
+        raise ModelFault(f"{what}'s vowel classes are not vowel points")
+    if dots != list(_SHIN_DOTS):
+        raise ModelFault(f"{what}'s shin classes are not the shin and sin dots")
+    if config.get("hidden_act", "gelu") != "gelu" or config.get("position_embedding_type", "absolute") != "absolute":
+        raise ModelFault(f"{what}'s config is not the BERT Phonikud is")
+    import torch
+    import transformers
+
+    bert = transformers.BertConfig(**{field: config[field] for field in _HEBREW_SIZES},
+                                   layer_norm_eps=float(config.get("layer_norm_eps", 1e-12)),
+                                   pad_token_id=int(config.get("pad_token_id", 0)), hidden_act="gelu",
+                                   position_embedding_type="absolute")
+    with torch.device(runtime.device):
+        model = _phonikud_model(torch, transformers, bert, len(vowels))
+    _fill(torch, model, [(weights, "")], strict=True, what=what)
+    import tokenizers
+
+    try:
+        tokenizer = tokenizers.Tokenizer.from_file(os.path.join(folder, "tokenizer.json"))
+    except Exception:  # noqa: BLE001 — whatever the library says of a file it cannot read
+        raise ModelFault(f"{what}'s tokenizer.json could not be read") from None
+    tokenizer.no_padding()
+    tokenizer.enable_truncation(max_length=int(config["max_position_embeddings"]))
+    return HebrewVowels(model.eval(), tokenizer, torch, runtime.device, vowels)
+
+
+class Speaking:
+    """A speech build, loaded: its model, the watermark every answer carries — never made without
+    one (D266) — its Hebrew step where its files hold one (D267), and its built-in voices."""
+
+    def __init__(self, model: Any, watermark: Any, hebrew: Any, voices: dict[str, Any]) -> None:
+        if not callable(watermark):
+            raise ModelFault("a speech build is never loaded without its watermark (D266)")
+        self.model, self.watermark, self.hebrew, self.voices = model, watermark, hebrew, voices
+
+
+#: The model classes a speech build loads by, each with its loader — each a decision (D265).
+SPEECH_LOADERS: dict[str, Callable[[dict[str, Any], Any], Any]] = {"VoxCPM2Model": load_voxcpm2}
+
+
+def load_speech(entry: dict[str, Any], runtime: Any) -> Speaking:
+    """A speech build whole: its model, its watermark from `watermark/` — always — and its Hebrew
+    step from `hebrew/` where its plan says its files hold one."""
+    name = entry["pipeline"]
+    if name not in SPEECH_LOADERS or name not in entry["classes"].get("pipelines", ()):
+        raise ModelFault(f"the model class {name} is not one this server loads speech with")
+    model = SPEECH_LOADERS[name](entry, runtime)
+    watermark = load_watermark(os.path.join(entry["path"], "watermark"), runtime)
+    hebrew = load_hebrew(os.path.join(entry["path"], "hebrew"), runtime) if "hebrew" in entry["parts"] else None
+    return Speaking(model, watermark, hebrew, entry["voices"])
+
+
+def stretch(samples: Any, speed: float) -> Any:
+    """Speech `speed` times as fast, its pitch kept: librosa's time stretch (the set holds it as
+    VoxCPM2's package does), which no model of the task does itself."""
+    import librosa
+
+    return librosa.effects.time_stretch(samples, rate=float(speed))
+
+
+def resample(samples: Any, rate: int, to: int) -> Any:
+    """Samples at another rate, by torchaudio's own resampling on the processor."""
+    import torch
+    from torchaudio.functional import resample as again
+
+    return again(torch.as_tensor(samples, dtype=torch.float32), rate, to).numpy()
+
+
+def encode_speech(samples: Any, rate: int, kind: str) -> tuple[bytes, int]:
+    """An answer's samples in the format asked, and the rate they are at (D269)."""
+    if kind == "wav":
+        return wav_bytes(samples, rate), rate
+    if kind == "pcm":
+        return pcm16(samples if rate == PCM_RATE else resample(samples, rate, PCM_RATE)), PCM_RATE
+    if kind not in _WRITTEN_AS:
+        raise BadInput(f"format is one of {', '.join(SPEECH_FORMATS)}")
+    if kind == "opus" and rate not in _OPUS_RATES:
+        samples, rate = resample(samples, rate, 48_000), 48_000
+    import numpy
+    import soundfile
+
+    out = io.BytesIO()
+    soundfile.write(out, numpy.clip(numpy.asarray(samples, dtype=numpy.float32), -1.0, 1.0), rate,
+                    format=_WRITTEN_AS[kind][0], subtype=_WRITTEN_AS[kind][1])
+    return out.getvalue(), rate
+
+
+def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
+    """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
+    `voice_sample` where the router set one — written to a private directory for the package to
+    read, and removed after. A Hebrew text without marks is given its vowels first where the build
+    has its Hebrew step (D267); then spoken, brought to the speed asked, **always marked** with the
+    build's watermark — no input or setting goes around it (D266) — and encoded as asked (D269).
+    The package calls back after no step of its own, so a request is stopped between the stages,
+    and never inside one."""
+    watermark = getattr(speaking, "watermark", None)
+    if not callable(watermark):
+        raise ModelFault("this speech build has no watermark, so it speaks nothing (D266)")
+    text = re.sub(r"\s+", " ", inputs["text"]).strip()
+    if not text:
+        raise BadInput("text is something to speak, not only spaces")
+    sample, transcript = inputs.get("voice_sample"), inputs.get("voice_sample_text")
+    voice = inputs.get("voice")
+    if voice is not None and sample is not None:
+        raise BadInput("a request speaks in a built-in voice or in a sample's, not both")
+    voices = speaking.voices
+    if voice is not None and voice not in voices:
+        raise BadInput(f"this build's own voices are {', '.join(sorted(voices))}; any other is a registered voice")
+    # The same request is the same speech (an answer the pool may keep, D245): a voice's own seed
+    # where the request names none — for a sample's voice, the build's default voice's.
+    seed = inputs["seed"] if "seed" in inputs else int(voices[voice or DEFAULT_VOICE]["seed"])
+    kind = inputs.get("format") or "wav"
+    speed = float(inputs.get("speed") or 1.0)
+    started = time.monotonic()
+    hebrew = speaking.hebrew is not None and wants_vowels(text)
+    if hebrew:
+        step()
+        text = speaking.hebrew(text)
+    step()
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="gpm-voice-") as work:
+        where = None
+        if sample is not None:
+            where = os.path.join(work, "sample.wav")
+            with open(where, "wb") as handle:
+                handle.write(sample.wav)
+        samples, rate = speaking.model.speak(text, where, None if transcript is None else transcript.strip(), seed)
+    step()
+    if speed != 1.0:
+        samples = stretch(samples, speed)
+    marked = watermark(samples, rate)
+    step()
+    audio, written_rate = encode_speech(marked, rate, kind)
+    return {"audio": base64.b64encode(audio).decode("ascii"), "format": kind, "sample_rate": written_rate,
+            "audio_seconds": round(len(marked) / rate, 3), "seed": seed, "hebrew": hebrew, "watermarked": True,
+            "seconds": round(time.monotonic() - started, 3)}
+
+
+#: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's.
+RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video,
+                                                    SPEECH_TASK: text_to_speech}
+
+#: What a build of each task is loaded for when no request asked: the least work there is. A
+#: speech build's says a Hebrew word too, so its Hebrew step is loaded and measured with it.
+WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: CLIP_WARM_UP,
+                                       SPEECH_TASK: {"text": "Hello, שלום.", "format": "wav"}}
 
 
 def _size(inputs: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -1272,6 +1952,10 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: not a pipeline class this server loads")
     if not isinstance(entry.get("memory_bytes"), int) or entry["memory_bytes"] <= 0:
         raise ModelFault(f"{tag}: the plan says no memory it needs")
+    if entry["task"] == SPEECH_TASK:
+        _checked_speech(tag, entry, name)
+    elif "speech" in entry or "parts" in entry or "voices" in entry:
+        raise ModelFault(f"{tag}: only a speech build names a speech shape, parts or voices")
     modular = entry.get("modular")
     if modular is not None:
         components = modular.get("components") if isinstance(modular, dict) else None
@@ -1305,6 +1989,29 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     return entry
 
 
+def _checked_speech(tag: str, entry: dict[str, Any], name: str) -> None:
+    """A speech build's plan entry (D268): a model class this server speaks with; no way of loading
+    a picture's; a speech shape and no predict shape — so `/v1/predict` has nothing to take — its
+    parts by name, the watermark among them, and its voices, each by a seed."""
+    if name not in SPEECH_LOADERS or any(entry.get(k) for k in ("modular", "turns", "answers", "reference_pictures",
+                                                                 "variant")):
+        raise ModelFault(f"{tag}: not a speech model this server loads")
+    if "inputs" in entry or not isinstance(entry.get("speech"), dict) or not entry["speech"]:
+        raise ModelFault(f"{tag}: a speech build has a speech shape and no predict shape")
+    parts = entry.get("parts")
+    if not isinstance(parts, list) or "watermark" not in parts or not set(parts) <= {"watermark", "hebrew"}:
+        raise ModelFault(f"{tag}: a speech build's parts are its watermark and, where it has one, its Hebrew step")
+    voices = entry.get("voices")
+    if not isinstance(voices, dict) or DEFAULT_VOICE not in voices or not all(
+            isinstance(k, str) and _IDENTIFIER.match(k) and isinstance(v, dict) and type(v.get("seed")) is int
+            for k, v in voices.items()):
+        raise ModelFault(f"{tag}: a speech build's voices are names, each with its seed, `{DEFAULT_VOICE}` among them")
+    deadline = entry.get("deadline_s")
+    if deadline is not None and (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                                 or not 1 <= deadline <= 3600):
+        raise ModelFault(f"{tag}: a deadline is 1 to 3600 seconds")
+
+
 def _stack() -> str:
     """The libraries a build runs on, by their installed versions — read without importing them. A
     figure measured on one stack is not trusted on another (D233): an upgrade may change what a
@@ -1320,6 +2027,26 @@ def _stack() -> str:
         except importlib.metadata.PackageNotFoundError:
             found.append(f"{name}=absent")
     return " ".join([f"python={platform.python_version()}", *found])
+
+
+#: The model packages each task's builds run on beside the libraries `_stack` names (D265, D266): a
+#: figure a speech build measured is kept under their versions too, and only a speech build's — so
+#: a set that gains a package keeps every picture build's figures.
+TASK_PACKAGES = {SPEECH_TASK: ("voxcpm", "audioseal")}
+
+
+def _packages(task: Any) -> str:
+    """The installed versions of the packages a task's builds run on (`TASK_PACKAGES`); empty for a
+    task of none."""
+    import importlib.metadata
+
+    found = []
+    for name in TASK_PACKAGES.get(task, ()):
+        try:
+            found.append(f"{name}={importlib.metadata.version(name)}")
+        except importlib.metadata.PackageNotFoundError:
+            found.append(f"{name}=absent")
+    return " ".join(found)
 
 
 def _kept_by_size(kept: Any) -> dict[int, int]:
@@ -1655,6 +2382,8 @@ class Server:
         record = kept.get(tag)
         if not isinstance(record, dict) or record.get("build") not in (_identity(entry), _identity_before(entry)):
             return None
+        if record.get("packages", "") != _packages(entry.get("task")):
+            return None  # measured on another version of a package the build runs on (D265)
         return record
 
     def _save_sizes(self) -> None:
@@ -1670,7 +2399,9 @@ class Server:
                                 "by_total": {str(s): v for s, v in sorted(b.by_total.items())},
                                 "by_split": {f"{p}+{r}": v for (p, r), v in sorted(b.by_split.items())},
                                 **({"by_clip": {f"{p}:{f}": v for (p, f), v in sorted(b.by_clip.items())}}
-                                   if b.by_clip else {})}
+                                   if b.by_clip else {}),
+                                **({"packages": _packages(b.entry["task"])} if b.entry["task"] in TASK_PACKAGES
+                                   else {})}
                           for tag, b in self.builds.items()
                           if (b.by_pixels or b.by_total or b.by_clip or b.known_held) and b.fault is None}
             try:
@@ -1913,10 +2644,12 @@ class Server:
 
     def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
                 progress: Optional[Callable[[int, Optional[int]], None]] = None,
-                deadline_s: Any = None) -> dict[str, Any]:
+                deadline_s: Any = None, speech: bool = False) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
         words from the component of it that gives one (D243). `progress(done, total)` is told each
-        step a clip's run takes (D262); `deadline_s` shortens its deadline."""
+        step a clip's run takes (D262); `deadline_s` shortens its deadline. `speech` is a request on
+        the speech path, which a speech build answers alone: `/v1/predict` is refused for it, so no
+        app names its voice sample (D268)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -1925,13 +2658,20 @@ class Server:
                 raise LookupError(f"{str(tag)[:200]} is not served here")
             build.busy += 1
         try:
+            speaks = build.entry.get("task") == SPEECH_TASK
+            if speaks and not speech:
+                raise BadInput(f"a speech build answers the pool's speech path alone; {PREDICT_PATH} is refused "
+                               "for it (D268)")
+            if speech and (not speaks or ask is not None):
+                raise BadInput("this build speaks nothing: ask it on /v1/predict")
             deadline = self.clock() + self._deadline_s(build, deadline_s)
             answering = ask == ANSWER
             if answering and not build.entry.get("answers"):
                 # Said before the build is loaded: a refusal of the request itself (D243).
                 raise BadInput("this build answers no questions in words")
             checked = checked_inputs(inputs, (build.entry["answers"]["inputs"] if answering
-                                              else build.entry.get("inputs")) or {})
+                                              else build.entry.get("speech" if speech else "inputs")) or {},
+                                     speaking=speech)
             if not answering and build.entry.get("task") == TEXT_TO_VIDEO:
                 return self._clip(build, checked, gone, deadline, progress)
             size = None if answering else _size(checked)
@@ -2302,7 +3042,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 self._send(404, {"error": {"message": "not found"}})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/v1/predict":
+            if self.path not in (PREDICT_PATH, SPEECH_PATH):
                 self._send(404, {"error": {"message": "not found"}})
                 return
             try:
@@ -2321,12 +3061,17 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
+            speech = self.path == SPEECH_PATH
             if body.get("progress") is True:
+                if speech:
+                    self._send(400, {"error": {"message": "the speech path answers whole: no `progress`",
+                                               "type": "bad_input"}})
+                    return
                 self._streamed(body)
                 return
             status, answer, ran_and_failed = _outcome(
                 body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone, body.get("ask"),
-                                                      deadline_s=body.get("deadline_s")))
+                                                      deadline_s=body.get("deadline_s"), speech=speech))
             self._send(status, answer)
             del answer
             if ran_and_failed:
