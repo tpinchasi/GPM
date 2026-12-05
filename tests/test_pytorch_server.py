@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import pathlib
+import subprocess
 import sys
 import threading
 import types
@@ -539,13 +540,83 @@ def test_the_server_imports_nothing_of_the_agent():
     assert "gpm_agent" not in source and "from ." not in source
 
 
+VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:  100000.\n"
+           "Pages active:  900000.\nPages inactive:  200000.\nPages speculative:  5.\nPages purgeable:  30000.\n")
+
+
+def mac_facts(level):
+    said = {("sysctl", "-n", "hw.memsize"): "51539607552\n", ("sysctl", "-n", "kern.memorystatus_level"): level,
+            ("vm_stat",): VM_STAT}
+    return memory(Probes(system=lambda: "Darwin", run=lambda argv: said.get(tuple(argv))))
+
+
 def test_available_memory_is_read_as_the_agents_facts_read_it():
-    vm_stat = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:  100000.\n"
-               "Pages active:  900000.\nPages inactive:  200000.\nPages speculative:  5.\nPages purgeable:  30000.\n")
-    facts = memory(Probes(system=lambda: "Darwin", run=lambda argv: vm_stat if argv == ["vm_stat"] else "51539607552"))
-    assert pytorch_server.parse_vm_stat(vm_stat) == facts["available_bytes"] == 330000 * 16384
+    # What macOS counts free, its file cache and what it would compress included (D251) ...
+    assert pytorch_server.parse_memory_level("87\n", 51539607552) == mac_facts("87\n")["available_bytes"] \
+        == 51539607552 * 87 // 100
+    # ... and vm_stat's free, inactive and purgeable pages only where that cannot be read.
+    for unreadable in (None, "", "eighty", "101", "-1"):
+        assert pytorch_server.parse_memory_level(unreadable, 51539607552) is None
+        assert mac_facts(unreadable)["available_bytes"] == pytorch_server.parse_vm_stat(VM_STAT) == 330000 * 16384
+    assert pytorch_server.parse_memory_level("87", None) is None
     assert pytorch_server.parse_meminfo("MemTotal: 100 kB\nMemAvailable: 40 kB\n") == 40 * 1024
 
+
+def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, tmp_path):
+    ran = []
+
+    def run(argv, **_):
+        ran.append(argv)
+        out = {"sysctl": said["level"], "vm_stat": VM_STAT}[argv[0]]
+        if isinstance(out, BaseException):
+            raise out
+        return subprocess.CompletedProcess(argv, 0 if out is not None else 1, out or "", "")
+
+    monkeypatch.setattr(pytorch_server.sys, "platform", "darwin")
+    monkeypatch.setattr(pytorch_server.subprocess, "run", run)
+    monkeypatch.setattr(pytorch_server, "total_memory", lambda: 48 * GB)
+    said = {"level": "78\n"}
+    assert pytorch_server.available_memory() == 48 * GB * 78 // 100
+    assert ran == [["sysctl", "-n", "kern.memorystatus_level"]]
+    # The kernel takes what this server's builds hold for free; it is counted less that (D251) ...
+    assert pytorch_server.available_memory(lambda: 20 * GB) == 48 * GB * 78 // 100 - 20 * GB
+    assert pytorch_server.available_memory(lambda: 48 * GB) == 0
+    # ... and the server reads it so unless it was given a reading of its own.
+    made = Server(str(tmp_path / "plan.json"), runtime=Runtime(40 * GB), loader=None)
+    made.held = lambda: 15 * GB
+    assert made.available() == 48 * GB * 78 // 100 - 15 * GB
+    # Where the level cannot be read — no answer, no `sysctl`, or too slow — vm_stat's pages are,
+    # as they always counted the server's own pages.
+    for said["level"] in (None, FileNotFoundError("sysctl"), subprocess.TimeoutExpired("sysctl", 5)):
+        ran.clear()
+        assert pytorch_server.available_memory(lambda: 20 * GB) == 330000 * 16384
+        assert ran == [["sysctl", "-n", "kern.memorystatus_level"], ["vm_stat"]]
+
+
+
+def test_a_build_loading_and_a_build_loaded_are_not_counted_free(monkeypatch, tmp_path):
+    """The kernel takes this server's own memory for free (D251): while a build loads it is counted
+    at what it was let in at, once loaded at what it holds — so another build's request is never
+    let in on the strength of weights already in memory."""
+    monkeypatch.setattr(pytorch_server.sys, "platform", "darwin")
+    monkeypatch.setattr(pytorch_server.subprocess, "run",
+                        lambda argv, **_: subprocess.CompletedProcess(argv, 0, "80\n", ""))
+    monkeypatch.setattr(pytorch_server, "total_memory", lambda: 50 * GB)
+    runtime = Runtime(36 * GB)
+    machine = Machine(runtime, 40 * GB)
+    made = Server(str(tmp_path / "plan.json"), runtime=runtime, loader=None)
+    seen = []
+
+    def loader(entry, runtime):
+        seen.append(made.available())
+        return machine.loader(entry, runtime)
+
+    made.loader = loader
+    made.apply_plan(plan(a=entry("a", 12 * GB, pinned=True, size=9 * GB)))
+    assert seen == [40 * GB - 12 * GB], "while it loads: at the figure it was let in at"
+    assert made.builds["a"].held == 9 * GB
+    assert made.available() == 40 * GB - 9 * GB, "loaded: at what it holds"
+    assert made._loading_need == 0
 
 # --- over HTTP, on loopback ---
 

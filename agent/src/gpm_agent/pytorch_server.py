@@ -103,9 +103,11 @@ REFERENCE_GRID = 16
 #: How long one request may run, waiting for its build's worker and its load included.
 DEADLINE_S = 600.0
 #: How long a request that does not fit waits for the machine's figure to settle before it is
-#: refused (D222): macOS ages pages a load or a request just used from active to inactive over
-#: some 20 seconds, and only then counts them available — the 2026-11-30 check read 17.6 GB two
-#: seconds after SDXL's load and 20.4 GB twenty seconds later, with nothing else changed.
+#: refused (D222): `vm_stat`'s pages lag — macOS ages pages a load or a request just used from
+#: active to inactive over some 20 seconds, and only then counts them available (the 2026-11-30
+#: check read 17.6 GB two seconds after SDXL's load and 20.4 GB twenty seconds later). Those pages
+#: are read only where `kern.memorystatus_level` cannot be (D251); whether the level lags is not
+#: measured, so the wait is kept.
 SETTLE_S = 30.0
 SETTLE_POLL_S = 1.0
 #: After a request waited the whole of `SETTLE_S` and was refused, the requests queued behind it on
@@ -341,12 +343,27 @@ def checked_inputs(inputs: Any, shape: dict[str, Any]) -> dict[str, Any]:
     return {name: read.get(name, value) for name, value in inputs.items() if value is not None}
 
 
-# --- memory (D215) ---
+# --- memory (D215, D251) ---
+
+
+def parse_memory_level(text: Optional[str], total: Optional[int]) -> Optional[int]:
+    """What macOS says it can give (D251): `kern.memorystatus_level`, the share of the machine's
+    memory it counts free — what `memory_pressure` shows as free — of `total` bytes. It counts what
+    macOS frees by dropping its file cache and compressing, which `vm_stat`'s pages leave out. The
+    agent's facts read it the same way (`facts.memory`), held equal by a test."""
+    try:
+        level = int(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    if total is None or not 0 <= level <= 100:
+        return None
+    return total * level // 100
 
 
 def parse_vm_stat(text: Optional[str]) -> Optional[int]:
     """What macOS's `vm_stat` says is available: free, inactive and purgeable pages, by its page
-    size — the agent's facts read it the same way (`facts.memory`), held equal by a test."""
+    size — read only where `kern.memorystatus_level` cannot be (D251). The agent's facts read it
+    the same way (`facts.memory`), held equal by a test."""
     if not text:
         return None
     lines = text.splitlines()
@@ -378,9 +395,20 @@ def parse_meminfo(text: Optional[str]) -> Optional[int]:
     return None
 
 
-def available_memory() -> Optional[int]:
-    """Memory available on the machine now, or None where it cannot be read."""
+def available_memory(held: Callable[[], int] = lambda: 0) -> Optional[int]:
+    """Memory available on the machine now, or None where it cannot be read. On macOS the kernel's
+    count takes what this server's builds have in memory (`held`) for free — ordinary memory to it,
+    compressed or swapped when needed — though compressing weights is unlikely to give much back
+    and a build in use cannot give it up; so it is counted less that (D251)."""
     if sys.platform == "darwin":
+        try:
+            said = subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True,
+                                  timeout=5, check=False)
+            level = parse_memory_level(said.stdout, total_memory()) if said.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            level = None
+        if level is not None:
+            return max(level - held(), 0)
         try:
             said = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
@@ -1072,14 +1100,18 @@ class Server:
     """The builds the plan names, their loads and their requests, and the memory they take."""
 
     def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_build,
-                 available: Callable[[], Optional[int]] = available_memory,
+                 available: Optional[Callable[[], Optional[int]]] = None,
                  total: Callable[[], Optional[int]] = total_memory,
                  clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S,
                  sleep: Callable[[float], None] = time.sleep, settle_s: float = SETTLE_S) -> None:
         self.plan_path = plan_path
         self.runtime = runtime
         self.loader = loader
-        self.available, self.total, self.clock, self.deadline_s = available, total, clock, deadline_s
+        #: What the build loading now was let in at: in memory before it counts as loaded (D251).
+        self._loading_need = 0
+        #: What the machine has available beyond what this server's builds hold (D251).
+        self.available = available or (lambda: available_memory(self._in_memory))
+        self.total, self.clock, self.deadline_s = total, clock, deadline_s
         self.sleep, self.settle_s = sleep, settle_s
         self.builds: dict[str, Build] = {}
         #: Builds the plan no longer names, with a request still in them.
@@ -1254,6 +1286,10 @@ class Server:
         """What the loaded builds hold idle."""
         return sum(b.held for b in self._loaded())
 
+    def _in_memory(self) -> int:
+        """What this server's builds hold, and what the one loading now was let in at (D251)."""
+        return self.held() + self._loading_need
+
     def counted(self) -> int:
         """What the loaded builds are counted at in the fit check: each at its figure (D220)."""
         return sum(b.figure for b in self._loaded())
@@ -1321,6 +1357,7 @@ class Server:
             began: Optional[tuple[bool, int]] = None
             try:
                 self._make_room(build, pixels)
+                self._loading_need = build.load_need(pixels)
                 with self._state:
                     began = self._begin()
                 before = self._allocated()
@@ -1362,6 +1399,7 @@ class Server:
                 log.error("%s did not load: %s", build.tag, build.error)
                 raise ModelFault(build.error) from exc
         finally:
+            self._loading_need = 0
             self._loading.release()
         if build.loaded and build.measured:
             self._save_sizes()

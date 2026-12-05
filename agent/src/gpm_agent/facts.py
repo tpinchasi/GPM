@@ -122,6 +122,11 @@ def memory(probes: Probes) -> dict[str, Optional[int]]:
     """Total and available system memory, in bytes."""
     if probes.system() == "Darwin":
         total = _int(probes.run(["sysctl", "-n", "hw.memsize"]))
+        # What macOS says it can give: the share of memory it counts free, its file cache and what
+        # it would compress included (D251); `vm_stat`'s pages only where that cannot be read.
+        level = _int(probes.run(["sysctl", "-n", "kern.memorystatus_level"]))
+        if total is not None and level is not None and 0 <= level <= 100:
+            return {"total_bytes": total, "available_bytes": total * level // 100}
         available = None
         stats = probes.run(["vm_stat"])
         if stats:

@@ -350,10 +350,15 @@ distilled, which guides with it) (D237).
 fit both what is left of the budget — the working set Metal recommends for the process
 (`torch.mps.recommended_max_memory()`, read before every load; until read, three quarters of the
 machine's memory), less the owner's reserve and what this server's loaded builds are counted at —
-and what the machine has available now (free, inactive and purgeable memory, read from `vm_stat` as
-the facts read it) less the reserve and the working memory of the loaded builds. **Each loaded build
-is counted at its figure, not at what it holds idle**, since any of them may run a request at any
-moment; its working memory is its figure less what it holds idle, kept out of what is available.
+and what the machine has available now (on macOS, the share of memory the kernel counts free,
+`kern.memorystatus_level`, of the machine's total — what macOS can give by dropping its file cache
+and compressing — less what this server's loaded builds hold idle and what a build loading now was
+let in at, memory the kernel takes for free;
+free, inactive and purgeable pages from `vm_stat` only where the level cannot be read (D251); the
+facts read the same figures, nothing taken off) less the reserve and the working memory of the loaded
+builds. **Each loaded build is counted at its figure, not at what it holds idle**, since any of them
+may run a request at any moment; its working memory is its figure less what it holds idle, kept out
+of what is available.
 The reserve is `reserve_memory_gb` in the agent's settings; unset, a fifth of the machine's memory
 and at least 4 GB. Where it does not fit, this server's builds that may yield are unloaded first,
 least recently used first: only one the pool did not pin, never one serving a request (D215 (3));

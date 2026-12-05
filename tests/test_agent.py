@@ -7,6 +7,7 @@ world are injected, and the supervisor reaches a real agent app in-process.
 import ast
 import asyncio
 import collections
+import dataclasses
 import pathlib
 import stat
 import time
@@ -61,6 +62,11 @@ def test_an_apple_silicon_machine_is_recognised_with_its_unified_memory():
     assert chip["name"] == "Apple M4 Max" and chip["unified"] and chip["memory_bytes"] == 51539607552
     assert found["memory"] == {"total_bytes": 51539607552, "available_bytes": 3500 * 16384}
     assert found["disk"]["free_bytes"] == 100 * 10**9
+    # Where macOS says what share it counts free — its file cache and what it would compress
+    # included — that is what is available, not vm_stat's pages (D251).
+    leveled = dataclasses.replace(MAC, run=lambda command: "78\n" if command == ["sysctl", "-n", "kern.memorystatus_level"]
+                                  else MAC.run(command))
+    assert agent_facts.memory(leveled) == {"total_bytes": 51539607552, "available_bytes": 51539607552 * 78 // 100}
 
 
 def test_every_cuda_card_is_listed_with_its_own_memory():
@@ -154,14 +160,16 @@ def test_the_agent_never_runs_a_shell_or_a_command_it_was_given():
                     # argument list and waits for it — whisper.cpp's build (D152): checked below.
                     # startup.py runs the owner's own `init` and `startup` commands (D154), from
                     # the command line only: checked in test_agent_startup.py. The pytorch server
-                    # (D215) reads macOS's `vm_stat`, a literal argument list, and nothing else.
+                    # (D215, D251) reads macOS's `kern.memorystatus_level` and `vm_stat`, literal
+                    # argument lists, and nothing else.
                     assert path.name in (
                         "facts.py", "vllm_launch.py", "platform.py", "startup.py", "pytorch_server.py",
                     ), f"{path.name} can start a process"
                     if path.name == "pytorch_server.py":
                         text = path.read_text()
                         assert text.count("subprocess.") == text.count('subprocess.run(["vm_stat"]') + \
-                            text.count("subprocess.SubprocessError") == 2
+                            text.count('subprocess.run(["sysctl", "-n", "kern.memorystatus_level"]') + \
+                            text.count("subprocess.SubprocessError") == 4
         text = path.read_text()
         assert "os.system" not in text and "os.popen" not in text and "create_subprocess_shell" not in text
         if "create_subprocess_exec" in text:
