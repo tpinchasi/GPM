@@ -1,11 +1,11 @@
 name: CI
 
-# What runs when — kept deliberately cheap, because the minutes are metered (the account hit
-# 90% of its allowance in one evening of small fixes, at ~21 minutes a run, twice a change):
+# What runs when. The repository is public, so standard Linux runners cost nothing; the suite is
+# split into shares run side by side for a quicker answer. Windows still runs only its own tests.
 #
-# - every pull request: the default suite on one Python, lint, the version check, the secret
-#   scan, the dependency audit, and the no-spending guard — about five minutes — and on Windows,
-#   the tests written to hold on every system;
+# - every pull request: the default suite on one Python in sixteen shares, lint, the version
+#   check, the secret scan, the dependency audit, and the no-spending guard — about a minute and
+#   a half — and on Windows, the tests written to hold on every system;
 # - a pull request that changes only documentation: the secret scan and the version check alone,
 #   and the simulation if it is labelled (see `changes` below);
 # - a pull request labelled `simulation`: the whole-pool simulation as well — the gate for a
@@ -80,8 +80,14 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
+      # A share failing does not stop the others: one run shows every failure.
+      fail-fast: false
       matrix:
         python: ${{ github.event_name == 'pull_request' && fromJSON('["3.12"]') || fromJSON('["3.11", "3.12", "3.13"]') }}
+        # The suite in sixteen shares run side by side (tests/conftest.py): one job took six
+        # minutes on its runner's four cores. Past this, each job's own start (~30 s) is most of
+        # its time, and a free account runs at most 20 jobs at once.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -90,8 +96,11 @@ jobs:
       - run: uv python install ${{ matrix.python }}
       - run: uv sync --python ${{ matrix.python }}
       # In parallel, one process per core (pytest-xdist, a dev dependency): the suite took 18
-      # minutes run one test at a time. A test must not lean on running alone.
+      # minutes run one test at a time. A test must not lean on running alone, nor on another
+      # test having run before it in the same job.
       - run: uv run pytest -q -n auto
+        env:
+          GPM_TEST_SHARD: ${{ matrix.shard }}/16
 
   windows:
     # The pool, the client and the agent run on Windows too: the router and supervisor under an
