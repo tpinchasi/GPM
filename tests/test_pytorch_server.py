@@ -567,7 +567,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
 
     def run(argv, **_):
         ran.append(argv)
-        out = {"sysctl": level, "vm_stat": VM_STAT}[argv[0]]
+        out = {"sysctl": said["level"], "vm_stat": VM_STAT}[argv[0]]
         if isinstance(out, BaseException):
             raise out
         return subprocess.CompletedProcess(argv, 0 if out is not None else 1, out or "", "")
@@ -575,7 +575,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
     monkeypatch.setattr(pytorch_server.sys, "platform", "darwin")
     monkeypatch.setattr(pytorch_server.subprocess, "run", run)
     monkeypatch.setattr(pytorch_server, "total_memory", lambda: 48 * GB)
-    level = "78\n"
+    said = {"level": "78\n"}
     assert pytorch_server.available_memory() == 48 * GB * 78 // 100
     assert ran == [["sysctl", "-n", "kern.memorystatus_level"]]
     # The kernel takes what this server's builds hold for free; it is counted less that (D251) ...
@@ -587,7 +587,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
     assert made.available() == 48 * GB * 78 // 100 - 15 * GB
     # Where the level cannot be read — no answer, no `sysctl`, or too slow — vm_stat's pages are,
     # as they always counted the server's own pages.
-    for level in (None, FileNotFoundError("sysctl"), subprocess.TimeoutExpired("sysctl", 5)):
+    for said["level"] in (None, FileNotFoundError("sysctl"), subprocess.TimeoutExpired("sysctl", 5)):
         ran.clear()
         assert pytorch_server.available_memory(lambda: 20 * GB) == 330000 * 16384
         assert ran == [["sysctl", "-n", "kern.memorystatus_level"], ["vm_stat"]]
