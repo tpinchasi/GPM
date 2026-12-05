@@ -52,7 +52,7 @@
   `speech.<format>`. A refusal is shown as the pool's narrower name for it (`reason`, else
   `error`; a format's own `code`, else `type`) and its words.
 - **Several providers** rent side by side (D129–D136). The **Providers** screen is where
-  their accounts are managed, in one list with the hosted model APIs (S13): a card each, with its icon, credential state, quota, holdings and
+  their accounts are managed, in one list with the hosted model APIs (S13): a card each, with its icon (the provider's own mark, carried with the console, D276), credential state, quota, holdings and
   capabilities, and Add provider — choose, name, credential, test, save — with no restart
   ([providers.md](providers.md) §7.1). A provider credential is the one secret typed into the
   console: sent once, never sent back (D130). Each host and offer is marked with its account and

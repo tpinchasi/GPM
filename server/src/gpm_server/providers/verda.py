@@ -138,8 +138,10 @@ class VerdaProvider:
     interface_version: ClassVar[str] = "2"
     name: ClassVar[str] = "verda"
     display_name: ClassVar[str] = "Verda"
+    #: None: no mark of Verda's own was found to carry (D276), so the console draws a lettermark,
+    #: and loads nothing from Verda's site.
     icon: ClassVar[Optional[str]] = None
-    icon_url: ClassVar[Optional[str]] = "https://verda.com/favicon.ico"
+    icon_url: ClassVar[Optional[str]] = None
     endpoint_settings: ClassVar[tuple[str, ...]] = ("base_url",)
     offered: ClassVar[bool] = True
     credential_format: ClassVar[str] = "A Cloud API client's id and secret, as CLIENT_ID:CLIENT_SECRET."

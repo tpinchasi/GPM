@@ -77,10 +77,10 @@ class VastProvider:
     interface_version: ClassVar[str] = "2"
     name: ClassVar[str] = "vast"
     display_name: ClassVar[str] = "Vast.ai"
+    #: None: the console carries Vast.ai's own mark by this type (provider-icons.js, D276) and
+    #: loads nothing from Vast.ai's site.
     icon: ClassVar[Optional[str]] = None
-    #: The provider's own logo, as its site declares it (`<link rel="icon">`, checked 2026-10-07):
-    #: loaded by the console's page, which falls back to a lettermark if it does not load (D134).
-    icon_url: ClassVar[Optional[str]] = "https://vast.ai/icon.png"
+    icon_url: ClassVar[Optional[str]] = None
     #: Where the credential is sent. A stored credential is bound to it: changed, it is cleared.
     endpoint_settings: ClassVar[tuple[str, ...]] = ("base_url",)
 

@@ -116,13 +116,10 @@ class RunPodProvider:
     interface_version: ClassVar[str] = "2"
     name: ClassVar[str] = "runpod"
     display_name: ClassVar[str] = "RunPod"
+    #: None: the console carries RunPod's own mark by this type (provider-icons.js, D276) and
+    #: loads nothing from RunPod's site.
     icon: ClassVar[Optional[str]] = None
-    #: The provider's own logo, as its site declares it: loaded by the console's page, which falls
-    #: back to a lettermark if it does not load (D134).
-    icon_url: ClassVar[Optional[str]] = (
-        "https://cdn.prod.website-files.com/69ce570adca53340abab8376/"
-        "69e08b4ced16e020149fc61d_favicon_www_runpod_io_256x256.png"
-    )
+    icon_url: ClassVar[Optional[str]] = None
     #: Where the credential is sent. A stored credential is bound to them: changed, it is cleared.
     endpoint_settings: ClassVar[tuple[str, ...]] = ("base_url", "graphql_url")
     offered: ClassVar[bool] = True

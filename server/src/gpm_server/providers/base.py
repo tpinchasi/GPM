@@ -496,13 +496,14 @@ class ProviderNotFound(Exception):
 # --- interface version 2: the credential handed in, and how the plug-in presents itself (D134) ---
 #
 # Optional members, read with `getattr`, so a version-1 plug-in still loads and runs: it reads
-# its own credential, the console says so and offers no field for one, and it is drawn with a
-# lettermark.
+# its own credential, the console says so and offers no field for one, and it is drawn with the
+# mark the console carries for its type, else a lettermark (D276).
 #
 #   display_name: ClassVar[str]           — "Vast.ai"; the entry-point name where absent.
-#   icon: ClassVar[Optional[str]]         — a small SVG document, drawn as an image, never as markup.
-#   icon_url: ClassVar[Optional[str]]     — or an https address of the provider's own logo, which the
-#                                           console's page loads with no referrer (the owner's choice).
+#   icon: ClassVar[Optional[str]]         — a small SVG document, drawn as an image, never as markup;
+#                                           drawn before any mark the console carries for the type.
+#   icon_url: ClassVar[Optional[str]]     — an https address of the provider's logo: still reported
+#                                           to API clients, but the console never loads it (D276).
 #   endpoint_settings: ClassVar[tuple]    — the settings that decide where the credential is sent
 #                                           (a `base_url`). A change to any clears a stored credential.
 #   credential_env: str                   — the environment variable read when nothing else is
@@ -516,8 +517,8 @@ MAX_ICON_BYTES = 16_384
 
 
 def _https_or_none(url: Any) -> Optional[str]:
-    """An icon address the console may load: https, and short — never anything a page could
-    be pointed at otherwise."""
+    """An icon address fit to report: https, and short — never anything a page could be pointed
+    at otherwise. The console itself loads none (D276)."""
     if isinstance(url, str) and url.startswith("https://") and len(url) <= 300 and not any(c in url for c in "\"'<> "):
         return url
     return None

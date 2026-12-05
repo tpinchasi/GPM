@@ -112,7 +112,7 @@ reads its own credential, and the console says so and offers no field for one.
     interface_version: ClassVar[str] = "2"
     display_name: ClassVar[str]               # "Vast.ai"; the entry-point name where absent
     icon: ClassVar[str | None]                # a small SVG (≤16 KB), drawn as an image, never markup
-    icon_url: ClassVar[str | None]            # or an https address of the provider's own logo
+    icon_url: ClassVar[str | None]            # an https address of a logo: reported, never loaded by the console
     endpoint_settings: ClassVar[tuple[str, ...]]  # the settings that decide where the credential goes
     offered: ClassVar[bool] = True            # False keeps a test double off Add provider
     credential_env: str                       # the variable read when nothing else is given

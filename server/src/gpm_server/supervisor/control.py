@@ -593,8 +593,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             # every time"; the ETag makes the answer a cheap 304 when nothing changed.
             response.headers["cache-control"] = "no-cache"
             # The page may keep the admin key in the browser (D137), so nothing but its own script
-            # ever runs on it: no inline script, no other origin's, no framing. Images may come
-            # from a provider's own site (its logo, D134) — an image runs nothing.
+            # ever runs on it: no inline script, no other origin's, no framing. An image may come
+            # from another site only where "Try a model" shows a picture a hosted API answered as
+            # a link (D241) — an image runs nothing; providers' marks are the console's own (D276).
             # "Try a model" (D241) sends an app's request to the router: that one address joins
             # what the page may reach, where the screen is on, and a sound answered is played
             # from the page's own memory (`blob:`), never from another site.
