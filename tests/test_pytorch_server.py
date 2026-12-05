@@ -1795,15 +1795,37 @@ def test_a_picture_far_longer_than_it_is_wide_is_refused_and_none_comes_out_over
 
 def test_a_request_with_reference_pictures_is_counted_as_one_picture_of_all_its_pixels():
     """Within what was seen, the picture and its references together are a picture of that many
-    pixels; past the largest seen, the figure grows with the square of the pixels."""
+    pixels; past the largest seen, the picture alone and its references at the rate a request with
+    references was seen to take, else a picture alone's (D252)."""
     sized = pytorch_server._sized_with
     seen = {1024 * 1024: 8 * GB}
+    megapixel = 1024 * 1024
     assert sized(seen, 8 * GB, 512 * 512, 0) == 2 * GB, "no references: as before"
     assert sized(seen, 8 * GB, 512 * 512, 512 * 512) == 4 * GB, "two quarters of what was seen"
-    assert sized(seen, 8 * GB, 1024 * 1024, 1024 * 1024) == 32 * GB, "twice the pixels, four times the figure"
-    assert sized(seen, 8 * GB, None, 1024 * 1024) == 32 * GB, "no size named: the largest seen, and the references"
-    assert sized({}, 8 * GB, None, 1024 * 1024) == 32 * GB, "nothing seen: the whole figure is taken as a megapixel's"
+    assert sized(seen, 8 * GB, megapixel, megapixel) == 16 * GB, "none with references seen: at a picture's rate"
+    assert sized({megapixel: 6 * GB}, 8 * GB, megapixel, megapixel) == 12 * GB, \
+        "from what the sizes seen took, not the whole figure"
+    assert sized(seen, 8 * GB, None, megapixel) == 16 * GB, "no size named: the largest seen, and the references"
+    assert sized({}, 8 * GB, None, megapixel) == 16 * GB, "nothing seen: the whole figure is taken as a megapixel's"
     assert sized({}, 8 * GB, 512 * 512, 512 * 512) == 8 * GB, "nothing seen: never less than the picture alone"
+    assert sized(seen, 8 * GB, 2 * megapixel, megapixel) == 24 * GB, \
+        "a picture larger than any seen: never below all its pixels at the rate seen"
+    # The 2026-12-04 edit on a 48 GB Mac: a megapixel and its megapixel reference took 9.5 GB, where
+    # the picture alone took 8.3 — references cost far less than pictures drawn.
+    flux = {megapixel: 8_288_239_616, 589824: 4_412_686_336, 262144: 1_348_714_496}
+    edits = {2 * megapixel: 9_500_000_000}
+    assert sized(flux, 10 * GB, megapixel, megapixel, edits) == 9_500_000_000, "as measured"
+    two, three = (sized(flux, 10 * GB, megapixel, n * megapixel, edits) for n in (2, 3))
+    assert round(two / GB, 1) == 17.8 and round(three / GB, 1) == 22.5, "the picture, and each reference at 4.75 GB"
+    assert sized(flux, 10 * GB, megapixel, megapixel) == 16_576_479_232, "none measured yet: at a picture's rate"
+    # A size measured mostly of references never counts a larger picture below what it alone took,
+    # and more references on the same picture are never counted lower.
+    mixed = {512 * 512 + 4 * megapixel: 6 * GB}
+    assert sized(seen, 10 * GB, megapixel, 4 * megapixel, mixed) > 13 * GB
+    for pixels in (512 * 512, megapixel, 2 * megapixel):
+        counted = [sized(seen, 10 * GB, pixels, n * megapixel, mixed) for n in range(1, 6)]
+        assert counted == sorted(counted)
+    assert sized(seen, 10 * GB, megapixel, 4 * megapixel, mixed) >= sized(seen, 10 * GB, 512 * 512, 4 * megapixel, mixed)
 
 
 def test_a_request_with_reference_pictures_that_does_not_fit_is_refused_and_measures_nothing():
@@ -1813,7 +1835,7 @@ def test_a_request_with_reference_pictures_that_does_not_fit_is_refused_and_meas
     made.predict("a", BIG, never_gone)
     assert made.builds["a"].by_pixels == {1024 * 1024: 8 * GB}
     machine.free = 18 * GB  # 10 GB beyond the reserve
-    with pytest.raises(DoesNotFit, match=r"needs 16.2 GB .* with its reference pictures \(0.44 megapixels\)"):
+    with pytest.raises(DoesNotFit, match=r"needs 11.4 GB .* with its reference pictures \(0.44 megapixels\)"):
         made.predict("a", {**BIG, "images": [a_picture(768, 576)]}, never_gone)
     made.predict("a", {"prompt": "x", "steps": 2, "width": 512, "height": 512, "images": [a_picture(512, 512)]}, never_gone)
     build = made.builds["a"]
@@ -1822,7 +1844,7 @@ def test_a_request_with_reference_pictures_that_does_not_fit_is_refused_and_meas
 
 
 def test_what_a_request_with_references_took_is_what_the_next_one_of_that_size_is_counted_at():
-    """Past the largest size seen the first is counted by the square; once one ran, what it took is
+    """Past the largest size seen the first is counted at a picture's rate; once one ran, what it took is
     what the next of as many pixels is counted at — and a picture alone is counted as before."""
     made, machine = reference_server(available=60 * GB, reserve=8 * GB)
     made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
@@ -1830,12 +1852,44 @@ def test_what_a_request_with_references_took_is_what_the_next_one_of_that_size_i
     made.predict("a", BIG, never_gone)
     build = made.builds["a"]
     with_one = {**BIG, "images": [a_picture(1024, 1024)]}
-    assert build.working_with(1024 * 1024, 1024 * 1024) == 32 * GB
+    assert build.working_with(1024 * 1024, 1024 * 1024) == 16 * GB
     made.predict("a", with_one, never_gone)
     assert build.by_total == {2 * 1024 * 1024: 8 * GB}, "the stand-in takes by the picture drawn alone"
     assert build.working_with(1024 * 1024, 1024 * 1024) == 8 * GB
     assert build.working_with(512 * 512, 512 * 512) == 4 * GB and build.working_for(1024 * 1024) == 8 * GB
     assert build.by_pixels == {1024 * 1024: 8 * GB}
+
+
+def test_what_a_request_with_references_took_is_kept_across_a_restart_for_the_same_build_only(tmp_path):
+    """Found when an edit was refused after the server restarted (2026-12-05): what the last such
+    edit took was known only for that run, and the first edit after a restart, counted from the
+    picture alone, could not run to be measured again (D252)."""
+    plan_path = str(tmp_path / "pytorch-plan.json")
+    # The plan's figure as the pool says it once measured: 7 GB held and 8 GB a request takes.
+    planned = plan(a=entry("a", 15 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True, reference_pictures=True))
+    made, _ = reference_server(available=60 * GB, reserve=8 * GB, plan_path=plan_path)
+    made.apply_plan(planned)
+    made.predict("a", BIG, never_gone)
+    made.predict("a", {**BIG, "images": [a_picture(1024, 1024)]}, never_gone)
+    kept = json.loads((tmp_path / "pytorch-plan.json.sizes.json").read_text())["builds"]["a"]
+    assert kept["by_total"] == {str(2 * 1024 * 1024): 8 * GB} and kept["by_pixels"] == {str(1024 * 1024): 8 * GB}
+
+    again, machine = reference_server(available=60 * GB, reserve=8 * GB, plan_path=plan_path)
+    again.apply_plan(planned)
+    assert again.builds["a"].by_total == {2 * 1024 * 1024: 8 * GB}
+    assert again.builds["a"].working_with(1024 * 1024, 1024 * 1024) == 8 * GB, "what it took, not 16 GB scaled up"
+    again.builds["a"].by_total = {}
+    assert again.builds["a"].working_with(1024 * 1024, 1024 * 1024) == 16 * GB
+    again.builds["a"].by_total = {2 * 1024 * 1024: 8 * GB}
+    machine.free = 18 * GB  # 10 GB beyond the reserve: the 16 GB scaled up would not fit, the 8 GB measured does
+    again.predict("a", {**BIG, "images": [a_picture(1024, 1024)]}, never_gone)
+
+    other, _ = reference_server(available=60 * GB, reserve=8 * GB, plan_path=plan_path)
+    other.apply_plan(plan(a=entry("a", 15 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
+                                  reference_pictures=True, dtype="bfloat16")))
+    assert other.builds["a"].by_total == {}, "another build under the same name starts with nothing known"
+    assert Server._known_totals({"a": {"build": pytorch_server._identity(other.builds["a"].entry), "by_total": {"2097152": "8 GB", "x": 1}}},
+                                "a", other.builds["a"].entry) == {}, "entries not of the file's shape are left out"
 
 
 def test_the_servers_body_limit_holds_the_pictures_a_request_may_send():
@@ -1846,7 +1900,8 @@ def test_the_servers_body_limit_holds_the_pictures_a_request_may_send():
 
 def test_an_edit_that_names_no_size_is_counted_the_same_after_it_ran_as_before():
     """Found in review: it raised the build's whole figure and was then counted by the square of
-    that — 32 GB before it ran, 48 GB after, refused right after it had succeeded."""
+    that — 32 GB before it ran, 48 GB after, refused right after it had succeeded (D242). Counted as
+    the picture and its references beside it (D252), it is 16 GB before and 8 GB, as measured, after."""
     made, machine = reference_server(available=60 * GB, reserve=8 * GB)
     made.apply_plan(plan(a=entry("a", 7 * GB, pinned=True, size=7 * GB, grows=8 * GB, scales=True,
                                  reference_pictures=True)))
@@ -1854,7 +1909,7 @@ def test_an_edit_that_names_no_size_is_counted_the_same_after_it_ran_as_before()
     build = made.builds["a"]
     nameless = {"prompt": "x", "steps": 2, "images": [a_picture(1024, 1024)]}
     megapixel = 1024 * 1024
-    assert build.working_with(megapixel, megapixel) == 32 * GB
+    assert build.working_with(megapixel, megapixel) == 16 * GB
     made.predict("a", nameless, never_gone)
     assert build.by_total == {2 * megapixel: 8 * GB}, "kept as the largest picture seen and its references"
     assert build.working_with(megapixel, megapixel) == 8 * GB and build.working_for(None) == 8 * GB

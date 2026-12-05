@@ -313,9 +313,13 @@ loaded whole, not in turns. Any other build answers `400`, `this build takes no 
 before it is loaded or its memory counted. The request is counted as one picture of its own pixels and
 its references' together (each on the 16-pixel grid) — a request naming no size as the largest picture
 seen, or a megapixel where that is less: at what that size takes within the sizes seen, and past the
-largest seen growing with the square of the pixels, which may be more than the build's whole figure. One
-that failed or ran unguided is kept nowhere and does not raise the build's figure. What it took is kept apart from what a picture's size takes, by the pixels of both and
-for the server's run, and is what the next such request of as many pixels is counted at. The server takes a body of 24 MB.
+largest seen as its picture alone and its references beside it, at the most a request with references
+was seen to take per pixel (before any was, a picture's), and never below all its pixels at that rate —
+where nothing was seen, the whole figure taken as a megapixel's, scaled by pixels — which may be more
+than the build's whole figure (D252). One that failed or ran
+unguided is kept nowhere and does not raise the build's figure. What it took is kept apart from what a
+picture's size takes, by the pixels of both, across a restart in the same sizes file (D252), and is
+what the next such request of as many pixels is counted at. The server takes a body of 24 MB.
 
 **A build that also answers in words** (D243): where a modular build keeps a component whose class the
 task lists as answering (`answers.readers` in `pytorch_tasks.json`) and the processor that gives it its
