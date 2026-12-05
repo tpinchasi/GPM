@@ -335,7 +335,7 @@ def test_the_directory_is_swept_once_in_a_while_and_never_on_the_callers_time(tm
     now[0] += 61
     fresh = local.name("p", KEY, "/v1/embeddings", {"content-type": "application/json"}, b'{"input": 1}')
     local.put(fresh, {}, b"new")  # sixty seconds on: a sweep starts, on a thread of its own
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 30  # a busy machine (CI's runners, in parallel) starts the thread late
     while (local.own / old[:2] / old).exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not (local.own / old[:2] / old).exists() and local.get(fresh) is not None
