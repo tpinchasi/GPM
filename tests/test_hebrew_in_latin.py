@@ -1,0 +1,121 @@
+"""Hebrew read aloud as Latin letters with stress (D275): the speech task's Hebrew step writes its
+pointing — or an app's own — as Latin letters, the stressed vowel with an acute accent, and that is
+what the speech model is handed.
+
+Pure: no model, no PyTorch. The pointed text is written here as Phonikud's model points it (its
+vowel classes, the shin and sin dots), with its third head's marks as its own package writes them:
+ole (U+05AB) after the marks of the letter whose vowel is stressed, meteg (U+05BD) on a letter whose
+shva is spoken.
+"""
+
+from __future__ import annotations
+
+import pytest
+from gpm_agent.pytorch_server import hebrew_in_latin
+
+#: Ole: the letter's vowel is stressed. Meteg: the letter's shva is spoken.
+S, V = "\u05ab", "\u05bd"
+
+
+@pytest.mark.parametrize(("pointed", "latin"), [
+    # the stressed vowel with an acute accent, on whichever vowel it is
+    (f"סֵ{S}פֶר", "séfer"), (f"מֶ{S}לֶךְ", "mélekh"), (f"קָטָ{S}ן", "katán"), (f"חִ{S}ילּוּק", "khíluk"),
+    (f"שׁוּ{S}ק", "shuk"),
+    # ח, and כ ך without dagesh: kh; כ with dagesh, and ק: k
+    (f"חָלָ{S}ב", "khaláv"), (f"כֶּ{S}לֶב", "kélev"), (f"לְ{V}כָ{S}ה", "lekhá"), (f"קַ{S}יִץ", "káyits"),
+    # shin sh, sin s, samekh s; tsadi ts
+    (f"שָׁלוֹ{S}ם", "shalóm"), (f"שָׂדֶ{S}ה", "sadé"), (f"סַבָּ{S}א", "sabá"), (f"צִפּוֹ{S}ר", "tsipór"),
+    (f"אֶ{S}רֶץ", "érets"),
+    # ב: v, and b with dagesh; ו a consonant: v
+    (f"בַּ{S}יִת", "báyit"), (f"וִילוֹ{S}ן", "vilón"), (f"וָ{S}לֶד", "váled"),
+    # פ ף: f, and p with dagesh
+    (f"אֶפְשָׁ{S}ר", "efshár"), (f"פָּרָ{S}ה", "pará"), ("כַּף", "kaf"), (f"שָׁפָ{S}ן", "shafán"),
+    # holam vav o, shuruk u; a vav with holam after a shva is a consonant
+    (f"אוֹ{S}ר", "or"), (f"הוּ{S}א", "hu"), (f"מִצְוֹ{S}ת", "mitsvót"),
+    # vocal shva e, silent shva nothing; a word's first vav under shva is "ve"
+    (f"מְ{V}רַתֵּ{S}ק", "meraték"), (f"אֶתְמוֹ{S}ל", "etmól"), (f"וְשָׁלוֹ{S}ם", "veshalóm"),
+    # patah genuvah at a word's end: its vowel before its consonant, never stressed
+    (f"רוּ{S}חַ", "rúakh"), (f"שָׂמֵ{S}חַ", "saméakh"), (f"יָדֻ{S}עַ", "yadúa"),
+    # א and ע carry only their vowel; a word's last ה is silent, with mapiq heard
+    (f"עֶ{S}רֶב", "érev"), (f"אֲנִי{S}", "aní"), (f"הָיָ{S}ה", "hayá"), (f"שֶׁלָּ{S}הּ", "sheláh"),
+    # yud: silent after hiriq, a diphthong after another vowel; the yud of -ָיו
+    (f"שְׁנֵ{S}י", "shnei"), (f"חַ{S}י", "khai"), (f"עָלָ{S}יו", "aláv"), (f"אֵ{S}יךְ", "eikh"),
+    # a yud before a vav read as a vowel is "y"; the second yud of a pair is silent
+    (f"הָיוּ{S}", "hayú"), (f"עֲשׂוּיוֹ{S}ת", "asuyót"), (f"עִנְיָ{S}ין", "inyán"), (f"חַיָּ{S}יב", "khayáv"),
+    # qamats qatan o, and qamats before hataf qamats
+    (f"לְ{V}כׇ{S}ל", "lekhól"), (f"צָהֳרַ{S}יִם", "tsohoráyim"),
+    # two vavs: one consonant; a geresh: j, zh, ch
+    (f"תִּקְוָ{S}וה", "tikvá"), (f"גִ׳ירָפָ{S}ה", "jirafá"), (f"ז׳ַקֶ{S}ט", "zhakét"), (f"צִ'יפְּ{S}ס", "chips"), (f"צ'ִיפְּ{S}ס", "chips"),
+    # one syllable: no mark, wherever ole is
+    (f"מִ{S}י", "mi"), (f"כֵּ{S}ן", "ken"), (f"לֹ{S}א", "lo"),
+])
+def test_each_rule_of_the_table(pointed, latin):
+    assert hebrew_in_latin(f"x {pointed}", True) == f"x {latin}"
+
+
+def test_two_sentences_measured_through_the_pool_come_out_as_the_careful_romanization_read_back_word_for_word():
+    """The live check (D275): these two, romanized with stress marks and "kh", were transcribed back
+    word for word; pointed Hebrew came back garbled. Pointed here as Phonikud points them."""
+    first = (f"הַסֵּ{S}פֶר שֶׁקָּרָ{S}אתִי אֶתְמוֹ{S}ל הָיָ{S}ה מְ{V}רַתֵּ{S}ק, וַאֲנִי{S} מַמְלִ{S}יץ עָלָ{S}יו "
+             f"לְ{V}כׇ{S}ל מִ{S}י שֶׁאוֹהֵ{S}ב הִיסְטוֹ{S}רְיָה.")
+    assert hebrew_in_latin(first, True) == ("Haséfer shekaráti etmól hayá meraték, vaaní mamlíts aláv lekhól mi "
+                                            "sheohév histórya.")
+    second = f"אֶפְשָׁ{S}ר לִקְנוֹ{S}ת שְׁנֵ{S}י הַמְבּוּרְגֶּ{S}רִים לְ{V}מָחָ{S}ר?"
+    # "shnéi" in the careful one; a word of one syllable is not marked
+    assert hebrew_in_latin(second, True) == "Efshár liknót shnei hamburgérim lemakhár?"
+
+
+def test_the_stress_is_the_heads_where_it_marks_one():
+    """Ole on a syllable that is not the last: that one, not the fallback."""
+    assert hebrew_in_latin(f"שֶׁ{S}לֶג", True) == "Shéleg"
+    assert hebrew_in_latin("שֶׁלֶג", True) == "Shelég", "no mark: the last syllable"
+    assert hebrew_in_latin(f"יַלְדָּ{S}ה יַ{S}לְדָּה", True) == "Yaldá yálda", \
+        "the same letters, the stress where the head put it"
+
+
+def test_where_the_head_marks_a_letter_with_no_vowel_of_its_own_the_stress_goes_to_the_next_or_the_one_before():
+    assert hebrew_in_latin(f"שְׁל{S}וֹמְךָ", True) == "Shlómkha", "on the lamed: the vav's holam after it"
+    assert hebrew_in_latin(f"שָׁלוֹם{S}", True) == "Shalóm", "on the last letter, silent: the vowel before"
+    assert hebrew_in_latin(f"רוּחַ{S}", True) == "Rúakh", "never on a patah genuvah"
+    assert hebrew_in_latin(f"מְ{V}{S}רַתֵּק", True) == "Merátek", "never on a spoken shva: the next vowel"
+
+
+def test_with_no_stress_marked_the_last_syllable_is_stressed():
+    assert hebrew_in_latin("מָחָר יְלָדִים", True) == "Makhár yladím"
+    assert hebrew_in_latin("רוּחַ שָׁלוֹם מִי", True) == "Rúakh shalóm mi"
+
+
+def test_hebrew_among_latin_words_and_digits_leaves_them_as_they_were():
+    text = f"Hello, אֲנִי{S} אוֹהֵ{S}ב Python 3.14 וְגַ{S}ם GPM!"
+    assert hebrew_in_latin(text, True) == "Hello, aní ohév Python 3.14 vegám GPM!"
+    assert hebrew_in_latin("Hi. שָׁלוֹם", True) == "Hi. Shalóm", "a capital where a sentence begins"
+    assert hebrew_in_latin("2 שָׁלוֹם (שָׁלוֹם)", True) == "2 shalóm (shalóm)"
+
+
+def test_hebrew_punctuation_comes_out_latin_and_spaces_stay():
+    assert hebrew_in_latin(f"בֵּית־סֵ{S}פֶר גָּדוֹל׃  כֵּן", True) == "Beit-séfer gadól.  Ken"
+    assert hebrew_in_latin("שָׁלוֹם׀ עוֹלָם", True) == "Shalóm, olám", "paseq a comma"
+
+
+def test_an_apostrophe_after_a_letter_a_geresh_changes_is_a_closing_quote_inside_a_quotation():
+    """A geresh may end a word (סַנְדְּוִויץ'), but inside a quotation an apostrophe opened, a word's
+    last apostrophe closes it and leaves the letter as it is."""
+    assert hebrew_in_latin("'אֶרֶץ'", True) == "'Eréts'"
+    assert hebrew_in_latin("אָמְרָה 'בַּת' לוֹ", True) == "Amrá 'bat' lo"
+    assert hebrew_in_latin("'גַּג' וְסַנְדְּוִויץ'", True) == "'Gag' vesandvích"
+
+
+def test_a_word_that_says_nothing_aloud_is_said_as_nothing_not_as_hebrew():
+    assert hebrew_in_latin("ה שָׁלוֹם", True) == " Shalóm"
+
+
+def test_text_an_app_pointed_is_read_from_its_marks_with_phonikuds_rules_for_what_it_did_not_mark():
+    """No head: a word's first shva is spoken under ל מ נ ר י or before a guttural (Phonikud's own
+    rule), any other shva is silent unless the app wrote meteg; the stress is the app's ole, else
+    the last syllable. A word it left unpointed is left as written."""
+    assert hebrew_in_latin("לְמָחָר מְרַתֵּק שְׁנֵי בְּדִיקָה", False) == "Lemakhár meraték shnei bdiká"
+    assert hebrew_in_latin("שְׁאֵלָה", False) == "Sheelá", "before a guttural"
+    assert hebrew_in_latin(f"בְּ{V}דִיקָה", False) == "Bediká", "the app's own meteg"
+    assert hebrew_in_latin(f"עֶ{S}רֶב טוֹב", False) == "Érev tov"
+    assert hebrew_in_latin("שָׁלוֹם עולם", False) == "Shalóm עולם"
+    assert hebrew_in_latin("לְמָחָר", True) == "Lmakhár", "the step's own text: only its meteg says a shva is spoken"
