@@ -682,7 +682,7 @@ catalog:
     variants:
       - tag: my-drawings-xl
         engine: pytorch
-        task: text-to-image             # from the engine's list; text-to-image is the only task so far
+        task: text-to-image             # from the engine's list: text-to-image or text-to-speech
         dtype: float16                  # float16, bfloat16 or float32: the precision it loads in
         variant: fp16                   # optional: fetch the *.fp16.safetensors files only
         weights:                        # one repository, or a list of them, each named by its role
@@ -700,6 +700,27 @@ catalog:
   pipelines diffusers registers for the task, the model, scheduler, tokenizer and processor classes
   the two libraries export, and the files their tokenizers read. A model those libraries run needs
   only a catalog entry; a newer library is taken by locking it and running the tool again.
+- **`text-to-speech`** (S24, D265 to D269) is a task of a **model package** the locked set holds,
+  each admitted by its own decision: its `packages` name, by the `architecture` a repository's root
+  `config.json` gives, the package's model class, the safetensors files it loads and its built-in
+  voices (VoxCPM2: `voxcpm`, voice `default`). A speech build is **one repository at one commit**:
+  the package's files at its root, and beside them the task's **parts**, each a folder of its
+  `config.json`, safetensors weights and the data files it names, loaded by the server's own classes:
+  `watermark/` (AudioSeal's generator, `norm: none`; **required** — a build without it is refused,
+  and every answer is marked, D266) and `hebrew/` (Phonikud's vowel model and its `tokenizer.json`;
+  optional — an `include` that leaves it out turns the Hebrew step off, D267; an operator who builds
+  it attributes Dicta's base model, CC-BY-4.0, and Phonikud, with a visible link to the Phonikud
+  project, in the repository's card, and keeps the repository private until Phonikud's authors give
+  its weights an explicit licence). A part is taken whole
+  or not at all: an `include` that keeps half of one is refused, naming it. A package's weights that
+  are a pickle are refused by name. Such a build is loaded in float32 and takes no `variant`.
+  **It serves `speech` alone** (`serves`, if given, is `[speech]`): asked on OpenAI's
+  `/v1/audio/speech` by translation (app contract §2), never on `/v1/predict`, which its server
+  refuses for it — so no app sends the recording it speaks in; the router sets one from a voice the
+  key registered (D268). Its inputs: `text` (≤ 500 characters), `voice`, `speed` (0.25–4), `seed`,
+  `format` (`mp3`, `opus`, `wav`, `flac`, `pcm`), and the router's `voice_sample` (WAV, FLAC or MP3,
+  ≤ 16 MB, 1–60 s, bounded from its header before it is decoded) with its transcript. A request runs
+  to the task's 300 s; what the build holds and what a request takes are measured per build (D233).
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part
   a repository is, from the task's roles; unset, `main`. Text to image takes one repository

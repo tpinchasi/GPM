@@ -1,8 +1,10 @@
 # S24 — Speech from text on the pool's own machines, in a voice the app registers
 
-> Status: **proposed** (2026-12-03), answered by the owner (2026-12-04), for review. **Stage 3, the
-> voice registry, is built against fakes** (2026-12-05, D253 to D255, gpm-server 0.87.0);
-> nothing speaks yet — stages 1 and 2 wait for the owner's word on downloads. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
+> Status: **stages 2, 3 and 4 built against fakes** (2026-12-05): the voice registry (D253 to D255,
+> gpm-server 0.87.0); the speech task, its packages and local speech on `/v1/audio/speech` (D265 to
+> D269, gpm-server 0.91.0, gpm-agent 0.42.0). Stage 1's live check passed on the experiment's branch;
+> the speech build's private repository now holds its watermark and Hebrew folders (17deaafc…);
+> **nothing speaks on a pool until the live check runs**. Stage 5 dropped at the owner's word; stage 6 open. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine, D214–D218), S21
 > (speech on OpenAI's path from hosted APIs, D224–D225) and D245 (what the pool keeps, sealed under
 > the app's own key).
 >
@@ -128,7 +130,7 @@ built-in voice's name, or a registered voice's id as OpenAI writes it: `{"id": "
 
 ### 4. Every local output is watermarked
 
-AudioSeal (Meta, MIT including weights) marks any model's audio after it is generated and has a
+AudioSeal (Meta, MIT including weights — verified, D266) marks any model's audio after it is generated and has a
 detector. The engine marks every output of a local speech build, whatever the model. The EU AI Act
 (Art. 50(2), in force since August 2026) asks for machine-readable marking of synthetic audio;
 whether a pool operator is a "provider" under it is unverified, but marking costs little and
@@ -140,11 +142,20 @@ A step before the model for Hebrew input: Phonikud by default (vowel marks and s
 for a model that reads them), configurable per build. It runs in the engine beside the model, on the
 same terms as the speech package.
 
+*As built (D267):* vowel points and the shin/sin dots only — stress and phonemes left out; detected
+by script (Hebrew letters and no marks), never by a field, so an app's own pointing wins; per build,
+by whether its files hold `hebrew/`. Phonikud's model runs by the server's own class, no package
+and no ONNX. **Whoever builds `hebrew/` attributes Dicta** (the base model, CC-BY-4.0) **and Phonikud**
+(a visible link to the Phonikud project) in the repository's card, and keeps it private: the weights'
+own licence is not explicit ("cc" on their card, D267), so publishing them waits for the authors.
+
 ### 6. Where no local model is good enough
 
 Hosted Gemini speech answers Hebrew in its own voices (it clones nothing the research found) —
 **only if** the live check finds no local model good enough, as the owner answered. Then a Hebrew
 request asking for a registered voice is refused by name rather than answered in another voice.
+
+*Dropped at the owner's word (2026-12-05).*
 
 ### 7. Prices and memory
 
@@ -154,8 +165,9 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
 
 ## What it gives up
 
-- **No proven Hebrew quality.** The first live check may disappoint; the hosted fallback is kept for
-  that case.
+- **No proven Hebrew quality.** The first live check may disappoint, and with stage 5 dropped there
+  is no hosted fallback: Hebrew speech is as good as the local model.
+- **No AAC**: nothing in the engine writes it (D269); mp3, opus, wav, flac and pcm are offered.
 - **The engine's rule is widened three times** — the speech package, AudioSeal, Phonikud — each
   pinned and read.
 - **Voices are kept on the pool**, sealed, until deleted — the second thing the pool keeps of an
@@ -167,11 +179,32 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
 
 - Hebrew quality of VoxCPM2 and QwenTTS-he by ear, and whether vowel marks help VoxCPM2.
 - VoxCPM2's speed and correctness on PyTorch's Mac backend.
-- That VoxCPM2's pickle file holds plain tensors only, convertible to safetensors.
-- The dependency closures of VoxCPM2's package, AudioSeal and Phonikud against the engine's locked set.
-- The licences of QwenTTS-he, Phonikud's Hebrew model builds, and Phonikud's weights.
+- ~~That VoxCPM2's pickle file holds plain tensors only~~ — verified (D265).
+- ~~The dependency closures of VoxCPM2's package, AudioSeal and Phonikud~~ — resolved (D265 to D267).
+- The licences of QwenTTS-he and Phonikud's Hebrew model builds; Phonikud's own weights — checked
+  2026-12-05 and still not explicit: their card says "cc", the ONNX export and the training data say
+  MIT, the GitHub repository's CC BY 4.0 covers "only the code"; the base model is CC-BY-4.0 (D267).
+  A private copy is fine; publishing `hebrew/` waits for the authors.
+- ~~That AudioSeal's published generator converts to the server's `norm: none` form, and that its
+  mark survives MP3 and Opus~~ — verified (D266): bit-identical to the package's own loader; the mark
+  read whole after MP3 and Opus, on one synthetic sample.
 - Whether Gemini's speech API offers any custom voice.
 - Whether a pool operator is a "provider" under the EU AI Act's Article 50.
+
+## Stage 1 as built (branch `experiment/voxcpm2`, not merged)
+
+- **The package**: `voxcpm` 2.0.3 in PyTorch's set 2.15.0.2, with the 19 packages it needs and 13 it
+  declares and never imports left out (recorded as D-VOX-1 and D-VOX-3 there; now D265). The task `text-to-speech` takes
+  `text` (≤ 500 characters), `voice_sample` (PCM WAV, 1–60 s), `voice_sample_text` and `seed` on `/v1/predict` and answers WAV
+  at 48 kHz — on `predict` for the experiment only.
+- **The weights**: the converted weights in a private repository, at `1047ec83…` — `openbmb/VoxCPM2` at
+  `7936080b…` with `audiovae.pth` converted (plain tensors only, an exact round trip) and the
+  tokenizer's code left out (D-VOX-2 there; now D265 (4)).
+- **On the Mac** the package runs in float32 (it says half precision drifts on PyTorch's Mac
+  backend): 9.5 GB of weights, 13.7 GB by the engine's estimate — more than §7's 8 GB.
+- **Live check passed** (2026-12-05, through the pool on the Mac): 11.6 GB held, about real time on the
+  GPU; English and Hebrew, in the model's voice and in a cloned one, read back by Whisper as asked.
+  Not yet judged by ear: how close the cloned voice is to its sample.
 
 ## Build stages
 
@@ -179,11 +212,17 @@ picture being drawn; the engine's fit check refuses rather than swaps (D220).
    published to a hub repository, and one live check through the pool on the smallest case: one
    Hebrew sentence, one English, one cloned voice, on the Mac's GPU. QwenTTS-he the same way if
    VoxCPM2's Hebrew disappoints.
-2. The decisions recorded for the winner, AudioSeal and Phonikud; the `text-to-speech` task, serving
-   `speech` only.
+2. **Built** (D265 to D268), against fakes. The decisions recorded for VoxCPM2, AudioSeal and
+   Phonikud; PyTorch 2.15.0.2 and 2.15.0.3; the `text-to-speech` task, serving `speech` only, its
+   build one repository with `watermark/` (required) and `hebrew/` (optional) beside the model.
 3. **Built** (D253 to D255). The voice registry, off by default: `/v1/audio/voices`, its own
    sealed store, attestation, deletion, revocation, per-app caps, the operator's list (control
    API; the console's screen is stage 6); against fakes.
-4. Local speech by translation on `/v1/audio/speech`, with watermarking and the Hebrew step.
-5. The Gemini fallback, only if stage 1 found no local model good enough.
-6. The console's Try a model and the chat app: a "speak this" tool and voice registration.
+4. **Built** (D269), against fakes. Local speech by translation on `/v1/audio/speech`, with
+   watermarking and the Hebrew step; registered voices opened with the request's key.
+5. **Dropped** at the owner's word (2026-12-05): no hosted Gemini fallback for Hebrew speech.
+6. The console's Try a model and the chat app: a "speak this" tool and voice registration. Needs:
+   the console's Try a model to offer a speech build (text, a voice — built-in or one of the key's —
+   a format, playing the answer) and the operator's voices screen (D255's list, on the control API
+   already); the chat app a "speak this" tool on `/v1/audio/speech` and a form to register a voice
+   with its consent statement, on `/v1/audio/voices`.

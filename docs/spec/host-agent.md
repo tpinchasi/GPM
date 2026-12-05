@@ -451,7 +451,17 @@ name, of its type, within its bounds, the required ones there; text with no boun
 to 4,000 characters; anything else `400` — and the predict contract's answer (D178): text to image
 gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `steps` (the
 pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
-is refused. **A load started by a request naming its picture's size** needs, of the machine's
+is refused. **A speech build (D268) is asked on `POST /v1/speech` alone** and refused on
+`/v1/predict` before it is loaded: its plan entry carries its task's speech shape, its `deadline_s`
+(300), the parts its files hold (`watermark` always, `hebrew` where fetched) and its built-in
+voices, and no predict shape. Its `voice_sample` (set only by the router) is read only as WAV, FLAC
+or MP3 — kind, length, rate and channels from its header, bounded before it is decoded, then decoded
+by libsndfile, refused unless it opened it as that kind, and no further than its header said (an
+MP3 may decode up to four frames short: its encoder's delay and padding) — and written afresh for the
+package to read. It answers `audio` (base64, in `format`), `format`, `sample_rate`,
+`audio_seconds`, `seed`, `hebrew`, `watermarked` (always true: the AudioSeal mark is applied after
+the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`. Its
+sizes record names the task's packages' versions too (D265 (5)). **A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size
 takes, where both load figures were measured (kept in the sizes file); else, and always against the
 GPU budget, its whole figure. A load that was not measured is taken to hold what an earlier load was
@@ -640,10 +650,13 @@ fourth number (`2.15.0.1`, D240), which a machine moves to as to a newer version
 pool's own server copied beside it. A set holds PyTorch, diffusers, transformers, safetensors and
 accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow, and
 torchvision (transformers' video processors, which some text processors hold, D240), and PyAV (`av`,
-a clip's encoder, D264) — with what those depend on; **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
+a clip's encoder, D264) — with what those depend on — and the **model packages** admitted each by
+its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3), each without the
+dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
+**never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. A version is kept only if its interpreter imports torch,
-diffusers, transformers, safetensors and Pillow — and PyAV, where its set holds it — and says the
-version. It is refused, saying why,
+diffusers, transformers, safetensors and Pillow — and torchvision, PyAV, `voxcpm.model.voxcpm2`
+and `audioseal.builder` where its set holds them — and says the version. It is refused, saying why,
 before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is
 the newest version the agent has a set for.
 

@@ -672,7 +672,7 @@ router:
     max_mb_per_app: 64                         # what one app's voices take together
     max_registrations_per_day: 50              # per app, deleted ones counted: past it, 429
     max_mb: 1024                               # all of them; full is 507, nothing is ever evicted
-    max_sample_mb: 16                          # one sample (5–60 s of WAV, FLAC or MP3)
+    max_sample_mb: 16                          # one sample (5–60 s of WAV, FLAC or MP3); at most 16, a speech build's bound (D268)
     directory: null                            # an absolute path; unsaid: `voices/` beside the pool's database; sealed files in a folder of the store's own inside it
   session_build_consistency: off               # post-v1
 

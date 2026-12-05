@@ -25,6 +25,7 @@ from .base import (
     CHAT,
     IMAGE,
     PREDICT,
+    SPEECH,
     VIDEO,
     EngineOption,
     Health,
@@ -38,6 +39,9 @@ PREDICT_PATH = "/v1/predict"
 PREDICT_PATHS = frozenset({PREDICT_PATH})
 #: OpenAI's chat path: a `pytorch` build that answers in words takes it by translation (D243).
 CHAT_PATH = "/v1/chat/completions"
+#: OpenAI's speech path: a `pytorch` text-to-speech build takes it by translation, to its own speech
+#: path, and nothing else (D268, D269).
+SPEECH_PATH = openai_api.SPEECH_PATH
 _COMPLETION_TOKENS = re.compile(rb'"completion_tokens"\s*:\s*(\d{1,9})\b')
 #: The fields the pool reads, each held to D141's once-and-in-one-spelling rule.
 _READ = frozenset({"model", "inputs"})
@@ -237,9 +241,14 @@ class PytorchEngine(TrainedModelEngine):
     #: path, translated to its predict too (D243) — where the build says so.
     #: And a text-to-video build's clips are jobs on OpenAI's video paths, each run as one predict
     #: by the router's job runner (S25, D256).
-    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO})
+    #: And a text-to-speech build is asked on OpenAI's speech path, translated to its own speech
+    #: path — never predict (S24, D268).
+    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO, SPEECH})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
+    #: A speech build speaks in a voice an app registered, its sample handed over by the router's
+    #: translation (D269) — the one engine that does: a hosted API is never given one.
+    speaks_registered_voices: ClassVar[bool] = True
     default_port: ClassVar[int] = 8192
     builds_on_hub: ClassVar[bool] = False
     installed_by_agent: ClassVar[bool] = True
@@ -254,22 +263,29 @@ class PytorchEngine(TrainedModelEngine):
     # --- a chat request, answered through predict (D243) ---
 
     def translates(self, path: str) -> bool:
-        return path == CHAT_PATH
+        return path in (CHAT_PATH, SPEECH_PATH)
 
     def unsupported(self, path: str, body: bytes) -> list[str]:
         from .. import translate
 
+        if path == SPEECH_PATH:
+            return translate.speech_unsupported(body)
         return translate.answer_unsupported(body)
 
     def translation(self, path: str, tag: str, *, lenient: bool, default_max_tokens: int, stream: bool) -> Any:
         from .. import translate
 
+        if path == SPEECH_PATH:
+            # Speech, to a speech build's own path: its voice set by the router (S24, D269).
+            return translate.SpeechTranslation(lenient=lenient)
         if path != CHAT_PATH:
             # A picture path: the pool's own mapping to predict, as before this engine had one (S21).
             return translate.Translation(path, lenient=lenient, default_max_tokens=default_max_tokens)
         return translate.AnswerTranslation(path, tag, lenient=lenient, default_max_tokens=default_max_tokens)
 
     def kind_of(self, path: str) -> Optional[str]:
+        if path == SPEECH_PATH:
+            return SPEECH
         return CHAT if path == CHAT_PATH else super().kind_of(path)
 
     def usage(self, path: str, tail: bytes) -> tuple[Optional[int], Optional[float]]:

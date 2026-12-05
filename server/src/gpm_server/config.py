@@ -155,6 +155,9 @@ TEXT_TO_IMAGE = "text-to-image"
 #: The pytorch task that makes a clip from words or a picture (S25): served as a job on OpenAI's
 #: video paths (D256), run by the engine's server as one predict that streams its steps (D262).
 TEXT_TO_VIDEO = "text-to-video"
+#: The pytorch task that reads text aloud (S24): served on OpenAI's speech path alone, by
+#: translation (D268, D269) — never on `predict`, so no app names a voice sample (D268).
+TEXT_TO_SPEECH = "text-to-speech"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a
 #: machine its owner set up, an Apple-silicon Mac so far (D216, S20 stage 2).
@@ -413,7 +416,11 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
                                  "`container` or `pytorch`)")
             return self
-        if self.serves is not None and set(self.serves) != {"predict"} and not (
+        if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_SPEECH:
+            if self.serves is not None and set(self.serves) != {"speech"}:
+                raise ValueError(f"{self.tag!r}: a pytorch text-to-speech build serves `[speech]` alone (D268): "
+                                 "never `predict`, which would let an app send any recording as the voice to speak in")
+        elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
             raise ValueError(f"{self.tag!r}: a {self.engine} build serves `predict` alone (D178); a pytorch "
@@ -462,6 +469,9 @@ class Variant(BaseModel):
         if self.dtype is None:
             raise ValueError(f"{self.tag!r}: a pytorch build names the precision it loads in, `dtype`: float16, "
                              "bfloat16 or float32 (D216)")
+        if self.task == TEXT_TO_SPEECH and (self.dtype != "float32" or self.variant is not None):
+            raise ValueError(f"{self.tag!r}: a text-to-speech build loads in float32 and takes no `variant` (D265): "
+                             "its package's model drifts in half precision on the Mac's GPU")
         given = [k for k in ("spec", "max_batch", "port", "start") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
@@ -517,6 +527,9 @@ class Variant(BaseModel):
         if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_VIDEO:
             # Its clips are jobs on OpenAI's video paths, each run as one predict (D256).
             return frozenset({"predict", "video"})
+        if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_SPEECH:
+            # Asked on OpenAI's speech path alone, translated to the build's own (D268, D269).
+            return frozenset({"speech"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -1051,7 +1064,9 @@ class VoicesConfig(BaseModel):
     #: The most all voices may take together; full is `507`, and nothing is ever removed to make room.
     max_mb: float = Field(default=1024.0, gt=0, le=1_000_000)
     #: The largest one sample may be (a request body is also bound by `pool.max_request_mb`).
-    max_sample_mb: float = Field(default=16.0, gt=0, le=64)
+    # At most the speech task's own bound (16 MB, D268): a voice registered past it could never be
+    # spoken by a build on the pool's machines.
+    max_sample_mb: float = Field(default=16.0, gt=0, le=16)
     #: Where the sealed samples are kept — in a folder of the store's own inside it; unsaid,
     #: `voices/` beside the pool's database. An absolute path: the router and the supervisor must
     #: find the same files wherever each was started. Changing it leaves the voices kept before

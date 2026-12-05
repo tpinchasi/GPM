@@ -607,7 +607,11 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
         assert {k: v for k, v in task.items() if k not in ("pipelines", "classes", "files", "modular")} == \
             {k: v for k, v in own[name].items() if k not in ("files", "pipelines")}
         assert task["files"][:len(own[name]["files"])] == own[name]["files"]
-        # A task its library registers no pipelines for names its own (D262); one it does, never.
+        # A task its library registers no pipelines for names its own (D262); one it does, never; and
+        # a model package's task (D265) names its model classes in its `packages`, never pipelines.
+        if "packages" in own[name]:
+            assert "pipelines" not in own[name] and task["pipelines"] == [], name
+            continue
         registered = name in pytorch_builds.library()["tasks"]
         assert ("pipelines" in own[name]) is not registered, name
         if not registered:
@@ -664,7 +668,12 @@ def wan_pipeline():
 
 def test_the_list_is_well_formed():
     for name, task in pytorch_builds.tasks().items():
-        assert task["library"] in ("diffusers", "transformers"), name
+        packages = task.get("packages") or {}
+        # A model package's task (S24, D265): its library is the package each of its models is.
+        assert task["library"] in ("diffusers", "transformers") or \
+            {p["package"] for p in packages.values()} == {task["library"]}, name
+        assert {p["model"] for p in packages.values()} <= set(task["models"])
+        assert all(w.endswith(".safetensors") for p in packages.values() for w in p["weights"])
         assert task["roles"] and task["pipelines"] + task["models"], name
         every = [*task["pipelines"], *task["models"], *(c for names in task["classes"].values() for c in names)]
         assert all(pytorch_builds._IDENTIFIER.match(c) for c in every)
@@ -674,9 +683,10 @@ def test_the_list_is_well_formed():
         assert not [p for p in task["files"] if p.lower().endswith(never)]
         assert all(set(f) <= set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") for f in task["files"]
                    if "*" not in f), "a tokenizer's file is a plain name"
-        for encoder in task["in_turns"]["encoders"]:
+        turns = task.get("in_turns") or {"encoders": [], "pipelines": []}
+        for encoder in turns["encoders"]:
             assert encoder in task["classes"]["transformers"], "a class loaded in turns is one the libraries ship"
-        assert set(task["in_turns"]["pipelines"]) <= set(task["pipelines"])
+        assert set(turns["pipelines"]) <= set(task["pipelines"])
 
 
 # --- what the libraries ship (D236) ---

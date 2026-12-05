@@ -93,7 +93,7 @@ the kinds it can, and a pool may run several engines (D93):
 | prediction | `/v1/predict` — a trained model's own inputs and outputs (D178) | `onnx`, `container`; `pytorch` (D216), on a configured host's Mac |
 | pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`; `gemini-api` by translation, D231 — generations and JSON edits, one picture each); a `pytorch` text-to-image build, translated to its `predict` (D228): generations, and JSON edits where its pipeline is one that draws from pictures — one to four, each a `data:` address in `images`, PNG, JPEG or WebP of at most 4 MB and 16 megapixels, scaled down to a megapixel; a form, a link, a `mask` or a picture in any other field is refused, never dropped (D242) |
 | chat, by a picture model's own reader | `/v1/chat/completions` (D243) | a `pytorch` text-to-image build that says `serves: [predict, image, chat]`, where its pipeline holds a model that answers in words: the conversation, with pictures as `data:` addresses in a user's message, answered whole and without sampling, with its usage. At most 32 messages, 16,000 characters and 16 pictures, their pixels together held to four of 1 MP — scaled down alike where they pass it, so a video's frames go as they are (D249); a limit the app does not name is the build's own (512 tokens), one above 2,048 is carried as 2,048. A stream, tools, a link and any role but `system`, `user`, `assistant` are refused; sampling settings are refused by name or dropped where the app allows. OpenAI's chat path alone: the build's own `predict` carries the same request as `ask: answer` wherever the build is served |
-| speech | `/v1/audio/speech` — text spoken, answered as the provider's audio bytes (D224) | hosted APIs (`openai-api`) |
+| speech | `/v1/audio/speech` — text spoken, answered as the audio's own bytes (D224) | hosted APIs (`openai-api`), in their own voices by name — a `voice` object is always the pool's (D269); a `pytorch` text-to-speech build on the pool's own machines, by translation (D269; below) — the only one that speaks in a voice the app registered |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
 | video | `POST /v1/videos`, `GET /v1/videos`, `GET`/`DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content` — a **job**, started and fetched later (D256; below) | a `pytorch` build whose task is `text-to-video` (that task ships with S25 stage 2; until then nothing serves it) |
 
@@ -143,7 +143,34 @@ default), an app registers a voice once, from a short recording of a person who 
   The operator sees each voice's app, size, length and date — never its name or its sample — and
   can remove any.
 
-A voice is named in a speech request as OpenAI writes it, `{"id": "voice_…"}` (S24 stage 4).
+**Speech from the pool's own machines** (S24, D265 to D269; an addition — the contract version
+is unchanged). A `pytorch` text-to-speech build answers OpenAI's `POST /v1/audio/speech` as it is:
+
+- `model`, `input` (the text, at most 500 characters), `voice`, `response_format`, `speed` (0.25 to
+  4) and `seed`. Any other field — `instructions` among them — is `400 unsupported_feature`, or
+  dropped where the app sends `X-GPM-Unsupported: drop` (said in `X-GPM-Dropped`). A stream of
+  events (`stream_format: sse`) is refused either way: the speech comes whole.
+- **`voice`**: one of the build's own voices by name (VoxCPM2's is `default`, spoken where none is named),
+  or **a voice this key registered**, as OpenAI names a custom voice: `{"id": "voice_…"}` and nothing
+  beside it (else `400 invalid_voice`). OpenAI's voice names (`alloy`, …) are refused, or the build's
+  default voice speaks where the app allows drops.
+- A registered voice is opened with the key the request presents, in its workload, and spoken only
+  by a build on the pool's own machines — never sent to a hosted API (`400 voice_local_only` where
+  the model has no such build). Off for the key's workload, `403 voices_off`; a voice this key did
+  not register — another app's, another workload's, or the app's own under a rotated key —
+  `404 no_such_voice`; a revoked key, `401`. Speech in a registered voice is never kept in the answer
+  cache. A `voice` object is never passed to a hosted API, so a hosted provider's own custom voices
+  are not reachable through the pool.
+- **`response_format`**: `mp3` (the default, as OpenAI's), `opus` (Ogg), `wav`, `flac` or `pcm`
+  (24 kHz, 16-bit little-endian, no header), answered as the audio's bytes with its type
+  (`audio/mpeg`, `audio/ogg`, `audio/wav`, `audio/flac`, `audio/pcm`) and `X-GPM-Translated`.
+  **`aac` is not offered**: no encoder for it is in the engine — refused, or answered in mp3 where the
+  app allows drops.
+- **Every answer carries an inaudible watermark** (AudioSeal, D266): a detector can tell it was made
+  by a machine. No field or setting turns it off.
+- **Hebrew** written without vowel points is given them before it is spoken, where the build has
+  the Hebrew step (D267); text an app pointed itself is spoken as written.
+- Free per request: held and charged nothing.
 
 **Pictures and sound travel inside the request.** A chat message may carry an image (an
 `image_url` part whose URL is a `data:` URL, an `input_image` part, or Ollama's `images`) or
@@ -225,8 +252,9 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `unknown_option` | `X-GPM-Priority`, `X-GPM-Keep-On` or `X-GPM-Substitute` names a value not on its list — refused rather than treated as none, so a misspelt option never passes (D201) | raise `PoolRequestError` |
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
 | `400` | `consent_required`, `unknown_field`, `invalid_field`, `sample_missing`, `bad_audio`, `sample_length` | A voice's registration (D253): no `consent: true`; a field other than `name`, `audio_sample`, `consent`, `transcript`; a name or transcript out of bounds; no sample file; a sample that is not WAV, FLAC or MP3 read plainly from its header, or outside 8–48 kHz, mono or stereo; one under 5 or over 60 seconds | raise `PoolRequestError` |
-| `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices`) | raise `PoolRequestError` |
-| `404` | `no_such_voice` | This key registered no voice by that id — another key's voice included | raise `PoolRequestError` |
+| `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices`) — on the voices paths, or a speech request naming a registered voice | raise `PoolRequestError` |
+| `404` | `no_such_voice` | This key registered no voice by that id — another key's voice included, and a rotated or revoked key's | raise `PoolRequestError` |
+| `400` | `invalid_voice`, `voice_local_only` | A speech request's `voice` is an object other than `{"id": "voice_…"}`; or it names a registered voice for a model with no build on the pool's own machines (D269) | raise `PoolRequestError` |
 | `413` | `sample_too_large` | A voice's sample is over `pool.voices.max_sample_mb` | raise `PoolRequestError` |
 | `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
 | `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |

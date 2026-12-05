@@ -204,9 +204,10 @@ built once the test says video is worth keeping.
    would need a decision of its own.
 2. **Built** (D262–D264, 2026-12-05): the `text-to-video` task in the engine, with its own deadline
    and PyAV's encoder (decided with S23), against a fake pipeline. The engine's locked set gains PyAV
-   in `tools/pytorch-lock`; the set's revision is generated at release, with VoxCPM2's if it ships.
+   in `tools/pytorch-lock`; the set's revision that holds it is PyTorch 2.15.0.3, with S24's packages.
 3. The Mac test, through the pool.
-4. The rental check, under a capped lease, and the supervisor reading the job table.
-5. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.
-6. The SDK's video calls, the console's jobs and storage, Try a model, and the chat app: "make a
-   video" with a progress stage.
+4. The chat app: "make a video" with a progress stage (moved here by the owner, 2026-12-05: right
+   after the Mac test).
+5. The rental check, under a capped lease, and the supervisor reading the job table.
+6. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.
+7. The SDK's video calls, the console's jobs and storage, and Try a model.

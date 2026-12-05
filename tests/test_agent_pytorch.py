@@ -749,12 +749,14 @@ def stand_ins(extra=()):
         ("pillow", "13.0.0"): "pillow-13.0.0-cp312-cp312-macosx_11_0_arm64.whl",
         ("torchvision", "0.29.2"): "torchvision-0.29.2-cp312-cp312-macosx_11_0_arm64.whl",
         ("av", "19.0.2"): "av-19.0.2-cp312-abi3-macosx_14_0_arm64.whl",
+        ("voxcpm", "2.0.3"): "voxcpm-2.0.3-py3-none-any.whl",
+        ("audioseal", "0.2.1"): "audioseal-0.2.1-py3-none-any.whl",
         **{(name, "1.0"): f"{name.replace('-', '_')}-1.0-py3-none-any.whl" for name in extra},
     }
     asked = []
 
-    def compile(requirements, python, system, processor, level, index, exclude_newer):
-        asked.append((requirements, system, processor, level, index))
+    def compile(requirements, python, system, processor, level, index, exclude_newer, overrides=()):
+        asked.append((requirements, system, processor, level, index, overrides))
         return "".join(f"{n}=={v} \\\n    --hash=sha256:{digest(f)}\n" for (n, v), f in wheels.items())
 
     def files(name, version):
@@ -767,8 +769,8 @@ def stand_ins(extra=()):
 def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     compile, files, asked = stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
-    assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
-    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 11 and locked["size_bytes"] == 11 * 10**8
+    assert asked[0][0][0] == "torch==2.15.0" and asked[0][1:5] == ("macos", "aarch64", "14.0", "https://pypi.org/simple")
+    assert locked["versions"]["diffusers"] == "0.43.0" and locked["wheels"] == 13 and locked["size_bytes"] == 13 * 10**8
     assert locked["versions"]["torchvision"] == "0.29.2" and locked["release"] == "2.15.0"
     assert locked["versions"]["av"] == "19.0.2", "D264: PyAV, a clip's encoder, is asked for with the rest"
     assert "av" in asked[0][0]
@@ -812,6 +814,117 @@ def test_the_tool_refuses_a_resolution_that_pulls_in_a_quantiser_kernels_or_adap
     compile, files, _ = stand_ins([pulled_in])
     with pytest.raises(TOOL.LockFailed, match=f"pulls in {pulled_in}"):
         TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
+
+
+def test_a_model_package_is_pinned_and_its_unused_dependencies_left_out():
+    """S24, D265: VoxCPM2's package is in the set at the version read, and the
+    dependencies it declares and never imports — its web demo, training, recogniser, denoiser —
+    are left out of uv's resolution by overrides no platform matches."""
+    compile, files, asked = stand_ins()
+    locked = TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files)
+    assert "voxcpm==2.0.3" in asked[-1][0] and locked["versions"]["voxcpm"] == "2.0.3"
+    overrides = asked[-1][5]
+    assert "gradio ; sys_platform == 'never'" in overrides and "funasr ; sys_platform == 'never'" in overrides
+    assert not [o for o in overrides if o.split(" ;")[0] in ("torch", "torchaudio", "librosa", "transformers",
+                                                              "soundfile", "safetensors", "einops", "pydantic")]
+    held, _, _ = stand_ins(["gradio"])
+    with pytest.raises(TOOL.LockFailed, match="holds gradio"):
+        TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=held, files=files)
+    with pytest.raises(TOOL.LockFailed, match="holds simplejson, which a package's unused dependencies"):
+        TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release="2.15.0.2",
+                  keep={"torch": "2.15.0", "simplejson": "3.20.1"})
+    with pytest.raises(TOOL.LockFailed, match="holds voxcpm at another version"):
+        TOOL.lock("2.15.0", "3.12", "macos-aarch64-mps", compile=compile, files=files, release="2.15.0.2",
+                  keep={"torch": "2.15.0", "voxcpm": "2.0.2"})
+
+
+def test_the_speech_set_keeps_every_pin_of_the_set_it_revises():
+    """D240's rule for the speech set (D265): 2.15.0.2 is 2.15.0.1 with VoxCPM2's package and
+    what it imports added, nothing that was there moved, and none of what it leaves out."""
+    sets = ROOT / "agent/src/gpm_agent/pytorch_sets"
+    for python in ("3.11", "3.12", "3.13", "3.14"):
+        before = TOOL.V.parse_compiled(json.loads((sets / f"pytorch-2.15.0.1-py{python}-macos-aarch64-mps.json")
+                                                  .read_text())["requirements"])
+        locked = json.loads((sets / f"pytorch-2.15.0.2-py{python}-macos-aarch64-mps.json").read_text())
+        after = TOOL.V.parse_compiled(locked["requirements"])
+        assert {k: after.get(k) for k in before} == before, python
+        added = set(after) - set(before)
+        assert {"voxcpm", "torchaudio", "librosa", "soundfile", "einops"} <= added, python
+        assert not added & {"gradio", "funasr", "modelscope", "datasets", "matplotlib", "torchcodec", "spaces"}
+        assert locked["release"] == "2.15.0.2" and locked["versions"]["voxcpm"] == "2.0.3"
+
+
+def test_the_watermark_set_adds_audioseal_and_what_it_imports_and_pyav_and_moves_nothing():
+    """D266 and D264, by D240's rule: 2.15.0.3 is 2.15.0.2 with AudioSeal's package and omegaconf,
+    which its builder imports, and PyAV, a clip's encoder — nothing that was there moved, nothing
+    else added."""
+    sets = ROOT / "agent/src/gpm_agent/pytorch_sets"
+    for python in ("3.11", "3.12", "3.13", "3.14"):
+        before = TOOL.V.parse_compiled(json.loads((sets / f"pytorch-2.15.0.2-py{python}-macos-aarch64-mps.json")
+                                                  .read_text())["requirements"])
+        locked = json.loads((sets / f"pytorch-2.15.0.3-py{python}-macos-aarch64-mps.json").read_text())
+        after = TOOL.V.parse_compiled(locked["requirements"])
+        assert {k: after.get(k) for k in before} == before, python
+        assert set(after) - set(before) == {"audioseal", "omegaconf", "av"}, python
+        assert locked["release"] == "2.15.0.3" and locked["versions"]["audioseal"] == "0.2.1"
+        assert locked["versions"]["av"] == ("18.1.1" if python == "3.11" else "19.0.2"), "uv.lock's PyAV (D264)"
+    assert TOOL.PACKAGES["audioseal"] == ("0.2.1", ()), "every dependency it declares is imported: none left out"
+
+
+def test_an_install_is_refused_where_audioseal_does_not_import():
+    argv = pytorch_install.check_argv(pathlib.Path("/v"))[-1]
+    assert "__import__('audioseal.builder')" in argv and "__import__('voxcpm.model.voxcpm2')" in argv
+    source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
+    assert "__import__('audioseal.builder')" in source, "checked again before the server starts"
+
+
+def speech_repository() -> dict[str, bytes]:
+    """A converted speech build (D265 to D267): VoxCPM2's files, its watermark and its Hebrew step."""
+    return {
+        "config.json": json.dumps({"architecture": "voxcpm2"}).encode(), "model.safetensors": b"m" * 40,
+        "audiovae.safetensors": b"a" * 20, "tokenizer.json": b'{"model": {"type": "BPE"}}',
+        "tokenizer_config.json": json.dumps({"tokenizer_class": "LlamaTokenizerFast"}).encode(),
+        "README.md": b"# speech", "watermark/config.json": json.dumps({"architecture": "audioseal_wm"}).encode(),
+        "watermark/generator.safetensors": b"g" * 10,
+        "hebrew/config.json": json.dumps({"architectures": ["PhonikudModel"], "model_type": "bert"}).encode(),
+        "hebrew/model.safetensors": b"h" * 30, "hebrew/tokenizer.json": b'{"model": {"type": "WordPiece"}}',
+    }
+
+
+SPEECH_SPEC = {"engine": "pytorch", "task": "text-to-speech", "dtype": "float32",
+               "weights": [{"hub": REPO, "revision": COMMIT, "include": None, "role": "main"}]}
+
+
+async def test_a_speech_builds_plan_is_its_speech_shape_its_parts_and_voices_and_no_predict_shape(tmp_path):
+    engine = engine_for(tmp_path, hub=Hub(speech_repository()), spec=SPEECH_SPEC)
+    await pull(engine)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    task = pytorch_builds.tasks()["text-to-speech"]
+    assert "inputs" not in build, "no predict shape: the server's /v1/predict has nothing to take (D268)"
+    assert build["speech"] == task["speech"]["inputs"] and build["deadline_s"] == task["speech"]["deadline_s"]
+    assert build["parts"] == ["hebrew", "watermark"] and build["voices"] == {"default": {"seed": 1}}
+    assert build["pipeline"] == "VoxCPM2Model"
+
+
+async def test_half_a_part_is_never_fetched(tmp_path):
+    """`*.json` reaches into the folders: the Hebrew step's JSON without its weights is half a part."""
+    include = ["*.json", "model.safetensors", "audiovae.safetensors", "watermark/*"]
+    spec = {**SPEECH_SPEC, "weights": [{**SPEECH_SPEC["weights"][0], "include": include}]}
+    hub = Hub(speech_repository())
+    with pytest.raises(Exception, match="a part is taken whole or not at all"):
+        await pull(engine_for(tmp_path, hub=hub, spec=spec))
+    assert not [p for p in hub.fetched() if p.endswith(".safetensors")], "refused before any weights move"
+
+
+async def test_a_speech_build_without_its_hebrew_step_plans_its_watermark_alone(tmp_path):
+    files = {k: v for k, v in speech_repository().items() if not k.startswith("hebrew/")}
+    engine = engine_for(tmp_path, hub=Hub(files), spec=SPEECH_SPEC)
+    await pull(engine)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    assert engine._plan()["builds"][TAG]["parts"] == ["watermark"]
 
 
 def test_the_tool_writes_nothing_unless_every_set_is_made(tmp_path):

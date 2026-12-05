@@ -53,7 +53,7 @@ def test_nothing_in_the_agent_or_the_pool_makes_a_folder_owner_only_by_its_mode_
     credential directory."""
     found = []
     for path in [*(ROOT / "agent" / "src").rglob("*.py"), *(ROOT / "server" / "src").rglob("*.py")]:
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"mkdir\([^)]*0o700", line) and "private_dir" not in path.name:
                 found.append(f"{path.relative_to(ROOT)}:{number}")
     # `private_dir` itself, and the pool's credential directory, which says its Windows case beside it.

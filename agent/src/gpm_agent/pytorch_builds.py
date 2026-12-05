@@ -161,6 +161,8 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     found, class_name = task_of(files, json_texts)
     if found != task:
         raise Refused(f"the repository's classes are of the task {found}, not {task}")
+    if class_name in _package_models(spec):
+        return _check_package(task, spec, class_name, files, json_texts, variant, include)
     modular = None
     if "model_index.json" in files:
         index_name = "model_index.json"
@@ -359,6 +361,14 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
         raise Refused(f"the modular pipeline {shown(name)} is on no task's list")
     if "config.json" in files:
         config = _read(json_texts, "config.json")
+        # A model package's own repository (S24, D265): its config.json names the package's
+        # architecture in a field of its own, one string.
+        architecture = config.get("architecture") if isinstance(config, dict) else None
+        if isinstance(architecture, str):
+            for task, spec in tasks().items():
+                package = (spec.get("packages") or {}).get(architecture)
+                if isinstance(package, dict):
+                    return task, package["model"]
         names = config.get("architectures") if isinstance(config, dict) else None
         for name in names if isinstance(names, list) else []:
             for task, spec in tasks().items():
@@ -476,6 +486,95 @@ def _modular_components(index: Any, spec: dict[str, Any], task: str, repository:
     kept = {key: value for key, value in kept.items() if key in needed}
     return ({folder for _, _, folder in kept.values()},
             {"blocks": registry["blocks"], "drop": [step["name"] for step in drop], "components": kept})
+
+
+def _package_models(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """A task's model packages by the model class each loads with (S24, D265)."""
+    return {p["model"]: p for p in (spec.get("packages") or {}).values() if isinstance(p, dict)}
+
+
+def _parts(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The parts a package's build runs around its model, each in a folder of its own (S24, D266,
+    D267): the watermark, the Hebrew step."""
+    return {name: part for name, part in (spec.get("parts") or {}).items() if isinstance(part, dict)}
+
+
+def parts_present(task: str, files: tuple[str, ...]) -> tuple[str, ...]:
+    """Which of a package build's parts its chosen files hold — a required part always, by its
+    check; an optional one where its files were not left out."""
+    spec = tasks().get(task) or {}
+    return tuple(sorted(name for name, part in _parts(spec).items() if f"{part['folder']}/config.json" in files))
+
+
+def _missing(weights: str, files: Mapping[str, int], what: str) -> Refused:
+    """Why a file `what` loads (the package, or one of its parts) is not among those chosen: a
+    pickle in its place — converted once, outside the pool, and published — or left out."""
+    stem = weights.rsplit(".", 1)[0]
+    folder = weights.rpartition("/")[0]
+    if any(p.rsplit(".", 1)[0] == stem and p.lower().endswith(PICKLE_SUFFIXES) for p in files
+           if p.rpartition("/")[0] == folder):
+        return Refused(f"{what}'s weights {shown(weights, _PLAIN_PATH)} are a pickle in this repository; a pytorch "
+                       "build loads safetensors — convert them and publish the converted files")
+    return Refused(f"the files chosen leave out {shown(weights, _PLAIN_PATH)}, which {what} loads")
+
+
+def _check_package(task: str, spec: dict[str, Any], class_name: str, files: Mapping[str, int],
+                   json_texts: Mapping[str, str | bytes], variant: Optional[str],
+                   include: Optional[list[str]]) -> Checked:
+    """A model package's repository (S24, D265): its files at the root, by the task's patterns —
+    every JSON file read and held to the rules every build's are, never a `.py` (refused before
+    this) — and among them every weights file the package loads, as safetensors; and its parts'
+    folders, one level deep, by the same patterns (D266, D267): a required part's config and weights
+    always — a build without its watermark is no build — and an optional part whole or not at all,
+    so `include` turns it off and never half on. A repository whose package or part weights are a
+    pickle is refused: they are converted once, outside the pool, and published to a repository of
+    their own. No other folder is ever fetched."""
+    package = _package_models(spec)[class_name]
+    parts = _parts(spec)
+    folders = {part["folder"]: name for name, part in parts.items()}
+    if variant is not None:
+        raise Refused("a model package's build takes no variant")
+
+    def fetched(path: str) -> bool:
+        folder, _, name = path.rpartition("/")
+        if folder and folder not in folders:
+            return False
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in spec["files"])
+
+    taken = {path: int(size) for path, size in files.items() if fetched(path)}
+    chosen = {path: size for path, size in taken.items()
+              if include is None or any(fnmatch.fnmatchcase(path, p) for p in include)}
+    for pattern in include or []:
+        if not any(fnmatch.fnmatchcase(path, pattern) for path in chosen):
+            raise Refused(f"the include pattern {shown(pattern, _PLAIN_PATTERN)} matches no file the task fetches")
+    for path in sorted(set(taken) - set(chosen)):
+        folder = path.rpartition("/")[0]
+        if folder and not parts[folders[folder]].get("required"):
+            if any(p.startswith(folder + "/") for p in chosen):
+                raise Refused(f"the files chosen keep some of the part {shown(folders[folder])} and leave out "
+                              f"{shown(path, _PLAIN_PATH)}: a part is taken whole or not at all")
+            continue  # an optional part left out whole: off for this build
+        if not path.endswith(".safetensors"):
+            what = f"the part {shown(folders[folder])}" if folder else "the package"
+            raise Refused(f"the include leaves out {shown(path, _PLAIN_PATH)}, which {what} needs")
+    for weights in ("config.json", *package["weights"]):
+        if weights not in chosen:
+            raise _missing(weights, files, "the package")
+    for name, part in sorted(parts.items()):
+        needed = [f"{part['folder']}/{name}" for name in ("config.json", *part["weights"], *part.get("needs", ()))]
+        kept = [path for path in chosen if path.startswith(part["folder"] + "/")]
+        if not part.get("required") and not kept:
+            continue  # off for this build: none of its files fetched
+        for path in needed:
+            if path not in chosen:
+                raise _missing(path, files, f"the part {shown(name)}")
+    if any(_INDEX_FILE.match(path.rsplit("/", 1)[-1]) for path in chosen):
+        raise Refused("a model package's build loads its weights files whole; it takes no shards' index")
+    for path in sorted(p for p in chosen if p.endswith(".json")):
+        _check_classes(_read(json_texts, path), path)
+    return Checked(task=task, class_name=class_name,
+                   files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()), components=(),
+                   file_sizes=tuple(sorted(chosen.items())))
 
 
 def _variant_of(name: str) -> Optional[str]:

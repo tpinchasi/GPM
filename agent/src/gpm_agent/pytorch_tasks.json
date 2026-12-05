@@ -88,6 +88,44 @@
           "seconds": "number"
         }
       }
+    },
+    "text-to-speech": {
+      "about": "Speech from text by a model package the locked set holds (S24; D265 to D269). A build is one repository: at its root a config.json naming, by `architecture`, one of `packages` — the package's own model class, the weights files it loads and its built-in voices — and beside it the `parts` the server runs around the model, each in its own folder, all safetensors, never code from the repository: the watermark every output carries (required) and the Hebrew step (optional: a build whose files leave it out speaks Hebrew as it is written). Served on the pool's speech path alone (`speech`): no predict shape, so no app names a voice sample; the router sets one from a registered voice. Each request runs to `deadline_s`.",
+      "library": "voxcpm",
+      "roles": ["main"],
+      "models": ["VoxCPM2Model"],
+      "packages": {
+        "voxcpm2": {"package": "voxcpm", "model": "VoxCPM2Model", "weights": ["model.safetensors", "audiovae.safetensors"],
+                    "voices": {"default": {"seed": 1}}}
+      },
+      "parts": {
+        "watermark": {"folder": "watermark", "model": "AudioSealWM", "package": "audioseal", "weights": ["generator.safetensors"], "required": true},
+        "hebrew": {"folder": "hebrew", "model": "PhonikudModel", "weights": ["model.safetensors"],
+                   "needs": ["tokenizer.json"], "required": false}
+      },
+      "files": ["*.safetensors", "*.json"],
+      "speech": {
+        "deadline_s": 300,
+        "inputs": {
+          "text": {"type": "text", "required": true, "min_length": 1, "max_length": 500},
+          "voice": {"type": "text", "min_length": 1, "max_length": 64},
+          "voice_sample": {"type": "audio", "max_bytes": 16000000, "min_seconds": 1, "max_seconds": 60},
+          "voice_sample_text": {"type": "text", "min_length": 1, "max_length": 2000, "needs": "voice_sample"},
+          "speed": {"type": "number", "min": 0.25, "max": 4.0},
+          "seed": {"type": "integer", "min": 0, "max": 2147483647},
+          "format": {"type": "choice", "of": ["wav", "mp3", "opus", "flac", "pcm"]}
+        },
+        "outputs": {
+          "audio": "base64, in `format`",
+          "format": "wav, mp3, opus, flac or pcm (24 kHz, 16-bit little-endian, no header)",
+          "sample_rate": "integer",
+          "audio_seconds": "number",
+          "seed": "integer",
+          "hebrew": "whether the Hebrew step marked the text's vowels",
+          "watermarked": "always true",
+          "seconds": "number"
+        }
+      }
     }
   }
 }
