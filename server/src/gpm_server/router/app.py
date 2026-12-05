@@ -454,6 +454,15 @@ class _UsageFrameFilter:
         return rest
 
 
+def dropped_header(names: Any) -> str:
+    """What was dropped, as a header can carry it. The names come from the request — its own keys,
+    and its values as `repr` writes them — so anything but printable ASCII is written `?`: a line
+    break would end the header, and a character beyond Latin-1 cannot be sent in one at all; either
+    would fail the answer after its host had made it (and been paid for it)."""
+    said = "; ".join(str(name) for name in names)
+    return "".join(c if " " <= c <= "~" else "?" for c in said)[:1000]
+
+
 def _downstream_headers(
     upstream: httpx.Response,
     assignment: Assignment,
@@ -474,7 +483,7 @@ def _downstream_headers(
         headers["X-GPM-Translated"] = f"{translation.target_path} -> {translation.source_path}"
         if translation.dropped:
             # Dropped only because the app asked for it (`X-GPM-Unsupported: drop`), and said here.
-            headers["X-GPM-Dropped"] = "; ".join(translation.dropped)[:1000]
+            headers["X-GPM-Dropped"] = dropped_header(translation.dropped)
     headers["X-GPM-Served-Model"] = assignment.variant.tag
     if assignment.substituted_for is not None:
         # A substitute model answered (S19, D202): the model the request asked for.
