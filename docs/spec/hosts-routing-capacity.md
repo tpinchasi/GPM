@@ -744,7 +744,7 @@ catalog:
   - a component whose weights are pickles only, or in another framework's format only;
   - an `adapter_config.json` in a component (it names another model to load);
   - any `auto_map` or `quantization_config`, at any depth of any JSON file chosen; a JSON key named
-    twice; a JSON file over 16 MB or nested deeper than 64 levels;
+    twice; a JSON file over 64 MB, JSON files over 256 MB together, or one nested deeper than 64 levels;
   - a pipeline the task's registry does not hold, or a list-valued `_class_name`;
   - a (library, class) pair of `model_index.json` that is not among the classes the libraries ship
     (`[null, null]` is an optional component left out): diffusers' models and schedulers,

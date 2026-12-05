@@ -31,3 +31,6 @@ provider-credentials/
 # The forwarder's logs, kept beside the pool's database (D110).
 gpm-forwarder.log
 /forwards/
+
+# macOS Finder metadata
+.DS_Store

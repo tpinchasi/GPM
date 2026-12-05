@@ -61,8 +61,12 @@ _VARIANT_FILE = re.compile(r"^[^.]+\.(?P<variant>[A-Za-z0-9_]+)(?:-\d{5}-of-\d{5
 _INDEX_FILE = re.compile(r"^[^.]+\.safetensors\.index(?:\.(?P<variant>[A-Za-z0-9_]+))?\.json$")
 #: The deepest a JSON file the check reads may nest; the pipelines' own files nest a few levels.
 MAX_DEPTH = 64
-#: The most one JSON file may hold; the largest a known pipeline carries is a tokenizer of ~2.5 MB.
-MAX_JSON_BYTES = 16 * 2**20
+#: The most one JSON file may hold. A tokenizer is the largest a pipeline carries: Wan 2.2's text
+#: encoder (UMT5) has one of 16.8 MB, past the 16 MiB this once was; Gemma's is about 33 MB.
+MAX_JSON_BYTES = 64 * 2**20
+#: The most the JSON files the check reads may hold together: each is held in memory while it
+#: runs, so many files near the bound would otherwise be gigabytes before anything is refused.
+MAX_JSON_TOTAL_BYTES = 256 * 2**20
 
 
 class Refused(ValueError):
@@ -236,9 +240,9 @@ _ELEMENT_BYTES = {"BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "I16"
 _FLOATING = frozenset({"F8_E4M3", "F8_E5M2", "F16", "BF16", "F32", "F64"})
 #: The bytes an element takes in each precision a build may name.
 PRECISION_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4}
-#: The longest header read: the check's bound on any JSON file of a repository. A real header is
-#: kilobytes to a few megabytes; a file whose header is longer counts at its stored size.
-MAX_HEADER_BYTES = MAX_JSON_BYTES
+#: The longest header read. A real header is kilobytes to a few megabytes; a file whose header is
+#: longer counts at its stored size.
+MAX_HEADER_BYTES = 16 * 2**20
 #: The most tensors one header is read for.
 MAX_TENSORS = 1_000_000
 
@@ -328,6 +332,8 @@ def check_tree(task: str, root: Path, *, variant: Optional[str] = None,
         if lowered.endswith(".json"):
             if size > MAX_JSON_BYTES:
                 raise Refused(f"{shown(relative, _PLAIN_PATH)} is larger than a JSON file the check reads")
+            if sum(len(text) for text in texts.values()) + size > MAX_JSON_TOTAL_BYTES:
+                raise Refused(f"the build's JSON files hold more than the check reads ({MAX_JSON_TOTAL_BYTES:,} bytes)")
             texts[relative] = path.read_bytes()
     checked = check_repository(task, files, texts, variant=variant, include=include, repository=repository)
     extra = sorted(set(files) - set(checked.files))

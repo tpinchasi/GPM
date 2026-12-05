@@ -1140,3 +1140,24 @@ def test_a_component_of_its_own_no_remaining_step_needs_is_not_fetched():
              "modular_model_index.json": json.dumps(index)}
     found = check_repository("text-to-image", files, texts, repository=FLUX3)
     assert "spare" not in found.modular["components"] and not [f for f in found.files if f.startswith("spare/")]
+
+
+def test_a_tokenizer_as_large_as_wan_22s_is_read_and_the_header_bound_stays_its_own(tmp_path):
+    """Wan 2.2 TI2V-5B's text encoder (UMT5) carries a tokenizer.json of 16,837,459 bytes, past the
+    16 MiB the check once read: the build was refused before it was fetched (2026-12-05)."""
+    assert pytorch_builds.MAX_JSON_BYTES >= 16_837_459
+    assert pytorch_builds.MAX_HEADER_BYTES == 16 * 2**20, "a safetensors header is bounded on its own"
+    big = tmp_path / "tokenizer.json"
+    big.write_bytes(b" " * (pytorch_builds.MAX_JSON_BYTES + 1))
+    with pytest.raises(pytorch_builds.Refused, match="larger than a JSON file the check reads"):
+        pytorch_builds.check_tree("text-to-image", tmp_path)
+
+
+def test_the_json_files_read_together_are_bounded(tmp_path, monkeypatch):
+    """Each JSON file is held in memory while the check runs: many near the bound are refused
+    together before they are all read."""
+    monkeypatch.setattr(pytorch_builds, "MAX_JSON_TOTAL_BYTES", 1000)
+    for name in ("a", "b", "c"):
+        (tmp_path / f"{name}.json").write_bytes(b" " * 400)
+    with pytest.raises(pytorch_builds.Refused, match="JSON files hold more than the check reads"):
+        pytorch_builds.check_tree("text-to-image", tmp_path)
