@@ -234,6 +234,52 @@ agent chose another (it is set to `auto` on the machine) is kept `preparing` and
 until the two agree (`engine_mismatch`). The choice is kept while the agent is silent — the Hosts
 screen says it is the last one said — and through changes of configuration.
 
+### 3.3 Making room on a machine several hosts share (D273)
+
+Several configured hosts may run on one machine, each engine with its own agent, and each engine
+unloads only its own models (the `pytorch` server yields its own idle builds, D215; Ollama keeps a
+model for its keep-alive). A request one engine refuses `does_not_fit` while another engine on the
+machine holds an idle model would stay refused for as long as that model stays loaded. The
+supervisor — never the router — frees the room:
+
+- **What it reads.** Beside the pass, a watcher reads the request log every `make_room.look_every_s`
+  (2 s) for new `does_not_fit` refusals and their figures (`needs`, `available`, `reserved`, `kept
+  for other requests`, D261). The shortfall is what the request needs less what was free of the
+  reserve and of what was kept; a refusal with no figures, or none short of free memory, starts
+  nothing — nor one whose engine's own budget would not have the request even with that engine's
+  idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and `of which idle
+  builds could yield`), since no other engine's memory counts in it.
+- **Which hosts.** The refusing host's machine is the `machine_id` its agent reports (host-agent
+  §3): a hash, the same for every agent on one booted machine. The other enabled hosts reporting
+  the same identity, whose agents manage their models, are its siblings. A host whose agent reports
+  no identity is never treated as sharing a machine; so are rented hosts in practice, which are
+  pinned. Only a machine whose accelerator memory is one pool counts — every accelerator its agent
+  reports `unified`, as on Apple silicon: on a machine with discrete cards, one engine on each,
+  unloading one card's models frees nothing on the other, and no room is made there.
+- **Busy, again.** The pool's count of requests in flight is read again before each unload, so a
+  host that began serving after the candidates were chosen is passed over.
+- **What it unloads.** Models a sibling holds loaded that are `on_demand` there (D272), on a host
+  with no request in flight through the router, and that the supervisor did not see loaded within
+  `make_room.recently_loaded_s` (120 s) — least recently used first, by the request log and the
+  load the supervisor saw, until the size its engine reported freed covers the shortfall, and at
+  most `make_room.max_unloads` (4) of them. Each is asked of its agent through `POST
+  /models/unload` (host-agent §7), which refuses again whatever is pinned, busy or not of the
+  host's set. Nothing is deleted from disk: the model loads again on its next request.
+- **Limits.** One round per refusal; after a round on a machine, none there for
+  `make_room.cooldown_s` (60 s), so the refused app's retries do not start another; a refusal older
+  than `make_room.refusal_max_age_s` (120 s) when first read is left alone.
+- **What is said.** Each unload is an event, `model_unloaded_for_room`, naming the model, its size,
+  when it was last used and the refusal it was for (host, time, tag, shortfall), and the same line
+  in the supervisor's log; a round that frees less than the shortfall says what it left loaded and
+  why (`room_not_made`: pinned, busy, loaded just now, or an engine that cannot unload one model
+  alone).
+
+**Timing.** The `pytorch` server writes its refusal only after waiting up to 30 s for room (D222);
+the watcher sees it within 2 s and the unload takes seconds more. The client SDK retries a 503
+after about 1–3 s and again 2–6 s later: the first retry may be refused at once in the 5 s after a
+refusal (D222), and the next enters the server's 30 s wait, which sees the freed memory. A client
+that does not retry gets the 503 and can send again.
+
 ## 4. Cost controls
 
 Ordered by value — idle time, not the hourly rate, dominates cost.
@@ -651,6 +697,13 @@ pool:
   context_length: 32768
   app_keys_file:   ~/.config/gpm/default.app-keys      # hashed
   admin_keys_file: ~/.config/gpm/default.admin-keys   # owner-only; on Windows, under the profile (D163)
+  make_room:                                   # §3.3, D273: room made on a machine several hosts share
+    enabled: true
+    look_every_s: 2                            # how often the request log is read for new refusals
+    cooldown_s: 60                             # after a round on a machine, before another there
+    recently_loaded_s: 120                     # a model loaded more lately is never unloaded
+    refusal_max_age_s: 120                     # a refusal older than this when first read is left alone
+    max_unloads: 4                             # the most models one round unloads
 
 router:
   listen: 127.0.0.1:11435

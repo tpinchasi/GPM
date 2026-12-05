@@ -78,6 +78,10 @@ class FakeOllama:
         self._one_at_a_time = asyncio.Lock()
         #: Tags held with `keep_alive: -1` — what "pinned" means to this engine.
         self.pinned: set[str] = set()
+        #: What each loaded tag takes in memory, as `/api/ps` says (`size`); 1 where unset.
+        self.sizes: dict[str, int] = {}
+        #: Tags unloaded with `keep_alive: 0`, in order (D274).
+        self.unloaded: list[str] = []
         #: Every request as it arrived: (path, raw body bytes, headers).
         self.received: list[tuple[str, bytes, dict[str, str]]] = []
         self.started = 0
@@ -115,13 +119,22 @@ class FakeOllama:
     def _model_list(self, tags: set[str]) -> dict[str, Any]:
         # `size_vram` is how this engine says where a loaded model actually runs: zero means
         # the processor is serving it (D81). Scripted, so a host on the CPU can be drilled.
+        # `expires_at` as the engine says it: centuries away for a model held for ever.
         return {
             "models": [
-                {"name": tag, "model": tag, "size": 1,
-                 "size_vram": 0 if tag in self.on_cpu else 1}
+                {"name": tag, "model": tag, "size": self.sizes.get(tag, 1),
+                 "size_vram": 0 if tag in self.on_cpu else self.sizes.get(tag, 1),
+                 "expires_at": "2318-11-30T12:00:00Z" if tag in self.pinned else "2026-12-05T12:05:00Z"}
                 for tag in sorted(tags)
             ]
         }
+
+    def _unload(self, model: str) -> Response:
+        """`keep_alive: 0` with nothing to answer: the engine lets the model go now."""
+        self.resident.discard(model)
+        self.pinned.discard(model)
+        self.unloaded.append(model)
+        return JSONResponse({"model": model, "done": True, "done_reason": "unload"})
 
     async def _ps(self, request: Request) -> Response:
         if not self.healthy:
@@ -203,6 +216,8 @@ class FakeOllama:
         if _is_embedding(model):
             # What the real engine answers (seen live).
             return JSONResponse({"error": f'"{model}" does not support generate'}, status_code=400)
+        if parsed.get("keep_alive") == 0 and "prompt" not in parsed:
+            return self._unload(model)
         refused = self._use(model)
         if refused is not None:
             return refused
@@ -328,6 +343,8 @@ class FakeOllama:
         if isinstance(texts, str):
             texts = [texts]
         model = parsed.get("model", "")
+        if parsed.get("keep_alive") == 0 and not texts:
+            return self._unload(model)
         refused = self._use(model)
         if refused is not None:
             return refused

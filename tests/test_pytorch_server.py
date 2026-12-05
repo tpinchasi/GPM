@@ -670,6 +670,43 @@ def test_the_server_refuses_a_body_too_large_and_a_path_it_does_not_serve(http):
     assert http.get("/v1/other", headers={"Connection": "close"}).status_code == 404
 
 
+# --- unloading one idle build for another engine on the machine (D274) ---
+
+
+def test_an_idle_on_demand_build_is_unloaded_when_asked_and_stays_planned():
+    made, machine = server()
+    made.apply_plan(plan(pinned=entry("pinned", 10 * GB, pinned=True, size=9 * GB), idle=entry("idle", 10 * GB, size=7 * GB)))
+    made.predict("idle", {"prompt": "x", "steps": 1}, never_gone)
+    assert made.unload_idle("idle") == {"unloaded": True, "freed_bytes": 7 * GB}
+    assert not made.builds["idle"].loaded and "idle" in made.builds, "still planned: loaded again on its next request"
+    assert made.unload_idle("idle") == {"unloaded": False, "freed_bytes": 0}
+    made.predict("idle", {"prompt": "x", "steps": 1}, never_gone)
+    assert made.builds["idle"].loaded
+
+
+def test_a_pinned_build_or_one_with_a_request_in_it_is_never_unloaded_when_asked():
+    made, machine = server()
+    made.apply_plan(plan(pinned=entry("pinned", 10 * GB, pinned=True), busy=entry("busy", 10 * GB)))
+    made.predict("busy", {"prompt": "x", "steps": 1}, never_gone)
+    with pytest.raises(pytorch_server.BuildPinned):
+        made.unload_idle("pinned")
+    made.builds["busy"].busy += 1  # a request in it now
+    with pytest.raises(pytorch_server.BuildBusy):
+        made.unload_idle("busy")
+    assert made.builds["pinned"].loaded and made.builds["busy"].loaded
+    with pytest.raises(LookupError):
+        made.unload_idle("nobody")
+
+
+def test_the_unload_is_asked_over_http_and_refused_in_its_codes(http):
+    http.post("/v1/predict", json={"model": "a", "inputs": {"prompt": "x", "steps": 1}})
+    pinned = http.post("/v1/unload", json={"model": "a"})
+    assert pinned.status_code == 409 and pinned.json()["error"]["type"] == "pinned"
+    assert http.post("/v1/unload", json={"model": "big"}).json() == {"unloaded": False, "freed_bytes": 0}
+    assert http.post("/v1/unload", json={"model": "nobody"}).status_code == 404
+    assert http.post("/v1/unload", json={}).status_code == 400
+
+
 # --- found in review ---
 
 
@@ -819,9 +856,11 @@ def test_a_yielding_build_makes_room_by_its_figure_and_nothing_is_unloaded_where
     made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB), b=entry("b", 20 * GB),
                          huge=entry("huge", 29 * GB)))
     made.predict("a", BIG, never_gone)  # a holds 7 GB and is counted at 18
-    with pytest.raises(DoesNotFit, match="needs 29.0 GB"):
+    with pytest.raises(DoesNotFit, match="needs 29.0 GB") as refused:
         made.predict("huge", {"prompt": "x", "steps": 1}, never_gone)
     assert made.builds["a"].loaded, "28 GB is all there would be with a gone: a is not unloaded for nothing"
+    assert refused.value.figures["yielding_bytes"] == 18 * GB and refused.value.figures["counted_bytes"] == 18 * GB, \
+        "the refusal says what its own idle builds would give back of the budget (D273)"
     made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
     assert not made.builds["a"].loaded and made.builds["b"].loaded, "a gone gives back its 18 GB, not its 7"
 

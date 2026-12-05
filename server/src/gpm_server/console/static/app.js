@@ -734,14 +734,18 @@ function agentModels(host, agent, facts) {
     }
     if (model.error) return el("div", {}, pill("failed", "bad"), el("div", { class: "muted" }, model.error));
     if (model.loaded) return pill(model.pinned_by_agent ? "loaded · pinned by the agent" : "loaded", "ok");
-    if (model.on_disk) return pill(models.residency === "on_demand" ? "on disk · loads on use" : "on disk · loading", "ok");
+    // Each model by its own residency, the host's where it says none (D272).
+    if (model.on_disk) return pill((model.residency || models.residency) === "on_demand" ? "on disk · loads on use" : "on disk · loading", "ok");
     return pill("not on disk yet", "warn");
   };
   const mayDelete = facts.allows.delete;
   return el("div", {},
     el("h2", {}, "Models the pool asked this machine to hold ", el("span", { class: "muted" }, `· ${models.residency === "on_demand" ? "on demand" : "pinned"}`)),
     el("table", {}, el("tbody", {}, models.models.map((model) => el("tr", {},
-      el("td", { class: "mono" }, model.tag), el("td", { class: "num muted" }, gigabytes(model.size_bytes)), el("td", {}, stateOf(model)))))),
+      el("td", { class: "mono" }, model.tag,
+        model.residency && model.residency !== models.residency
+          ? el("span", { class: "muted" }, model.residency === "on_demand" ? " · on demand" : " · pinned") : null),
+      el("td", { class: "num muted" }, gigabytes(model.size_bytes)), el("td", {}, stateOf(model)))))),
     el("p", { class: "muted" }, `${gigabytes(models.free_disk_bytes)} free; pulls stop before it falls under this machine's ${gigabytes(models.min_free_disk_bytes)} floor, which its owner sets.`),
     el("h2", {}, "Other models on this machine ", el("span", { class: "muted" }, "· not named by this pool; never touched unless you delete one")),
     models.surplus.length ? el("table", {}, el("tbody", {}, models.surplus.map((model) => el("tr", {},
@@ -3800,7 +3804,11 @@ function machineModelsPanel(view) {
   const remove = (m) => (e) => run(e.target, () => saveHostModels(id, { models: names.filter((n) => n !== m.name) },
     wholeSet ? `Take ${m.name} out of the pool's set?` : `Take ${m.name} off ${id}?`, wholeSet ? "Take it out" : "Take it off"));
   const rows = view.models.map((m) => el("tr", {},
-    el("td", { class: "mono" }, m.name),
+    el("td", { class: "mono" }, m.name,
+      // Held otherwise than the machine says, by its own entry in the file (D272).
+      m.residency && m.residency !== view.residency
+        ? el("span", { class: "muted", title: "This model's own entry says its residency; the machine's is the default for the others" },
+          m.residency === "on_demand" ? " · on demand" : " · pinned") : null),
     el("td", { class: "mono muted" }, buildWords(m.build)),
     el("td", { class: "num" }, sizeWords(m.build && m.build.size_gb)),
     el("td", {}, pill(m.state, MODEL_STATE_PILL[m.state] || "warn"),
@@ -4687,7 +4695,9 @@ screens.models = (status) => {
   for (const host of [...status.hosts, ...status.rented]) {
     for (const model of status.model_set || []) {
       const served = (host.served || {})[model];
-      rows.push({ host: host.host_id, model, served, residency: host.residency || "pinned" });
+      // A model's own residency where its entry says one, else the host's (D272).
+      const own = served && served.tag ? (host.model_residency || {})[served.tag] : undefined;
+      rows.push({ host: host.host_id, model, served, residency: own || host.residency || "pinned" });
     }
   }
   // Loaded is what a pinned host needs; on disk is enough for an on-demand one, whose engine

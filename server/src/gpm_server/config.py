@@ -735,12 +735,67 @@ class HostConfig(BaseModel):
     #: host can serve — deterministic, and reported, rather than left to chance. Meaningless
     #: when every host holds everything, and refused there so it cannot read as a restriction
     #: the pool is quietly ignoring.
+    #:
+    #: An entry is a model's name, or `{name, residency}` where that one model is held otherwise
+    #: than the host's `residency` says (D272): one model pinned and another on demand, on one
+    #: host. The entries are read into the names here and `model_residency` below.
     models: Optional[list[str]] = None
+    #: The models whose `models` entry says their residency, by name (D272) — filled from those
+    #: entries; the file says it there. A model not here is held as `residency` says.
+    model_residency: dict[str, Literal["pinned", "on_demand"]] = Field(default_factory=dict)
     #: Optional. With an agent the pool learns what the machine is, rather than being told.
     agent: Optional[AgentConfig] = None
     #: The engine version this host's agent installs and runs, where the machine's owner let it
     #: (S9, D153): `latest`, followed with an automatic rollback, or a version to hold.
     engine_version: str = "latest"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _models_entries_say_their_residency(cls, raw: Any) -> Any:
+        """A `models` entry is a name or `{name, residency}` (D272): the names stay `models`, and
+        the residencies they say become `model_residency`. (`model_residency` itself is read only
+        beside plain names — the pool's own dump of a configuration read back, never two ways.)"""
+        if not isinstance(raw, dict):
+            return raw
+        entries = raw.get("models")
+        if not isinstance(entries, list) or not any(isinstance(entry, dict) for entry in entries):
+            return raw
+        if raw.get("model_residency"):
+            raise ValueError(
+                f"host {raw.get('id')!r}: say a model's residency on its entry in `models` — "
+                "`{name: <model>, residency: on_demand}` — and not in `model_residency` too")
+        names: list[Any] = []
+        said: dict[str, Any] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                names.append(entry)
+                continue
+            unknown = sorted(str(key) for key in set(entry) - {"name", "residency"})
+            name = entry.get("name")
+            if unknown or not isinstance(name, str) or not name:
+                raise ValueError(
+                    f"host {raw.get('id')!r}: a `models` entry is a model's name, or `{{name, residency}}`"
+                    + (f"; {', '.join(unknown)} is not one of those" if unknown else ""))
+            names.append(name)
+            if "residency" in entry:
+                if entry["residency"] not in ("pinned", "on_demand"):
+                    raise ValueError(f"host {raw.get('id')!r}: {name!r}'s entry in `models` says residency "
+                                     f"{str(entry['residency'])[:40]!r}; it is pinned or on_demand")
+                if name in said:
+                    raise ValueError(f"host {raw.get('id')!r}: {name!r} says its residency twice in `models`")
+                said[name] = entry["residency"]
+        return {**raw, "models": names, "model_residency": said}
+
+    def residency_of(self, model: str) -> str:
+        """How this host holds one of its models (D272): as the model's `models` entry says, else
+        as the host's `residency` says."""
+        return self.model_residency.get(model, self.residency)
+
+    def models_as_written(self, names: list[str]) -> list[Any]:
+        """`models` as the file writes it: each name, or `{name, residency}` for one whose entry
+        said its residency — so a rewrite of the list keeps what each model's entry said."""
+        return [{"name": name, "residency": self.model_residency[name]} if name in self.model_residency else name
+                for name in names]
 
     @field_validator("engine_version")
     @classmethod
@@ -788,8 +843,24 @@ class HostConfig(BaseModel):
             raise ValueError(f"host {self.id!r}: a hosted API has no machine for an agent to run on; remove `agent`")
         if self.transport.type == "tunnel":
             raise ValueError(f"host {self.id!r}: a hosted API is reached over https, not a tunnel")
-        if self.residency != "pinned":
+        if self.residency != "pinned" or self.model_residency:
             raise ValueError(f"host {self.id!r}: a hosted API loads nothing; remove `residency`")
+        return self
+
+    @model_validator(mode="after")
+    def _each_model_once(self) -> "HostConfig":
+        """A model whose entry says its residency is named once: named twice, it could be read two
+        ways, and written back as two entries saying it. (A plain name twice loads, as it always
+        did.) A residency is said only of a model the host names."""
+        named_twice = sorted({name for name in self.models or () if self.models.count(name) > 1}
+                             & set(self.model_residency))
+        if named_twice:
+            raise ValueError(f"host {self.id!r} names {', '.join(named_twice)} twice in `models`, and says its "
+                             "residency: name it once")
+        stray = sorted(set(self.model_residency) - set(self.models or ()))
+        if stray:
+            raise ValueError(f"host {self.id!r}: a residency is said of {', '.join(stray)}, which it does not name "
+                             "in `models`; say it on the model's entry there")
         return self
 
     @model_validator(mode="after")
@@ -1020,6 +1091,29 @@ class Bursts(BaseModel):
     hosted: Optional[HostedBurst] = None
 
 
+class MakeRoomConfig(BaseModel):
+    """Room made on a machine several hosts share (D273): after an engine refused a request
+    `does_not_fit`, the supervisor asks the agents of the machine's other hosts to unload idle
+    `on_demand` models, least recently used first, until the request's shortfall is covered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    #: How often the request log is read for new refusals: a refusal is written only after the
+    #: engine's own wait for room (30 s, D222), and the app's retry is seconds behind it.
+    look_every_s: float = Field(default=2.0, gt=0, le=60)
+    #: After a round on a machine, how long before another may begin there.
+    cooldown_s: float = Field(default=60.0, ge=0, le=3600)
+    #: A model the supervisor saw loaded for less than this is never unloaded: it was loaded for
+    #: someone, and taking it away again would only thrash.
+    recently_loaded_s: float = Field(default=120.0, ge=0, le=3600)
+    #: A refusal older than this when first read — one from before a supervisor started — is
+    #: left alone.
+    refusal_max_age_s: float = Field(default=120.0, gt=0, le=3600)
+    #: The most models one round unloads.
+    max_unloads: int = Field(default=4, ge=1, le=16)
+
+
 class AnswerCacheConfig(BaseModel):
     """Answers kept for a session and given again to the same request of it (D245). Off unless
     the operator turns it on: it is the one place the pool keeps what apps send and get."""
@@ -1178,6 +1272,8 @@ class PoolSettings(BaseModel):
     #: How long a session's host is remembered after its last request.
     session_affinity_idle_s: float = Field(default=1800.0, gt=0, le=86400)
     answer_cache: AnswerCacheConfig = Field(default_factory=AnswerCacheConfig)
+    #: Room made across the engines of one machine after a `does_not_fit` refusal (D273).
+    make_room: MakeRoomConfig = Field(default_factory=MakeRoomConfig)
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
@@ -3593,10 +3689,14 @@ class PoolConfig(BaseModel):
                     f"host {host.id!r} runs {engine.name}, whose model only its agent fetches and starts; "
                     "remove `manage_models: false` from its agent (D148)"
                 )
-            if host.residency != "pinned" and not getattr(engine, "loads_on_request", False):
+            on_demand = sorted(name for name, said in host.model_residency.items() if said == "on_demand")
+            if (host.residency != "pinned" or on_demand) and not getattr(engine, "loads_on_request", False):
                 raise ValueError(
                     f"host {host.id!r} runs {engine.name}, which serves the one model it was started with "
-                    "and cannot load another on first use; remove `residency: on_demand` (D148)"
+                    "and cannot load another on first use; remove `residency: on_demand`"
+                    + " from " + " and ".join(
+                        (["the host"] if host.residency != "pinned" else [])
+                        + ([f"{', '.join(on_demand)}'s entry"] if on_demand else [])) + " (D148)"
                 )
             transport = host.transport
             if transport.type != "tunnel" and not _is_loopback(transport.base_url or ""):

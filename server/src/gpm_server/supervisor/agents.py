@@ -88,19 +88,24 @@ async def hold(
     agent: AgentConfig, tags: Iterable[str], residency: str,
     *, transport: Optional[httpx.AsyncBaseTransport] = None,
     specs: Optional[dict[str, dict[str, Any]]] = None,
+    residency_of: Optional[dict[str, str]] = None,
 ) -> Optional[dict[str, Any]]:
     """Send the whole desired state; read back where the machine stands. The agent works in
     the background and answers at once, so this never waits on a download. None on any failure:
     the facts call already said whether the agent answers, and the next pass says it all again.
 
     `specs`, by tag, are a trained model's declarations (D179, D180) — data, never a path, a URL
-    or a command — sent only where there are some, so every other body is as it was."""
+    or a command — sent only where there are some, so every other body is as it was.
+    `residency_of`, by tag, the builds held otherwise than `residency` says (D272) — sent only
+    where there are some, for the same reason."""
     key = agent.key()
     if key is None:
         return None
     body: dict[str, Any] = {"tags": sorted(tags), "residency": residency}
     if specs:
         body["specs"] = specs
+    if residency_of:
+        body["residency_of"] = dict(sorted(residency_of.items()))
     try:
         async with _client(agent, key, transport) as client:
             response = await client.put(f"/agent/v{PROTOCOL}/models", json=body)
@@ -173,6 +178,34 @@ async def delete_model(
         return response.status_code, response.json()
     except (httpx.HTTPError, ValueError) as exc:
         return 502, {"error": "agent_unreachable", "detail": str(exc) or type(exc).__name__}
+
+
+#: Unloading one model: the engine gives its memory back in a second or two; longer than the
+#: facts' read, since an engine may finish what it was asked first.
+_UNLOAD_TIMEOUT = httpx.Timeout(connect=2.0, read=30.0, write=4.0, pool=2.0)
+
+
+async def unload_model(
+    agent: AgentConfig, tag: str, *, transport: Optional[httpx.AsyncBaseTransport] = None
+) -> tuple[int, dict[str, Any]]:
+    """Ask the agent to unload one idle model (D274): a tag and nothing else. The agent refuses
+    one the pool has not named for it, one held pinned, and one serving a request; nothing is ever
+    deleted from disk. (status, the agent's answer as an object)."""
+    key = agent.key()
+    if key is None:
+        return 503, {"error": "agent_key_missing", "detail": f"environment variable {agent.bearer_env} is not set"}
+    try:
+        async with httpx.AsyncClient(
+            base_url=agent.url, timeout=_UNLOAD_TIMEOUT, verify=agent.verify, transport=transport,
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            response = await client.post(f"/agent/v{PROTOCOL}/models/unload", json={"tag": tag})
+        answer = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        return 502, {"error": "agent_unreachable", "detail": str(exc) or type(exc).__name__}
+    if not isinstance(answer, dict):
+        return 502, {"error": "bad_answer", "detail": "the agent's answer was not an object"}
+    return response.status_code, answer
 
 
 #: How long a restart through the agent is waited on where it says no longer bound: the owner's
@@ -344,6 +377,12 @@ def duration_words(seconds: float) -> str:
     if seconds >= 90:
         return f"{seconds / 60:.0f} minutes"
     return f"{max(seconds, 1):.0f} seconds"
+
+
+def residency_unheard(models: Optional[dict[str, Any]], residency_of: dict[str, str]) -> bool:
+    """Whether the agent was told models' own residency (D272) and its answer does not say it back
+    — an agent older than 0.43.0, which holds every model as the host's `residency` says."""
+    return bool(residency_of) and isinstance(models, dict) and "residency_of" not in models
 
 
 def model_trouble(models: Optional[dict[str, Any]], tags: Iterable[str]) -> Optional[str]:

@@ -311,9 +311,50 @@ class OllamaFacts:
         if response.status_code != 200:
             raise EngineRefused(f"the engine would not delete {tag}: {response.status_code}")
 
+    async def unload(self, client: httpx.AsyncClient, tag: str) -> dict[str, Any]:
+        """Unload one model now (D274), through the engine's own `keep_alive: 0` — on every server
+        that holds it, where one runs per card (D192). Refused where Ollama holds it for ever
+        (`keep_alive: -1`: this agent's pin, or the machine owner's). Ollama says nothing of the
+        requests running in a model; it is taken to finish them before it unloads (unverified,
+        D215 (3)), and the pool asks only of a host it has no request on. Nothing leaves the disk."""
+        held: list[tuple[str, dict[str, Any]]] = []
+        for url in self.copies() or [""]:
+            listed = (await client.get(f"{url}/api/ps", timeout=COPY_LOOK_S)).raise_for_status().json()
+            for entry in listed.get("models") or []:
+                if isinstance(entry, dict) and entry.get("name") == tag:
+                    held.append((url, entry))
+        if not held:
+            return {"unloaded": False, "detail": f"{tag} is not loaded"}
+        for _, entry in held:
+            expires = str(entry.get("expires_at") or "")
+            if expires[:4].isdigit() and int(expires[:4]) >= OLLAMA_FOR_EVER_YEAR:
+                raise UnloadRefused("model_pinned", f"Ollama holds {tag} loaded for ever (keep_alive -1); "
+                                    "this agent unloads only what is held on demand")
+        freed = 0
+        for url, entry in held:
+            await self._release_now(client, url, tag)
+            size = entry.get("size")
+            freed += size if type(size) is int and size > 0 else 0
+        return {"unloaded": True, "freed_bytes": freed or None}
+
+    async def _release_now(self, client: httpx.AsyncClient, url: str, tag: str) -> None:
+        body = {"model": tag, "keep_alive": 0}
+        # Both endpoints, generate first, without asking which kind it is: that question may take
+        # minutes on a busy engine (D84), and an embedding model's 400 says it at once.
+        for path in self._paths_to_try(None):
+            response = await client.post(f"{url}{path}", json=body, timeout=UNLOAD_TIMEOUT_S)
+            if response.status_code == 200:
+                return
+            if response.status_code != 400:
+                break
+        where = f" on its server at {url}" if url else ""
+        raise EngineRefused(f"the engine would not unload {tag}{where}: {response.status_code}")
+
 
 #: One look at one server's loaded models, of several per card (D192): short, as the facts' are.
 COPY_LOOK_S = 3.0
+#: Unloading one model (D274): Ollama answers once it has let it go, in a second or two.
+UNLOAD_TIMEOUT_S = 20.0
 
 #: The longest a single model may take to load before it is called a failure. Generous — a
 #: large model on a healthy accelerator is a matter of a minute or two — and finite, which is
@@ -334,6 +375,20 @@ MIN_BATCHED_TOKENS = 8192
 
 class EngineRefused(Exception):
     """The engine said no. The message is the engine's, passed on to the operator."""
+
+
+class UnloadRefused(EngineRefused):
+    """An unload the engine will not make (D274), by its code — `model_pinned`, `model_busy` —
+    and its words."""
+
+    def __init__(self, error: str, detail: str) -> None:
+        super().__init__(detail)
+        self.error = error
+
+
+#: A model Ollama holds for ever (`keep_alive: -1`) is said to expire centuries from now; a year
+#: past this is taken for one held so — by this agent or by the machine's owner.
+OLLAMA_FOR_EVER_YEAR = 2200
 
 
 #: The command the launcher runs vLLM as, found on the same PATH — the restart command runs with
@@ -382,6 +437,9 @@ class VllmFacts:
     """
 
     name = "vllm"
+    #: Why it unloads nothing for room (D274): each model is a process started with it, holding
+    #: its card's memory for its whole life.
+    unload_refusal = "vLLM holds each model for the life of the process started with it; it cannot unload one"
     #: Weights come from a hub, not through the engine — and the engine cannot run until they
     #: are here. An agent that waited for this engine to answer before fetching would wait
     #: forever on a machine that has just booted (D97).

@@ -153,7 +153,7 @@ def _silent_engine(why: str, rented: Any, *, loads_by_restart: bool) -> dict[str
 def _model_states(
     required: set[str], *, progress: dict[str, Any], agent_models: Optional[dict[str, Any]],
     resident: frozenset[str], available: frozenset[str], loads_by_restart: bool, restart_asked: bool,
-    on_demand: bool = False,
+    on_demand: "bool | frozenset[str]" = False,
 ) -> list[dict[str, Any]]:
     """One state per model the host must hold, from every source the pool has (D105).
 
@@ -161,7 +161,8 @@ def _model_states(
     reporting it loaded; a download in progress (the pool's own, or the agent's); on disk by
     either account; nothing. Each carries the words for that state, so the console does not
     have to invent them. On an `on_demand` host a model on disk is where it should be: its engine
-    loads it on first use (D39), so it is not said to be loading.
+    loads it on first use (D39), so it is not said to be loading. `on_demand` is the host's whole
+    set, or the builds held on demand among others pinned (D272).
     """
     by_tag: dict[str, dict[str, Any]] = {}
     for entry in (agent_models or {}).get("models") or []:
@@ -192,7 +193,7 @@ def _model_states(
                     detail=("downloaded; the engine is starting on it" if restart_asked
                             else "downloaded; the engine starts once every model has landed"),
                 )
-            elif on_demand:
+            elif on_demand is True or (not isinstance(on_demand, bool) and tag in on_demand):
                 state.update(state="on disk", detail="on disk; the engine loads it on first use")
             else:
                 state.update(state="loading", detail="downloaded; loading into memory")
@@ -747,6 +748,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "resident": sorted(host.resident),
                 "available": sorted(host.available),
                 "residency": host.config.residency,
+                # The models held otherwise than `residency` says, by name (D272).
+                "model_residency": dict(host.config.model_residency),
                 # What this machine runs, and which of the pool's models it holds (D89, D93) —
                 # under `auto`, what its agent chose and why (D161).
                 "engine": supervisor.engine_name_of(host) or supervisor.config.engine_of(host.config),
@@ -2244,7 +2247,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             resident=frozenset(supervised.resident) if supervised else frozenset(),
             available=frozenset(supervised.available) if supervised else frozenset(),
             loads_by_restart=bool(getattr(engine, "loads_by_restart", False)), restart_asked=False,
-            on_demand=host.residency == "on_demand",
+            on_demand=frozenset(tag for name, tag in tags.items() if host.residency_of(name) == "on_demand"),
         )}
         reported = {m["tag"]: m for m in (report or {}).get("models") or []
                     if isinstance(m, dict) and isinstance(m.get("tag"), str)}
@@ -2259,7 +2262,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             if _whole(reported.get(variant.tag, {}).get("size_bytes")):
                 build["size_gb"] = round(reported[variant.tag]["size_bytes"] / 1e9, 2)  # what the machine holds
             state = states.get(variant.tag) or {"state": "not here yet", "detail": "not on this machine yet"}
-            models.append({"name": name, "build": build, **{k: v for k, v in state.items() if k != "tag"}})
+            models.append({"name": name, "build": build, "residency": host.residency_of(name),
+                           **{k: v for k, v in state.items() if k != "tag"}})
         candidates = [{"name": name, "build": _build_view(variant, sizes.get(name))}
                       for name, variant in candidates_of.items() if variant is not None]
         per_host = config.pool.models_per_host
@@ -2456,7 +2460,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if model_set != list(config.pool.model_set):
             text = set_values(text, ("pool",), {"model_set": model_set})
         if config.pool.models_per_host == "declared" and wanted != current:
-            text = set_in_list_item(text, "hosts", "id", host.id, {"models": wanted})
+            # Each model whose entry said its residency keeps saying it (D272).
+            text = set_in_list_item(text, "hosts", "id", host.id, {"models": host.models_as_written(wanted)})
         return text, None
 
     def _catalog_as_block(text: str) -> str:
@@ -3349,7 +3354,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             available=available,
             loads_by_restart=loads_by_restart,
             restart_asked=rented is not None and rented.restart_asked_at is not None,
-            on_demand=configured is not None and configured.config.residency == "on_demand",
+            on_demand=(frozenset(tag for tag in required if configured.residency_of(tag) == "on_demand")
+                       if configured is not None else False),
         )
         detail["stage_detail"] = _stage_of(detail)
         return JSONResponse(detail)

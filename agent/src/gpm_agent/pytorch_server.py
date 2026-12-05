@@ -129,6 +129,8 @@ KEEPALIVE_S = 15.0
 NDJSON = "application/x-ndjson"
 #: The path a build's task is asked on (D178); a speech build is asked on `SPEECH_PATH` alone.
 PREDICT_PATH = "/v1/predict"
+#: The agent's ask to unload one idle build, for room another engine on the machine needs (D274).
+UNLOAD_PATH = "/v1/unload"
 #: How long a request that does not fit waits for the machine's figure to settle before it is
 #: refused (D222): `vm_stat`'s pages lag — macOS ages pages a load or a request just used from
 #: active to inactive over some 20 seconds, and only then counts them available (the 2026-11-30
@@ -244,6 +246,14 @@ class RunningAlone(DoesNotFit):
 
 class Cancelled(Exception):
     """The caller went, or the deadline passed, between two steps."""
+
+
+class BuildPinned(Exception):
+    """An unload asked of a build its plan holds pinned (D274)."""
+
+
+class BuildBusy(Exception):
+    """An unload asked of a build with a request in it (D274)."""
 
 
 class DeadlinePassed(Cancelled):
@@ -2429,6 +2439,25 @@ class Server:
             self._unload(build)
             self._retiring.remove(build)
 
+    def unload_idle(self, tag: str) -> dict[str, Any]:
+        """Unload one build its plan holds on demand and no request is in, for another engine on
+        the machine (D274): the pool asks, through the agent. It stays planned, and loads again on
+        its next request; a pinned one or one in use is refused (`BuildPinned`, `BuildBusy`)."""
+        with self._state:
+            build = self.builds.get(tag)
+            if build is None:
+                raise LookupError(f"{str(tag)[:200]} is not served here")
+            if build.pinned:
+                raise BuildPinned(f"{tag} is held pinned; only a build held on demand is unloaded")
+            if build.busy or build.running or self._alone is build:
+                raise BuildBusy(f"{tag} has a request in it")
+            if not build.loaded:
+                return {"unloaded": False, "freed_bytes": 0}
+            freed = build.held
+            log.info("unloading %s for room another engine on this machine needs (the pool asked)", tag)
+            self._unload(build)
+        return {"unloaded": True, "freed_bytes": int(freed)}
+
     # --- loading, within the machine's memory ---
 
     def budget(self) -> tuple[Optional[int], str]:
@@ -2621,7 +2650,11 @@ class Server:
                     raise DoesNotFit(problem, {"need_bytes": need if need_now is None or over_budget else min(need, need_now),
                                                "available_bytes": available, "reserve_bytes": self.reserve,
                                                "kept_bytes": working, "budget_bytes": budget,
-                                               "counted_bytes": counted})
+                                               "counted_bytes": counted,
+                                               # What of `counted` its own idle builds would give back
+                                               # (D273): the pool frees room elsewhere only where the
+                                               # budget would then have it.
+                                               "yielding_bytes": sum(b.figure for b in yielding)})
                 log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
                 freed += yielding[0].held
                 self._unload(yielding[0])
@@ -3047,7 +3080,37 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             else:
                 self._send(404, {"error": {"message": "not found"}})
 
+        def _unload(self) -> None:
+            """`{"model"}`, from the agent alone (the server listens on loopback): one idle build
+            unloaded (D274)."""
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = -1
+            if length < 0 or length > 4096:
+                self.close_connection = True
+                self._send(413, {"error": {"message": "the request is too large"}})
+                return
+            try:
+                body = json.loads(self.rfile.read(length) or b"null")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict) or not isinstance(body.get("model"), str):
+                self._send(400, {"error": {"message": "send `model`"}})
+                return
+            try:
+                self._send(200, server.unload_idle(body["model"]))
+            except LookupError as no:
+                self._send(404, {"error": {"message": str(no), "type": "not_found"}})
+            except BuildPinned as no:
+                self._send(409, {"error": {"message": str(no), "type": "pinned"}})
+            except BuildBusy as no:
+                self._send(409, {"error": {"message": str(no), "type": "busy"}})
+
         def do_POST(self) -> None:  # noqa: N802
+            if self.path == UNLOAD_PATH:
+                self._unload()
+                return
             if self.path not in (PREDICT_PATH, SPEECH_PATH):
                 self._send(404, {"error": {"message": "not found"}})
                 return

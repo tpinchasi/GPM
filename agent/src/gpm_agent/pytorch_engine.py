@@ -261,6 +261,8 @@ class PytorchFacts:
         #: The pool's declarations for each build it named, as last checked (`PUT /models`).
         self.specs: dict[str, dict[str, Any]] = {}
         self.residency = "pinned"
+        #: The builds the pool holds otherwise than `residency` says, by tag (D272).
+        self.residency_of: dict[str, str] = {}
         #: Whether the pool has said its set since this agent started: nothing is removed before.
         self._told = False
         self._wanted: set[str] = set()
@@ -298,8 +300,13 @@ class PytorchFacts:
         self._released &= set(specs)
         self._told = True
 
-    def set_residency(self, residency: str) -> None:
+    def set_residency(self, residency: str, residency_of: Optional[dict[str, str]] = None) -> None:
+        """The set's residency, and each build held otherwise (D272)."""
         self.residency = residency
+        self.residency_of = dict(residency_of or {})
+
+    def _pinned(self, tag: str) -> bool:
+        return self.residency_of.get(tag, self.residency) == "pinned"
 
     @staticmethod
     def checked_spec(tag: str, said: Any) -> dict[str, Any]:
@@ -757,6 +764,33 @@ class PytorchFacts:
                 raise _refused(f"{tag} is not on this machine whole yet")
             await self._outcome(client, tag, digest)
 
+    async def unload(self, client: httpx.AsyncClient, tag: str) -> dict[str, Any]:
+        """Unload one idle build through the server's own unload (D274): the server refuses one
+        its plan holds pinned or one with a request in it — it alone knows its requests — and the
+        build stays in the plan, loaded again on its next request. Nothing leaves the disk."""
+        from .engines import EngineRefused, UnloadRefused  # the registry imports this module
+
+        record = self._current()
+        if record is None or not self._alive(record):
+            return {"unloaded": False, "detail": f"{PROGRAM} is not running"}
+        response = await client.post("/v1/unload", json={"model": tag}, timeout=ANSWER_TIMEOUT_S * 4)
+        try:
+            said = response.json()
+        except ValueError:
+            said = {}
+        said = said if isinstance(said, dict) else {}
+        if response.status_code == 409:
+            error = said.get("error") if isinstance(said.get("error"), dict) else {}
+            code = {"pinned": "model_pinned", "busy": "model_busy"}.get(str(error.get("type")), "model_busy")
+            raise UnloadRefused(code, str(error.get("message") or f"{PROGRAM} would not unload {tag}")[:300])
+        if response.status_code == 404:
+            return {"unloaded": False, "detail": f"{PROGRAM} does not serve {tag}"}
+        if response.status_code != 200:
+            raise EngineRefused(f"{PROGRAM} would not unload {tag}: {response.status_code}")
+        freed = said.get("freed_bytes")
+        return {"unloaded": said.get("unloaded") is True,
+                "freed_bytes": freed if type(freed) is int and freed >= 0 else None}
+
     async def _outcome(self, client: httpx.AsyncClient, tag: str, digest: str) -> None:
         """Wait for the server to have read the plan and loaded `tag` or said why not."""
         deadline = time.monotonic() + LOAD_TIMEOUT_S
@@ -790,8 +824,10 @@ class PytorchFacts:
         builds: dict[str, Any] = {}
         in_turns: set[str] = set()
         tasks = pytorch_builds.tasks()
-        specs, released, residency = dict(self.specs), set(self._released), self.residency
-        wanted = (self._wanted if residency == "pinned" else self._wanted | set(specs)) & set(specs)
+        specs, released = dict(self.specs), set(self._released)
+        # Every pinned build the pool holds, and every build held on demand, which loads on its first
+        # request (D272): each as its own residency says.
+        wanted = (self._wanted | {tag for tag in specs if not self._pinned(tag)}) & set(specs)
         for tag in sorted(wanted):
             spec = specs[tag]
             directory = self._models_dir / directory_name(spec)
@@ -813,7 +849,9 @@ class PytorchFacts:
                 "reference_pictures": (not turns and checked.class_name
                                        in (task.get("reference_pictures") or {}).get("pipelines", ())),
                 "memory_bytes": int(need),
-                "pinned": residency == "pinned" and tag not in released,
+                # Only an unpinned build may yield to another's load (D215 (3)), each by its own
+                # residency (D272).
+                "pinned": self._pinned(tag) and tag not in released,
             }
             if "speech" in task:
                 # A speech build (D268): its speech shape and no predict shape, so the server's
