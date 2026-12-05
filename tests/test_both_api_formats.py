@@ -190,6 +190,18 @@ def test_what_cannot_be_carried_is_refused_by_name_unless_the_app_asks_it_droppe
     assert len(fake.seen) == sent + 1 and "logprobs" not in fake.seen[-1]["body"]
 
 
+def test_a_dropped_field_named_with_a_line_break_or_beyond_latin1_is_written_safely(pool, provider):
+    """The names dropped come from the request: written as they are, a line break or a Hebrew letter
+    failed the answer after the host had made it."""
+    fake, _ = provider
+    sent = len(fake.seen)
+    dropped = chat(pool, {"model": "claude", "messages": HI, "logprobs": True, "x\r\nX-Evil: 1": 1, "שלום": 2},
+                   headers={"X-GPM-Unsupported": "drop"})
+    assert dropped.status_code == 200 and len(fake.seen) == sent + 1
+    said = dropped.headers["x-gpm-dropped"]
+    assert said == "logprobs; x??X-Evil: 1; ????" and "x-evil" not in dropped.headers
+
+
 def test_a_provider_refusal_comes_back_in_the_apps_format(pool, provider):
     fake, _ = provider
     fake.behaviour = ["refused"]
