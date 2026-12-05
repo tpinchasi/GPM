@@ -34,7 +34,10 @@ from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
 from ..config import (
     AUTO_ENGINES,
+    HOSTED_ENGINE,
     HUB_REPO,
+    PYTORCH_ENGINE,
+    TEXT_TO_SPEECH,
     TRAINED_ENGINES,
     ConfigError,
     EngineSetup,
@@ -64,7 +67,9 @@ from ..hostcheck import test_connection
 from ..hubbuilds import HubUnavailable, valid_search
 from ..keys import verify
 from ..ledger import LeaseRefused
+from ..pytorch_builds import tasks as pytorch_tasks
 from ..sizing import needs_for
+from ..translate import OPENAI_VOICES
 from . import agents
 from .service import Supervisor
 
@@ -246,6 +251,21 @@ def _stage_of(detail: dict[str, Any]) -> str:
     if engine.get("not_loaded"):
         return f"downloaded; loading into memory: {', '.join(engine['not_loaded'])}"
     return "the model set is loaded; waiting for the next probe to mark it ready"
+
+
+def _built_in_voices(variant: Variant) -> Optional[list[str]]:
+    """The voices a speech build is known to speak in by name, for the console's "Try a model"
+    (S24): a `pytorch` text-to-speech build's, from its task's packages (D265); OpenAI's own names
+    for a hosted build in OpenAI's format (D224), which another provider behind that format may name
+    differently. None where the pool knows no names: the console then takes any name typed."""
+    if "speech" not in variant.kinds():
+        return None
+    if variant.engine == PYTORCH_ENGINE and variant.task == TEXT_TO_SPEECH:
+        packages = pytorch_tasks().get(TEXT_TO_SPEECH, {}).get("packages", {})
+        return list(dict.fromkeys(name for package in packages.values() for name in package.get("voices", {})))
+    if variant.engine == HOSTED_ENGINE:
+        return sorted(OPENAI_VOICES)
+    return None
 
 
 def _fetch_pattern(engine: Any) -> Optional[str]:
@@ -882,6 +902,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # "Try a model" (D241): where the page sends an app's request, or None where off.
                 "try_models": ({"router_url": trying.router_url}
                                if (trying := supervisor.config.try_models()) is not None else None),
+                # Whether apps may register voices, and for whom (D253): what "Try a model"
+                # offers a registered voice for, and the Voices screen says.
+                "voices": {"enabled": supervisor.config.pool.voices.enabled,
+                           "shared": supervisor.config.pool.voices.shared,
+                           "workloads": list(supervisor.config.pool.voices.workloads)},
                 "catalog": {
                     name: [
                         {
@@ -897,6 +922,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             "engine": variant.engine,
                             # What it downloads, where the file says — a profile's needs (D111).
                             "size_gb": variant.size_gb,
+                            # A speech build's voices by name, or null where none are known (S24).
+                            "voices": _built_in_voices(variant),
                         }
                         for variant in entry.variants
                     ]
