@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import httpx
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,6 +35,7 @@ from ..catalog import variants_for_host
 from ..config import (
     AUTO_ENGINES,
     HUB_REPO,
+    TRAINED_ENGINES,
     ConfigError,
     EngineSetup,
     PoolConfig,
@@ -47,6 +49,7 @@ from ..configplan import (
     MachineNow,
     RentedNow,
     StaleVersion,
+    _as_yaml,
     containers_turned_on,
     plan_changes,
     remove_key,
@@ -145,13 +148,15 @@ def _silent_engine(why: str, rented: Any, *, loads_by_restart: bool) -> dict[str
 def _model_states(
     required: set[str], *, progress: dict[str, Any], agent_models: Optional[dict[str, Any]],
     resident: frozenset[str], available: frozenset[str], loads_by_restart: bool, restart_asked: bool,
+    on_demand: bool = False,
 ) -> list[dict[str, Any]]:
     """One state per model the host must hold, from every source the pool has (D105).
 
     In order of certainty: the engine serving it; the agent reporting it failed; the agent
     reporting it loaded; a download in progress (the pool's own, or the agent's); on disk by
     either account; nothing. Each carries the words for that state, so the console does not
-    have to invent them.
+    have to invent them. On an `on_demand` host a model on disk is where it should be: its engine
+    loads it on first use (D39), so it is not said to be loading.
     """
     by_tag: dict[str, dict[str, Any]] = {}
     for entry in (agent_models or {}).get("models") or []:
@@ -182,12 +187,21 @@ def _model_states(
                     detail=("downloaded; the engine is starting on it" if restart_asked
                             else "downloaded; the engine starts once every model has landed"),
                 )
+            elif on_demand:
+                state.update(state="on disk", detail="on disk; the engine loads it on first use")
             else:
                 state.update(state="loading", detail="downloaded; loading into memory")
         else:
             state.update(state="not here yet", detail="not on this machine yet")
         states.append(state)
     return states
+
+
+def _agent_report(host: Any) -> Optional[dict[str, Any]]:
+    """What a configured host's agent last said about the models it was asked to hold, or None
+    where it has no agent or did not answer."""
+    view = getattr(host, "agent", None)
+    return view.models if view is not None and view.reachable else None
 
 
 def _stage_of(detail: dict[str, Any]) -> str:
@@ -270,6 +284,11 @@ def engine_offers() -> dict[str, Any]:
         }
     return offers
 
+
+#: Why a machine whose agent chooses its engine (D161) takes no new build from the panel (D260).
+_AUTO_WORDS = ("{host}'s agent chooses its engine from the machine (engine: auto), so a model it holds needs a build "
+               "for each engine it may choose: add them on the Configuration screen, and the model is then offered "
+               "here from the catalog")
 
 #: A name the pool may call a model by, as a request or the catalog names it.
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -2090,6 +2109,364 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             })
         return _validate_plan_apply(text, version, body)
 
+    # --- the models on one machine of the operator's own (D260) ---
+
+    def _machine_host(host_id: str) -> tuple[Any, Optional[JSONResponse]]:
+        """The configured machine `host_id` names — not a rented one, not a hosted API — or why
+        its models are not chosen here."""
+        refused = _configured_host(host_id)
+        if refused is not None:
+            return None, refused
+        host = next(h for h in supervisor.config.hosts if h.id == host_id)
+        if host.kind == "hosted":
+            return None, _error(400, "hosted_host", f"{host_id!r} is a hosted API: its models and prices are chosen on the "
+                                                    "Providers screen")
+        return host, None
+
+    def _shown_engine(host: Any) -> str:
+        """The engine a machine runs for what the console shows: its own or the pool's; under
+        `auto` the one its agent chose, or the first it may choose until it has said (D161)."""
+        supervised = supervisor.hosts.get(host.id)
+        chosen = supervisor.engine_name_of(supervised) if supervised is not None else None
+        return chosen or supervisor.config.engines_of(host)[0]
+
+    def _add_sources(host: Any, engine_name: str) -> dict[str, Any]:
+        """Where a model new to the pool can be found for this engine, by the engine's own
+        declarations: the model hub for one that builds from it, Ollama's library for one with no
+        rule of its own that does not; a trained model's engine on Models → Add model, which holds
+        a build to its files (S15). A machine whose agent chooses its engine needs a build for
+        each, and takes them from the Configuration screen."""
+        if len(supervisor.config.engines_of(host)) > 1:
+            return {"engine": engine_name, "hub": False, "library": False, "typed": False,
+                    "elsewhere": _AUTO_WORDS.format(host=host.id), "elsewhere_screen": "config"}
+        try:
+            engine = get_engine(engine_name)
+        except EngineNotFound:
+            return {"engine": engine_name, "hub": False, "library": False, "typed": False,
+                    "elsewhere": f"no engine {engine_name!r} is installed in this pool", "elsewhere_screen": None}
+        trained = engine_name in TRAINED_ENGINES
+        on_hub = bool(getattr(engine, "builds_on_hub", False))
+        return {
+            "engine": engine_name,
+            "hub": on_hub and not trained,
+            "library": not on_hub and not trained and getattr(engine, "build_tag", None) is None,
+            "typed": not trained,
+            "fetch_pattern": _fetch_pattern(engine),
+            "fetch_hint": fetch_hint_of(engine),
+            "elsewhere": ("a build of this engine names the files it is made from, checked against them before it "
+                          "is saved: add it on Models → Add model, and it is then offered here from the catalog")
+            if trained else None,
+            "elsewhere_screen": "models" if trained else None,
+        }
+
+    def _machine_facts(supervised: Any) -> dict[str, Any]:
+        """What the machine's agent last said it has, for whether a model fits: memory total and
+        available, the largest card of its own memory, disk free where it keeps models. Nones where
+        it has no agent or did not answer — said as unknown, never guessed."""
+        view = getattr(supervised, "agent", None)
+        facts = view.facts if view is not None and view.reachable and isinstance(view.facts, dict) else None
+        if facts is None:
+            return {"known": False, "memory_total_bytes": None, "memory_available_bytes": None,
+                    "card_memory_bytes": None, "disk_free_bytes": None}
+        memory = facts.get("memory") if isinstance(facts.get("memory"), dict) else {}
+        disk = facts.get("disk") if isinstance(facts.get("disk"), dict) else {}
+        cards = [a.get("memory_bytes") for a in facts.get("accelerators") or []
+                 if isinstance(a, dict) and not a.get("unified") and _whole(a.get("memory_bytes"))]
+        return {
+            "known": True,
+            "memory_total_bytes": _whole(memory.get("total_bytes")),
+            "memory_available_bytes": _whole(memory.get("available_bytes"), 0),
+            "card_memory_bytes": max(cards) if cards else None,
+            "disk_free_bytes": _whole(disk.get("free_bytes"), 0),
+        }
+
+    def _build_view(variant: Any, measured: Optional[float] = None) -> dict[str, Any]:
+        """A build as the panel shows it: its size from the catalog, else as measured (D108)."""
+        size = variant.size_gb or measured
+        return {"tag": variant.tag, "engine": variant.engine, "precision": variant.dtype,
+                "kinds": sorted(variant.kinds()), "size_gb": size}
+
+    @app.get("/pool/config/hosts/{host_id}/models")
+    async def host_models(host_id: str) -> JSONResponse:
+        """The models on one machine of the operator's own, for the Hosts screen's panel (D260):
+        each with the build it serves and its state, the catalog's models it could add, what its
+        agent says the machine has, and where a model new to the pool is found for its engine."""
+        host, refused = _machine_host(host_id)
+        if refused is not None:
+            return refused
+        config = supervisor.config
+        supervised = supervisor.hosts.get(host_id)
+        engine_name = _shown_engine(host)
+        caps = supervised.capabilities if supervised is not None else frozenset(host.capabilities)
+        held = config.models_held_by(host)
+        engine = supervisor.engine_for(supervised) if supervised is not None else None
+        report = _agent_report(supervised)
+        # The build of each, by the resolver's rule — read from the file, so a machine whose agent
+        # has not yet said which engine it chose (D161) still shows what it will be given.
+        builds = {name: config.build_for_host(host, name, engine_name, caps) for name in held}
+        candidates_of = {
+            name: config.build_for_host(host, name, engine_name, caps) for name in config.pool.model_set
+            if name not in held and not config.hosted_only(name)
+            and all(config.build_for_host(host, name, e, caps) is not None for e in config.engines_of(host))
+        }
+        unsized = {name: v.tag for name, v in [*builds.items(), *candidates_of.items()] if v is not None and not v.size_gb}
+        sizes = build_sizes_gb(supervisor.db, unsized) if unsized else {}
+        tags = {name: v.tag for name, v in builds.items() if v is not None}
+        states = {s["tag"]: s for s in _model_states(
+            set(tags.values()), progress={}, agent_models=report,
+            resident=frozenset(supervised.resident) if supervised else frozenset(),
+            available=frozenset(supervised.available) if supervised else frozenset(),
+            loads_by_restart=bool(getattr(engine, "loads_by_restart", False)), restart_asked=False,
+            on_demand=host.residency == "on_demand",
+        )}
+        reported = {m["tag"]: m for m in (report or {}).get("models") or []
+                    if isinstance(m, dict) and isinstance(m.get("tag"), str)}
+        models = []
+        for name in held:
+            variant = builds[name]
+            if variant is None:
+                models.append({"name": name, "build": None, "state": "no build",
+                               "detail": f"the catalog has no build of it {engine_name} can serve here"})
+                continue
+            build = _build_view(variant, sizes.get(name))
+            if _whole(reported.get(variant.tag, {}).get("size_bytes")):
+                build["size_gb"] = round(reported[variant.tag]["size_bytes"] / 1e9, 2)  # what the machine holds
+            state = states.get(variant.tag) or {"state": "not here yet", "detail": "not on this machine yet"}
+            models.append({"name": name, "build": build, **{k: v for k, v in state.items() if k != "tag"}})
+        candidates = [{"name": name, "build": _build_view(variant, sizes.get(name))}
+                      for name, variant in candidates_of.items() if variant is not None]
+        per_host = config.pool.models_per_host
+        return JSONResponse({
+            "host_id": host_id,
+            "engine": engine_name,
+            "engines": list(config.engines_of(host)),
+            "capabilities": sorted(caps),
+            "residency": host.residency,
+            "disabled": host.disabled,
+            "models_per_host": per_host,
+            # Where the host's models are written: its own `models` list, or — every machine holding
+            # the pool's whole set — the set itself, which changes what every machine holds.
+            "edits": "host" if per_host == "declared" else "pool_set",
+            "models": models,
+            "candidates": candidates,
+            "machine": _machine_facts(supervised),
+            "sources": _add_sources(host, engine_name),
+            # Whether its engine can load a model on first use, so `on_demand` is one it may take (D39, D148).
+            "may_load_on_demand": _may_be_on_demand(host),
+        })
+
+    def _may_be_on_demand(host: Any) -> bool:
+        """Whether the file would take `residency: on_demand` for this host: an engine whose
+        agent reports what it holds may be on demand only where it loads on first use (D148)."""
+        for name in supervisor.config.engines_of(host):
+            try:
+                engine = get_engine(name)
+            except EngineNotFound:
+                return False
+            if getattr(engine, "residency_from_agent", False) and not getattr(engine, "loads_on_request", False):
+                return False
+        return True
+
+    @app.put("/pool/config/hosts/{host_id}/models")
+    async def set_host_models(host_id: str, request: Request) -> JSONResponse:
+        """Choose the models one machine of the operator's own holds, and its residency (D260), in
+        one write, through validate → plan → apply like every other edit. `models` is the whole new
+        list; `add` the builds new to the catalog among them, each `{name, tag, engine, size_gb?,
+        serves?, inputs?}`, written after the builds already there; `residency` `pinned` or
+        `on_demand`; `plan_only` answers what saving would do and writes nothing.
+
+        A model added that is new to the pool joins `pool.model_set`; one taken off that nothing
+        else holds or names leaves it, and its catalog entry with it, since the file refuses an
+        entry for a model outside the set. Where every machine holds the whole set
+        (`models_per_host: all`), the list *is* the set: adding or removing changes every machine's.
+        """
+        host, refused = _machine_host(host_id)
+        if refused is not None:
+            return refused
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return _error(400, "bad_request", "send a JSON object: `models`, `add`, `residency`")
+        wanted, residency, adds = body.get("models"), body.get("residency"), body.get("add") or []
+        if wanted is None and residency is None:
+            return _error(400, "bad_request", "send `models` (the whole new list), `residency`, or both")
+        if residency is not None and residency not in ("pinned", "on_demand"):
+            return _error(400, "bad_residency", "residency is `pinned` or `on_demand`")
+        if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(n, str) for n in wanted)):
+            return _error(400, "bad_request", "`models` is the whole list of model names this machine holds")
+        if not isinstance(adds, list) or not all(isinstance(i, dict) for i in adds):
+            return _error(400, "bad_request", "`add` is a list of {name, tag, engine, size_gb?}")
+        if adds and wanted is None:
+            return _error(400, "bad_request", "a build in `add` is for a model in `models`: send the list too")
+        text, version = store().read()
+        try:
+            if wanted is not None:
+                wanted = list(dict.fromkeys(n.strip() for n in wanted))
+                bad = [n for n in wanted if not _MODEL_NAME.match(n)]
+                if bad:
+                    return _error(400, "bad_model", f"not a model name: {bad[0]!r}")
+                if not wanted and supervisor.config.pool.models_per_host != "declared":
+                    return _error(400, "no_models", "every machine holds the pool's whole set here, and that would leave "
+                                                    "it with no model a machine can run")
+                if not wanted:
+                    return _error(400, "no_models", f"a machine holds at least one model; to stop {host_id!r} serving, take "
+                                                    "it out of service or remove it")
+                added, refused = _builds_to_add(host, adds, wanted)
+                if refused is not None:
+                    return refused
+                text, refused = _with_host_models(text, host, wanted, added)
+                if refused is not None:
+                    return refused
+            if residency is not None and residency != host.residency:
+                text = set_in_list_item(text, "hosts", "id", host_id, {"residency": residency})
+        except CannotEdit as exc:
+            return _error(409, "cannot_edit", str(exc))
+        if body.get("plan_only"):
+            return _plan_only(text, version)
+        return _validate_plan_apply(text, version, body)
+
+    def _builds_to_add(host: Any, adds: list[dict[str, Any]], wanted: list[str]
+                       ) -> tuple[dict[str, list[dict[str, Any]]], Optional[JSONResponse]]:
+        """The catalog builds `add` asks for, by model, or why one cannot be: each for an engine
+        this machine runs that takes a build so named — a trained model's engine on Add model,
+        which checks a build against its files — and never a second build of a model for the same
+        engine, which this machine would not serve: the first such build in the catalog is."""
+        config = supervisor.config
+        engines = config.engines_of(host)
+        supervised = supervisor.hosts.get(host.id)
+        caps = supervised.capabilities if supervised is not None else frozenset(host.capabilities)
+        added: dict[str, list[dict[str, Any]]] = {}
+        if adds and len(engines) > 1:
+            return {}, _error(400, "engine_chosen_by_agent", _AUTO_WORDS.format(host=host.id))
+        for item in adds:
+            name = str(item.get("name") or "").strip()
+            tag = str(item.get("tag") or "").strip()
+            engine = str(item.get("engine") or "")
+            if name not in wanted:
+                return {}, _error(400, "bad_build", f"{name!r} is added a build but is not in `models`")
+            if any(v["engine"] == engine for v in added.get(name, [])):
+                return {}, _error(400, "bad_build", f"{name!r} is sent two builds for {engine}: a machine serves one — "
+                                                    "send the one it should")
+            if not _MODEL_NAME.match(tag):
+                return {}, _error(400, "bad_build", f"not a build name: {tag!r}")
+            if engine not in engines:
+                return {}, _error(400, "wrong_engine", f"{host.id!r} runs {' or '.join(engines)}, and {tag!r} is a build for "
+                                                       f"{engine or 'no engine'}: a machine is given builds of its own engine")
+            if engine in TRAINED_ENGINES:
+                return {}, _error(400, "add_on_models", f"a {engine} build names the files it is made from, checked against "
+                                                        "them first: add it on Models → Add model, then pick it here")
+            if not config._fetches(engine, tag):
+                return {}, _error(400, "bad_build", f"{engine} does not fetch a build named {tag!r}: it takes "
+                                                    f"{fetch_hint_of(get_engine(engine))}")
+            entry = config.catalog.get(name)
+            if entry is not None and entry.workloads_only:
+                return {}, _error(400, "workloads_only", f"{name!r} is a model only workloads serve (workloads_only): take "
+                                                         "that off it on the Configuration screen first")
+            if entry is not None and any(v.tag == tag and v.engine in (None, engine) for v in entry.variants):
+                continue  # already in the catalog: nothing to write
+            first = config.build_for_host(host, name, engine, caps) if (entry is not None or name in config.pool.model_set) else None
+            if first is not None:
+                return {}, _error(409, "already_built", f"{name!r} already has a build {host.id!r} would serve on {engine}, "
+                                                        f"{first.tag!r} — it is chosen before one added after it. Add this one "
+                                                        "under a name of its own")
+            variant: dict[str, Any] = {"tag": tag, "engine": engine}
+            size = item.get("size_gb")
+            if isinstance(size, (int, float)) and not isinstance(size, bool) and size > 0:
+                variant["size_gb"] = round(float(size), 3)
+            said, wrong = _traits_from(item)
+            if wrong:
+                return {}, _error(400, "bad_build", f"{tag}: {wrong}")
+            variant.update({k: v for k, v in said.items() if v is not None})
+            added.setdefault(name, []).append(variant)
+        return added, None
+
+    def _with_host_models(text: str, host: Any, wanted: list[str], added: dict[str, list[dict[str, Any]]]
+                          ) -> tuple[str, Optional[JSONResponse]]:
+        """`text` with this machine holding `wanted` (D260): new builds in the catalog, new models in
+        the set, the host's own list where hosts declare theirs, and what nothing else holds or
+        names out of the set and the catalog. Where every machine holds the whole set, the set."""
+        config = supervisor.config
+        current = config.models_held_by(host)
+        new = [n for n in wanted if n not in current]
+        gone = [n for n in current if n not in wanted]
+        for name in new:
+            if name not in config.pool.model_set and name not in added:
+                return text, _error(400, "unknown_model", f"{name!r} is not in the pool: send its build in `add`, found in the "
+                                                          "catalog or by a search")
+            entry = config.catalog.get(name)
+            if entry is not None and entry.workloads_only:
+                return text, _error(400, "workloads_only", f"{name!r} is a model only workloads serve (workloads_only): take "
+                                                           "that off it on the Configuration screen first")
+        if config.pool.models_per_host == "declared":
+            elsewhere = config.models_held_elsewhere(host.id)
+            leaving = [n for n in gone if n not in elsewhere]
+        else:
+            leaving = gone  # every machine holds the set: off this one is off the set
+        # A running workload names its models (D115): one leaving the set would be left with a
+        # model the pool no longer knows. Said, and nothing written.
+        serving = {m: w.name for w in supervisor.workloads.store.active() for m in w.models if m in leaving}
+        if serving:
+            said = "; ".join(f"{m!r} by workload {w!r}" for m, w in serving.items())
+            return text, _error(409, "workload_serves_it", f"nothing else in the pool holds it, so it would leave the pool's "
+                                                           f"set, and a running workload serves it: {said}. End the workload "
+                                                           "first, or keep the model on a machine")
+        model_set = [n for n in config.pool.model_set if n not in leaving]
+        model_set += [n for n in new if n not in model_set]
+        empty_catalog = not config.catalog
+        for name, variants in added.items():
+            text = _with_variants(text, config, name, variants)
+        if added and empty_catalog:
+            # A catalog the file did not have, or an empty one, is written one entry to a line, so
+            # the entry can be taken out again — written whole on one line, it never could be.
+            text = _catalog_as_block(text)
+        for name in leaving:
+            if name in config.catalog:
+                text = _without_catalog_entry(text, name)
+        if leaving and not [n for n in config.catalog if n not in leaving] and not added:
+            text = set_values(text, (), {"catalog": {}})  # an emptied block reads as null, which the file refuses
+        if model_set != list(config.pool.model_set):
+            text = set_values(text, ("pool",), {"model_set": model_set})
+        if config.pool.models_per_host == "declared" and wanted != current:
+            text = set_in_list_item(text, "hosts", "id", host.id, {"models": wanted})
+        return text, None
+
+    def _catalog_as_block(text: str) -> str:
+        """`text` with a top-level `catalog` written on one line — as a first entry is written where
+        the file had none — written as a block, an entry to a line, each entry as it was."""
+        lines = text.splitlines()
+        found = [n for n, line in enumerate(lines) if re.match(r"^catalog\s*:\s*\{", line)]
+        if len(found) != 1:
+            return text
+        at = found[0]
+        try:
+            entries = yaml.safe_load(lines[at].split(":", 1)[1])
+        except yaml.YAMLError:
+            return text
+        if not isinstance(entries, dict) or not entries:
+            return text
+        def key(name: Any) -> str:  # bare where it reads back as itself, as an operator writes it
+            bare = str(name)
+            try:
+                return bare if yaml.safe_load(f"{bare}: 0") == {name: 0} else json.dumps(bare)
+            except yaml.YAMLError:
+                return json.dumps(bare)
+
+        lines[at:at + 1] = ["catalog:", *(f"  {key(name)}: {_as_yaml(entry)}" for name, entry in entries.items())]
+        return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+    def _without_catalog_entry(text: str, name: str) -> str:
+        """`text` without the catalog entry for `name`, its key written bare or quoted."""
+        for key in (name, f'"{name}"', f"'{name}'"):
+            try:
+                return remove_key(text, ("catalog",), key)
+            except CannotEdit as exc:
+                if "is not in the configuration" not in str(exc):
+                    raise
+        raise CannotEdit(f"the catalog entry for {name!r} could not be found to take out; take it out on the "
+                         "Configuration screen")
+
     def planned(candidate: PoolConfig) -> list[Change]:
         """What a file would cause, with what the running plug-ins refuse among it (D136, D175,
         D210) — so a preview never says a change will work that saving it would refuse."""
@@ -2905,7 +3282,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         # adapter, a vLLM host read as "not answering: 405 /api/ps" while it was.
         engine = supervisor.engine_for(rented) if rented is not None else supervisor.engine_for(configured)
         loads_by_restart = bool(getattr(engine, "loads_by_restart", False))
-        agent_models = getattr(rented if rented is not None else configured, "agent_models", None)
+        # What the machine's agent says it holds: a rented host's from its preparation, a configured
+        # one's from its last answer — a configured host's was never read here, so a model its agent
+        # was fetching showed as "not here yet" beside a download bar on the Hosts screen.
+        agent_models = (rented.agent_models if rented is not None else _agent_report(configured))
         resident: frozenset[str] = frozenset()
         available: frozenset[str] = frozenset()
         if client is not None:
@@ -2942,6 +3322,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             available=available,
             loads_by_restart=loads_by_restart,
             restart_asked=rented is not None and rented.restart_asked_at is not None,
+            on_demand=configured is not None and configured.config.residency == "on_demand",
         )
         detail["stage_detail"] = _stage_of(detail)
         return JSONResponse(detail)
