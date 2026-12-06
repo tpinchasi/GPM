@@ -229,6 +229,8 @@ class ModelWork:
     async def snapshot(self) -> dict[str, Any]:
         state = await self.engine.describe(self.client)
         on_disk = {m["tag"]: m.get("size_bytes") for m in state.get("models_on_disk", [])}
+        # What a build takes besides text, where its engine says from its files (D143, D282).
+        takes = {m["tag"]: list(m["inputs"]) for m in state.get("models_on_disk", []) if isinstance(m.get("inputs"), list)}
         loaded = set(state.get("models_loaded", []))
         failed = state.get("models_failed") or {}
         # Started and still on its way (vLLM's start takes minutes): not waiting for a start.
@@ -265,6 +267,7 @@ class ModelWork:
                     # being tried again is told from one given up on.
                     "attempts": self.errors[tag].attempts if tag in self.errors else 0,
                     "retry_in_s": self._retry_in(tag),
+                    **({"inputs": takes[tag]} if tag in takes else {}),
                 }
                 for tag in self.desired.tags
             ],

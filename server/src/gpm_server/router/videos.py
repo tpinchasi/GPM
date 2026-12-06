@@ -126,6 +126,13 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
+    if asked.carries and state.refused_for_inputs_alone(
+            Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)), frozenset()):
+        # Every ready machine that holds a build of it says the build takes no picture to start a clip
+        # from (D143, D282), and none the pool could rent would: waiting cannot help, so it is refused
+        # now rather than queued until `videos.max_queued_s`.
+        return _error(400, "bad_request", "input_not_accepted",
+                      f"no build of {asked.model!r} on this pool's ready machines takes a picture to start a clip from")
     job_id = video_jobs.new_id()
     dropped = _dropped_header(asked.dropped)
 

@@ -644,6 +644,36 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     assert task_of(files, texts) == ("text-to-video", "WanPipeline")
 
 
+def test_a_text_to_video_build_whose_model_takes_a_picture_as_its_first_frame_starts_from_one_too():
+    """D282: a build of a pipeline on `start_picture.built_from`, whose model_index.json and named
+    configs hold each setting asked — Wan 2.2 TI2V-5B's `expand_timesteps`, a transformer with no
+    image embedding — is told the pipeline built from it for a clip from a picture. Any other is not."""
+    files, texts = wan_pipeline()
+    assert check_repository("text-to-video", files, texts).picture_pipeline == "WanImageToVideoPipeline"
+    # Settings left out of a file are read as null: a transformer that names no image_dim takes none.
+    with_dim = {**texts, "transformer/config.json": json.dumps({"_class_name": "WanTransformer3DModel",
+                                                                 "image_dim": None})}
+    assert check_repository("text-to-video", files, with_dim).picture_pipeline == "WanImageToVideoPipeline"
+    index = json.loads(texts["model_index.json"])
+    for changed, why in (({**index, "expand_timesteps": False}, "a model that takes the picture as extra channels"),
+                         ({k: v for k, v in index.items() if k != "expand_timesteps"}, "a setting left out is null")):
+        assert check_repository("text-to-video", files, {**texts, "model_index.json": json.dumps(changed)}
+                                ).picture_pipeline is None, why
+    image_model = {**texts, "transformer/config.json": json.dumps({"_class_name": "WanTransformer3DModel",
+                                                                    "image_dim": 1280})}
+    assert check_repository("text-to-video", files, image_model).picture_pipeline is None, \
+        "a transformer that takes an image embedding would need an image encoder the build lacks"
+    own = {**texts, "model_index.json": json.dumps({**index, "_class_name": "WanImageToVideoPipeline"})}
+    assert check_repository("text-to-video", files, own).picture_pipeline is None, \
+        "a pipeline that starts from a picture itself needs none built from it"
+    task = pytorch_builds.tasks()["text-to-video"]
+    built_from = task["start_picture"]["built_from"]["pipelines"]
+    assert set(built_from) <= set(task["pipelines"])
+    assert {rule["pipeline"] for rule in built_from.values()} <= set(task["start_picture"]["pipelines"])
+    assert all(c in json.loads(texts["model_index.json"]) for rule in built_from.values() for c in rule["configs"]), \
+        "each component a rule reads is one the build has"
+
+
 def wan_pipeline():
     """A Wan text-to-video repository's listing and JSON files, as diffusers lays one out."""
     index = {"_class_name": "WanPipeline", "_diffusers_version": "0.35.0", "boundary_ratio": None,

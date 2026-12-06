@@ -96,6 +96,10 @@ class Checked:
     #: need a component from another repository, and each component kept — its library, class and
     #: folder. None for a pipeline of model_index.json.
     modular: Optional[dict[str, Any]] = dataclasses.field(default=None, compare=False)
+    #: For a text-to-video pipeline whose family also starts a clip from a picture (D282): the
+    #: pipeline built from the loaded build for such a clip, where its files are of a model that
+    #: takes one. None for every other build.
+    picture_pipeline: Optional[str] = None
 
 
 def _resource(name: str) -> Any:
@@ -228,7 +232,30 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
                               if key in components and isinstance(value, list) and len(value) == 2}))
     return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
                    encoder_bytes=encoder_bytes, encoders=encoders, components=pairs,
-                   file_sizes=tuple(sorted(chosen.items())), modular=modular)
+                   file_sizes=tuple(sorted(chosen.items())), modular=modular,
+                   picture_pipeline=None if modular is not None else _picture_pipeline(
+                       spec, class_name, index, components, chosen, json_texts))
+
+
+def _picture_pipeline(spec: dict[str, Any], class_name: str, index: dict[str, Any], components: set[str],
+                      chosen: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> Optional[str]:
+    """The pipeline that starts a clip from a picture, built from this build once loaded (D282) —
+    where the task's `start_picture.built_from` names its pipeline and its files say each setting
+    that list asks: in model_index.json, and in each named component's config.json, which must be
+    among the files chosen. A setting a file leaves out is read as null. None otherwise."""
+    rule = ((spec.get("start_picture") or {}).get("built_from") or {}).get("pipelines", {}).get(class_name)
+    if not rule:
+        return None
+    if any(index.get(key) != value for key, value in rule.get("index", {}).items()):
+        return None
+    for component, settings in rule.get("configs", {}).items():
+        path = f"{component}/config.json"
+        if component not in components or path not in chosen:
+            return None
+        config = _read(json_texts, path)
+        if not isinstance(config, dict) or any(config.get(key) != value for key, value in settings.items()):
+            return None
+    return rule["pipeline"]
 
 
 # --- what weights take loaded (D238) ---

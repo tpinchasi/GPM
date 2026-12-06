@@ -727,6 +727,27 @@ async def test_an_error_from_the_system_while_holding_is_reported_and_left_alone
     [held] = (await work.snapshot())["models"]
     assert "Permission denied" in held["error"] and not held["loaded"]
     assert Engine.holds == 1
+    assert "inputs" not in held, "an engine that says nothing of what a build takes: nothing is said"
+
+
+async def test_what_an_engine_says_a_build_takes_besides_text_is_in_the_agents_report():
+    """D282: a clip's build says from its files whether it takes a picture; the agent passes it on."""
+    from gpm_agent.models import ModelWork
+
+    class Engine:
+        name = "fake"
+        fetches_without_engine = True
+        loads_by_restart = False
+
+        async def describe(self, client):
+            return {"answers": True, "models_loaded": ["clip"],
+                    "models_on_disk": [{"tag": "clip", "size_bytes": 1, "inputs": ["image"]},
+                                       {"tag": "words", "size_bytes": 1, "inputs": []}]}
+
+    work = ModelWork(Engine(), None, free_disk_bytes=lambda: None, min_free_disk_gb=0, allow_delete=False)
+    work.desired = dataclasses.replace(work.desired, tags=("clip", "words"))
+    said = {m["tag"]: m for m in (await work.snapshot())["models"]}
+    assert said["clip"]["inputs"] == ["image"] and said["words"]["inputs"] == []
 
 
 # --- deletion: the owner's choice, inside three bounds (D40) ---

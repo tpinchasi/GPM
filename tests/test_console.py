@@ -302,12 +302,17 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         # The engine holds the build, never the logical name.
         supervisor.hosts["local-1"].resident = frozenset({f"{MODEL}-mlx"})
         host = http.get("/pool/status").json()["hosts"][0]
+        # What the build takes besides text, where the host's engine or agent says (D143, D282).
+        supervisor.hosts["local-1"].observed = {f"{MODEL}-mlx": frozenset({"image"})}
+        said = http.get("/pool/status").json()["hosts"][0]["served"][MODEL]["inputs"]
 
     served = host["served"][MODEL]
     assert served == {
         "tag": f"{MODEL}-mlx", "runtime_class": "apple-mlx", "enforces_schema": False,
         "resident": True, "available": False,  # never probed: the engine at :1 is unreachable
+        "inputs": None,  # nothing said of what it takes
     }
+    assert said == ["image"]
     assert host["residency"] == "pinned"
     assert MODEL not in host["resident"]  # what the old screen was checking, and would still call missing
 

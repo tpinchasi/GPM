@@ -14,6 +14,7 @@ from typing import Any, Iterable, Optional
 import httpx
 
 from ..config import AgentConfig
+from ..engines import INPUTS
 from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound
 
 PROTOCOL = "1"
@@ -383,6 +384,20 @@ def residency_unheard(models: Optional[dict[str, Any]], residency_of: dict[str, 
     """Whether the agent was told models' own residency (D272) and its answer does not say it back
     — an agent older than 0.43.0, which holds every model as the host's `residency` says."""
     return bool(residency_of) and isinstance(models, dict) and "residency_of" not in models
+
+
+def inputs_said(models: Optional[dict[str, Any]], tags: Iterable[str]) -> dict[str, frozenset[str]]:
+    """What each of `tags` takes besides text, where the agent says from the build's own files
+    (D143, D282) — only the inputs the pool knows; a build it says nothing of is left out, which
+    is not "nothing"."""
+    wanted, found = set(tags), {}
+    for model in (models or {}).get("models") or []:
+        if not isinstance(model, dict):
+            continue
+        said = model.get("inputs")
+        if model.get("tag") in wanted and isinstance(said, list) and all(isinstance(i, str) for i in said):
+            found[model["tag"]] = frozenset(said) & INPUTS
+    return found
 
 
 def model_trouble(models: Optional[dict[str, Any]], tags: Iterable[str]) -> Optional[str]:

@@ -58,7 +58,9 @@ never past what the request says (D262) — and is cancelled between steps when 
 they come, its memory is counted by its pixels and frames — the frames handed back counted beside
 what the GPU takes — and the first run of a size never measured here runs alone; its frames are
 encoded to a clip with PyAV, in this process, cancellable between frames. The library's own pass
-that decodes the frames, after the last step, cannot be stopped.
+that decodes the frames, after the last step, cannot be stopped. A text-to-video build whose plan
+names a pipeline built from it (D282) also starts a clip from a picture sent: that pipeline is made
+for the clip from the build's own loaded components — the same modules, no memory more.
 
 This module imports nothing from the agent: it is copied into the private environment and run
 there with `python -I`.
@@ -915,6 +917,40 @@ ENCODERS: dict[str, Callable[..., dict[str, Any]]] = {"FluxPipeline": _encode_fl
                                                       "WanPipeline": _encode_wan,
                                                       "WanImageToVideoPipeline": _encode_wan}
 
+#: Text-to-video pipelines whose family also starts a clip from a picture, and the pipeline that
+#: does, built from the loaded one for such a clip (D282) — the task's `start_picture.built_from`,
+#: held equal by a test. The agent's plan names one only for a build whose files are of a model that
+#: takes a picture that way.
+PICTURE_PIPELINES: dict[str, str] = {"WanPipeline": "WanImageToVideoPipeline"}
+
+
+def picture_pipeline_of(pipeline: Any, name: str) -> Any:
+    """The pipeline `name`, built from a loaded one's own components and settings (D282): the very
+    same modules, nothing read from disk and no memory more — as diffusers' own documentation builds
+    one pipeline from another's `components`. Not by its `from_pipe`, whose last step casts the shared
+    modules in place to one precision (float32 where none is said): the build held would change for
+    every later clip, the modules its model keeps in float32 among them."""
+    import diffusers
+
+    made = getattr(diffusers, name, None) if _IDENTIFIER.match(name) and not _NEVER.match(name) else None
+    if not isinstance(made, type):
+        raise ModelFault(f"the pipeline class {name} is not one this server builds from a loaded build")
+    components, config = dict(pipeline.components), dict(pipeline.config)
+    given: dict[str, Any] = {}
+    for key, parameter in inspect.signature(made.__init__).parameters.items():
+        if key == "self" or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            continue
+        if key in components:
+            given[key] = components[key]
+        elif key in config:
+            given[key] = config[key]
+        elif parameter.default is parameter.empty:
+            raise ModelFault(f"the build has no {key} for {name}")
+    built = made(**given)
+    if hasattr(built, "set_progress_bar_config"):
+        built.set_progress_bar_config(disable=True)
+    return built
+
 
 def _index(entry: dict[str, Any]) -> dict[str, Any]:
     with open(os.path.join(entry["path"], "model_index.json"), encoding="utf-8") as handle:
@@ -976,10 +1012,12 @@ class InTurns:
                  "callback_on_step_end": callback_on_step_end}
         return self._turn(lambda encoders: ENCODERS[self.entry["pipeline"]](encoders, prompt), asked)
 
-    def _turn(self, encode: Callable[[Any], dict[str, Any]], asked: dict[str, Any]) -> Any:
+    def _turn(self, encode: Callable[[Any], dict[str, Any]], asked: dict[str, Any],
+              drawer: Callable[[Any], Any] = lambda image: image) -> Any:
         """One turn: the image half set aside, the prompt encoded by the text half alone (`encode`),
         the text half freed, and the image half loaded again to draw from the embeddings with what
-        was `asked` — what is None left to the pipeline's own defaults."""
+        was `asked` — what is None left to the pipeline's own defaults — by what `drawer` makes of it
+        (the image half itself, or a pipeline built from it, D282)."""
         began_held = self.image is not None
         self.reached, self.whole_turn = self._held(), False
         self.image = None
@@ -999,7 +1037,7 @@ class InTurns:
             self.runtime.release()
         try:
             self.image = self.load(self.entry, self.runtime, leave_out=self.text)
-            answer = self.image(**embeds, **{name: value for name, value in asked.items() if value is not None})
+            answer = drawer(self.image)(**embeds, **{name: value for name, value in asked.items() if value is not None})
         finally:
             del embeds
         self.reached = max(self.reached, self._held())
@@ -1026,14 +1064,48 @@ class ClipInTurns(InTurns):
                  guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
                  callback_on_step_end: Any = None, output_type: Optional[str] = None) -> Any:
         """A clip drawn by the image half from the encoded prompts. Guided unless the request says
-        a guidance of 1 or less, as the pipeline itself is."""
+        a guidance of 1 or less, as the pipeline itself is. Sent a picture, a build whose plan names a
+        pipeline built from it to start from one draws with that pipeline, made from the image half
+        just loaded (D282); its prompts are encoded as they always are."""
         guided = guidance_scale is None or guidance_scale > 1
         encoding = ENCODERS[self.entry["pipeline"]]
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
                  "callback_on_step_end": callback_on_step_end, "output_type": output_type}
+        built = self.entry.get("picture_pipeline") if image is not None else None
         return self._turn(lambda encoders: encoding(encoders, prompt, negative_prompt=negative_prompt, guided=guided),
-                          asked)
+                          asked, (lambda drawing: picture_pipeline_of(drawing, built)) if built else (lambda d: d))
+
+
+class ClipFromPicture:
+    """A clip from a picture on a clip's build loaded whole (D282), called as a pipeline is: its
+    prompts encoded by the build's own pipeline, as in turns, and drawn from the embeddings by the
+    pipeline built from it. Never by the picture pipeline's own encoding: diffusers 0.43.0's cleans
+    the prompt with `ftfy`, unchecked, which the engine's set does not carry (found in review)."""
+
+    def __init__(self, loaded: Any, entry: dict[str, Any], runtime: Any) -> None:
+        if entry["pipeline"] not in ENCODERS:
+            raise ModelFault(f"the pipeline class {entry['pipeline']} has no encoding of its own here")
+        self.loaded, self.entry, self.runtime = loaded, entry, runtime
+        steps = inspect.signature(type(loaded).__call__).parameters.get("num_inference_steps")
+        #: The steps it draws in when a request names none: the build's own pipeline's default.
+        self.default_steps: Optional[int] = steps.default if steps is not None and isinstance(steps.default, int) else None
+
+    def __call__(self, prompt: str, negative_prompt: Optional[str] = None, num_inference_steps: Optional[int] = None,
+                 width: Optional[int] = None, height: Optional[int] = None, num_frames: Optional[int] = None,
+                 guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
+                 callback_on_step_end: Any = None, output_type: Optional[str] = None) -> Any:
+        guided = guidance_scale is None or guidance_scale > 1
+        inference = getattr(self.runtime, "inference", None)
+        # Without autograd, as in turns: an encoding that kept its graph would keep it through the drawing.
+        with inference() if inference is not None else contextlib.nullcontext():
+            embeds = ENCODERS[self.entry["pipeline"]](self.loaded, prompt, negative_prompt=negative_prompt,
+                                                       guided=guided)
+        asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
+                 "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
+                 "callback_on_step_end": callback_on_step_end, "output_type": output_type}
+        drawing = picture_pipeline_of(self.loaded, self.entry["picture_pipeline"])
+        return drawing(**embeds, **{name: value for name, value in asked.items() if value is not None})
 
 
 class ModularDrawing:
@@ -1354,11 +1426,18 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             "width": width, "height": height, "seed": seed, "steps": steps, "seconds": round(seconds, 3)}
 
 
+def _requires_picture(entry: dict[str, Any]) -> bool:
+    """Whether a build starts every clip from a picture: its own pipeline does (D262). One that
+    starts from a picture only by a pipeline built from it (D282) takes one or none."""
+    return bool(entry.get("start_picture")) and not entry.get("picture_pipeline")
+
+
 def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
     """The made-up input a build is warmed up with: its task's, and for a pipeline that starts
-    from a picture — which it requires — a plain one of the warm-up's size (D262)."""
+    from a picture — which it requires — a plain one of the warm-up's size (D262). A build that
+    takes a picture by a pipeline built from it is warmed up from words, by its own (D282)."""
     inputs = WARM_UPS[entry["task"]]
-    if entry.get("start_picture"):
+    if _requires_picture(entry):
         from PIL import Image
 
         inputs = {**inputs, "image": Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))}
@@ -2314,6 +2393,12 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         raise ModelFault(f"{tag}: the plan's deadline is not a number of seconds up to {MOST_DEADLINE_S:.0f}")
     if not isinstance(entry.get("start_picture", False), bool):
         raise ModelFault(f"{tag}: the plan says whether it starts from a picture by something other than true or false")
+    built = entry.get("picture_pipeline")
+    if built is not None and (entry["task"] != TEXT_TO_VIDEO or entry.get("start_picture") is not True
+                              or built != PICTURE_PIPELINES.get(name)):
+        # Only the pipeline this server builds from the build's own, for a clip's build that takes a
+        # picture (D282): never a class the plan chose.
+        raise ModelFault(f"{tag}: not a pipeline this server builds from {name} to start a clip from a picture")
     if entry["task"] == TEXT_TO_VIDEO:
         missing = encoder_missing()
         if missing:
@@ -3172,7 +3257,7 @@ class Server:
         its frames' own memory beside the GPU's; run alone where its size was never measured here."""
         if checked.get("image") is not None and not build.entry.get("start_picture"):
             raise BadInput("this build takes no picture to start from")
-        if checked.get("image") is None and build.entry.get("start_picture"):
+        if checked.get("image") is None and _requires_picture(build.entry):
             raise BadInput("this build makes a clip from a picture: send `image`")
         pixels, frames = int(checked["width"]) * int(checked["height"]), int(checked["frames"])
         while True:
@@ -3194,7 +3279,12 @@ class Server:
                 if isinstance(build.pipeline, InTurns):
                     build.pipeline.taken()  # a turn's reading is this request's only if it runs one
                 before = self._allocated()
-                answer = text_to_video(build.pipeline, checked, self.runtime, step)
+                pipeline, built = build.pipeline, build.entry.get("picture_pipeline")
+                if built and checked.get("image") is not None and not isinstance(pipeline, InTurns):
+                    # Loaded whole: its prompts encoded by its own pipeline, the clip drawn by the one
+                    # built from it (D282). In turns, the build does both itself each turn.
+                    pipeline = ClipFromPicture(pipeline, build.entry, self.runtime)
+                answer = text_to_video(pipeline, checked, self.runtime, step)
                 answered = True
                 return answer
             finally:
@@ -3408,6 +3498,10 @@ class Server:
                     row["peak_bytes"] = build.peak
                 if build.error and not build.loaded:
                     row["error"] = build.error
+                if build.fault is None and build.entry.get("task") == TEXT_TO_VIDEO:
+                    # What a clip's build takes besides text, from the plan applied (D143, D282): the
+                    # pool sends a clip with a picture only to a build that takes one.
+                    row["inputs"] = ["image"] if build.entry.get("start_picture") else []
                 rows.append(row)
             # Every request in the server, a build set aside by a new plan included (D281).
             busy = sum(build.busy for build in [*self.builds.values(), *self._retiring])

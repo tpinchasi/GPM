@@ -658,8 +658,12 @@ A request's path is its **kind** — chat, embeddings, transcription, ranking, p
 the kinds its catalog variant lists in `serves` (unset: chat and embeddings). A request carrying a
 picture or sound goes to a build whose `inputs` list it, else to one that states nothing; a build
 whose list leaves it out is never used. That is the structured-output guard's three-valued rule
-(§4.1), for every input. On hosts whose engine can say what a build accepts — Ollama, per version —
-dispatch narrows the declaration by what the host reports.
+(§4.1), for every input. On hosts whose engine can say what a build accepts — Ollama, per version;
+the `pytorch` engine's text-to-video builds, whose server says through the agent, from the plan it
+applied, whether each takes a picture to start a clip from (D282) — dispatch narrows the declaration by what the host
+reports. A video job carrying a picture that no ready machine's build of its model takes, where no
+machine the pool could rent would take it, is refused `400 input_not_accepted` when it is asked for
+rather than queued; a job no machine takes for now waits in the queue as any job does.
 
 ```yaml
 catalog:

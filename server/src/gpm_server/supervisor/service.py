@@ -2194,11 +2194,16 @@ class Supervisor:
     async def _observe_inputs(self, host: SupervisedHost) -> None:
         """Ask the engine what each of this host's builds takes, where it can say (D143) — when
         the builds change, and every ten minutes, which is how an engine upgraded in place is
-        noticed. Never on the request path: the router reads what is published here."""
-        ask = getattr(self.engine_for(host), "observed_inputs", None)
-        if ask is None:
-            return
+        noticed. Never on the request path: the router reads what is published here. An engine
+        whose agent says what it holds says this too, where it can (D282): taken from the agent's
+        last report on every probe, as what it holds is."""
+        engine = self.engine_for(host)
+        ask = getattr(engine, "observed_inputs", None)
         tags = frozenset(v.tag for variants in host.variants.values() for v in variants) & (host.available | host.resident)
+        if ask is None:
+            if getattr(engine, "residency_from_agent", False):
+                host.observed = agents.inputs_said(host.agent.models if host.agent else None, tags)
+            return
         if tags == host.observed_for and time.monotonic() - host.observed_at < 600:
             return
         try:
