@@ -414,6 +414,63 @@ def test_speech_in_a_samples_voice_is_read_from_a_private_file_removed_after(mon
     assert out["seed"] == 7 and out["sample_rate"] == RATE and out["audio_seconds"] == 0.1
 
 
+def test_a_samples_hebrew_transcript_is_read_to_the_model_in_latin_letters_as_the_text_is(monkeypatch):
+    """D287: the package continues the sample's speech from its transcript into the text, so a
+    Hebrew transcript is handed over as the text is — in Latin letters, the step run on it — never
+    in Hebrew letters beside a text in Latin ones."""
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    inputs = spoken({"text": "שלום", "voice_sample": b64(wav()), "voice_sample_text": " עולם, hi "})
+    pytorch_server.text_to_speech(loaded, inputs, None, lambda: None)
+    call = loaded.model.calls[-1]
+    assert loaded.hebrew.calls == ["שלום", "עולם, hi"], "the step ran on the text and on the transcript"
+    pointed = "".join(c + VOWEL if "א" <= c <= "ת" else c for c in "עולם, hi")
+    assert call["sample_text"] == pytorch_server.hebrew_in_latin(pointed, True) == "Avalamá, hi"
+    assert not re.search("[\u0590-\u05ff]", call["sample_text"] + call["text"]), "no Hebrew reaches the model"
+
+
+@pytest.mark.parametrize("transcript", [" Good morning ", "שָׁלוֹם"])
+def test_a_transcript_with_no_unpointed_hebrew_does_not_run_the_step(monkeypatch, transcript):
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    inputs = spoken({"text": "Hello", "voice_sample": b64(wav()), "voice_sample_text": transcript})
+    pytorch_server.text_to_speech(loaded, inputs, None, lambda: None)
+    assert loaded.hebrew.calls == []
+    assert loaded.model.calls[-1]["sample_text"] == {" Good morning ": "Good morning", "שָׁלוֹם": "Shalóm"}[transcript]
+
+
+def test_a_hebrew_transcript_beside_english_text_leaves_the_answers_hebrew_about_the_text(monkeypatch):
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    out = pytorch_server.text_to_speech(
+        loaded, spoken({"text": "Hello", "voice_sample": b64(wav()), "voice_sample_text": "שלום"}), None, lambda: None)
+    assert out["hebrew"] is False and loaded.hebrew.calls == ["שלום"]
+
+
+def test_a_transcripts_reading_is_a_place_the_request_may_be_stopped(monkeypatch):
+    """The step's pointing of the transcript calls back first, as the text's does: a request stopped
+    then is stopped before the transcript is pointed (D287)."""
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    seen = []
+
+    def step():
+        seen.append(list(loaded.hebrew.calls))
+
+    pytorch_server.text_to_speech(
+        loaded, spoken({"text": "Hello", "voice_sample": b64(wav()), "voice_sample_text": "שלום"}), None, step)
+    assert seen[0] == [], "called back before the transcript is pointed"
+
+
+def test_a_build_without_the_hebrew_step_hands_a_hebrew_transcript_over_trimmed(monkeypatch):
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking(hebrew=False)
+    pytorch_server.text_to_speech(
+        loaded, spoken({"text": "Hello", "voice_sample": b64(wav()), "voice_sample_text": " שלום לך "}), None,
+        lambda: None)
+    assert loaded.model.calls[-1]["sample_text"] == "שלום לך"
+
+
 def test_a_built_in_voice_is_its_seed_and_any_other_name_is_refused(monkeypatch):
     stand_in_soundfile(monkeypatch)
     loaded = speaking()

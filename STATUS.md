@@ -57,21 +57,26 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **Reference pictures for a clip, on Wan 2.1 VACE 14B, built against fakes** (D284, gpm-agent
-  0.49.0, gpm-server 0.101.0, 2026-12-06, branch `feat/vace-reference-video` on main 8ec3b96,
-  committed locally, not pushed; the owner: reference-to-video at the best quality — particular
-  people from photos placed into a new scene). `POST /v1/videos` takes `reference_images` (1 to 3
+- **Reference pictures for a clip, on Wan 2.1 VACE 14B, merged untried** (D284, #190, gpm-agent
+  0.49.0, gpm-server 0.101.0, 2026-12-06; the owner: reference-to-video at the best quality — particular
+  people from photos placed into a new scene). **The 14B build cannot load on the Mac**: by the agent's
+  own rule its image half (transformer 34.7 GB + VAE 0.5 GB as stored) needs 35.2 × 1.10 + 3.2 = 42.0 GB,
+  over the 40.2 GB Metal budget before any reserve, so it is refused before download whatever the
+  reserve; the owner chooses (open decisions). `POST /v1/videos` takes `reference_images` (1 to 3
   pictures: `data:` addresses in JSON, file parts in a form), and the router now holds every job
   picture to the size its header says (16 MP, 8:1; a reference at least 16 px on its shorter side).
   The `text-to-video` task lists `WanVACEPipeline` (in turns only: its own prompt cleaning needs
   `ftfy`, so its prompts are encoded by `WanPipeline` built from its text half); the agent reports
   `inputs: ["reference_images"]`, the router sends reference jobs only there or answers `400
-  input_not_accepted`, and each reference is counted as four more frames drawn. **Memory, first**:
-  the owner's build (`tpinchasi/wan21-vace-14b-bf16`, 46.6 GB; transformer 34.7 GB as stored) has an
-  image half estimated at about 38–42 GB against the Mac's 38.2 GB past the 2 GB reserve, so the agent
-  may refuse it before download (`does_not_fit`); the owner decides what to do then (a smaller
-  reserve on that agent, a smaller build, or a rented machine). Next: review, push and merge on the
-  owner's word; then the live check under "Not yet run on real hardware".
+  input_not_accepted`, and each reference is counted as four more frames drawn. Next: the live check
+  under "Not yet run on real hardware", on whichever build the owner picks.
+
+- **Ollama's `/api/ps` under-reports a Gemma 4 build's memory** (found 2026-12-06 in the smoke run):
+  Ollama 0.40.21 runs these builds in a `llama-server` runner and reports 0.65 GB for Gemma 4 E4B and
+  0.97 GB for Gemma 4 26B-A4B, while the runners' resident memory is 3.9 GB and 17.9 GB (Qwen4's 22.3 GB
+  is reported right). D274's `freed_bytes` is read from `/api/ps`, so make-room (D273) would count too
+  little freed by unloading such a build; anything else sized from `/api/ps` is suspect for it. To
+  look into: read the runner's memory where `/api/ps` is short, or say so in the answer.
 
 - **Wan 2.2 TI2V-5B animates a photo too, from the same loaded build, built against fakes** (D282,
   gpm-agent 0.47.0, gpm-server 0.99.0, 2026-12-06, branch `feat/wan-photo-to-video`, committed
@@ -343,6 +348,7 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Open owner decisions
 
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
+- **VACE 14B** (2026-12-06): it cannot load on the Mac (42.0 GB by the agent's rule against a 40.2 GB Metal budget, before any reserve). Choices: Wan 2.1 VACE 1.3B (~19 GB download, fits; weaker faces, 22 % vs 65 % on OpenS2V), a rented 48 GB card under a capped lease, or raising macOS's GPU limit (`sysctl iogpu.wired_limit_mb`, needs sudo, resets at reboot, leaves little for the rest of the machine).
 - **S23–S25** (2026-12-04): which of the three to build first; downloading Qwen3.5-4B and MiniCPM-V for S23's comparison; the dollar cap for S25's rental check (set when it is run).
 - **Checking a container image before money is spent on it** (asked 2026-11-30). Today a container
   build is checked as text only; a rented host is ready when `GET /health` answers, and a failed
@@ -368,7 +374,8 @@ Built and tested against fakes only. Each would be checked on the smallest case 
 
 - **D284 (reference pictures for a clip, Wan 2.1 VACE 14B):** the pipeline, the encoding pipeline
   built from its text half, and the memory count of references as frames have run only against
-  fakes. To check on the Mac, idle, other models unloaded, after asking the owner (the build is over
+  fakes. The owner's 14B build cannot load on the Mac (open decisions); the steps below hold for the
+  build chosen. To check on the Mac, idle, other models unloaded, after asking the owner (the build is over
   half the machine's memory): catalogue the build `on_demand` (`engine: pytorch`, `task:
   text-to-video`, `dtype: bfloat16`, weights `tpinchasi/wan21-vace-14b-bf16` @ `c5a0aa4…`) and see
   first whether the agent plans it in turns or refuses it before download (`does_not_fit` with its
@@ -485,6 +492,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **#192 pushed** (D287) at the owner's word ("push"): every check green, not merged — the merge waits for the owner's word. **VACE 14B sized**: 42.0 GB by the agent's rule against the Mac's 40.2 GB Metal budget, so it is refused before download at any reserve; not downloaded; the choice is the owner's. **Qwen4 vs Gemma 4 smoke run** (owner: "if no test will be running, yes"; harness outside the repo, `~/gpm-bench`; through the pool, cache off, thinking off, VoxCPM2 unloaded first by the agent's verb): `gemma4:26b-a4b-it-qat` (15.6 GB) added to `mac-gemma` in the live pool; 20 items each (12 AlephBench Hebrew, one 20k-token Hebrew needle, 3 hand-written Hebrew, 4 English) — Qwen4 35B-A3B q4 17/20, Gemma 4 26B-A4B 17/20 read by eye (too few to rank); streamed, Gemma 26B 74 tok/s in both languages, Qwen4 29 (Hebrew) and 35 (English); both found the needle at 20–21k tokens (Ollama's context 32,768); `reasoning_effort: "none"` held for both; Qwen4 held 22.3 GB, not its 37 GB file; no swap growth. Found: Ollama's `/api/ps` under-reports Gemma 4 builds' memory (next actions) |
+| 2026-12-06 | **#191 merged** (D286, gpm-agent 0.49.1; every check green). **D287 built** (gpm-agent 0.49.2): a registered voice's transcript is read to VoxCPM2 as the text is — a Hebrew one in Latin letters — since the package continues the sample's speech from it; both of the owner's voices carry a Hebrew transcript (gpm-chat's Voices dialog requires one), so the model was continuing from a script it never reads, a likely cause of the French-like accent they heard. Review found no bug; its test gaps are filled and its named limits added (an answer the pool kept before the upgrade replays the old accent for as long as it is kept). **gpm-chat** committed 711d8f9: gender per sentence for speech (`to`, `speaker`), a once-per-turn reminder when a tool is named but not called, and `evals/tool_use.py` — 24/32 on gemma-4-e4b, 4 more waiting on D286's deploy, the guard firing on none; its review's false positives fixed |
 | 2026-12-06 | **#189 merged** (D285) and the pool restarted on main 8ec3b96 while idle (gpm-server 0.100.0, gpm-agent 0.48.0; every enabled host ready). **Live**: a 1-second Wan 2.2 5B clip from a photo (D282) — frame 0 the photo, the fox walks out of the snow — in 693 s with the load; a words clip after it on the same load in 633 s; free memory dipped to 22 % at the decode. **#190 merged** (D284, reference pictures for clips on a Wan 2.1 VACE build; gpm-agent 0.49.0, gpm-server 0.101.0; CI's one failure the known flake `test_console_renting_gaps`, green on re-run; not yet run on real hardware). **D286 built** (gpm-agent 0.49.1): four Latin-reading rules fixed after the owner heard "אהבת חיי" as "ahavát khayá" — a last yud after a yud with a vowel (khayái), a segol's yud before -ךָ/-הָ (alékha), a shva spoken before the same letter and as the second after a bare hiriq (mearbevím, tishmeí, sifrekhá), a last unmarked vav after a letter with no vowel (hitpalelú, was "hitpállv"); found by reading through the pool and printing Phonikud's per-letter classes with the pool's own step code. The owner also hears a French-like accent: VoxCPM2 is not trained on Hebrew, and their registered voice has no transcript, so it clones the timbre only — a listening set (stress-mark styles × two voices) is next, and gpm-chat is getting per-sentence gender for speech, a guard for a tool named but not called, and a tool-use eval |
 | 2026-12-06 | **D284 built against fakes** (gpm-agent 0.49.0, gpm-server 0.101.0; worktree branch `feat/vace-reference-video`, rebased on main 8ec3b96 after #187, #188 and #189 merged, committed locally, not pushed). Read in diffusers 0.43.0's source: `WanVACEPipeline` takes `reference_images`, letterboxes each onto a white canvas of the clip's size and draws it as one latent frame (four frames) ahead of the clip's, dropped before decoding; its prompt cleaning calls `ftfy` unconditionally, which the engine's set does not carry. Built: `reference_images` on `/v1/videos` (JSON list or form files, 1–3, header-read size bounds in the router, `input_reference` held to them too), the task's `reference_pictures` list and `images` input, the agent's `reference_pictures` plan field and `inputs: ["reference_images"]`, prompts encoded by `WanPipeline` built from the text half (in turns only), memory keyed by frames drawn, routing and `400 input_not_accepted`, the console's *reference pictures*. Found while sizing: the owner's 14B build may not fit the Mac in turns (image half about 38–42 GB against 38.2 GB). No SDK change (the client has no video method). An independent review found no bug; fixed from it: the router refuses animated PNG/WebP and the engine reads a phone JPEG's first image (MPF) instead of refusing it, the warm-up runs one plain reference, the control API keeps `reference_images` out of catalogue `inputs`, wording; not doable here: running the real pipeline with random weights (no library may be fetched). |
 | 2026-12-06 | **#187 merged** (D282, photo animation; gpm-agent 0.47.0, gpm-server 0.99.0) and **#188 merged** (D283; gpm-server 0.100.0). **gpm-chat** committed 270aea5 and restarted while idle: the Latin the voice reads shown in the speak step, an "address me as" setting that points gendered second-person words, text cleaned before speech. **The speech pauses** measured: VoxCPM2's own, 0.7–1.5 s in mid-sentence when reading Hebrew in Latin letters. **D285 built** (gpm-agent 0.48.0): the `pytorch` server shortens every silence inside a speech longer than 0.35 s to 0.35 s; checked offline on the measured answers (10.7 s → 8.0 s). |
