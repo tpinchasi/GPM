@@ -218,6 +218,28 @@ class Speech:
     affinity: Optional[str] = None
 
 
+@dataclasses.dataclass
+class ReadAs:
+    """What `read_as()` returns (D280): how the pool's speech reads a text aloud — `text`, what the
+    speech model is handed (Hebrew in Latin letters with its stress, where the build has its Hebrew
+    step; any other text as sent) — and whether the Hebrew step read it. No speech is made."""
+
+    text: str
+    hebrew: bool
+    #: The text as sent.
+    input: str
+    served_model: Optional[str] = None
+    host: Optional[str] = None
+    runtime_class: Optional[str] = None
+    wait_s: Optional[float] = None
+    cost_usd: Optional[float] = None
+    route: Optional[str] = None
+    substituted_for: Optional[str] = None
+    cached: bool = False
+    cached_locally: bool = False
+    affinity: Optional[str] = None
+
+
 #: The two request shapes a pool can speak, and where each keeps its paths and its answer.
 #:
 #: `openai` is what both shipped engines serve, so it is what these convenience methods use by
@@ -582,6 +604,18 @@ def _speech_from_response(response: httpx.Response) -> Speech:
     return Speech(audio=response.content, content_type=response.headers.get("content-type"), **_facts(response))
 
 
+def _read_as_from_response(response: httpx.Response) -> ReadAs:
+    response.raise_for_status()
+    data = response.json()
+    return ReadAs(text=data["read_as"], hebrew=bool(data.get("hebrew")), input=data.get("input", ""),
+                  **_facts(response))
+
+
+def _read_as_body(model: str, text: str, voice: Optional[str], extra: dict) -> dict[str, Any]:
+    return {"model": model, "input": text, **({"voice": voice} if voice is not None else {}), **extra,
+            "read_as": True}
+
+
 def _speech_body(model: str, text: str, voice: str, format: str, speed: Optional[float], extra: dict) -> dict[str, Any]:
     body: dict[str, Any] = {"model": model, "input": text, "voice": voice, "response_format": format, **extra}
     if speed is not None:
@@ -904,6 +938,18 @@ class PoolClient:
                                      headers=headers)
         return _speech_from_response(response)
 
+    def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
+                priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None,
+                **extra: Any) -> ReadAs:
+        """How `speech()` would read `text` aloud, without speaking it (D280): the text the speech
+        model is handed — Hebrew in Latin letters with its stress, where the model's build has its
+        Hebrew step — and whether that step read it. Free; never kept by the pool or this client's
+        cache. `voice` and `extra` are held to the rules speech is; a model only a hosted API
+        speaks is answered with `text` unchanged."""
+        headers = self._headers(session_id, priority, keep_on, substitute)
+        response = self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra), headers=headers)
+        return _read_as_from_response(response)
+
     def realtime(self, model: str) -> tuple[str, dict[str, str]]:
         """Where to open a live voice session (S21) — the pool's WebSocket address for `model`, and
         the headers to open it with — for the WebSocket library of the app's choosing. The session
@@ -1128,6 +1174,15 @@ class AsyncPoolClient:
         response = await self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
                                            headers=headers)
         return _speech_from_response(response)
+
+    async def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
+                      priority: Optional[str] = None, keep_on: Optional[str] = None,
+                      substitute: Optional[bool] = None, **extra: Any) -> ReadAs:
+        """See `PoolClient.read_as`."""
+        headers = await self._headers(session_id, priority, keep_on, substitute)
+        response = await self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra),
+                                           headers=headers)
+        return _read_as_from_response(response)
 
     def realtime(self, model: str) -> tuple[str, dict[str, str]]:
         """See `PoolClient.realtime`."""

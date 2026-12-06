@@ -124,6 +124,13 @@
           "hebrew": "whether the Hebrew step read the text: each word the app pointed kept as it pointed it, every other word given its vowels and stress, then all written in Latin letters with its stress",
           "watermarked": "always true",
           "seconds": "number"
+        },
+        "read_as": {
+          "about": "Asked with `\"read_as\": true` among the inputs (D280): no speech, no audio — the text the build would hand its model, from its Hebrew step alone, and never behind a generation running. The other inputs are held to the shape above.",
+          "outputs": {
+            "read_as": "the text the model would read: Hebrew in Latin letters with its stress where the build has its Hebrew step, any other text as sent with its runs of spaces made one",
+            "hebrew": "whether the Hebrew step read the text"
+          }
         }
       }
     }

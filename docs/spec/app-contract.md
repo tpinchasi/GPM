@@ -175,6 +175,24 @@ is unchanged). A `pytorch` text-to-speech build answers OpenAI's `POST /v1/audio
   text with the app's marks taken out (D267, D279). So an app may point only the words it must
   decide — לָךְ (to a woman) where the step would guess לְךָ (to a man) — and leave the rest. What
   the app sent is what the pool keys its answers on.
+- **`"read_as": true`** (a GPM field; D280) asks how the text would be read aloud instead of the
+  speech: answered `200 application/json`
+  `{"object": "speech.read_as", "model", "input", "read_as", "hebrew"}` — `input` the text as sent,
+  `read_as` the text the speech model is handed (Hebrew in Latin letters with its stress where the
+  build has the Hebrew step; any other text as sent, its runs of spaces made one), `hebrew` whether
+  the step read it. Only the Hebrew step runs: no speech, no audio, no watermark. Asked of a build
+  here, the request is held to the same rules as speech — its other fields, its voice (opened as
+  above, its sample never sent), its 500 characters, a stream refused. `read_as` is `true` or
+  `false` (`false` is speech), anything else `400 invalid_field` (leave it out for speech: a `false` is passed to a hosted API as
+  sent, as `seed` is). It is asked of the model's builds on the pool's own machines
+  alone; **a model only a hosted API speaks is answered by the pool itself**, with `read_as` the
+  text unchanged and `hebrew` false — a hosted API is given the text as written — no hosted API
+  asked, its text checked to be text and a stream refused, nothing else judged. Free; never kept in the answer cache, nor by the SDK's own (`PoolClient.read_as`).
+  *Named limits*: a model served here and by a hosted API is answered by the build here, though its
+  speech may come from the hosted API; and in the router it takes one of the host's workers as any
+  request does, so on a host of one worker it waits for a speech or clip running there — the build's
+  own server never makes it wait on a generation, but refuses it (`503`) for Hebrew without marks
+  while a clip of a size not yet measured runs alone there, as it refuses every request then.
 - Free per request: held and charged nothing.
 
 **Pictures and sound travel inside the request.** A chat message may carry an image (an

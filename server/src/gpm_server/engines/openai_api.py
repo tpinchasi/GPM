@@ -340,8 +340,10 @@ def pictures_sent_in(fields: dict[str, Any]) -> int:
 IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "partial_images", "images", "mask",
                           "response_format"})
 #: The fields the pool reads from a speech request — and those a speech build's translation
-#: carries (D269): the voice, above all, is read once, so no two readers hear different ones.
-SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format", "voice", "response_format", "seed"})
+#: carries (D269): the voice, above all, is read once, so no two readers hear different ones. And
+#: `read_as` (D280), the pool's own: whether the answer is the speech or how its text is read.
+SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format", "voice", "response_format", "seed",
+                           "read_as"})
 #: The most pictures one request may ask for: OpenAI's limit, and the most any provider documents.
 MOST_PICTURES = 10
 #: The pictures an edit may carry: OpenAI's limit of 16, and its mask.
@@ -465,8 +467,11 @@ def speech_facts(body: bytes) -> RequestFacts:
         speed = 1.0
     if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not SLOWEST_SPEED <= speed <= FASTEST_SPEED:
         raise InvalidField("speed", f"a number from {SLOWEST_SPEED} to {FASTEST_SPEED}")
+    read_as = fields.get("read_as", False)
+    if not isinstance(read_as, bool):
+        raise InvalidField("read_as", "true or false")
     return RequestFacts(model=model, kind=SPEECH, stream=fields.get("stream_format") == "sse",
-                        characters=len(text), speed=float(speed))
+                        characters=len(text), speed=float(speed), read_as=read_as)
 
 
 def is_form(content_type: str) -> bool:

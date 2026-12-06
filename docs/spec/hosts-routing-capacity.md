@@ -762,6 +762,8 @@ catalog:
   `format` (`mp3`, `opus`, `wav`, `flac`, `pcm`), and the router's `voice_sample` (WAV, FLAC or MP3,
   ≤ 16 MB, 1–60 s, bounded from its header before it is decoded) with its transcript. A request runs
   to the task's 300 s; what the build holds and what a request takes are measured per build (D233).
+  A request asked with `"read_as": true` is answered with the text the build would hand its model
+  and runs its Hebrew step alone, waiting on no generation (D280).
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part
   a repository is, from the task's roles; unset, `main`. Text to image takes one repository

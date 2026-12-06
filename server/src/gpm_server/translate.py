@@ -861,6 +861,9 @@ REGISTERED_VOICE = re.compile(r"^voice_[0-9a-f]{32}$")
 #: Speech fields that need nothing carried when they say this.
 _SPEECH_DEFAULTS = {"stream_format": ("audio",), "instructions": ("",)}
 _SPEECH_HARMLESS = frozenset({"user"})
+#: What a speech request asked with `"read_as": true` is answered as (D280): JSON, not audio.
+READ_AS_OBJECT = "speech.read_as"
+READ_AS_MEDIA_TYPE = "application/json"
 
 
 def _speech_max_characters() -> int:
@@ -928,8 +931,12 @@ def speech_to_build_request(body: bytes, *, lenient: bool = False,
         missing.add(f"response_format {kind!r} (a build here writes {', '.join(SPEECH_MEDIA_TYPES)}; "
                     f"dropped, it answers in {SPEECH_DEFAULT_FORMAT})")
         inputs["format"] = SPEECH_DEFAULT_FORMAT
+    read_as = asked.get("read_as", False)
+    if not isinstance(read_as, bool):
+        raise ValueError("`read_as` is true or false")
     for key, value in asked.items():
-        if key in ("model", "input", "voice", "response_format", "stream_format") or key in _SPEECH_HARMLESS:
+        if key in ("model", "input", "voice", "response_format", "stream_format", "read_as") \
+                or key in _SPEECH_HARMLESS:
             continue
         if key == "speed" and value is not None:
             inputs["speed"] = value  # its range is read with the request's facts, as OpenAI's is
@@ -959,10 +966,35 @@ def build_to_speech_response(body: bytes) -> tuple[bytes, str]:
     return audio, SPEECH_MEDIA_TYPES[outputs["format"]]
 
 
+def read_as_answer(model: Any, text: str, read_as: str, hebrew: bool) -> bytes:
+    """How a speech request's text is read aloud (D280): `input` as the app sent it, `read_as` the
+    text the speech model reads, and whether the Hebrew step read it."""
+    return _dumps({"object": READ_AS_OBJECT, "model": model, "input": text, "read_as": read_as, "hebrew": hebrew})
+
+
+def read_as_written(body: bytes) -> bytes:
+    """A request asked with `"read_as": true` for a model no build on the pool's own machines
+    serves (D280): answered by the pool, with the text as written — a hosted API is given it so —
+    and `hebrew` false, no host and no hosted API asked. Its text is held as a speech request's is;
+    a stream of events is refused, as for speech; what else it carries is the hosted API's to
+    judge, and none is asked."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("the body is not a JSON object")
+    if asked.get("stream_format") not in (None, "audio"):
+        raise Unsupported(["stream_format (how a text is read aloud is answered whole)"])
+    text = asked.get("input")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("`input` is the text to speak")
+    return read_as_answer(asked.get("model"), text, text, False)
+
+
 class SpeechTranslation:
     """One request on OpenAI's speech path carried to a speech build, and back (D269). The router
     opens a registered voice before the host is chosen and gives it here (`speaks_in`); the type
-    of the answer is the format the build wrote."""
+    of the answer is the format the build wrote. A request asked with `"read_as": true` (D280) is
+    carried with the same inputs less a registered voice's sample — the text alone is read — and
+    answered in JSON: how the build reads its text, not the speech."""
 
     source_path = SPEECH_PATH
     target_path = BUILD_SPEECH_PATH
@@ -973,6 +1005,8 @@ class SpeechTranslation:
         self.include_usage = False
         self.media_type: Optional[str] = None
         self._sample: Optional[dict[str, Any]] = None
+        #: The request's own `model` and `input`, where it asks how its text is read (D280).
+        self._read_as: Optional[tuple[Any, str]] = None
 
     def speaks_in(self, sample: bytes, transcript: Optional[str]) -> None:
         """The registered voice's sample, as the router opened it with the request's key (D254)."""
@@ -981,11 +1015,31 @@ class SpeechTranslation:
 
     def request(self, body: bytes) -> bytes:
         out, self.dropped = speech_to_build_request(body, lenient=self.lenient, sample=self._sample)
+        carried = json.loads(out)
+        asked = json.loads(body)
+        if asked.get("read_as") is True:
+            # Held to the same rules as speech, then sent without the voice's sample: only the text
+            # is read, and the sample would be megabytes for nothing. Asked among the inputs, which
+            # an engine's server before gpm-agent 0.46.0 refuses as one it does not know: never
+            # taken for speech there.
+            for key in ("voice_sample", "voice_sample_text"):
+                carried["inputs"].pop(key, None)
+            carried["inputs"]["read_as"] = True
+            self._read_as = (asked.get("model"), asked["input"])
+            self.media_type = READ_AS_MEDIA_TYPE
+            return _dumps(carried)
         # Said before the answer comes: a whole answer read as a stream has its headers sent first.
-        self.media_type = SPEECH_MEDIA_TYPES[json.loads(out)["inputs"]["format"]]
+        self.media_type = SPEECH_MEDIA_TYPES[carried["inputs"]["format"]]
         return out
 
     def response(self, body: bytes) -> bytes:
+        if self._read_as is not None:
+            answer = json.loads(body)
+            outputs = answer.get("outputs") if isinstance(answer, dict) else None
+            if not isinstance(outputs, dict) or not isinstance(outputs.get("read_as"), str) \
+                    or not isinstance(outputs.get("hebrew"), bool):
+                raise ValueError("the build's answer says nothing of how it reads the text")
+            return read_as_answer(self._read_as[0], self._read_as[1], outputs["read_as"], outputs["hebrew"])
         audio, media_type = build_to_speech_response(body)
         if media_type != self.media_type:
             raise ValueError("the build wrote another format than the one asked for")

@@ -18,7 +18,10 @@ plan again whenever the agent rewrites it, and answers
   refused on this path (D268);
 - `POST /v1/speech` — the same body, for a speech build alone (S24): text read aloud, in a voice
   of the build's own or one from a voice sample the router set from a registered voice, every
-  output marked by the build's watermark before it is encoded (D266, D268).
+  output marked by the build's watermark before it is encoded (D266, D268). With `"read_as": true`
+  among its inputs it answers `{"model", "outputs": {"read_as", "hebrew"}}` instead: the text the build would hand
+  its model (its Hebrew in Latin letters with its stress), from its Hebrew step alone — no speech,
+  no audio, and no wait on a generation running (D280).
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -1873,22 +1876,28 @@ class HebrewVowels:
     say how the text is read aloud, in the marks Phonikud's own package writes: ole (U+05AB) on a
     letter whose vowel is stressed, and meteg (U+05BD) on a letter whose shva is spoken — only on a
     shva, where Phonikud's writes it wherever its head says so. Nothing else of the text is changed.
-    The head's third output (a prefix's end) is not written."""
+    The head's third output (a prefix's end) is not written.
+
+    One text at a time: a request that asks only how its text is read (D280) runs it beside the
+    build's speech, which runs it too, and the two take turns here — for the step alone, never for
+    the speech."""
 
     def __init__(self, model: Any, tokenizer: Any, torch: Any, device: str, vowels: list[str]) -> None:
         self.model, self.tokenizer, self.torch, self.device, self.vowels = model, tokenizer, torch, device, vowels
+        self.turn = threading.Lock()
 
     def __call__(self, text: str) -> str:
         torch = self.torch
-        encoded = self.tokenizer.encode(text)
-        offsets = list(encoded.offsets)
-        ids = torch.tensor([encoded.ids], dtype=torch.long, device=self.device)
-        with torch.inference_mode():
-            vowel_logits, shin_logits, read_logits = self.model(
-                {"input_ids": ids, "attention_mask": torch.ones_like(ids), "token_type_ids": torch.zeros_like(ids)})
-        vowels, dots = vowel_logits.argmax(-1)[0].tolist(), shin_logits.argmax(-1)[0].tolist()
-        # Each of the head's outputs is a logit, said where it is above 0 — Phonikud's own reading.
-        read = (read_logits[0] > 0).tolist()
+        with self.turn:
+            encoded = self.tokenizer.encode(text)
+            offsets = list(encoded.offsets)
+            ids = torch.tensor([encoded.ids], dtype=torch.long, device=self.device)
+            with torch.inference_mode():
+                vowel_logits, shin_logits, read_logits = self.model(
+                    {"input_ids": ids, "attention_mask": torch.ones_like(ids), "token_type_ids": torch.zeros_like(ids)})
+            vowels, dots = vowel_logits.argmax(-1)[0].tolist(), shin_logits.argmax(-1)[0].tolist()
+            # Each of the head's outputs is a logit, said where it is above 0 — Phonikud's own reading.
+            read = (read_logits[0] > 0).tolist()
         out, at = [], 0
         for index, (start, end) in enumerate(offsets):
             if end - start != 1 or start < at:
@@ -2051,44 +2060,61 @@ def encode_speech(samples: Any, rate: int, kind: str) -> tuple[bytes, int]:
     return out.getvalue(), rate
 
 
-def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
-    """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
-    `voice_sample` where the router set one — written to a private directory for the package to
-    read, and removed after. Where the build has its Hebrew step, a text with Hebrew letters is
-    first given its vowels, stress and spoken shvas in every word the app wrote no mark on (D267,
-    D279), and its Hebrew — each word as the step or the app pointed it — written in Latin letters
-    with its stress (D275); then
-    spoken, brought to the speed asked, **always marked** with the
-    build's watermark — no input or setting goes around it (D266) — and encoded as asked (D269).
-    The package calls back after no step of its own, so a request is stopped between the stages,
-    and never inside one."""
-    watermark = getattr(speaking, "watermark", None)
-    if not callable(watermark):
-        raise ModelFault("this speech build has no watermark, so it speaks nothing (D266)")
+def speech_text(inputs: dict[str, Any], voices: dict[str, Any]) -> str:
+    """The text a speech request asks to be read, its runs of spaces made one, once its voice is
+    held to the build's: a built-in voice or a sample's, not both, and a built-in one of its own."""
     text = re.sub(r"\s+", " ", inputs["text"]).strip()
     if not text:
         raise BadInput("text is something to speak, not only spaces")
-    sample, transcript = inputs.get("voice_sample"), inputs.get("voice_sample_text")
     voice = inputs.get("voice")
-    if voice is not None and sample is not None:
+    if voice is not None and inputs.get("voice_sample") is not None:
         raise BadInput("a request speaks in a built-in voice or in a sample's, not both")
-    voices = speaking.voices
     if voice is not None and voice not in voices:
         raise BadInput(f"this build's own voices are {', '.join(sorted(voices))}; any other is a registered voice")
+    return text
+
+
+def read_aloud(text: str, point: Optional[Callable[[str], str]], step: Callable[[], None]) -> tuple[str, bool]:
+    """What a speech build hands its model for `text`, and whether its Hebrew step read it — the
+    one place that decides, for speech and for a request that asks only how its text is read
+    (D280). `point` is the build's Hebrew step, None where its files hold none: a text with Hebrew
+    letters is then given its vowels, stress and spoken shvas in every word the app wrote no mark on
+    (D267, D279) — the step run only where some word has none — and its Hebrew, each word as the step
+    or the app pointed it, written in Latin letters with its stress (D275). Any other text is handed
+    over as it is."""
+    hebrew = point is not None and bool(_HEBREW_LETTER.search(text))
+    if hebrew:
+        def vowels(bare: str) -> str:
+            step()
+            return point(bare)
+
+        # A text whose Hebrew says nothing aloud (a lone silent letter) is handed over as it was.
+        text = read_in_latin(hebrew_words(text, vowels)).strip() or text
+    return text, hebrew
+
+
+def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
+    """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
+    `voice_sample` where the router set one — written to a private directory for the package to
+    read, and removed after. The text is first read as `read_aloud` says (its Hebrew in Latin
+    letters with its stress, where the build has its Hebrew step: D267, D275); then spoken, brought
+    to the speed asked, **always marked** with the build's watermark — no input or setting goes
+    around it (D266) — and encoded as asked (D269). The package calls back after no step of its
+    own, so a request is stopped between the stages, and never inside one."""
+    watermark = getattr(speaking, "watermark", None)
+    if not callable(watermark):
+        raise ModelFault("this speech build has no watermark, so it speaks nothing (D266)")
+    voices = speaking.voices
+    text = speech_text(inputs, voices)
+    sample, transcript = inputs.get("voice_sample"), inputs.get("voice_sample_text")
+    voice = inputs.get("voice")
     # The same request is the same speech (an answer the pool may keep, D245): a voice's own seed
     # where the request names none — for a sample's voice, the build's default voice's.
     seed = inputs["seed"] if "seed" in inputs else int(voices[voice or DEFAULT_VOICE]["seed"])
     kind = inputs.get("format") or "wav"
     speed = float(inputs.get("speed") or 1.0)
     started = time.monotonic()
-    hebrew = speaking.hebrew is not None and bool(_HEBREW_LETTER.search(text))
-    if hebrew:
-        def vowels(bare: str) -> str:
-            step()
-            return speaking.hebrew(bare)
-
-        # A text whose Hebrew says nothing aloud (a lone silent letter) is handed over as it was.
-        text = read_in_latin(hebrew_words(text, vowels)).strip() or text
+    text, hebrew = read_aloud(text, speaking.hebrew, step)
     step()
     import tempfile
 
@@ -3065,6 +3091,65 @@ class Server:
                 build.busy -= 1
                 self._drop_retired()
 
+    def read_as(self, tag: Any, inputs: Any, gone: Callable[[], bool], deadline_s: Any = None) -> dict[str, Any]:
+        """How a speech build would read `inputs` aloud (D280): the text it would hand its model —
+        for Hebrew, the Latin letters with their stress, from its Hebrew step — and whether that
+        step read it, decided by `read_aloud` as speech is. Its speech model is never run: no audio,
+        nothing marked. The inputs are held to the speech shape and the voice to the build's, as
+        for speech.
+
+        **It waits on no generation**: not on the build's worker, which a speech request holds for
+        the whole of its speech, nor on any request's memory check. It runs the Hebrew step alone,
+        which takes turns only with a speech request's own pass through that step; the step's model
+        is part of what the build is counted at, and one pass over at most the task's text is not
+        counted beside it. The build is loaded — waiting on another load, as any request does — only
+        where the text needs the step's model: a Hebrew word without marks (D279), on a build that has the step.
+        Any other text is read without it, loaded or not, and touches no device.
+
+        A pass of the step counts as a request for what the server measures (D220, D233): it
+        begins and ends as one — so a load or a request running beside it keeps no figure, as
+        beside any other — and gives the cache back after it. While a clip of a size not yet
+        measured runs alone (D263) it is refused, `does_not_fit`, as every other request is."""
+        with self._state:
+            build = self.builds.get(tag) if isinstance(tag, str) else None
+            if build is None:
+                raise LookupError(f"{str(tag)[:200]} is not served here")
+            build.busy += 1
+        try:
+            if build.entry.get("task") != SPEECH_TASK:
+                raise BadInput("only a speech build says how it reads a text aloud")
+            if not build.loaded:
+                # Read without loading it, but never for a build that could not speak.
+                why = (f"{build.tag} is no longer planned here" if build.leaving
+                       else build.fault if build.fault is not None else self.why_not)
+                if why:
+                    raise ModelFault(why)
+            deadline = self.clock() + self._deadline_s(build, deadline_s)
+            checked = checked_inputs(inputs, build.entry.get("speech") or {}, speaking=True)
+            text = speech_text(checked, build.entry.get("voices") or {})
+            point: Optional[Callable[[str], str]] = None
+            if "hebrew" in (build.entry.get("parts") or ()):
+                def point(words: str) -> str:
+                    self.ensure_loaded(build, wait_s=deadline - self.clock(), gone=gone)
+                    build.last_used = self.clock()
+                    with self._state:
+                        holder = self._alone
+                        if holder is not None and holder is not build:
+                            raise DoesNotFit(f"does_not_fit: a clip of {holder.tag} of a size not yet measured here "
+                                             "runs alone on this machine (D263); no other request runs until it ends")
+                        began = self._begin()
+                    try:
+                        return build.pipeline.hebrew(words)
+                    finally:
+                        self._release()
+                        self._end(began)
+            said, hebrew = read_aloud(text, point, self._stepper(deadline, gone))
+            return {"read_as": said, "hebrew": hebrew}
+        finally:
+            with self._state:
+                build.busy -= 1
+                self._drop_retired()
+
     def _stepper(self, deadline: float, gone: Callable[[], bool],
                  progress: Optional[Callable[[int, Optional[int]], None]] = None) -> Callable[..., None]:
         """What a runner calls after each step (and a clip's before each frame it encodes): it
@@ -3421,6 +3506,19 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
             speech = self.path == SPEECH_PATH
+            inputs = body.get("inputs")
+            read_as = False
+            if speech and isinstance(inputs, dict) and "read_as" in inputs:
+                # How a text is read aloud (D280), asked among the inputs: a server before it refuses
+                # an input it does not know, so it can never be taken for speech. On `/v1/predict`
+                # it is an input no task takes, refused with the rest.
+                inputs = {name: value for name, value in inputs.items() if name != "read_as"}
+                read_as = body["inputs"]["read_as"]
+                if not isinstance(read_as, bool) or (read_as and body.get("ask") is not None):
+                    self._send(400, {"error": {"message": "`read_as` is true or false, and asked without `ask`",
+                                               "type": "bad_input"}})
+                    return
+                body = {**body, "inputs": inputs}
             if body.get("progress") is True:
                 if speech:
                     self._send(400, {"error": {"message": "the speech path answers whole: no `progress`",
@@ -3428,9 +3526,15 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     return
                 self._streamed(body)
                 return
-            status, answer, ran_and_failed = _outcome(
-                body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone, body.get("ask"),
-                                                      deadline_s=body.get("deadline_s"), speech=speech))
+            if read_as:
+                status, answer, ran_and_failed = _outcome(
+                    body["model"], lambda: server.read_as(body["model"], body.get("inputs"), self.gone,
+                                                          deadline_s=body.get("deadline_s")))
+            else:
+                status, answer, ran_and_failed = _outcome(
+                    body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone,
+                                                          body.get("ask"), deadline_s=body.get("deadline_s"),
+                                                          speech=speech))
             self._send(status, answer)
             del answer
             if ran_and_failed:
