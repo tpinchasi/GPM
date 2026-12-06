@@ -1,5 +1,6 @@
 from .base import (
     CHAT,
+    DECLARED_INPUTS,
     EMBED,
     IMAGE,
     INPUTS,
@@ -34,6 +35,7 @@ from .vllm import VllmEngine
 
 __all__ = [
     "CHAT",
+    "DECLARED_INPUTS",
     "EMBED",
     "IMAGE",
     "INPUTS",

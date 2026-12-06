@@ -1344,6 +1344,27 @@ async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_
     assert "inputs" not in (await described([{"id": TAG, "loaded": True, "inputs": "image"}]))[0]
 
 
+def test_a_clips_build_that_draws_from_reference_pictures_is_planned_in_turns_to_take_them(tmp_path, monkeypatch):
+    """D284: a text-to-video build whose pipeline is on the task's `reference_pictures` list is
+    planned, in turns as every clip's build, as taking reference pictures — and no picture to start
+    from — at its image half's figure; a pipeline not on the list takes none."""
+    clip_spec = {**SPEC, "task": "text-to-video", "dtype": "bfloat16"}
+    engine = engine_for(tmp_path, spec=clip_spec, total=96 * GB, reserve_memory_gb=2)
+    engine._metal_budget = int(72 * GB)
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    references = a_clip(int(46.6 * GB), int(11.4 * GB), "WanVACEPipeline")
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: references)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["pipeline"] == "WanVACEPipeline" and build["turns"] == ["text_encoder"]
+    assert build["reference_pictures"] is True and build["start_picture"] is False and "picture_pipeline" not in build
+    assert build["memory_bytes"] == pytorch_engine.memory_estimate_bytes(int(46.6 * GB) - int(11.4 * GB))
+    assert build["inputs"]["images"]["max"] == 3, "its task's shape, reference pictures among its inputs"
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: a_clip(int(24.2 * GB), int(11.4 * GB)))
+    assert engine._plan()["builds"][TAG]["reference_pictures"] is False, "a pipeline not on the list takes none"
+
+
 # --- a build sized at the precision it loads in (D238) ---
 
 

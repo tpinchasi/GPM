@@ -32,13 +32,29 @@ QUEUED, IN_PROGRESS, COMPLETED, FAILED = "queued", "in_progress", "completed", "
 ACTIVE = (QUEUED, IN_PROGRESS)
 #: The longest prompt a job may carry, as a picture's (pytorch_tasks.json's text-to-image).
 MAX_PROMPT = 4000
-#: A picture to bring to life: at most this many bytes, as one of D242's.
+#: A picture to bring to life, or one to draw from: at most this many bytes, as one of D242's.
 MAX_PICTURE_BYTES = 4 * 2**20
+#: The most pixels a picture may say it has, and the longest its side may be to its shortest, read
+#: from its header before anything else is done with it — D242's bounds, which the machine holds
+#: again when it decodes it (D284).
+MAX_PICTURE_PIXELS = 16_000_000
+PICTURE_SIDES_RATIO = 8
+#: Reference pictures a job may send (D284): at most this many, each at least this many pixels on
+#: its shorter side — what the `text-to-video` task's shape takes (held by a test).
+MAX_REFERENCE_IMAGES = 3
+REFERENCE_LEAST_SIDE = 16
 #: How each picture format starts: read by its bytes, never by what the request calls it (D242).
 _PICTURE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"))
+#: A JPEG's frame headers, which say its size: the SOF markers, C0 to CF but for DHT (C4), JPG (C8)
+#: and DAC (CC), which are no frame headers.
+_JPEG_FRAMES = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+#: The most markers and fill bytes a JPEG's header is read through for its frame header.
+_JPEG_MOST_STEPS = 100_000
+#: The most chunks a PNG is read through, before its image data, for an animation's control chunk.
+_PNG_MOST_CHUNKS = 1_000
 #: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
-FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "seed", "negative_prompt",
-                    "steps", "guidance"})
+FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "reference_images", "seed",
+                    "negative_prompt", "steps", "guidance"})
 #: A `data:` address of a picture, and nothing else.
 _DATA_URL = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,(.*)$", re.DOTALL | re.IGNORECASE)
 _SIZE = re.compile(r"^([1-9][0-9]{1,4})x([1-9][0-9]{1,4})$")
@@ -77,8 +93,20 @@ class VideoRequest:
 
     @property
     def carries(self) -> frozenset[str]:
-        """What it carries besides text (D143): a picture to bring to life, or nothing."""
-        return frozenset({"image"}) if "image" in self.inputs else frozenset()
+        """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
+        from (D284), or nothing."""
+        return carried(self.inputs)
+
+
+def carried(inputs: dict[str, Any]) -> frozenset[str]:
+    """What a job's inputs, as its engine is sent them, carry besides text (D143): `image`, a picture
+    to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284)."""
+    found = set()
+    if inputs.get("image") is not None:
+        found.add("image")
+    if inputs.get("images"):
+        found.add("reference_images")
+    return frozenset(found)
 
 
 def owner_of(token: str) -> str:
@@ -124,34 +152,138 @@ def _text(value: Any, field: str, required: bool) -> Optional[str]:
     return value
 
 
-def _picture(data: bytes) -> str:
-    """A picture to bring to life, checked as far as the pool reads one (D242 (4)): its length and
-    its format by its first bytes. Decoded, bounded and scaled on the machine, by the engine."""
+def picture_size(data: bytes) -> Optional[tuple[int, int]]:
+    """The width and height a PNG, JPEG or WebP file says it has, read from its header — no pixel
+    decoded, nothing but the bytes that say it — or None where it says none this reads."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        if len(data) < 24 or data[12:16] != b"IHDR":
+            return None
+        size = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    elif data.startswith(b"\xff\xd8"):
+        found = _jpeg_size(data)
+        if found is None:
+            return None
+        size = found
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        kind, body = data[12:16], data[20:]
+        if kind == b"VP8 " and len(body) >= 10 and body[3:6] == b"\x9d\x01\x2a":
+            size = int.from_bytes(body[6:8], "little") & 0x3FFF, int.from_bytes(body[8:10], "little") & 0x3FFF
+        elif kind == b"VP8L" and len(body) >= 5 and body[0] == 0x2F:
+            bits = int.from_bytes(body[1:5], "little")
+            size = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        elif kind == b"VP8X" and len(body) >= 10:
+            size = int.from_bytes(body[4:7], "little") + 1, int.from_bytes(body[7:10], "little") + 1
+        else:
+            return None
+    else:
+        return None
+    return size if size[0] > 0 and size[1] > 0 else None
+
+
+def _jpeg_size(data: bytes) -> Optional[tuple[int, int]]:
+    """A JPEG's size from its first frame header, read past the segments before it by their lengths;
+    None where the scan or the end comes first, or a segment is not one."""
+    at, steps = 2, 0
+    while at + 4 <= len(data) and steps < _JPEG_MOST_STEPS:
+        steps += 1
+        if data[at] != 0xFF:
+            return None
+        marker = data[at + 1]
+        if marker == 0xFF:  # a fill byte before a marker
+            at += 1
+            continue
+        if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:  # markers with no segment
+            at += 2
+            continue
+        if marker in (0xD9, 0xDA):  # the end, or the scan: no frame header came before it
+            return None
+        length = int.from_bytes(data[at + 2:at + 4], "big")
+        if length < 2:
+            return None
+        if marker in _JPEG_FRAMES:
+            if at + 9 > len(data):
+                return None
+            return int.from_bytes(data[at + 7:at + 9], "big"), int.from_bytes(data[at + 5:at + 7], "big")
+        at += 2 + length
+    return None
+
+
+def moves(data: bytes) -> bool:
+    """Whether a picture's header says it is animated — an animated PNG's `acTL` chunk, which comes
+    before its first `IDAT`, or an extended WebP's animation flag — which the engine refuses (D242:
+    one still picture). A JPEG's further images (MPF: a phone's gain map or depth map, a second
+    view) are not frames of it: the engine reads its first, the picture itself (D284)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        at = 8
+        for _ in range(_PNG_MOST_CHUNKS):
+            if at + 8 > len(data):
+                return False
+            kind = data[at + 4:at + 8]
+            if kind == b"acTL":
+                return True
+            if kind in (b"IDAT", b"IEND"):
+                return False
+            at += 12 + int.from_bytes(data[at:at + 4], "big")
+        return False
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and data[12:16] == b"VP8X" and len(data) > 20:
+        return bool(data[20] & 0x02)
+    return False
+
+
+def _picture(data: bytes, field: str = "input_reference", least_side: int = 1) -> str:
+    """A picture sent in — to bring to life, or to draw from — checked as far as the pool reads one
+    (D242 (4)): its length, its format by its first bytes, and the size its header says: at most
+    `MAX_PICTURE_PIXELS`, no side more than `PICTURE_SIDES_RATIO` times the other, the shorter at
+    least `least_side` (D284) — and that it is still, not animated. Decoded, bounded again and
+    scaled on the machine, by the engine."""
     if not data or len(data) > MAX_PICTURE_BYTES:
-        raise VideoRefused(400, "invalid_field",
-                           f"`input_reference` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
+        raise VideoRefused(400, "invalid_field", f"`{field}` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
     is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
     if not is_webp and not any(data.startswith(magic) for magic, _ in _PICTURE_MAGIC):
-        raise VideoRefused(400, "invalid_field", "`input_reference` is a PNG, JPEG or WebP picture")
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a PNG, JPEG or WebP picture")
+    size = picture_size(data)
+    if size is None:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a PNG, JPEG or WebP picture whose header says its size")
+    width, height = size
+    if width * height > MAX_PICTURE_PIXELS:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a picture of at most "
+                                                 f"{MAX_PICTURE_PIXELS // 1_000_000} megapixels; this one says {width}x{height}")
+    if max(width, height) > PICTURE_SIDES_RATIO * min(width, height):
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a picture no more than {PICTURE_SIDES_RATIO} times as "
+                                                 f"long as it is wide; this one says {width}x{height}")
+    if min(width, height) < least_side:
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a picture at least {least_side} pixels on its shorter "
+                                                 f"side; this one says {width}x{height}")
+    if moves(data):
+        raise VideoRefused(400, "invalid_field", f"`{field}` is one still picture, not an animated PNG or WebP")
     return base64.b64encode(data).decode("ascii")
 
 
-def _picture_from_text(value: Any) -> str:
-    """`input_reference` sent as text: a `data:` address, never a link or a provider's file."""
+def _picture_from_text(value: Any, field: str = "input_reference", least_side: int = 1) -> str:
+    """A picture sent as text: a `data:` address, never a link or a provider's file."""
     if not isinstance(value, str):
-        raise VideoRefused(400, "invalid_field", "`input_reference` is a picture: a `data:` address, or a file of a form")
+        raise VideoRefused(400, "invalid_field", f"`{field}` is a picture: a `data:` address, or a file of a form")
     found = _DATA_URL.match(value.strip())
     if found is None:
-        raise VideoRefused(400, "media_not_inline", "input_reference: send the picture inside the request, as a "
+        raise VideoRefused(400, "media_not_inline", f"{field}: send the picture inside the request, as a "
                                                     "`data:` address or a file of a form — never a link or a file id")
     encoded = found.group(2)
     if len(encoded) > (MAX_PICTURE_BYTES * 4) // 3 + 8:
-        raise VideoRefused(400, "invalid_field",
-                           f"`input_reference` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
+        raise VideoRefused(400, "invalid_field", f"`{field}` is one picture of at most {MAX_PICTURE_BYTES // 2**20} MB")
     try:
-        return _picture(base64.b64decode(encoded, validate=True))
+        data = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise VideoRefused(400, "invalid_field", "`input_reference` is not base64") from exc
+        raise VideoRefused(400, "invalid_field", f"`{field}` is not base64") from exc
+    return _picture(data, field, least_side)
+
+
+def _references_from_text(value: Any) -> list[str]:
+    """`reference_images` in JSON (D284): a list of 1 to `MAX_REFERENCE_IMAGES` pictures, each a
+    `data:` address held as `input_reference` is, its shorter side at least `REFERENCE_LEAST_SIDE`."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_REFERENCE_IMAGES:
+        raise VideoRefused(400, "invalid_field", f"`reference_images` is a list of 1 to {MAX_REFERENCE_IMAGES} "
+                                                 "pictures, each a `data:` address")
+    return [_picture_from_text(item, f"reference_images[{at}]", REFERENCE_LEAST_SIDE) for at, item in enumerate(value)]
 
 
 def _from_json(body: bytes) -> dict[str, Any]:
@@ -173,23 +305,43 @@ def _from_json(body: bytes) -> dict[str, Any]:
         fields["input_reference"] = _picture_from_text(fields["input_reference"])
     elif "input_reference" in fields:
         del fields["input_reference"]
+    if fields.get("reference_images") not in (None, []):
+        fields["reference_images"] = _references_from_text(fields["reference_images"])
+    elif "reference_images" in fields:
+        del fields["reference_images"]  # null or none: no reference pictures (D284)
     return fields
 
 
 def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
     """OpenAI's own client sends a job as a form (its `input_reference` a file); read as the pool
-    reads every form (D144): each field once, plain text, the picture's bytes untouched."""
+    reads every form (D144): each field once, plain text, the picture's bytes untouched — but for
+    `reference_images` (D284), a file part each, named alike, the way a form sends a list. A field
+    the pool reads, named in another letter case, is refused rather than taken for another field."""
     try:
-        parts = multipart.parse(content_type, body, max_parts=len(FIELDS) + 4)
+        parts = multipart.parse(content_type, body, max_parts=len(FIELDS) + 4 + MAX_REFERENCE_IMAGES,
+                                repeatable=frozenset({"reference_images"}))
         fields: dict[str, Any] = {}
+        references: list[str] = []
         for part in parts:
+            if part.name.casefold() in FIELDS and part.name != part.name.casefold():
+                raise VideoRefused(400, "ambiguous_field", f"`{part.name}`: name it in lower case")
             if part.name == "input_reference":
                 fields[part.name] = _picture(part.data) if part.filename is not None else \
                     _picture_from_text(multipart.field(parts, part.name))
+            elif part.name == "reference_images":
+                if part.filename is None:
+                    raise VideoRefused(400, "bad_upload", "`reference_images` in a form: send each picture as a file "
+                                                          "of the form, under that name")
+                if len(references) == MAX_REFERENCE_IMAGES:
+                    raise VideoRefused(400, "invalid_field", f"`reference_images` is 1 to {MAX_REFERENCE_IMAGES} "
+                                                             "pictures")
+                references.append(_picture(part.data, f"reference_images[{len(references)}]", REFERENCE_LEAST_SIDE))
             elif part.filename is not None:
                 raise VideoRefused(400, "bad_upload", f"`{part.name}` is a text field, not a file")
             else:
                 fields[part.name] = multipart.field(parts, part.name)
+        if references:
+            fields["reference_images"] = references
     except multipart.BadUpload as exc:
         raise VideoRefused(400, "bad_upload", f"the upload could not be read as one clean form: {exc.why}") from exc
     return fields
@@ -197,9 +349,10 @@ def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
 
 def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False) -> VideoRequest:
     """A job's request, read once (D141): its model, prompt, length, size and what it is drawn from —
-    JSON, or a form as OpenAI's client sends one. Every value is held to the pool's bounds here,
-    before anything is written; a field no engine takes is refused by name, or dropped where the
-    app sent `X-GPM-Unsupported: drop` — never the picture."""
+    a picture to start from, reference pictures (D284) — JSON, or a form as OpenAI's client sends
+    one. Every value is held to the pool's bounds here, before anything is written; a field no
+    engine takes is refused by name, or dropped where the app sent `X-GPM-Unsupported: drop` —
+    never a picture."""
     kind = content_type.split(";")[0].strip().lower()
     fields = _from_form(content_type, body) if kind == "multipart/form-data" else _from_json(body)
     unknown = sorted(k for k in fields if k not in FIELDS)
@@ -237,6 +390,9 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
         inputs["guidance"] = _number(fields["guidance"], "guidance", 0, 50)
     if "input_reference" in fields:
         inputs["image"] = fields["input_reference"]
+    if fields.get("reference_images"):
+        # Reference pictures (D284): the `text-to-video` task's `images`, as D242's are a picture's.
+        inputs["images"] = list(fields["reference_images"])
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
                         dropped=tuple(unknown))
 

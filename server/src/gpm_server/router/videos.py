@@ -129,10 +129,10 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if asked.carries and state.refused_for_inputs_alone(
             Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)), frozenset()):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
-        # from (D143, D282), and none the pool could rent would: waiting cannot help, so it is refused
-        # now rather than queued until `videos.max_queued_s`.
+        # from (D143, D282), or no reference pictures (D284), and none the pool could rent would:
+        # waiting cannot help, so it is refused now rather than queued until `videos.max_queued_s`.
         return _error(400, "bad_request", "input_not_accepted",
-                      f"no build of {asked.model!r} on this pool's ready machines takes a picture to start a clip from")
+                      f"no build of {asked.model!r} on this pool's ready machines takes {_carried_words(asked.carries)}")
     job_id = video_jobs.new_id()
     dropped = _dropped_header(asked.dropped)
 
@@ -150,6 +150,15 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if dropped:
         answer.headers["X-GPM-Dropped"] = dropped
     return answer
+
+
+#: What a job may carry besides text, in words (D143).
+_CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from"}
+
+
+def _carried_words(carries: frozenset[str]) -> str:
+    said = [_CARRIED.get(name, name) for name in sorted(carries)]
+    return said[0] if len(said) == 1 else "both " + " and ".join(said)
 
 
 def _dropped_header(names: tuple[str, ...]) -> str:
@@ -376,8 +385,9 @@ class VideoRunner:
         sent = row.pop("request", None) or "{}"
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
-        need = Need(model=row["model"], kind=VIDEO, inputs=frozenset({"image"}) if "image" in inputs else frozenset(),
-                    engines=video_engines(state))
+        # What it carries besides text — a picture to start from, reference pictures (D284) — so it
+        # goes only to a build that takes them (D143).
+        need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
         try:
             assignment = await state.dispatcher.acquire(
                 need, request_id=job_id, deadline=time.monotonic() + min(WAIT_FOR_WORKER_S, state.config.pool.queue_timeout_s),

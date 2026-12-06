@@ -49,13 +49,17 @@
       "library": "diffusers",
       "roles": ["main"],
       "models": [],
-      "pipelines": ["WanPipeline", "WanImageToVideoPipeline"],
+      "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"],
       "deadline_s": 14400,
       "in_turns": {
         "about": "A clip's text encoder is used once for a run of minutes or hours, so a build of these pipelines is always loaded in turns where both halves fit (D262): the video model held, the text encoders (these classes) loaded for the prompt and freed before drawing, leaving their memory to the frames.",
         "always": true,
-        "pipelines": ["WanPipeline", "WanImageToVideoPipeline"],
+        "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"],
         "encoders": ["UMT5EncoderModel"]
+      },
+      "reference_pictures": {
+        "about": "Pipelines that draw what reference pictures show — people, objects — into a clip of the prompt's scene (D284): read in the library's own source, each a decision. A build of one takes up to `images`' most pictures or none, and is served in turns, its turn handing them to the image half with the embeddings; each is placed on a white canvas of the clip's size and drawn as frames of its own ahead of the clip's, which the server counts. Any other build refuses reference pictures before it is loaded or its memory counted.",
+        "pipelines": ["WanVACEPipeline"]
       },
       "start_picture": {
         "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
@@ -75,6 +79,7 @@
           "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 4000},
           "negative_prompt": {"type": "text"},
           "image": {"type": "picture", "max_bytes": 4194304},
+          "images": {"type": "pictures", "max": 3, "max_bytes": 4194304, "min_side": 16},
           "width": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
           "height": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
           "frames": {"type": "integer", "required": true, "min": 1, "max": 241},

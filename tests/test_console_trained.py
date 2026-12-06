@@ -114,3 +114,21 @@ def test_a_model_is_read_described_tested_and_added_and_containers_turned_on(ser
         assert page.js("JSON.stringify(trainedBuild().weights)") == '{"hub":"owner/painter","include":["model_index.json","transformer/*"]}'
     assert supervisor.config.containers.enabled
     assert supervisor.registry_logins().listed() == [{"registry": "ghcr.io", "username": "me"}]
+
+
+@pytest.mark.timeout(240)
+def test_the_models_screen_says_in_words_what_a_build_takes_besides_text(served):
+    """D284: a clip's build that draws from reference pictures is said to take *reference pictures*
+    under "Takes besides text", beside any other input, by name."""
+    supervisor, url, _ = served
+    supervisor.hosts["mac"].observed = {"chatter": frozenset({"image", "reference_images"})}
+    with open_page(f"{url}/ui/#models") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        cell = ("[...document.querySelectorAll('table')].map((t) => [...t.querySelectorAll('tr')])"
+                ".flat().map((r) => [...r.children].map((c) => c.textContent))"
+                ".find((cells) => cells[0] === 'mac' && cells[1] === 'chatter')")
+        page.until(f"!!({cell})", within=30, what="the host's row on the Models screen")
+        takes = page.js(f"({cell})[5]")
+        assert sorted(takes.split(", ")) == ["image", "reference pictures"], takes

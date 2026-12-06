@@ -57,6 +57,22 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Reference pictures for a clip, on Wan 2.1 VACE 14B, built against fakes** (D284, gpm-agent
+  0.49.0, gpm-server 0.101.0, 2026-12-06, branch `feat/vace-reference-video` on main 8ec3b96,
+  committed locally, not pushed; the owner: reference-to-video at the best quality — particular
+  people from photos placed into a new scene). `POST /v1/videos` takes `reference_images` (1 to 3
+  pictures: `data:` addresses in JSON, file parts in a form), and the router now holds every job
+  picture to the size its header says (16 MP, 8:1; a reference at least 16 px on its shorter side).
+  The `text-to-video` task lists `WanVACEPipeline` (in turns only: its own prompt cleaning needs
+  `ftfy`, so its prompts are encoded by `WanPipeline` built from its text half); the agent reports
+  `inputs: ["reference_images"]`, the router sends reference jobs only there or answers `400
+  input_not_accepted`, and each reference is counted as four more frames drawn. **Memory, first**:
+  the owner's build (`tpinchasi/wan21-vace-14b-bf16`, 46.6 GB; transformer 34.7 GB as stored) has an
+  image half estimated at about 38–42 GB against the Mac's 38.2 GB past the 2 GB reserve, so the agent
+  may refuse it before download (`does_not_fit`); the owner decides what to do then (a smaller
+  reserve on that agent, a smaller build, or a rented machine). Next: review, push and merge on the
+  owner's word; then the live check under "Not yet run on real hardware".
+
 - **Wan 2.2 TI2V-5B animates a photo too, from the same loaded build, built against fakes** (D282,
   gpm-agent 0.47.0, gpm-server 0.99.0, 2026-12-06, branch `feat/wan-photo-to-video`, committed
   locally, not pushed): a text-to-video build whose files say its model takes a picture as its first
@@ -350,6 +366,18 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D284 (reference pictures for a clip, Wan 2.1 VACE 14B):** the pipeline, the encoding pipeline
+  built from its text half, and the memory count of references as frames have run only against
+  fakes. To check on the Mac, idle, other models unloaded, after asking the owner (the build is over
+  half the machine's memory): catalogue the build `on_demand` (`engine: pytorch`, `task:
+  text-to-video`, `dtype: bfloat16`, weights `tpinchasi/wan21-vace-14b-bf16` @ `c5a0aa4…`) and see
+  first whether the agent plans it in turns or refuses it before download (`does_not_fit` with its
+  numbers); if planned, its load runs the warm-up with one plain reference without a failure, and the
+  host view's `served` says `inputs: ["reference_images"]`; one 1-second
+  clip (17–25 frames) at 832×480 from one reference photo of a person, through `/v1/videos`, shows
+  that person in the prompt's scene; the server's log shows the text half encoding and the image
+  half drawing, never both held; the memory the clip took is kept under its frames plus four.
+
 - **D282 (a clip from a photo on Wan 2.2 TI2V-5B's text-to-video build):** the picture pipeline built
   from the loaded build's components has run only against fakes. To check on the Mac, idle, with
   gpm-agent 0.47.0: the host view's `served` says `inputs: ["image"]` for `wan22-5b`; a 1-second clip at
@@ -457,6 +485,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **D284 built against fakes** (gpm-agent 0.49.0, gpm-server 0.101.0; worktree branch `feat/vace-reference-video`, rebased on main 8ec3b96 after #187, #188 and #189 merged, committed locally, not pushed). Read in diffusers 0.43.0's source: `WanVACEPipeline` takes `reference_images`, letterboxes each onto a white canvas of the clip's size and draws it as one latent frame (four frames) ahead of the clip's, dropped before decoding; its prompt cleaning calls `ftfy` unconditionally, which the engine's set does not carry. Built: `reference_images` on `/v1/videos` (JSON list or form files, 1–3, header-read size bounds in the router, `input_reference` held to them too), the task's `reference_pictures` list and `images` input, the agent's `reference_pictures` plan field and `inputs: ["reference_images"]`, prompts encoded by `WanPipeline` built from the text half (in turns only), memory keyed by frames drawn, routing and `400 input_not_accepted`, the console's *reference pictures*. Found while sizing: the owner's 14B build may not fit the Mac in turns (image half about 38–42 GB against 38.2 GB). No SDK change (the client has no video method). An independent review found no bug; fixed from it: the router refuses animated PNG/WebP and the engine reads a phone JPEG's first image (MPF) instead of refusing it, the warm-up runs one plain reference, the control API keeps `reference_images` out of catalogue `inputs`, wording; not doable here: running the real pipeline with random weights (no library may be fetched). |
 | 2026-12-06 | **#187 merged** (D282, photo animation; gpm-agent 0.47.0, gpm-server 0.99.0) and **#188 merged** (D283; gpm-server 0.100.0). **gpm-chat** committed 270aea5 and restarted while idle: the Latin the voice reads shown in the speak step, an "address me as" setting that points gendered second-person words, text cleaned before speech. **The speech pauses** measured: VoxCPM2's own, 0.7–1.5 s in mid-sentence when reading Hebrew in Latin letters. **D285 built** (gpm-agent 0.48.0): the `pytorch` server shortens every silence inside a speech longer than 0.35 s to 0.35 s; checked offline on the measured answers (10.7 s → 8.0 s). |
 | 2026-12-06 | **#186 merged** (D281) and the pool restarted on main 7194ea1 while idle (gpm-server 0.98.0; every enabled host ready). **Live**: the 4-second Wan clip finished (832×480, 97 frames at 24 fps, about 45 min after the restart); `read_as` through the pool reads "תודה לָךְ" as *Todá lakh* and "תודה לְךָ" as *Todá lekhá*. **Seen live**: the owner pinned `gemma-4-e4b` from the console; the model, already released by Ollama's keep-alive, was loaded by the agent in 1.5 s, but counted not servable for 16 s (until the agent's next report). **D283 built** (gpm-server 0.100.0): a pinned build its agent is loading is routed as on demand meanwhile, where the engine loads on first use; CLAUDE.md's safe-by-default line updated to cite it. VACE 14B (reference-to-video) is being copied, transformer in bfloat16, into the owner's private hub repo `tpinchasi/wan21-vace-14b-bf16` (75 GB as published; 87 GB free on the Mac). |
 | 2026-12-06 | **D282 built against fakes** (gpm-agent 0.47.0, gpm-server 0.99.0; worktree branch `feat/wan-photo-to-video`, committed locally, not pushed). The owner wants the Wan 2.2 TI2V-5B build to animate a photo too, from the same load. Read in diffusers 0.43.0's source: `WanPipeline` takes no picture, `WanImageToVideoPipeline` loads this repository and with `expand_timesteps` takes the picture as its first latent frame; `from_pipe` casts the shared modules in place (float32 where no dtype), so the picture pipeline is built from the loaded build's `components` instead. The task file's `start_picture.built_from` says which builds qualify by their own settings; the plan gains `picture_pipeline`; the server says each clip build's `inputs` from the plan it applied and the agent passes it on, which the supervisor takes as D143's observed inputs; the router refuses a picture job no machine's build takes (`400 input_not_accepted`); the console's Models screen shows what each build takes. An independent review ran the real picture pipeline on CPU with random weights (built from components, embeddings-only calls, nothing cast, the shared scheduler leaving a later words clip bit-identical) and found two things, both fixed: a whole-loaded build handed the picture pipeline the text, whose prompt cleaning calls `ftfy` the engine's set lacks (now encoded by the build's own pipeline); and `inputs` read from the files could say "image" while a server kept under a request (D281) still served the old plan (now the server's own word). Real-MPS behaviour unverified. |
