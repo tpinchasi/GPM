@@ -43,13 +43,11 @@ balance is counted down from (a typed balance can be older than the retention).
 
 **Running on the owner's laptop:**
 - **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), hosts
-  `mac-gemma`, `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (SDXL base 1.0 fp16 and
-  FLUX.1-schnell bf16 on the `pytorch` engine, `on_demand`, FLUX in turns (D235); its agent's
-  `reserve_memory_gb` is 6, the owner's choice), `anthropic`, `gemini`, `openai`
-  and `ollama-cloud`, the two-engine rented config (profiles `chat` on Ollama, `images` in a container;
-  Vast, RunPod and Verda on; no lease open); on main 256ef2b (gpm-server 0.74.0 / gpm-agent 0.31.0)
-  since 2026-12-01. Started and stopped by its own `start.sh` /
-  `stop.sh`; nothing starts it at login.
+  `mac-gemma` (Gemma 4 E4B pinned), `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (FLUX 3
+  Klein, VoxCPM2 and Wan 2.2 TI2V-5B on the `pytorch` engine, `on_demand`; reserve 2 GB),
+  `anthropic`, `gemini`, `openai` and `ollama-cloud`, the two-engine rented config (no lease open);
+  on main 5d1dc58 (gpm-server 0.103.0 / gpm-agent 0.53.0, every agent) since 2026-12-06. Started and
+  stopped by its own `start.sh` / `stop.sh`; nothing starts it at login.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   **stopped since 2026-12-01 at the owner's word** and left stopped (its launchd jobs booted out) to
   give FLUX room. It is not this repository's code; its console lacks everything
@@ -57,47 +55,73 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **A model the agent fetched itself is deleted once the pool no longer names it, built against
-  fakes** (D289, gpm-agent 0.50.0, gpm-server 0.102.0, 2026-12-06; the owner: "When i remove a model
-  from UI, does the model file behind it is deleted? … i want it automatically"). Branch
-  `feat/delete-removed-models`, committed locally, not pushed; the version numbers assume D288 takes
-  gpm-agent 0.50.0 first. The agent records what it fetched (`fetched_by_agent` in its state file) and
-  deletes only that, ten minutes after every set has left it out, never one loaded, starting or being
-  pulled, never where `allow_delete: false`; Ollama, vLLM, whisper.cpp and ONNX keep the record,
-  `pytorch` keeps its own (D216 (2)), a container build is never deleted on its own. A host's set no
-longer narrows on an answer of "no accelerator" during a driver fault (D289 (7)). Models pulled
-  before 0.50.0 have no record and stay surplus for the console's **Delete**. Next: the owner's word
-  to push; after deploying, take a model off `mac-gemma` that the agent pulled and see the plan's
-  `agent_delete` line and the files go ten minutes later. Unverified: that Ollama's `DELETE /api/delete`
-  keeps blobs another model shares (Unverified assumptions).
+- **VACE 14B on the Mac: run once, out of memory** (2026-12-06, through the pool, D290's stated
+  37.5 GB in its entry): downloaded (46.6 GB, ~15 min), planned in turns, loaded; its drawing half
+  holds **36.58 GB** as loaded (the files say 35.24), leaving about 3 GiB of Metal's 40.2 GB budget.
+  A 1 s clip at 480×832 (17 frames, one reference picture, 20 steps) failed after 160 s before its
+  first step — `MPS backend out of memory (MPS allocated: 37.03 GiB … max allowed: 37.44 GiB)` —
+  cleanly, nothing swapped, the job `engine_failed`. The server's own log is not kept, so where in
+  the drawing it ran out (the VAE encoding the clip's frames, or VACE's hints) is not known. A 5 s
+  clip needs more again (8 hints of ~34,000 tokens alone are ~2.8 GB). Unloaded after; its files
+  stay on disk (`wan21-vace-14b` on `mac-pytorch`, `on_demand`); `videos.fps` back to 24. Ways it
+  could fit, each the owner's: the VAE tiled (a small engine change), 8-bit weights for the
+  transformer (a new kind of build), a raised macOS GPU limit (`sysctl iogpu.wired_limit_mb`,
+  sudo, until reboot), or a rented card once S20 runs on NVIDIA.
 
-- **Speech without stress marks, built against fakes** (D291, gpm-agent 0.51.0, 2026-12-06, branch
-  `feat/speech-without-stress-marks`, committed locally, not pushed; on the owner's blind listening in
-  their own cloned voice: no marks best twice, tied once). The model, `read_as` and a voice's transcript
-  get the Hebrew in Latin letters with no acute accents; an app's own Latin keeps its accents. Next: push
-  and merge at the owner's word, install on the Mac once idle, and hear one sentence in the owner's voice.
-  Left stale, since each needs another package's version: the `text-to-speech` task's descriptions of
-  `hebrew` and `read_as` in both copies of `pytorch_tasks.json` (held byte-equal; the server's needs a
-  gpm-server version) and the gpm-client docstrings of `ReadAs` and `read_as()` still say "with its stress".
-- **What a build needs loaded in turns, stated in its catalog entry: `memory_in_turns_gb`, built against
-  fakes** (D290, gpm-agent 0.53.0, gpm-server 0.103.0, 2026-12-06, branch `feat/stated-held-memory`,
-  committed locally, not pushed; the owner: "can we have the text encoder unload after it is used and
-  keep only the video model?", then "yes build VACE and try 5 sec video"). The text encoder already
-  loads alone for each clip (D262); what refused the 14B was D207's margin on its 35.2 GB half (42.0 GB).
-  Now the entry may state the figure (37.5 GB fits Metal's 40.2 GB less the 2 GB reserve), sent as
-  `memory_in_turns_bytes`; never below the half's weights; raised by what the Mac measures in turns.
-  **How a clip is then counted** (pinned by a test at these numbers): a size not yet measured runs alone,
-  at the stated figure less what the half was measured to hold at load (about 37.5 − 35.0 = 2.5 GB) plus
-  the frames asked at 32 bytes a pixel a frame — 832×480 at 16 frames asked (1 s at 16 fps, 17 made)
-  2.7 GB, at 80 (5 s at 16 fps, 81 made) 3.5 GB, at 120 (5 s at the pool's default `videos.fps: 24`)
-  4.0 GB — against
-  about 5.3 GB available beyond the reserve with the half loaded, if the Mac starts at 82 % free (the
-  load itself needs about 77 % free). So neither is refused by the count; **whether the GPU work fits** the
-  about 5 GB Metal's working set leaves beside the half is not known — at 81 frames the transformer
-  attends over about 33,000 tokens and VACE keeps 8 hints of that size — and a clip that needs more fails
-  with PyTorch's out-of-memory error, not swap. A 5 s clip as Wan 2.1 was trained (81 frames) needs
-  `videos.fps: 16`, a pool-wide setting (`wan22-5b` is a 24 fps model). Next: review, push and merge on
-  the owner's word; then the live check under "Not yet run on real hardware" — 1 s first, then 5 s.
+- **Attention on the Mac is memory-efficient — checked** (2026-12-06, PyTorch 2.15.0 on macOS,
+  random bf16 tensors [1, 40, N, 128], one call each in a fresh process): extra peak 0 GB at N =
+  2,000–16,000 and 1.07 GB at N = 32,760 (a 5 s clip at 480×832), 3.9 s a call; the whole matrix
+  would be 86 GB there. The process's footprint counter was first shown to see a 4 GB GPU tensor.
+  Chunked attention (the plan's D293) is not needed; attention does not keep long clips off the Mac.
+
+- **Wan 2.2 I2V-A14B on the Mac: planned, not built** (2026-12-06; the owner: "start planning for the
+  GPM change + the download", then "choose different paths automatically" on rented hosts). The plan:
+  (0) **an attention check first** — PyTorch 2.15 on Metal offers only the math kernel for
+  `scaled_dot_product_attention`; if it builds the whole matrix, a 5 s clip at 480×832 (32,760 tokens,
+  40 heads) needs ~86 GB and cannot run, VACE 14B's 5 s clip included; ~2 minutes on random tensors,
+  pool idle, the owner's word; if it does, chunked attention (D293, exact, ~10–30 % slower);
+  (1) **D292**: one expert held at a time — the pipeline loaded without `transformer_2`, the expert
+  swapped in place at the boundary step from the step callback (moved to the meta device, memory checked
+  to fall before the second loads), the held half counted as one expert and the VAE (28.8 GB loaded,
+  ~34.9 GB estimated); `ENCODED_BY["WanImageToVideoPipeline"] = "WanPipeline"` (its prompt cleaning
+  calls `ftfy`, not installed); a per-build frame rate (the A14B is a 16 fps model; `videos.fps` is
+  pool-wide at 24); the task's `deadline_s` and `videos.max_run_s` raised for clips of hours;
+  (2) the weights: a private bf16 copy (`tpinchasi/wan22-i2v-a14b-bf16`, ~69 GB, from
+  Wan-AI/Wan2.2-I2V-A14B-Diffusers @ 596658fd9ca6b7b71d5057529bbf319ecbc61d74; the Hugging Face account
+  is on the free plan — check its private-storage limit before uploading, VACE's copy is already 46.6
+  GB); the text encoder's shards are byte-identical across the 5B, A14B and VACE (an APFS clone saves
+  11.4 GB each). Estimated (unverified): 5 s at 480×832, 81 frames: 2.5–4 h at 20 steps, 5–8 h at 40;
+  720p does not fit. (R) **On rented hosts, the way of running chosen per offer** (whole on an 80 GB
+  card vs experts in turns on a 48 GB one) by expected cost per job — needs the `pytorch` engine on
+  NVIDIA first (S20's rented plan); a story of its own. Each step waits for the owner's word.
+
+- **The Wan 2.2 TI2V-5B clip from the owner's photo** (2026-12-06, through the pool, `wan22-5b`,
+  `input_reference`, 480×832): 5.04 s, 121 frames at 24 fps, 50 steps, 59 minutes (about 70 s a step);
+  eyebrows, tongue and head turns as asked, the face held from the first frame. Sent to the owner.
+
+- **A model the agent fetched itself is deleted once the pool no longer names it — merged and
+  deployed** (D289, #193, gpm-agent 0.50.0, gpm-server 0.102.0, 2026-12-06; the owner: "i want it
+  automatically"). The agent records what it fetched (`fetched_by_agent`) and deletes only that, ten
+  minutes after every set has left it out; models fetched before 0.50.0 have no record and stay surplus
+  for the console's **Delete**. Next: the live check — take a model the agent pulls after 0.50.0 off
+  `mac-gemma` and see the plan's `agent_delete` line and the files go ten minutes later. Unverified:
+  that Ollama's `DELETE /api/delete` keeps blobs another model shares.
+
+- **Speech without stress marks — merged and deployed** (D291, #194, gpm-agent 0.51.0, 2026-12-06; the
+  owner's blind listening in their own cloned voice: no marks best on two sentences, near accent-free on
+  one, tied on the third). The model, `read_as` and a voice's transcript get the Hebrew in Latin letters
+  with no acute accents; an app's own Latin keeps its accents. Next: one sentence in the owner's voice to
+  hear it live. Left stale (each needs another package's version): the `text-to-speech` task's
+  descriptions of `hebrew` and `read_as` in both copies of `pytorch_tasks.json`, and the gpm-client
+  docstrings of `ReadAs` and `read_as()`, still say "with its stress".
+- **What a build needs loaded in turns, stated in its catalog entry: `memory_in_turns_gb` — merged and
+  deployed** (D290, #196, gpm-agent 0.53.0, gpm-server 0.103.0, 2026-12-06; the owner: "keep only the
+  video model"). The entry may state the held half's figure in place of D207's estimate (VACE 14B:
+  37.5 GB, within Metal's 40.2 GB less the 2 GB reserve); never below the half's weights; raised by what
+  the Mac measures in turns. A clip of 81 frames is counted at about 3.5 GB beside the half, so the count
+  refuses neither 1 s nor 5 s; **whether the GPU work fits** the ~5 GB left is not known (see the
+  attention check below). Next: the live check under "Not yet run on real hardware" — 1 s first, then
+  5 s with `videos.fps: 16` — after the owner's word on the order (attention check first).
 
 - **Reference pictures for a clip, on Wan 2.1 VACE 14B, merged untried** (D284, #190, gpm-agent
   0.49.0, gpm-server 0.101.0, 2026-12-06; the owner: reference-to-video at the best quality — particular
@@ -113,25 +137,13 @@ longer narrows on an answer of "no accelerator" during a driver fault (D289 (7))
   input_not_accepted`, and each reference is counted as four more frames drawn. Next: the live check
   under "Not yet run on real hardware", on whichever build the owner picks.
 
-- **Ollama's `/api/ps` under-reports a Gemma 4 build's memory — fixed against fakes** (found 2026-12-06
-  in the smoke run; D288, gpm-agent 0.52.0, gpm-server 0.102.1, branch `fix/ollama-runner-memory`,
-  committed locally, not pushed; reworked the same day on the owner's choice of the runner's
-  footprint on a Mac). Ollama 0.40.21's `llama-server` runner reports 0.65 GB for Gemma 4 E4B (5.2 GB
-  on disk) and 0.97 GB for Gemma 4 26B-A4B (15.6 GB); Qwen4's 22.3 GB is right, though its file is
-  37.0 GB. The "many times" first seen was against the runners' resident memory, which counts the
-  weights mapped from the file — clean pages macOS gives back on demand: E4B's physical footprint is
-  1.9 GB (`vmmap`), and that is about what an unload frees. Now the agent counts a loaded model **on a
-  Mac at its runner's physical footprint** (read from the kernel through `ctypes`: the process
-  started with `--model` on the model's file, among the agent's server's children, else the user's
-  processes; Ollama's figure as said where none is found), and **elsewhere at its size on disk where
-  Ollama's figure is under half of it**; it says which (`size_from` and `reported_bytes` in the facts,
-  `freed_from` from the unload verb, `footprint`/`disk`/`engine`). Make-room (D273) adds up those
-  figures and its event says which; D207 keeps only Ollama's own figure, never a footprint (it leaves
-  out the weights a card must hold) or a raised one, and not one under half the files. Gives up: a
-  Mac whose runner is not found (another Ollama on the same store, the agent's server unknown)
-  counts a Gemma build short, as before; off a Mac a raised figure is still short of the context's
-  memory and "half" is a line drawn from three builds. Next: review, push and merge on the owner's
-  word; then the live check under "Not yet run on real hardware".
+- **Ollama's `/api/ps` under-reports a Gemma 4 build's memory — fixed, merged and deployed** (D288,
+  #195, gpm-agent 0.52.0, gpm-server 0.102.1, 2026-12-06). On a Mac the agent counts a loaded model at its
+  runner's physical footprint, elsewhere at its size on disk where Ollama's figure is under half of it,
+  and says which (`size_from`, `reported_bytes`, `freed_from`). **Checked live after the deploy**: Gemma 4
+  E4B counted 2,080,118,136 bytes, `size_from: footprint`, against Ollama's 647,327,906 (Activity
+  Monitor: 1.9 GB). D207 keeps only Ollama's own figure. Next: the unload half of the live check (an
+  idle model and one used within the minute, against `kern.memorystatus_level`).
 
 - **Wan 2.2 TI2V-5B animates a photo too, from the same loaded build, built against fakes** (D282,
   gpm-agent 0.47.0, gpm-server 0.99.0, 2026-12-06, branch `feat/wan-photo-to-video`, committed
@@ -403,7 +415,10 @@ longer narrows on an answer of "no accelerator" during a driver fault (D289 (7))
 ## Open owner decisions
 
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
-- **VACE 14B** (2026-12-06): by the estimate it cannot load on the Mac (42.0 GB by the agent's rule against a 40.2 GB Metal budget, before any reserve). The owner chose to keep only the video model (D290, built: `memory_in_turns_gb: 37.5` in its entry). Still the owner's: merging D290 and the live check (a 46.6 GB download, a build over half the Mac's memory); `videos.fps: 16` for a 5 s clip of 81 frames (pool-wide); and, if a clip's GPU work does not fit beside the 35 GB half, the earlier choices — Wan 2.1 VACE 1.3B (~19 GB download, fits; weaker faces, 22 % vs 65 % on OpenS2V), a rented 48 GB card under a capped lease, or raising macOS's GPU limit (`sysctl iogpu.wired_limit_mb`, needs sudo, resets at reboot, leaves little for the rest of the machine).
+- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B ran out of memory on its first 1 s clip
+  (above); whether to try one of the ways it could fit, or leave it; and whether to go on with the
+  A14B (D292 and its ~69 GB copy; its held half, one expert, leaves ~11 GB beside it), which the
+  owner put on hold after the 5B's clip looked good.
 - **S23–S25** (2026-12-04): which of the three to build first; downloading Qwen3.5-4B and MiniCPM-V for S23's comparison; the dollar cap for S25's rental check (set when it is run).
 - **Checking a container image before money is spent on it** (asked 2026-11-30). Today a container
   build is checked as text only; a rented host is ready when `GET /health` answers, and a failed
@@ -575,6 +590,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |
+| 2026-12-06 | **D288–D291 merged and deployed** (#193 D289 gpm-agent 0.50.0 / gpm-server 0.102.0; #194 D291 0.51.0; #195 D288 0.52.0 / 0.102.1; #196 D290 0.53.0 / 0.103.0; each renumbered at its rebase onto the one before; CI green but for unrelated flakes named in each: `test_provider_credentials` sign-in, `test_sdk_local_cache`, each passing alone). Pool restarted on 5d1dc58 when idle; D288 checked live (E4B 2.08 GB by footprint against Ollama's 0.65 GB). The Wan 5B clip from the owner's photo ran through the pool (5 s, 59 min) and was sent. The Wan 2.2 I2V-A14B plan written (D292 proposed, the attention check as its gate, renting's choice of way as a separate stage); waiting on the owner. |
 | 2026-12-06 | **D289 built against fakes** (gpm-agent 0.50.0, gpm-server 0.102.0; worktree branch `feat/delete-removed-models`, committed locally, not pushed; the version numbers assume D288 takes gpm-agent 0.50.0). The owner asked that removing a model in the console also delete its files. The agent now records each model it fetched (a finished pull, or a file the pool sent that was not on disk already) as `fetched_by_agent` in its state file, and deletes only those, through the engine's own delete, ten minutes after every set has left the model out. It never deletes before the pool's set arrives, never one loaded on any server (nothing at all while a per-card server is silent), starting or being pulled, and never where `allow_delete: false`. A build's directory goes complete marker first, and a pull the owner made meanwhile is neither repeated nor recorded. Per engine: Ollama, vLLM, whisper.cpp and ONNX keep the record; `pytorch` is unchanged (its own marker, D216 (2)); container builds are never deleted on its own. The plan says it first (`agent_delete`, with sizes and the wait, and what stays and why), and the console's surplus list says which model is being deleted and when. Amends D40 and D260 (3); extends D216 (2). An independent review found the wait, the silent per-card server, the marker order, the pull race and the plan's engine-mismatch case; all fixed, with tests. Its recheck found a removal stopped halfway was forgotten unseen (now tried once more), and that an NVIDIA driver fault making the agent report no accelerator for longer than the wait would narrow the set and delete the builds that need the cards; on the owner's "D289 - do the fix", D289 (7): the supervisor keeps the platform an agent found through answers that name none, and holds the set of a host whose agent reports `cards_unread` (NVIDIA cards it has read there before, unreadable now) with no platform known otherwise; "none" is taken at its word only from Linux after `cuda` alone where the agent says no driver is left (`cards_unread: false`). Reviewed again: no blocking finding; its suggestions taken (the held reason as the host's error, the driver-removed case, Windows and copied state named as limits). Full suite 4741 passed, 2 skipped, 1 failed: the browser test `test_console_try_models::test_a_browser_draws_each_answer_as_what_it_is`, which passes alone (its file 32 passed) and touches nothing changed here. |
 | 2026-12-06 | **D291 built against fakes** (gpm-agent 0.51.0; branch `feat/speech-without-stress-marks`, committed locally, not pushed): the owner heard blind sets in their own cloned voice — every word marked, marks only on irregular or closed final stress, no marks — and no marks was best on "בוקר טוב, מה שלומך היום?" and by far on "תודה רבה על העזרה, היה לי יום נהדר.", all three the same on the third sentence. `read_aloud` now reads with the reading's stress marks off, so speech, a voice's transcript (D287) and `read_as` (D280) get e.g. "Ani mekhake lakh bapark"; `hebrew_in_latin` keeps the stressed reading its tests pin; Latin the app writes is handed over accents and all. `read_as` keeps its shape (no field for the stressed reading). The task's descriptions in `pytorch_tasks.json` and the gpm-client docstrings of `ReadAs` and `read_as()` still say "with its stress": fixing them needs gpm-server and gpm-client versions, left out of this change (in Next actions). Independently reviewed (no code bug; wording fixed). Full suite after the review's fixes: 4792 passed, 2 skipped (the run before them had one failure, the console's focus test in a headless browser, untouched here, which passed on its own). |
 | 2026-12-06 | **D288 reworked: a runner's physical footprint on a Mac** (same branch and versions, the commit amended, not pushed). The first build's floor at the size on disk overcounts on a Mac: the runner maps the weights from the file, clean, and macOS gives them back on demand — E4B's `vmmap` footprint 1.9 GB against 3.9 GB of mapped weights and 5.2 GB of files; a probe showed mapped weights barely move `kern.memorystatus_level` (63→62%) where as much anonymous memory moves it 63→60% — so D273 would have counted 5.2 GB freed where about 1.9 GB was. The owner chose the footprint there. New `gpm_agent.runner_memory`: `proc_pid_rusage`'s `ri_phys_footprint`, `proc_listchildpids`/`proc_listallpids` and the `kern.procargs2` sysctl through `ctypes`, no program run; the runner matched by `--model` to the weights file its tag's manifest names; read before an unload lets the model go. No floor on a Mac; elsewhere unchanged. D207 now keeps only `reported_bytes`, Ollama's own figure, never a footprint (it leaves out weights a card must hold). Read-only against the live E4B runner: 2,080,118,136 bytes (1.94 GiB) beside `vmmap`'s 1.9 GB, as the server's only child in 0.2 ms, by a look through the user's 700-odd processes in 10 ms. The suite pins it with stand-in processes and reads the system's own answers for a child process of its own on a Mac. An independent review found one bug — an unhashable `freed_from` from an agent would have raised out of a make-room round after its unload — fixed with a test, and its nits taken: no `/api/tags` look on a Mac unload, a manifest guard, any failed read caught so the facts and the unload go on with Ollama's figures, tests of the struct's layout and of the server's process reaching the look, and the spec's and code's figures no longer argued from named models. Its risk is recorded as unverified and in the live check: the GPU's backend may keep a model just used resident, so an unload then frees more than its footprint (counted short). The same runner, read again later, was 13.8 MB resident with its footprint unchanged: macOS had taken its weights back while it held the model. Full suite 4737 passed, 2 skipped (one run before the last fixes failed once on `test_video_jobs`'s cancelled-task timing, unrelated; that file passed alone) |
