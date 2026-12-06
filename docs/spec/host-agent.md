@@ -45,7 +45,8 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
   the agents" is this: the console changes configuration through validate → plan → apply, and
   the supervisor's next pass carries it to every agent.
 - **The agent is all but stateless about the pool.** It persists its own settings and a few
-  things more, in an owner-only file beside them: which models *it* pinned — or it would forget
+  things more, in an owner-only file per engine beside them (`<settings>.state.<engine>.json`,
+  §2.1): which models *it* pinned — or it would forget
   across its own restart and never release them — which models *it* fetched, the only ones it
   ever deletes without an operator's act, once the pool's set no longer names them (§4, D289),
   and whether it has read NVIDIA cards on this machine, so a look that cannot read them is told
@@ -58,6 +59,90 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
 
 The agent carries a small class per engine, named by its own settings — it installs on hosts
 without the pool's server package, so it cannot share the pool's adapters.
+
+**One agent runs one engine, or several** (D214). Its settings say which, in one of two shapes:
+
+- **One engine** — `engine: <name>`, that engine's settings beside the machine's. Every agent set
+  up before, every agent on a machine the pool rents (always one engine, §9), and every agent
+  `gpm-agent init` writes. Its defaults are what they always were — Ollama's own store
+  (`~/.ollama/models`), the engine's usual address — so an agent of this shape needs no change and
+  fetches nothing again. **A machine may run an agent per engine** — Ollama in one, whisper.cpp in
+  another, each with its own settings file, key, port and start-up entry — as a first-class way to
+  run, not a deprecated one: it keeps each engine's key, restarts and upgrades apart, and the pool
+  counts the memory such agents share by their machine's identity (D273).
+- **Several engines** — `engines: {<name>: {<that engine's settings>}, …}`, beside the machine's
+  own. `engine: auto` (D161) chooses one engine as the agent starts, so it is never written with
+  `engines:`, nor `auto` named under it.
+
+```json
+{
+  "key_hash": "…", "agent_id": "…", "host": "127.0.0.1", "port": 8095,
+  "min_free_disk_gb": 20, "allow_delete": true, "reserve_memory_gb": 6,
+  "models_root": "~/gpm-agent-models",
+  "engines": {
+    "ollama":  { "install_engines": true },
+    "pytorch": { "install_engines": true },
+    "whisper-cpp": { "engine_url": "http://127.0.0.1:8178", "models_path": "~/whisper-models",
+                     "engine_binary": "/opt/homebrew/bin/whisper-server" }
+  }
+}
+```
+
+| An engine's own — under its name | The machine's — at the top level, shared by every engine |
+|---|---|
+| `engine_url`, `models_path`, `restart_command`, `restart_timeout_s`, `engine_env_file`, `engine_binary`, `install_engines`; and, in the engines directory, the versions it installed | the key, the listener (`host`, `port`) and its TLS, `allow_insecure`, `min_free_disk_gb`, `allow_delete`, `heartbeat_file`, `engines_path`, `run_containers`, `docker_socket`, `reserve_memory_gb` (one reserve and one budget for the machine, D215), `models_root`, `agent_id` |
+
+An engine's setting written at the top level beside `engines:` is refused, as is a name not in the
+agent's own list (`ollama`, `vllm`, `whisper-cpp`, `onnx`, `container`, `pytorch`) or a machine's
+setting under an engine. Each engine's settings are checked as an agent of one engine's are — an
+engine the agent starts on loopback, `install_engines` without the owner's own command, and so on —
+each refusal naming the engine.
+
+**Defaults under `engines:`, and only there.** An engine whose entry names no `engine_url` answers
+on its band's first port (below). One that names no `models_path` keeps its models in
+`<models_root>/<engine>` (`models_root` unset: `~/gpm-agent-models`) — but an Ollama the agent does
+not start keeps Ollama's own store, which is where an Ollama its owner runs keeps them; an Ollama
+the agent starts (`install_engines`) is started with `OLLAMA_MODELS` at its own directory. Two
+engines never share a models directory, nor keep theirs inside another's, nor share an
+`engine_env_file`: each would take the other's models, records or settings for its own.
+
+**What an engine keeps is its own**: the pool's desired set for it, its state file, the task that
+keeps its server running (§2.3), its installer and the versions it installed, the lock its
+restarts take, its models path. **What the machine has is shared**: the key and the listener; the
+disk floor, which holds because **one pull runs at a time on the machine**, across engines — each
+waits for the one before and finds the floor as it left it (a file the pool sends, and an engine's
+own install, check the floor themselves, as ever, outside that turn); the memory, with one reserve
+(D215); and the ports.
+
+**Ports, from one table with a fixed band per engine.** Each engine has a hundred ports: Ollama
+11434–11533 (beginning at Ollama's own), vLLM 18000–18099, whisper.cpp 18100–18199, ONNX
+18200–18299, a container 18300–18399, `pytorch` 18400–18499 — clear of the pool's (8080, 8081) and
+the agent's (8095) defaults, vLLM's own 8000 and the addresses `init` gives whisper.cpp, ONNX, a
+container and `pytorch` in an agent of one engine (8178, 8190–8192). The servers an engine
+starts above its own port — an Ollama server per card (§2.4), vLLM's process per model behind its
+router (§2.2) — land in its band, from an engine on its band's first port. A port the machine's owner wrote is the owner's, and kept where it
+is; refused only where it would collide: two engines on one port, an engine on the agent's own
+port, an engine on a port in another of its engines' bands, or the agent listening in the band of
+an engine it runs. An agent of one engine uses no band.
+
+**Each engine's state file.** `<settings>.state.<engine>.json`, beside the settings, owner-only.
+An agent from before kept one, `<settings>.state.json`; on the agent's first start it is carried
+into its engine's — for an agent of `auto`, the engine it ran before — so no pin is forgotten and
+no model it fetched is taken for someone else's. The engine's file is written whole — a draft,
+flushed to the disk, renamed into place — before the old one is removed, so a stop at any step
+leaves the old file, or both alike; a start that finds both alike finishes by removing the old.
+The agent never writes the old file, so one found again beside its engine's, and different, was
+written since by an agent from before — rolled back to, or still running: the engine's file is made
+what both hold, every pin and fetched model either names (one the engine has since dropped, or gone
+from the disk, is forgotten as ever), then the old removed, said in the log.
+Settings that name several engines cannot say whose an old file is: such an agent refuses to start,
+saying so, until its owner renames the file to its engine's (`<settings>.state.ollama.json`) or
+starts the agent once with that engine alone.
+
+**Its identity.** `gpm-agent init` mints an agent ID — 32 hex digits, not a secret — kept in its
+settings and reported in its facts (`agent.id`), so a pool can tell two agents apart however it
+reaches them. An agent set up before has none until `gpm-agent init --rotate`, which keeps an ID it
+has and mints one it lacks.
 
 | Engine | Fetching a model | Holding one |
 |---|---|---|
@@ -220,8 +305,8 @@ together with `install_engines`); the pool never sends a path or a command. Its 
   name a client gave its recording.
 
 The agent starts it only with these fixed arguments — as it starts an engine it installed
-(§2.3), and nothing else. One machine running Ollama and whisper.cpp runs two agents, each with its own port and
-key.
+(§2.3), and nothing else. One machine running Ollama and whisper.cpp runs both in one agent
+(`engines:`, §2.1), or two agents, each with its own port and key.
 
 ### vLLM's audio extra and each model's length (D146)
 
@@ -778,8 +863,8 @@ commit, with `cmake` from PyPI's official wheels where the machine has none, at 
 directory — `~/Library/Application Support/gpm/engines/<engine>/<port>/<version>` on macOS,
 `~/.local/share/gpm/engines/…` on Linux, `%LOCALAPPDATA%\gpm\engines\…` on Windows — beside the
 agent's record of which is running, which is staged and which came before, and of the server it
-started. By the engine URL's port, so two agents on one machine (two Ollamas, or two whisper.cpp
-servers, one build each) never share a record nor remove a version the other runs. The running
+started. By engine and by the engine URL's port, so two agents on one machine (two Ollamas, or two whisper.cpp
+servers, one build each), or two engines of one agent, never share a record nor remove a version the other runs. The running
 version and the previous one are kept; older ones are removed — in a thread, so the agent keeps
 answering while gigabytes go. *Set engine version* names the version wanted; the agent resolves
 `latest` from the repository at most every six hours, stages a newer version in the background
@@ -1119,6 +1204,15 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
+**The machine's, and each engine's.** `agent` says the agent's `version`, the `protocol` of this
+answer, every protocol it speaks (`protocols`: `["1","2"]` for an agent of one engine, `["2"]` for
+one of several) and its identity (`id`, §2.1; `null` until minted). In protocol 1 the machine and
+its one engine stand side by side, as they always have: `disk`, `engine`, `allows`,
+`engine_environment` and `engine_settings` beside the machine's. In protocol 2 the machine's are
+said once — the system, memory, accelerators and capabilities, `cards_unread`, `machine_id`,
+`min_free_disk_bytes`, `allows.delete` — and each engine's under its name in `engines`: its
+`disk`, `engine`, `allows`, `engine_environment` and `engine_settings`, as protocol 1 says them.
+
 **`machine_id`** (D273): a hash identifying the booted machine the agent runs on — the same for every
 agent on one machine, so the pool can tell which of its hosts share memory. It is sha256 of a fixed
 label, the operating system's own machine id (macOS's platform UUID, Linux's `/etc/machine-id`,
@@ -1196,7 +1290,7 @@ silent override in either direction.
 
 | May, when the pool asks | Why it is bounded |
 |---|---|
-| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time |
+| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs |
 | **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
 | **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
 | **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes and whether this agent fetched each (D289) |
@@ -1228,6 +1322,13 @@ as built. Its remaining risk is a bug in a parser that reads those files — saf
 tokenizers, sentencepiece, image decoding — the same kind of risk ONNX Runtime's carries (threat
 model T43).
 
+**Several engines change none of it** (D214). Each engine's verbs are the same closed list, scoped
+by the engine's name — a name from the agent's own settings, never a path, a URL or a command — and
+nothing the pool says can add an engine to an agent or move one engine's models into another's
+directory. One agent answers to one key for every engine it runs: whoever holds it reaches each of
+them within these bounds. An owner who wants an engine's key, restarts or upgrades apart from
+another's runs an agent for each (§2.1).
+
 ## 5. Keys and enrolment
 
 A third key role, **agent key** (`gpmg_…`), never interchangeable with the other two: the agent
@@ -1237,7 +1338,8 @@ refuses app and admin keys by name, and the control API and router refuse an age
 # on the host
 uv tool install gpm-agent   # a lasting install; a start at login is refused from uvx's cache
 gpm-agent init              # mints the key, prints it once, stores only its hash (0600 on
-                            # macOS and Linux; on Windows, only under the user's profile, §2.3)
+                            # macOS and Linux; on Windows, only under the user's profile, §2.3),
+                            # and mints the agent's ID (§2.1)
 gpm-agent serve             # loopback by default
 ```
 
@@ -1277,8 +1379,27 @@ today. The console says the agent is unreachable; nothing is inferred from its s
 
 ## 7. The protocol
 
-Eight verbs, all under `/agent/v1`, all behind the agent key. The list is closed, and a test
-fails until it is edited on purpose to admit another.
+Eight verbs, all behind the agent key, in two versions of one protocol (D214 (4)). The list is
+closed, and a test fails until it is edited on purpose to admit another.
+
+| | Protocol 1 | Protocol 2 |
+|---|---|---|
+| The machine's: `GET /facts`, `POST /heartbeat` | `/agent/v1/…` | `/agent/v2/…` |
+| An engine's: `PUT /models`, `DELETE /models`, `POST /models/unload`, `PUT /model-file`, `POST /engine`, `PUT /engine/version` | `/agent/v1/…`, for the agent's one engine | `/agent/v2/engines/{engine}/…` |
+
+Protocol 2 is a scope and a version, not a verb: the same verbs, bodies and answers, each engine's
+under its name. `{engine}` is one of the engines the agent's settings name — the closed list — and
+anything else is `404 no_such_engine`, said only to the agent's key. **An agent of one engine
+speaks both**: protocol 1 exactly as before, its facts saying `agent.protocol: "1"` — which a pool
+that speaks only 1 requires — beside `agent.protocols: ["1","2"]`; and protocol 2 for that one
+engine. **An agent of several engines speaks 2 alone**: every protocol 1 path is
+`404 several_engines` but `GET /agent/v1/facts`, which still answers, with protocol 2's facts and
+`agent.protocol: "2"` — so a pool that speaks only protocol 1 reads it and refuses the agent in its
+own words (*the agent speaks protocol 2; this pool speaks 1*). A pool uses protocol 2 only where an
+agent's `protocols` offer it; an agent from before says no `protocols`, and speaks 1.
+
+The table below names each verb as protocol 1 does; in protocol 2 the engine's are under
+`/agent/v2/engines/{engine}`.
 
 | Verb | Body | Does |
 |---|---|---|
@@ -1325,6 +1446,12 @@ loaded for their own reasons is not the pool's to unload.
 
 Still not built, and still waiting on a package index: installing the agent over SSH onto a
 *configured* host that someone else owns.
+
+One agent for several engines (D214) is built in S20's stages: the agent's side — its settings
+naming its engines, each engine's own and the machine's shared, protocol 2 beside 1 — in stage 3
+(gpm-agent 0.56.0); the pool's side — its agents named once, several hosts on one agent, the pool's
+ID — in stage 4; adding an engine from the console and `gpm-agent merge` in stage 6. Until stage 4
+the pool speaks protocol 1 alone, so it drives an agent of one engine and refuses one of several.
 
 Stages 1 to 4 are built. Every stage is tested against a real agent app and the fake engine: no GPU, no cloud account.
 

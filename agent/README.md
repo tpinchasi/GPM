@@ -74,4 +74,23 @@ like vLLM that serves only what it was started with, when every model the pool a
 and the engine serves none of them yet (D160). Without `engine_env_file`, that restart is your
 command alone, with no numbers.
 
+**One agent, or one for each engine.** An agent runs the engine `init` gave it. To run several
+from one agent, name them in `agent.json` in place of `engine` and its settings — each engine's
+own settings under its name, the key, listener, disk floor and `allow_delete` the machine's for
+all of them:
+
+```json
+"engines": {
+  "ollama":      { "install_engines": true },
+  "whisper-cpp": { "engine_url": "http://127.0.0.1:8178" }
+}
+```
+
+An engine named there without an address takes the first port of its own band, and its models go
+under `~/gpm-agent-models/<engine>` (`models_root` changes the root; an Ollama you run yourself
+keeps its own store). One agent has one key for all its engines: to keep two engines apart, run an
+agent for each, as before — still a first-class way to run, not a deprecated one. Until the pool
+learns to drive several engines on one agent (S20 stage 4), an agent of several is refused by the
+pool, which says so.
+
 The full design: [docs/spec/host-agent.md](../docs/spec/host-agent.md).

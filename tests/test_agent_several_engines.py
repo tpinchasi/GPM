@@ -189,6 +189,20 @@ def test_an_engine_named_under_engines_takes_its_bands_port_and_a_directory_unde
     assert started.models_path == str(Path(agent_settings.DEFAULT_MODELS_ROOT) / "ollama")
 
 
+def test_the_specifications_example_of_several_engines_loads_as_it_says(tmp_path):
+    """host-agent §2.1's example is a settings file this agent accepts, with the defaults it names."""
+    spec = (Path(__file__).resolve().parents[1] / "docs" / "spec" / "host-agent.md").read_text()
+    example = next(block for block in spec.split("```json\n")[1:] if '"engines"' in block.split("```")[0])
+    body = json.loads(example.split("```")[0])
+    body.update(key_hash=fingerprint(AGENT_KEY), agent_id="0" * 32)
+    settings = load(write(tmp_path / "agent.json", body))
+    assert settings.engine_names() == ("ollama", "pytorch", "whisper-cpp")
+    ollama, torch, whisper = (settings.for_engine(name) for name in settings.engine_names())
+    assert ollama.engine_url == "http://127.0.0.1:11434" and ollama.models_path == "~/gpm-agent-models/ollama"
+    assert torch.engine_url == "http://127.0.0.1:18400" and torch.models_path == "~/gpm-agent-models/pytorch"
+    assert whisper.engine_url == "http://127.0.0.1:8178" and whisper.models_path == "~/whisper-models"
+
+
 def test_auto_and_engines_are_exclusive(tmp_path):
     with pytest.raises(SettingsError, match="exclusive"):
         load(write(tmp_path / "agent.json", {"key_hash": "x", "engine": "auto", "install_engines": True,
