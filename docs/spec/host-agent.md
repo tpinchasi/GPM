@@ -282,7 +282,8 @@ is run before the build is served.
 
 **A build's figure** (D215 (2), D219 (4), D220): the pool's figure from the *set models* body (§7),
 else D207's estimate from its files — weights plus a tenth plus 3 GiB, the pool's own rule — or the
-most this machine saw it need, where that is more. **The weights are counted as they load** (D238): each
+most this machine saw it need, where that is more; a build loaded in turns has its own figure (below:
+*A build loaded in turns*, D235, D290). **The weights are counted as they load** (D238): each
 safetensors file by its header — every floating tensor at the build's precision, every other at its own
 type — read from the hub at the build's commit by two range requests of its first bytes (a header of
 at most 16 MB) before any weights move, and from the file on the machine once it is there; kept by
@@ -452,7 +453,7 @@ a restart in the sizes file (`by_clip`, keyed `pixels:frames`) under the same ru
 what the process grew by from just before the run, kept whether or not the build's load was measured. A
 clip that ran unguided, failed or was cancelled is kept nowhere. A clip's build is always loaded in
 turns (`in_turns.always`) where its halves fit, whichever is the larger — counted at the larger half's
-figure — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
+figure, the half it holds at what its catalog entry states where it states one (D290) — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
 the encoder freed, and the frames drawn from the embeddings — so a Wan build in turns takes a
 `negative_prompt`.
 
@@ -465,9 +466,17 @@ owner's own Python — makes every clip build that build's error, before it is l
 
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
 files could never fit the machine, but whose image half's (every file but its text encoders') and text
-encoders' estimates each could, and whose image half is the larger, is planned with `turns` (its encoder
-folders) and its image half's figure, or what this machine measured it to need in turns (kept apart, never
-the pool's whole figure, and not reported to the pool). The server holds its image half; for each picture
+encoders' figures each could, and whose image half is the larger by those estimates, is planned with `turns` (its encoder
+folders) and its image half's figure, or what this machine measured it to need in turns where that is more (kept apart, never
+the pool's whole figure, and not reported to the pool). **The image half's figure** is what the build's catalog entry states it
+needs in turns (`memory_in_turns_bytes`, D290) — that half held and a request's work beside it — never counted below
+that half's weights as they load (D238), nor below the text half's estimate; where none is stated, D207's estimate of that
+half. The text half is always its estimate, and which half is the larger is always asked of the two estimates. A build
+with a stated figure whose figure in turns could never fit is counted whole at no less than it — a clip's build that
+fits whole by its estimate is refused, never loaded whole below what its entry says it needs — and its refusal before
+download says its figure in turns was over too. Whether a build is in turns is decided by its files, the budget and the
+stated figure, never by a figure measured. A stated figure is not read for a build loaded whole, nor for a pipeline not
+on its task's `in_turns` list. The server holds its image half; for each picture
 it drops it, loads the text half alone, encodes the prompt with nothing recorded for gradients, frees it,
 loads the image half again and draws from the embeddings. A request's peak is the most the process held at
 any point of a turn that began with its image half held and ran to its end. A build in turns takes no
@@ -1176,7 +1185,7 @@ fails until it is edited on purpose to admit another.
 | Verb | Body | Does |
 |---|---|---|
 | `GET /facts` | — | §3 |
-| `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time — deleting, in the same pass, each model it fetched itself that the state no longer names (§4, D289) — and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error, `fetched_by_agent`), free disk, the owner's floor, `deletes_what_it_fetched` (false where the owner set `allow_delete: false`, and for a container build), `deletes_after_s` (how long such a model is out of every set before it is deleted; 0 where its engine removes its own at once, `pytorch`), and the surplus, each with `fetched_by_agent`, while it waits out that time `delete_in_s`, and, where its automatic deletion failed, `delete_error`. `fetched_by_agent` is left out for an engine that keeps no record (a container build). A tag that failed is left alone for a minute, not retried every pass |
+| `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; and `memory_in_turns_bytes`, what it needs loaded in turns as its catalog entry states it — D290, a whole number of bytes, sent only where the entry states one, and refused for a task whose builds are never in turns; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time — deleting, in the same pass, each model it fetched itself that the state no longer names (§4, D289) — and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error, `fetched_by_agent`), free disk, the owner's floor, `deletes_what_it_fetched` (false where the owner set `allow_delete: false`, and for a container build), `deletes_after_s` (how long such a model is out of every set before it is deleted; 0 where its engine removes its own at once, `pytorch`), and the surplus, each with `fetched_by_agent`, while it waits out that time `delete_in_s`, and, where its automatic deletion failed, `delete_error`. `fetched_by_agent` is left out for an engine that keeps no record (a container build). A tag that failed is left alone for a minute, not retried every pass |
 | `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands |
 | `DELETE /models` | `{tag}` | §4's deletion by an operator, inside its bounds |
 | `POST /models/unload` | `{tag}` and nothing else (D274) | Unloads that model from memory now, if it is loaded, and answers `{tag, unloaded, freed_bytes}` — `unloaded: false` where it was not loaded — and, from an Ollama agent, `freed_from`: `footprint` where `freed_bytes` is the runner's physical footprint on a Mac, `disk` where any server's copy was counted at the model's size on disk, Ollama's figure being under half of it, else `engine`, Ollama's own figure (D288, as in §3). Nothing is deleted. Refused: `400 bad_tag`; `404 not_in_set` (not a tag the pool gave this host); `409 model_pinned` (pinned by the pool's residency, by the agent, or by the machine's owner — an Ollama model kept for ever); `409 model_busy` (being pulled, the agent loading a model now, or — for the `pytorch` server — serving a request); `409 cannot_unload_alone`, with the engine's reason, for an engine that cannot unload one model alone; `502 engine_refused`. The supervisor asks it only for D273's room. Per engine: Ollama — a request with `keep_alive: 0` and no prompt, on every server of the machine (§2.4), which Ollama carries out once the model's running requests end; what each server's copy frees is counted as §3 counts it — on a Mac its runner's physical footprint, read before the model is let go and only where one server holds it, else its `/api/ps` figure; elsewhere that figure, or the model's size on disk by `/api/tags` where the figure is under half of it (`/api/tags` asked of the first server, at most 3 s; where it does not answer, Ollama's figures alone); `pytorch` — its server's `/v1/unload`; whisper.cpp — refused, one model is held for the life of the process; ONNX — refused, the server holds the whole set and would be restarted without it; vLLM and a container — refused, the model is the process |

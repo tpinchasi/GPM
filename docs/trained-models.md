@@ -290,7 +290,12 @@ reserved)` — as the host's reason in the console and an event. A request the M
 waits up to 30 seconds for room — macOS counts memory a load just used as free only some 20 seconds
 later — and is then answered `503 does_not_fit` rather than run into swap. A model that could never
 fit the Mac, not even with nothing else loaded, is refused before it is downloaded, and `gpm config
-plan` says so on its download line. Nothing is offloaded to the processor: on a Mac that keeps a
+plan` says so on its download line. A picture model too large whole whose halves each fit (FLUX.1),
+and every video model, is loaded **in turns**: its text encoders alone for each prompt, then freed,
+and the rest held. The half held is counted at the estimate, or what a run measured where that is more; where you know better,
+`memory_in_turns_gb` in its catalog entry states what it needs in turns, that half and a request's
+work beside it (D290, gpm-agent 0.53.0). A figure too low lets the Mac's memory be counted short
+until a run measures the model. Nothing is offloaded to the processor: on a Mac that keeps a
 second copy. Your reserve (`reserve_memory_gb`, by default a fifth of memory) is the dial: with
 SDXL's 18 GB and a 10.3 GB reserve, it loads only while the Mac has about 28 GB free.
 

@@ -108,6 +108,57 @@ def test_a_container_builds_weights_are_unchanged():
                    containers={"enabled": True})
 
 
+# --- the memory a build needs loaded in turns, as the operator states it (D290) ---
+
+CLIP_BUILD = {**BUILD, "tag": "clipper", "task": "text-to-video", "dtype": "bfloat16"}
+
+
+def test_a_figure_stated_in_turns_is_a_number_of_gb_sent_to_the_agent_in_bytes():
+    loaded = config({**CLIP_BUILD, "memory_in_turns_gb": 37.5})
+    assert loaded.catalog["drawing"].variants[0].memory_in_turns_gb == 37.5
+    said = loaded.trained_build_specs(["clipper"])["clipper"]
+    assert said["memory_in_turns_bytes"] == 37_500_000_000 and isinstance(said["memory_in_turns_bytes"], int)
+    assert "memory_in_turns_bytes" not in config(CLIP_BUILD).trained_build_specs(["clipper"])["clipper"], \
+        "unset, nothing is sent: an agent is told what it always was"
+    picture = config({**BUILD, "memory_in_turns_gb": 28}).trained_build_specs(["drawer"])["drawer"]
+    assert picture["memory_in_turns_bytes"] == 28 * 10**9, "a text-to-image build may be loaded in turns too (D235)"
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"memory_in_turns_gb": 0}, "greater than or equal to 0.001"),
+    ({"memory_in_turns_gb": -37.5}, "greater than or equal to 0.001"),
+    ({"memory_in_turns_gb": 2_000_000}, "less than or equal to 1000000"),
+    ({"memory_in_turns_gb": float("inf")}, "less than or equal to 1000000"),
+    ({"memory_in_turns_gb": float("nan")}, "less than or equal to 1000000"),
+    ({"memory_in_turns_gb": "37.5"}, "a number of GB, written as a number"),
+    ({"memory_in_turns_gb": True}, "a number of GB, written as a number"),
+    ({"memory_in_turns_gb": [37.5]}, "a number of GB, written as a number"),
+    ({"task": "text-to-speech", "dtype": "float32", "memory_in_turns_gb": 12}, "a text-to-speech build never is"),
+])
+def test_a_figure_stated_in_turns_outside_its_shape_is_refused_in_words(change, said):
+    with pytest.raises(ValueError, match=said):
+        config({**CLIP_BUILD, **change})
+
+
+def test_a_figure_stated_in_turns_is_a_pytorch_builds_alone():
+    with pytest.raises(ValueError, match="trained model's build"):
+        config({"tag": "chatter:8b", "memory_in_turns_gb": 12})
+    with pytest.raises(ValueError, match="are a pytorch build's"):
+        config({"tag": "registry.example/me/drawer@sha256:" + "a" * 64, "engine": "container", "port": 8080,
+                "memory_in_turns_gb": 12}, containers={"enabled": True})
+
+
+def test_two_names_for_one_pytorch_build_state_one_figure_in_turns():
+    with pytest.raises(ValueError, match="declare it differently"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chatter"]}, "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"a": {"variants": [{**CLIP_BUILD, "memory_in_turns_gb": 37.5}], "workloads_only": True},
+                        "b": {"variants": [{**CLIP_BUILD, "memory_in_turns_gb": 38}], "workloads_only": True},
+                        "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+            "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        })
+
+
 def test_two_names_for_one_pytorch_build_declare_it_alike():
     with pytest.raises(ValueError, match="declare it differently"):
         PoolConfig.model_validate({

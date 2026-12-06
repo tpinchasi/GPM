@@ -174,7 +174,9 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     said = checked_spec(TAG, {**SPEC, "variant": "fp16", "memory_bytes": 12 * GB, "needs": {"card": True},
                               "weights": [{"hub": REPO, "revision": COMMIT, "include": ["unet/*"], "role": "main"}]})
     assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "hub": REPO, "revision": COMMIT,
-                    "include": ["unet/*"], "memory_bytes": 12 * GB}
+                    "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None}
+    said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_bytes": 37_500_000_000})
+    assert said["memory_in_turns_bytes"] == 37_500_000_000, "D290: what it needs in turns, as its entry states it"
 
 
 @pytest.mark.parametrize(("change", "said"), [
@@ -198,6 +200,13 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     ({"memory_bytes": -1}, "whole number of bytes"),
     ({"memory_bytes": 2**60}, "whole number of bytes"),
     ({"memory_bytes": "12 GB"}, "whole number of bytes"),
+    ({"memory_in_turns_bytes": True}, "memory_in_turns_bytes is a whole number of bytes"),
+    ({"memory_in_turns_bytes": 0}, "memory_in_turns_bytes is a whole number of bytes"),
+    ({"memory_in_turns_bytes": 2**60}, "memory_in_turns_bytes is a whole number of bytes"),
+    ({"memory_in_turns_bytes": 37.5e9}, "memory_in_turns_bytes is a whole number of bytes"),
+    ({"memory_in_turns_bytes": "37.5 GB"}, "memory_in_turns_bytes is a whole number of bytes"),
+    ({"task": "text-to-speech", "dtype": "float32", "memory_in_turns_bytes": 12 * GB},
+     "text-to-speech's builds never are"),
 ])
 def test_declarations_outside_the_shape_are_refused(change, said):
     with pytest.raises(ValueError, match=said):
@@ -1365,6 +1374,186 @@ def test_a_clips_build_that_draws_from_reference_pictures_is_planned_in_turns_to
     assert engine._plan()["builds"][TAG]["reference_pictures"] is False, "a pipeline not on the list takes none"
 
 
+# --- what a build needs loaded in turns, as its catalog entry states it (D290) ---
+
+#: The owner's Mac, as macOS says its memory (48 GiB), and Metal's working set read on it.
+MAC_48 = 48 * 2**30
+METAL_48 = int(40.2 * GB)
+CLIP_SPEC = {**SPEC, "task": "text-to-video", "dtype": "bfloat16"}
+
+
+def vace_14b():
+    """Wan 2.1 VACE 14B as the owner published it: its transformer (34.73 GB) and VAE (0.51 GB) as
+    stored, and its UMT5 text encoder (11.36 GB)."""
+    return a_clip(int((34.73 + 0.51 + 11.36) * GB), int(11.36 * GB), "WanVACEPipeline")
+
+
+def a_48gb_mac(tmp_path, spec=CLIP_SPEC, hub=None):
+    engine = engine_for(tmp_path, hub, spec=spec, total=MAC_48, reserve_memory_gb=2)
+    engine._metal_budget = METAL_48
+    return engine
+
+
+def test_a_figure_stated_in_turns_lets_a_build_load_in_turns_where_the_estimate_of_its_half_never_fits(
+        tmp_path, monkeypatch):
+    """The owner, 2026-12-06: VACE 14B's half held (35.2 GB) is 42.0 GB by D207's estimate, over the
+    38.2 GB Metal's 40.2 GB leaves past a 2 GB reserve; stated at 37.5 GB, it is planned in turns at
+    that figure, its text encoder loaded alone for each clip."""
+    engine = a_48gb_mac(tmp_path)
+    directory = tmp_path / "vace"
+    vace = vace_14b()
+    assert engine._never_fits(pytorch_engine.memory_estimate_bytes(vace.size_bytes - vace.encoder_bytes)) is not None
+    need, turns = engine._planned(checked_spec(TAG, CLIP_SPEC), directory, vace)
+    assert not turns and engine._never_fits(need) is not None, "by the estimate, refused before download"
+    stated = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 37_500_000_000})
+    assert engine._planned(stated, directory, vace) == (37_500_000_000, True)
+    assert engine._never_fits(37_500_000_000) is None
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: vace)
+    engine.set_specs({TAG: stated})
+    engine.set_residency("on_demand")
+    build = engine._plan()["builds"][TAG]
+    assert build["memory_bytes"] == 37_500_000_000, "the server is told the stated figure"
+    assert build["turns"] == ["text_encoder"] and build["reference_pictures"] is True
+
+
+def test_a_figure_stated_in_turns_is_never_counted_below_the_weights_of_the_half_held(tmp_path):
+    engine = a_48gb_mac(tmp_path)
+    vace = vace_14b()
+    low = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 20 * GB})
+    assert engine._planned(low, tmp_path / "vace", vace) == (vace.size_bytes - vace.encoder_bytes, True), \
+        "the weights it holds, as they load (D238): no figure below them is a figure for it"
+    small = a_clip(int(14.4 * GB), int(11.4 * GB))  # Wan 2.1 1.3B: its text half the larger
+    tiny = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 5 * GB})
+    assert engine._planned(tiny, tmp_path / "small", small) == (pytorch_engine.memory_estimate_bytes(int(11.4 * GB)), True), \
+        "its text turn is inside its figure, as before (D262)"
+
+
+def test_a_figure_stated_in_turns_over_the_budget_less_the_reserve_is_refused(tmp_path):
+    engine = a_48gb_mac(tmp_path)
+    over = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 38_300_000_000})
+    need, turns = engine._planned(over, tmp_path / "vace", vace_14b())
+    assert not turns and engine._never_fits(need) is not None
+    engine = a_48gb_mac(tmp_path / "less", spec=CLIP_SPEC)
+    engine.settings.reserve_memory_gb = 1.5
+    assert engine._planned(over, tmp_path / "vace", vace_14b()) == (38_300_000_000, True), "the reserve is the dial"
+
+
+def test_a_clips_build_that_fits_whole_is_still_counted_at_a_figure_stated_in_turns_over_the_budget(tmp_path):
+    """From review: a clip's build is always loaded in turns (D262), so a stated figure over the budget
+    less the reserve refuses even a build whose whole estimate fits — never loaded whole below what
+    its entry says it needs. Wan 2.2 5B: about 29.8 GB whole by the estimate."""
+    engine = a_48gb_mac(tmp_path)
+    five_b = a_clip(int(24.2 * GB), int(11.4 * GB))
+    whole = pytorch_engine.memory_estimate_bytes(int(24.2 * GB))
+    assert engine._never_fits(whole) is None
+    over = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 39 * GB})
+    need, turns = engine._planned(over, tmp_path / "five", five_b)
+    assert (need, turns) == (39 * GB, False) and engine._never_fits(need) is not None
+    assert engine._planned(checked_spec(TAG, CLIP_SPEC), tmp_path / "five", five_b)[1], "unstated: in turns, as before"
+
+
+def test_a_figure_stated_below_the_text_halfs_estimate_leaves_a_picture_build_in_turns(tmp_path):
+    """From review: whether the text half is the larger is the estimates' question, not the stated
+    figure's — FLUX stated at 5 GB is still taken in turns, at the weights its image half holds."""
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = int(40.2 * GB)
+    flux = checked(int(33.7 * GB), int(9.8 * GB))
+    low = checked_spec(TAG, {**SPEC, "memory_in_turns_bytes": 5 * GB})
+    assert engine._planned(low, tmp_path / "flux", flux) == (int(33.7 * GB) - int(9.8 * GB), True)
+    large = checked(int(33 * GB), name="StableDiffusionXLPipeline")
+    assert engine._planned(low, tmp_path / "large", large) == (pytorch_engine.memory_estimate_bytes(int(33 * GB)), False), \
+        "a pipeline with no text half to take in turns ignores it, too large whole as it is"
+
+
+def vace_repository() -> dict[str, bytes]:
+    """A Wan VACE pipeline's repository, small: what the check reads, and weights of a few bytes."""
+    index = {"_class_name": "WanVACEPipeline", "_diffusers_version": "0.43.0",
+             "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+             "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+             "transformer": ["diffusers", "WanVACETransformer3DModel"], "vae": ["diffusers", "AutoencoderKLWan"]}
+    return {"model_index.json": json.dumps(index).encode(),
+            "scheduler/scheduler_config.json": json.dumps({"_class_name": "UniPCMultistepScheduler"}).encode(),
+            "text_encoder/config.json": json.dumps({"architectures": ["UMT5EncoderModel"]}).encode(),
+            "text_encoder/model.safetensors": b"t" * 30,
+            "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "T5Tokenizer"}).encode(),
+            "tokenizer/tokenizer.json": b"{}",
+            "transformer/config.json": json.dumps({"_class_name": "WanVACETransformer3DModel"}).encode(),
+            "transformer/diffusion_pytorch_model.safetensors": b"x" * 90,
+            "vae/config.json": json.dumps({"_class_name": "AutoencoderKLWan"}).encode(),
+            "vae/diffusion_pytorch_model.safetensors": b"v" * 10}
+
+
+async def test_a_build_refused_before_its_weights_move_says_the_figure_stated_in_turns_where_it_is_over_too(
+        tmp_path, monkeypatch):
+    hub = Hub(vace_repository())
+    over = {**CLIP_SPEC, "memory_in_turns_bytes": 38_500_000_000}
+    engine = a_48gb_mac(tmp_path, spec=over, hub=hub)
+    # The owner's build, as its headers count it: 46.6 GB, 11.36 GB of it its text encoder.
+    monkeypatch.setattr(engine, "_loaded_sizes", lambda spec, directory, checked: (int(46.6 * GB), int(11.36 * GB)))
+    with pytest.raises(Exception) as refused:
+        await pull(engine)
+    assert str(refused.value) == (
+        "does_not_fit: needs 54.5 GB, more than this machine can ever give it: its budget less its reserve is 38.2 GB "
+        "(the working set Metal recommends, 40.2 GB, less the 2.0 GB reserve); in turns it needs 38.5 GB, as its "
+        "catalog entry states (memory_in_turns_gb), over that too; none of its weights were downloaded")
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}, "no weights fetched"
+    low = a_48gb_mac(tmp_path / "low", spec={**CLIP_SPEC, "memory_in_turns_bytes": 30 * GB}, hub=hub)
+    low.settings.reserve_memory_gb = 6
+    monkeypatch.setattr(low, "_loaded_sizes", lambda spec, directory, checked: (int(46.6 * GB), int(11.36 * GB)))
+    with pytest.raises(Exception) as refused:
+        await pull(low)
+    assert ("in turns it needs 35.2 GB, its catalog entry stating 30.0 GB (memory_in_turns_gb), over that too"
+            in str(refused.value)), "the figure it is counted at in turns, the weights it holds, and what was stated"
+    fits_whole = a_48gb_mac(tmp_path / "five", spec={**CLIP_SPEC, "memory_in_turns_bytes": 39 * GB}, hub=hub)
+    monkeypatch.setattr(fits_whole, "_loaded_sizes", lambda spec, directory, checked: (int(24.2 * GB), int(11.4 * GB)))
+    with pytest.raises(Exception) as refused:
+        await pull(fits_whole)
+    assert str(refused.value).startswith("does_not_fit: needs 39.0 GB, more than this machine can ever give it")
+    assert "; that is its figure in turns, as its catalog entry states (memory_in_turns_gb); none" in str(refused.value)
+    engine.set_specs({TAG: checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 37_500_000_000})})
+    await pull(engine)
+    assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG])), "stated within it: fetched"
+
+
+def test_what_this_machine_measured_in_turns_still_raises_a_stated_figure(tmp_path):
+    """D220: the most the build was seen to need in turns counts where it is more — and never
+    changes the decision, which is the stated figure's and the budget's."""
+    engine = a_48gb_mac(tmp_path)
+    directory = tmp_path / "vace"
+    stated = checked_spec(TAG, {**CLIP_SPEC, "memory_in_turns_bytes": 37_500_000_000})
+    key = pytorch_engine.turns_key(directory.name, "bfloat16")
+    engine._remember_measurements({key: 36 * GB})
+    assert engine._planned(stated, directory, vace_14b()) == (37_500_000_000, True), "a lower measure leaves it"
+    engine._remember_measurements({key: 38 * GB})
+    assert engine._planned(stated, directory, vace_14b()) == (38 * GB, True), "a higher one raises it"
+    engine._remember_measurements({pytorch_engine.measurement_key(directory.name, "bfloat16"): 45 * GB})
+    assert engine._planned(stated, directory, vace_14b()) == (38 * GB, True), "never a figure measured whole"
+
+
+def test_a_figure_stated_in_turns_leaves_a_build_loaded_whole_as_it_was(tmp_path):
+    """A build that fits whole, or has no text encoders to load apart, is counted as before: the
+    pool's figure or D207's estimate, raised by what was measured whole — never the stated one."""
+    engine = engine_for(tmp_path, reserve_memory_gb=6)
+    engine._metal_budget = METAL_48
+    directory = tmp_path / "drawer"
+    said = {**SPEC, "memory_in_turns_bytes": 9 * GB}
+    assert engine._planned(checked_spec(TAG, said), directory, checked(int(12 * GB), int(9.8 * GB))) == \
+        (pytorch_engine.memory_estimate_bytes(int(12 * GB)), False), "fits whole: whole, by the estimate"
+    pools = checked_spec(TAG, {**said, "memory_bytes": 40 * GB})
+    large = checked(int(33 * GB), name="StableDiffusionXLPipeline")
+    assert engine._planned(pools, directory, large) == (40 * GB, False), \
+        "no text encoders: the pool's figure, though too large whole and its stated figure would fit"
+    engine._remember_measurements({pytorch_engine.measurement_key(directory.name, "float16"): 45 * GB})
+    assert engine._planned(pools, directory, large) == (45 * GB, False), "and what was measured whole raises it"
+    unstated = checked_spec(TAG, {**SPEC, "memory_bytes": 30 * GB})
+    assert engine._planned(unstated, tmp_path / "huge", checked(int(70 * GB), int(9.8 * GB))) == (30 * GB, False), \
+        "nothing stated, too large in turns: the pool's whole figure, as before"
+    flux = checked(int(33.7 * GB), int(9.8 * GB))
+    assert engine._planned(checked_spec(TAG, {**SPEC, "memory_in_turns_bytes": 28 * GB}), tmp_path / "flux", flux) == \
+        (28 * GB, True), "too large whole (D235): in turns at the stated figure"
+
+
 # --- a build sized at the precision it loads in (D238) ---
 
 
@@ -1498,7 +1687,7 @@ async def test_the_pull_sizes_a_float32_build_by_its_headers_before_it_decides(t
     engine = engine_for(tmp_path, hub)
     asked = []
 
-    def never_fits(need):
+    def never_fits(need, also=""):
         asked.append(need)
         return "stopped here by the test"
 

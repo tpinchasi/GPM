@@ -13,9 +13,10 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   beside the files chosen;
 - **runs the pool's own server** (`pytorch_server.py`) on loopback with a plan of the builds to
   serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
-  models* body, else D207's estimate, or the most it measured the build to need where that is more)
-  and whether the pool holds it pinned — rewriting the plan as the set changes, which the server
-  reads again without a restart;
+  models* body, else D207's estimate — for a build loaded in turns, the figure its catalog entry
+  states for that, else the estimate of the half it holds (D290) — or the most it measured the
+  build to need where that is more) and whether the pool holds it pinned — rewriting the plan as
+  the set changes, which the server reads again without a restart;
 - **refuses a build that could never load here**, not even on an empty machine, before its weights
   move (D220);
 - **removes a weights directory no build names any more** — only one it made itself, by its
@@ -134,7 +135,7 @@ def default_reserve(total_bytes: Optional[int]) -> int:
     return max(int((total_bytes or 0) * RESERVE_SHARE), LEAST_RESERVE)
 
 
-_SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_bytes"}
+_SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_bytes", "memory_in_turns_bytes"}
 _WEIGHT_KEYS = {"hub", "revision", "include", "role"}
 
 
@@ -245,11 +246,20 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     memory = said.get("memory_bytes")
     if memory is not None and (isinstance(memory, bool) or not isinstance(memory, int) or not 0 < memory <= MOST_MEMORY):
         raise ValueError(f"{tag}: memory_bytes is a whole number of bytes")
+    # What the build needs where it is loaded in turns, as its catalog entry states it (D290): only
+    # for a task whose builds may be, and a number like the pool's own figure.
+    in_turns = said.get("memory_in_turns_bytes")
+    if in_turns is not None and (isinstance(in_turns, bool) or not isinstance(in_turns, int)
+                                 or not 0 < in_turns <= MOST_MEMORY):
+        raise ValueError(f"{tag}: memory_in_turns_bytes is a whole number of bytes")
+    if in_turns is not None and not tasks[task].get("in_turns"):
+        raise ValueError(f"{tag}: memory_in_turns_bytes is for a build loaded in turns, and {task}'s builds never are")
     needs = said.get("needs")
     if needs is not None and (not isinstance(needs, dict) or not set(needs) <= {"card", "memory_gb"}):
         raise ValueError(f"{tag}: needs are `card` and `memory_gb`")
     return {"task": task, "dtype": said["dtype"], "variant": variant, "hub": hub, "revision": revision,
-            "include": list(include) if include is not None else None, "memory_bytes": memory}
+            "include": list(include) if include is not None else None, "memory_bytes": memory,
+            "memory_in_turns_bytes": in_turns}
 
 
 def measurement_key(directory: str, dtype: str) -> str:
@@ -427,10 +437,11 @@ class PytorchFacts:
         total = self._total()
         return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
 
-    def _never_fits(self, need: int) -> Optional[str]:
+    def _never_fits(self, need: int, also: str = "") -> Optional[str]:
         """Why a build needing `need` bytes can never load here, not even with nothing else loaded —
         its figure over the budget less the owner's reserve — or None (D220). A build that fits an
-        empty machine but not now is no such build: it is fetched, and its load waits for room."""
+        empty machine but not now is no such build: it is fetched, and its load waits for room.
+        `also` is said after the numbers."""
         budget, source = self._budget()
         if budget is None:
             return None
@@ -440,7 +451,7 @@ class PytorchFacts:
         said = "the working set Metal recommends" if source == "metal" else source
         return (f"does_not_fit: needs {need / 1e9:.1f} GB, more than this machine can ever give it: its budget less "
                 f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB ({said}, {budget / 1e9:.1f} GB, less the "
-                f"{reserve / 1e9:.1f} GB reserve); none of its weights were downloaded")
+                f"{reserve / 1e9:.1f} GB reserve){also}; none of its weights were downloaded")
 
     def _measured(self) -> dict[str, int]:
         try:
@@ -466,12 +477,12 @@ class PytorchFacts:
         except Exception:  # noqa: BLE001 — a measurement not kept is measured again
             log.warning("what the pytorch builds hold could not be recorded in %s", self._state_dir)
 
-    def _planned(self, spec: dict[str, Any], directory: Path, checked: pytorch_builds.Checked) -> tuple[int, bool]:
-        """What a build needs, and whether it is loaded in turns (D235): where the estimate from all
-        its files could never fit this machine, but its image model's and its text encoders' each
-        could, it is held without its encoders and needs the larger of the two — decided from its
-        files and the budget alone, never from a figure measured in either way, so it does not
-        change with one."""
+    def _weighed(self, spec: dict[str, Any], directory: Path,
+                 checked: pytorch_builds.Checked) -> tuple[int, Optional[int]]:
+        """A build's whole figure, and what it would need in turns where it is weighed for turns
+        (D235, D262) — None where it is not: no text encoders, a picture's build that fits whole, or
+        one whose text half is the larger. Decided from its files, the budget and the figure its
+        catalog entry states for it in turns (D290) alone, never from a figure measured."""
         size, encoders = self._loaded_sizes(spec, directory, checked)
         whole = self._need(spec, directory, size)
         # A task whose list says `always` (a clip's, D262) is taken in turns wherever its halves
@@ -479,19 +490,38 @@ class PytorchFacts:
         # the frames'.
         always = _always_in_turns(pytorch_builds.tasks().get(spec["task"], {}))
         if not checked.encoder_bytes or (not always and self._never_fits(memory_estimate_bytes(size)) is None):
-            return whole, False
-        image = memory_estimate_bytes(size - encoders)
-        text = memory_estimate_bytes(encoders)
+            return whole, None
+        held, text = memory_estimate_bytes(size - encoders), memory_estimate_bytes(encoders)
         # The image half is the one held and measured by picture size (D233): a pipeline whose text
-        # half is the larger is not taken in turns — unless its task says `always`, when it needs the
-        # larger of its halves, so its text turn is inside its figure too.
-        if always and image < text:
-            image = text
-        if image < text or self._never_fits(image) is not None:
+        # half is the larger, by the two halves' own estimates, is not taken in turns — unless its
+        # task says `always`.
+        if not always and held < text:
+            return whole, None
+        # The half it holds: what its catalog entry states it needs in turns — that half held and a
+        # request's working memory beside it — in place of D207's estimate and its margin (D290),
+        # never below that half's own weights as they load (D238). Its text turn is inside its
+        # figure: never below the text half's estimate.
+        stated = spec.get("memory_in_turns_bytes")
+        return whole, max(max(stated, size - encoders) if stated else held, text)
+
+    def _planned(self, spec: dict[str, Any], directory: Path, checked: pytorch_builds.Checked) -> tuple[int, bool]:
+        """What a build needs, and whether it is loaded in turns (D235): where the estimate from all
+        its files could never fit this machine, but its image model's and its text encoders' each
+        could, it is held without its encoders and needs the larger of the two — decided from its
+        files, the budget and the figure its catalog entry states for it in turns (D290) alone,
+        never from a figure measured in either way, so it does not change with one."""
+        whole, halves = self._weighed(spec, directory, checked)
+        if halves is None:
             return whole, False
-        # Never the pool's figure, which is the whole build's (D215 (2)): the estimate of its image
-        # half, or what this machine measured it to need in turns, under a key of its own.
-        return max(image, self._measured().get(turns_key(directory.name, spec["dtype"]), 0)), True
+        if self._never_fits(halves) is not None:
+            # Not in turns: counted whole — and where its entry states what it needs in turns, at no
+            # less than that, since whole it needs more (D290): a clip's build that fits whole is then
+            # refused, not loaded whole below what its operator said it needs.
+            return (max(whole, halves) if spec.get("memory_in_turns_bytes") else whole), False
+        # Never the pool's figure, which is the whole build's (D215 (2)): the stated figure or the
+        # estimate of its image half, or what this machine measured it to need in turns, under a key
+        # of its own, where that is more.
+        return max(halves, self._measured().get(turns_key(directory.name, spec["dtype"]), 0)), True
 
     def _loaded_sizes(self, spec: dict[str, Any], directory: Path, checked: pytorch_builds.Checked) -> tuple[int, int]:
         """What a build's files take loaded in its precision, and of that its text encoders' (D238):
@@ -751,9 +781,24 @@ class PytorchFacts:
             (directory / path).unlink(missing_ok=True)  # read for the check, and not one of the build's
         # A build that could never load here, not even on an empty machine, is refused before its
         # weights move: by the pool's figure, else D207's estimate from the files chosen (D220), each
-        # counted at what it takes loaded in the build's precision, from its header (D238).
+        # counted at what it takes loaded in the build's precision, from its header (D238) — or, for
+        # a build weighed in turns, by its figure in turns (D235, D262), stated or estimated (D290).
         await self._remote_loaded(hub, spec, directory, checked)
-        never = await asyncio.to_thread(lambda: self._never_fits(self._planned(spec, directory, checked)[0]))
+
+        def refusal() -> Optional[str]:
+            need, _ = self._planned(spec, directory, checked)
+            # Where it was weighed in turns by the figure its entry states (D290) and that is over too,
+            # the refusal says so: the operator sees their figure was read.
+            stated, (_, halves) = spec.get("memory_in_turns_bytes"), self._weighed(spec, directory, checked)
+            also = ""
+            if stated and halves is not None and self._never_fits(halves) is not None:
+                said = ("as its catalog entry states" if halves == stated
+                        else f"its catalog entry stating {stated / 1e9:.1f} GB")
+                also = (f"; that is its figure in turns, {said} (memory_in_turns_gb)" if halves >= need else
+                        f"; in turns it needs {halves / 1e9:.1f} GB, {said} (memory_in_turns_gb), over that too")
+            return self._never_fits(need, also)
+
+        never = await asyncio.to_thread(refusal)
         if never is not None:
             raise _refused(never)
         async for progress in modelhub.fetch(spec["hub"], self._models_dir, client=hub, only=list(checked.files),

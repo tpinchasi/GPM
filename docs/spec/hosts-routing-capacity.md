@@ -786,6 +786,35 @@ catalog:
 - **`dtype`** is required; **`variant`** is optional and only `fp16`. `port`, `start`, `spec` and
   `max_batch` are not a `pytorch` build's: the server prepares inputs from the task. `needs` is as
   for a container's.
+- **`memory_in_turns_gb`** is optional (D290): what the build needs loaded **in turns** — the half it
+  holds and what a request takes beside it, its text turn within it — in GB (10⁹ bytes), a number
+  from 0.001 to 1,000,000 written as one (`true` or a quoted string is refused). Only on a `pytorch`
+  build of a task whose builds may be loaded in turns (a task with an `in_turns` list: `text-to-image`,
+  `text-to-video`); on another task or engine it is refused, and two entries naming one build must
+  state the same. Of a picture's builds, only a pipeline on the list (FLUX's) is ever loaded in turns:
+  on another (SDXL) the figure is accepted and ignored. The pool sends it to the agent as `memory_in_turns_bytes`
+  beside `memory_bytes`, which stays the whole build's. Where the agent weighs the build for turns
+  (host-agent §2.1), the half it holds is counted at this figure instead of D207's estimate and its
+  margin — never below that half's weights as they load, nor below its text half's estimate — and
+  what the machine measured it to need in turns raises it; a build loaded whole is counted as before,
+  and a pipeline its task never loads in turns (SDXL) ignores it. Where the agent weighs the build
+  for turns and the figure is over the machine's budget less its reserve, the build is refused before
+  download — a clip's build even where it would fit whole (a picture's build that fits whole loads
+  whole, whatever its figure). Until the agent has read Metal's working set from its running
+  pytorch server, its budget is three quarters of the machine's memory: a figure between the two is
+  refused until then, and for good on a machine where no other `pytorch` build keeps that server
+  running, unless the reserve is lowered (D290's named limits). Unset, the estimate. A figure too
+  low is corrected only by a measurement, after a run (D290's named limits). Needs gpm-agent 0.53.0
+  on the host: an older agent refuses the set's declarations.
+
+  ```yaml
+  - tag: clips-vace
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    weights: { hub: owner/vace-model, revision: <the commit, 40 hex digits> }
+    memory_in_turns_gb: 37.5          # its video half held, and a clip's work beside it
+  ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
   this release the pool does not call it yet: it is what the console's card (D217) will run when a
@@ -856,10 +885,14 @@ catalog:
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held
   equal to the agent's by a test). The agent's own measurement of the build counts where it is
   more than the pool's figure (D219 (4)): the most it was seen to need, its load and warm-up or any
-  request's peak (D220), which the pool keeps by commit and sends back. A build whose figure is over
+  request's peak (D220), which the pool keeps by commit and sends back. A build loaded in turns is
+  counted otherwise (D235, D262): by what its entry states it needs in turns, `memory_in_turns_gb`,
+  sent beside the pool's figure as `memory_in_turns_bytes` (D290), else by the estimate of the half
+  it holds — never by the pool's whole figure. A build whose figure is over
   a machine's budget less its reserve, as the host's agent says them, can never load there: the
   agent refuses it before its weights move, and the configuration plan says so on its download
-  line (D220). A build the machine's memory cannot take now is the host's reason while it waits,
+  line (D220) — by its figure in turns where its entry states one: a clip's build always, a
+  picture's where that is the smaller. A build the machine's memory cannot take now is the host's reason while it waits,
   in the agent's words with the numbers (`does_not_fit: needs …`), and an event,
   `agent_model_does_not_fit`.
 

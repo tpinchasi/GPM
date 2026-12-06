@@ -1030,6 +1030,35 @@ def test_a_clips_figure_is_kept_even_where_its_builds_load_was_not_measured():
     assert made.builds["clip"].by_clip == {(64 * 64, 5): 2 * GB}, "else every clip of it would run alone"
 
 
+def test_a_clip_of_a_build_held_at_a_figure_stated_in_turns_is_counted_at_that_figure_less_what_it_holds():
+    """D290, at the owner's numbers: Wan 2.1 VACE 14B in turns at the 37.5 GB its entry states, the
+    half it holds 35.0 GB, Metal's working set 40.2 GB, a 2 GB reserve, 42.3 GB available before it
+    loads (82 % of 48 GiB). Its load fits (37.5 within 38.2 and 40.3); a clip of 832×480 of a size not
+    measured runs alone, counted at the build's working memory — 37.5 less the 35.0 it holds — and its
+    frames asked, 32 bytes a pixel a frame: 2.7 GB at 16 (1 s at 16 fps, 17 made), 3.5 GB at 80 (5 s
+    at 16 fps, 81 made), 4.0 GB at 120 (5 s at the pool's default 24); 5.3 GB is available beyond the
+    reserve."""
+    made, machine = server(available=int(42.3 * GB), reserve=2 * GB)
+    machine.runtime.recommended = int(40.2 * GB)
+    made.apply_plan(plan(reserve=2 * GB, vace=clip_entry("vace", need=int(37.5 * GB), size=int(35.0 * GB))))
+    build = made.builds["vace"]
+    assert build.loaded and build.measured and build.held == int(35.0 * GB)
+    assert build.figure == int(37.5 * GB) and build.working == int(2.5 * GB)
+    pixels = 832 * 480
+    counted = {}
+    machine.free = 2 * GB + 1 * GB  # 1 GB beyond the reserve: each refused, saying what it is counted at
+    for frames in (16, 80, 120):
+        with pytest.raises(DoesNotFit, match="the build's whole figure, a size not measured here") as refused:
+            made.predict("vace", ask(width=832, height=480, frames=frames, steps=1), never_gone)
+        counted[frames] = refused.value.figures["need_bytes"]
+    assert counted == {frames: int(2.5 * GB) + pytorch_server.clip_frames_bytes(pixels, frames) for frames in counted}
+    assert [round(n / GB, 2) for n in counted.values()] == [2.70, 3.52, 4.03]
+    machine.free = int(42.3 * GB) - int(35.0 * GB)  # as it was once the build loaded: 5.3 GB beyond the reserve
+    made_clip = made.predict("vace", ask(width=832, height=480, frames=16, steps=1), never_gone)
+    assert made_clip["frames"] == wan_frames(16)
+    assert (pixels, 16) in build.by_clip, "what it took is that size's figure from now on"
+
+
 def test_what_each_clip_size_took_is_kept_across_a_restart_for_the_same_build_only(tmp_path):
     path = tmp_path / "plan.json"
     made, _ = server(plan_path=str(path))

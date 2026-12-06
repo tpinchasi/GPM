@@ -541,9 +541,13 @@ _PLATFORMS = frozenset({"apple-silicon", "cuda", "rocm"})
 
 def _never_loads(missing: Sequence[Any], machine: MachineNow, memory_figure: MemoryFigure) -> list[str]:
     """Each `pytorch` build about to be downloaded whose figure is over the machine's budget less its
-    reserve, as its agent says them: one that can never load there, not even alone (D220). Said in
-    the plan, not refused: the agent itself refuses it before its weights move."""
+    reserve, as its agent says them: one that can never load there, not even alone (D220). A build
+    whose entry states what it needs loaded in turns (D290) may load so where its whole figure would
+    not: it is said only where that figure is over too. A task whose builds are always loaded in
+    turns (a clip's, D262) is counted at its stated figure even where that is the larger, as its agent
+    counts it. Said in the plan, not refused: the agent itself refuses it before its weights move."""
     from .config import PYTORCH_ENGINE
+    from .pytorch_builds import tasks
 
     budget, reserve = machine.memory_budget_bytes, machine.memory_reserve_bytes
     if not isinstance(budget, int) or not isinstance(reserve, int) or budget <= 0:
@@ -558,9 +562,13 @@ def _never_loads(missing: Sequence[Any], machine: MachineNow, memory_figure: Mem
             need = memory_figure(PYTORCH_ENGINE, variant.tag, revision, variant.size_gb)
         except Exception:  # noqa: BLE001 — a figure not read is a line not said; the agent still refuses
             need = None
+        in_turns, how = variant.memory_in_turns_bytes(), ""
+        always = bool((tasks().get(variant.task or "", {}).get("in_turns") or {}).get("always"))
+        if in_turns and (always or not need or in_turns < need):
+            need, how = in_turns, " loaded in turns (its `memory_in_turns_gb`)"
         if need and need > budget - reserve:
-            said.append(f"{variant.tag} can never load there: it needs {need / 1e9:.1f} GB, the machine's budget less "
-                        f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB")
+            said.append(f"{variant.tag} can never load there: it needs {need / 1e9:.1f} GB{how}, the machine's budget "
+                        f"less its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB")
     return said
 
 
