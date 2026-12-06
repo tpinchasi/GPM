@@ -2333,7 +2333,8 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
     `voice_sample` where the router set one — written to a private directory for the package to
     read, and removed after. The text is first read as `read_aloud` says (its Hebrew in Latin
-    letters with its stress, where the build has its Hebrew step: D267, D275); then spoken, brought
+    letters with its stress, where the build has its Hebrew step: D267, D275), and so is the
+    sample's transcript (D287); then spoken, brought
     to the speed asked, **always marked** with the build's watermark — no input or setting goes
     around it (D266) — and encoded as asked (D269). The package calls back after no step of its
     own, so a request is stopped between the stages, and never inside one."""
@@ -2351,6 +2352,11 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     speed = float(inputs.get("speed") or 1.0)
     started = time.monotonic()
     text, hebrew = read_aloud(text, speaking.hebrew, step)
+    if transcript is not None:
+        # The sample's transcript is read as the text is (D287): the package continues the sample's
+        # speech from it into the text, so a Hebrew one goes in the same Latin letters, never in a
+        # script the model does not read beside a text it does.
+        transcript, _ = read_aloud(transcript.strip(), speaking.hebrew, step)
     step()
     import tempfile
 
@@ -2360,7 +2366,7 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
             where = os.path.join(work, "sample.wav")
             with open(where, "wb") as handle:
                 handle.write(sample.wav)
-        samples, rate = speaking.model.speak(text, where, None if transcript is None else transcript.strip(), seed)
+        samples, rate = speaking.model.speak(text, where, transcript, seed)
     step()
     # Its long silences in mid-speech shortened (D285), before the speed and the watermark: the mark
     # is always on the samples answered.

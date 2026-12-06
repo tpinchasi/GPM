@@ -523,7 +523,8 @@ voices, and no predict shape. Its `voice_sample` (set only by the router) is rea
 or MP3 — kind, length, rate and channels from its header, bounded before it is decoded, then decoded
 by libsndfile, refused unless it opened it as that kind, and no further than its header said (an
 MP3 may decode up to four frames short: its encoder's delay and padding) — and written afresh for the
-package to read. It answers `audio` (base64, in `format`), `format`, `sample_rate`,
+package to read; its transcript (`voice_sample_text`) has its Hebrew read as the text's is — in Latin
+letters with its stress, the step run on it too, its whitespace kept (D287). It answers `audio` (base64, in `format`), `format`, `sample_rate`,
 `audio_seconds`, `seed`, `hebrew` (whether the Hebrew step read the text: each Hebrew word the app
 wrote no mark on is pointed by Phonikud, with its stress and spoken shvas — run once, on the whole
 text with the app's marks taken out, and not at all where the app pointed every word — while each

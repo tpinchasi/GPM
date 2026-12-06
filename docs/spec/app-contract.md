@@ -129,7 +129,8 @@ default), an app registers a voice once, from a short recording of a person who 
   (one line, 1–64 characters), `audio_sample` (a file: WAV, FLAC or MP3, 5 to 60 seconds, 8 to
   48 kHz, mono or stereo, at most `pool.voices.max_sample_mb`, 16 MB), **`consent: true`** — the
   app's statement that the speaker agreed; the pool records who said so, and cannot know more —
-  and optionally `transcript`, what the sample says. Any other field is refused. Answered
+  and optionally `transcript`, what the sample says (it helps the voice; where the build reads Hebrew
+  in Latin letters, a Hebrew transcript is read so too, D287). Any other field is refused. Answered
   `{"id": "voice_…", "object": "audio.voice", "name", "created_at", "seconds", "bytes"}`.
 - `GET /v1/audio/voices` lists the voices **this key** registered; `DELETE /v1/audio/voices/{id}`
   deletes one. Both answer whether registering is on or not.
