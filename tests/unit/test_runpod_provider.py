@@ -1207,6 +1207,13 @@ async def test_the_real_catalogs_cuda_versions_are_read():
     assert any("AMD" in o for o in everything), "offered where no CUDA is asked, as before"
 
 
+async def test_an_offer_says_the_platform_its_cards_run_by_their_maker():
+    rows = [row(gpu_id="nv", community=False), {**row(gpu_id="amd", community=False), "manufacturer": "AMD"},
+            {**row(gpu_id="who", community=False), "manufacturer": "UNKNOWN"}]
+    offers = await provider(catalog(*rows)).search_offers(ON_DEMAND)
+    assert {o.offer_id.split(":")[1]: o.accelerator for o in offers} == {"nv": "cuda", "amd": "rocm", "who": None}
+
+
 async def test_a_search_without_a_least_cuda_asks_and_says_none():
     seen = []
     offers = await provider(catalog(cuda_row("newer", [("13.2", True)]), seen=seen)).search_offers(ON_DEMAND)

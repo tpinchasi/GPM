@@ -856,3 +856,13 @@ async def test_an_offer_says_its_cuda_its_cards_capability_and_the_machines_memo
     twelve = {**OFFER, "compute_cap": 1200}
     (newest,) = await provider(market(bid_offers=(twelve,))).search_offers(OfferQuery())
     assert newest.compute_capability == "12.0"
+
+
+async def test_an_offer_says_the_platform_its_cards_run_by_the_maker_it_names():
+    """D2cc: `gpu_arch` names the maker (`nvidia`, `amd`); an offer without it is not guessed from
+    the card's name."""
+    for said, platform in (("nvidia", "cuda"), ("amd", "rocm"), ("intel", None)):
+        (offer,) = await provider(market(bid_offers=({**OFFER, "gpu_arch": said},))).search_offers(OfferQuery())
+        assert offer.accelerator == platform, said
+    (unsaid,) = await provider(market()).search_offers(OfferQuery())
+    assert unsaid.accelerator is None, "RTX 4090 in its name, and still not guessed"

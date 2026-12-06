@@ -184,6 +184,18 @@ async def test_card_memory_is_per_card_and_cpu_types_are_never_offered():
     assert two.gpu_memory_gb == 80
 
 
+async def test_an_offer_says_the_platform_its_cards_run_by_its_instance_types_maker():
+    """D2cc: the instance type's `manufacturer`; its fixture's AMD type is a CPU type, never offered."""
+    offers = await provider(Api()).search_offers(SPOT)
+    assert offers and {o.accelerator for o in offers} == {"cuda"}
+    nvidia = next(t for t in TYPES if t["instance_type"] == "1H100.80S.30V")
+    other = {**nvidia, "manufacturer": "AMD"}
+    unsaid = {k: v for k, v in nvidia.items() if k != "manufacturer"}
+    for row, platform in ((other, "rocm"), (unsaid, None)):
+        (offer, *_) = await provider(Api(**{"GET /v1/instance-types": [row]})).search_offers(SPOT)
+        assert offer.accelerator == platform
+
+
 async def test_the_pools_filters_are_applied():
     verda = provider(Api())
     assert {o.machine_id for o in await verda.search_offers(OfferQuery(interruptible=True, min_gpus=2))} == {
@@ -511,5 +523,6 @@ async def test_its_offers_say_neither_driver_nor_cuda_so_none_is_rented_for_pyto
     assert offers
     for offer in offers:
         assert (offer.driver_version, offer.cuda_version) == (None, None)
+        assert offer.accelerator == "cuda", "its instance type's maker, NVIDIA"
         assert "cuda: this machine says neither its driver nor the CUDA it runs, and CUDA 13.0 is required" \
             in reject_reasons(offer, OfferPolicy(min_cuda_version="13.0"))

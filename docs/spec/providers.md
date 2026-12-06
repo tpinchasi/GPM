@@ -444,8 +444,11 @@ hosted` host and catalog builds.
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
   PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds. The machine is
-  searched for with one card, at CUDA 13 and the card's compute capability (supervisor §6.1), which
-  each provider says its own way: **Vast** reports each machine's driver, which the pool judges, and
+  searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
+  (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
+  run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's
+  `manufacturer`, Verda's instance type's `manufacturer`, Vast's `gpu_arch`; the fake provider's
+  offers say `cuda` — and an offer that says no maker is refused for these builds. **Vast** reports each machine's driver, which the pool judges, and
   its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
   `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
   (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at

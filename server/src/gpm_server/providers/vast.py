@@ -39,6 +39,7 @@ from .base import (
     ProviderRateLimited,
     ProviderUnavailable,
     SelfTerminateRequest,
+    accelerator_of,
     redacted,
 )
 
@@ -418,7 +419,11 @@ class VastProvider:
             storage_per_gb_hourly=storage_monthly_per_gb / _HOURS_PER_MONTH,
             download_per_gb=float(entry.get("inet_down_cost") or 0),
             download_mbps=float(entry.get("inet_down") or 0),
-            # What the engine image will find when it looks for the card (D81).
+            # Who made its cards, as the offer says (`gpu_arch`: `nvidia`, `amd`); not guessed from
+            # the card's name where it does not (D2cc).
+            accelerator=accelerator_of(entry.get("gpu_arch")),
+            # What the engine image will find when it looks for the card (D81) — NVIDIA's driver or
+            # AMD's, by the machine's maker.
             driver_version=str(entry["driver_version"]) if entry.get("driver_version") else None,
             # The newest CUDA its driver runs, as the provider reads it from the driver; its card's
             # compute capability, kept a hundred times over; and the machine's memory (D2cc).

@@ -528,8 +528,12 @@ model set. **Parked hosts are tried first** (§8).
 
    **A machine for `pytorch` builds is searched for and sized by its one card (D2cc).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a
-   machine is raised, never lowered, on four filters of its own, each a rejection reason of its
-   own: `max_gpus` 1 (`cards`); `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
+   machine is raised, never lowered, on filters each a rejection reason of its own:
+   `accelerators` `[cuda]` (`accelerator`) — the platforms the engine's class says it runs on
+   (`accelerators`), the operator's list narrowed to them, never widened; an offer whose provider
+   does not say who made its cards (`Offer.accelerator`) refused: *this machine does not say who
+   made its cards, and cuda is required*; an engine that says none, every engine but `pytorch` for
+   now, leaves the list unset; `max_gpus` 1 (`cards`); `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
    reports one, against the least driver of that CUDA major (580.65.06 for 13, NVIDIA's
    minor-version rule), else the CUDA the offer says the machine runs, else refused: *this machine
    says neither its driver nor the CUDA it runs, and CUDA 13.0 is required*; `min_compute_capability`

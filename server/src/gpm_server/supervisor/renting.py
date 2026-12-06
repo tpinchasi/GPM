@@ -1729,6 +1729,13 @@ class Fleet:
                     raised[key] = floor
             elif said is None or driver_below(said, floor) is True:
                 raised[key] = floor
+        # The accelerator platforms the engine runs on (D2cc), where its class says them: the
+        # operator's list narrowed to those, never widened. Unset for an engine that says none.
+        runs_on = getattr(self._engine_named(self.engine_name_for(builds)), "accelerators", None)
+        if runs_on:
+            narrowed = [a for a in runs_on if base.accelerators is None or a in base.accelerators]
+            if base.accelerators is None or narrowed != list(base.accelerators):
+                raised["accelerators"] = narrowed
         return base.model_copy(update=raised) if raised else base
 
     @property

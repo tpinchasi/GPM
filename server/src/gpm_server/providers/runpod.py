@@ -59,6 +59,7 @@ from .base import (
     ProviderUnavailable,
     SelfTerminateRequest,
     VolumeInfo,
+    accelerator_of,
     answer_of,
     redacted,
 )
@@ -521,16 +522,18 @@ class RunPodProvider:
         machine = f"{cloud}:{gpu_id}:{gpus}"
         if machine in query.avoid_machines:
             return None
+        # Who made the cards, as the catalog says (`manufacturer`): `UNKNOWN` is not guessed.
+        accelerator = accelerator_of(row.get("manufacturer"))
         cuda = None
         if query.min_cuda_version is not None:
-            # CUDA runs on NVIDIA's cards alone: another maker's — or the catalog's `UNKNOWN` — is
-            # never one, whatever its stock was scoped to.
-            if str(row.get("manufacturer") or "").upper() != "NVIDIA":
+            # CUDA runs on NVIDIA's cards alone: another maker's — or one unknown — is never one,
+            # whatever its stock was scoped to; nor is a type that lists no CUDA versions.
+            if accelerator != "cuda":
                 return None
             cuda = self._least_cuda(row, query.min_cuda_version)
             if cuda is None:
                 return None  # none of this type free now on a host that new, or none said
-        capability = _compute_capability(gpu_id) if str(row.get("manufacturer") or "").upper() == "NVIDIA" else None
+        capability = _compute_capability(gpu_id) if accelerator == "cuda" else None
         if query.min_compute_capability is not None and (
                 capability is None or _version_key(capability) < _version_key(query.min_compute_capability)):
             return None  # below the floor, or not known to be at it: the pool would refuse it (D2cc)
@@ -560,6 +563,7 @@ class RunPodProvider:
             download_mbps=self.assumed_download_mbps,
             # The catalog reports CUDA versions per GPU type (in `raw`), not a driver. Where the
             # search asked for a least CUDA, the least the pod would be placed at (D2cc).
+            accelerator=accelerator,
             driver_version=None,
             cuda_version=cuda,
             # Not in the catalog: NVIDIA's own table, by the type's id (`_COMPUTE_CAPABILITY`).

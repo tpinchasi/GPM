@@ -66,6 +66,16 @@ def answer_of(response: Any, quiet: Any = None) -> Any:
     return clean(data)
 
 
+#: The accelerator platform a card maker's cards run (D2cc), by the maker as a provider names it —
+#: `Offer.accelerator`. A maker not here is not guessed.
+ACCELERATOR_OF_MAKER = {"nvidia": "cuda", "amd": "rocm"}
+
+
+def accelerator_of(maker: Any) -> Optional[str]:
+    """The accelerator platform of a card maker's name ("NVIDIA", "amd"), or None for one unknown."""
+    return ACCELERATOR_OF_MAKER.get(str(maker or "").strip().lower())
+
+
 #: Fields of a provider's answer that are credentials, by name. Anything the pool writes down
 #: from an answer — an event, a log line, a message — has these replaced first: an instance key
 #: was found live in the event log, inside the answer to a bid that did not take.
@@ -191,6 +201,10 @@ class Offer:
     #: `download_mbps` then holds what was measured, and `download_basis` says on what it rests.
     advertised_download_mbps: Optional[float] = None
     download_basis: str = ""
+    #: The accelerator platform its cards run (D2cc), in the words of the agent's facts and the
+    #: catalog's platforms: `cuda` for NVIDIA's, `rocm` for AMD's (`accelerator_of`). None where the
+    #: provider does not say who made them: refused wherever the pool asks for a platform.
+    accelerator: Optional[str] = None
     #: The machine's accelerator driver, as the provider reports it ("595.84"). None
     #: where a provider does not say. An engine image needs a floor, and a machine below
     #: it runs on the CPU instead of the accelerator being paid for (D81).

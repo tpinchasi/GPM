@@ -271,6 +271,9 @@ class PytorchEngine(TrainedModelEngine):
     min_cuda_version: ClassVar[str] = "13.0"
     min_compute_capability: ClassVar[str] = "7.5"
     bfloat16_compute_capability: ClassVar[str] = "8.0"
+    #: The accelerator platforms a rented machine's cards may run for its builds (D2cc): its Linux
+    #: sets are built for CUDA alone (D294). An engine that says none is rented on any card.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: On a rented machine its agent fetches builds into the pool's models directory — the disk the
     #: machine was sized for, a provider's kept volume where it has one — not its own default (D2cc).
     fetches_into_models_dir: ClassVar[bool] = True

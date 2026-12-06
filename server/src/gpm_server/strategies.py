@@ -532,6 +532,16 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
             reasons.append(
                 f"driver: this machine does not say, and {policy.min_driver_version} is required"
             )
+    if policy.accelerators is not None:
+        # The platform the engine's libraries are built for (D2cc): another maker's card runs none
+        # of them, and one whose maker the provider does not say is not guessed.
+        allowed = ", ".join(policy.accelerators) or "none"
+        if offer.accelerator is None:
+            reasons.append(
+                f"accelerator: this machine does not say who made its cards, and {allowed} is required"
+            )
+        elif offer.accelerator not in policy.accelerators:
+            reasons.append(f"accelerator: {offer.accelerator}, not {allowed}, which the engine runs on")
     if policy.min_cuda_version is not None:
         refused = _cuda_refusal(offer, policy.min_cuda_version)
         if refused:

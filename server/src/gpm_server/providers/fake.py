@@ -469,6 +469,9 @@ def default_offer(
         gpus=1,
         gpu_memory_gb=48.0,
         disk_gb=100.0,
+        # A fake NVIDIA card, as a provider says its maker (D2cc); `accelerator=None` for one that
+        # does not, or "rocm" for another maker's.
+        accelerator="cuda",
         min_bid_hourly=min_bid_hourly,
         all_in_hourly=min_bid_hourly + 0.05,
         on_demand_hourly=0.50,

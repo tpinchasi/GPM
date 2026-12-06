@@ -1658,6 +1658,11 @@ class OfferPolicy(BaseModel):
     #: card's (D262), with the agent's margin. A machine whose offer does not say its memory is
     #: refused where this is set.
     min_ram_gb: float = Field(default=0.0, ge=0)
+    #: The accelerator platforms a machine's cards may run (D2cc), in the agent's facts' words:
+    #: `cuda` (NVIDIA's), `rocm` (AMD's). None: any, as before. An offer whose provider does not
+    #: say its cards' maker is refused wherever a list applies. Narrowed, never widened, to what
+    #: the engine runs on for a machine bought for its builds (`cuda` for `pytorch`).
+    accelerators: Optional[list[Literal["cuda", "rocm"]]] = None
     verified_only: bool = True
     avoid_machines: list[str] = Field(default_factory=list)
     #: Hardware names to refuse by substring, case-insensitive — a mining card passes every

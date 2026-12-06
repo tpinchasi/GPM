@@ -92,6 +92,7 @@ def test_a_pytorch_machine_is_searched_for_at_cuda_13_its_cards_capability_and_o
     fleet = make_fleet(config(), [])
     policy = fleet.next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability) == (1, "13.0", "7.5")
+    assert policy.accelerators == ["cuda"], "the sets are built for NVIDIA's cards alone"
     assert policy.min_ram_gb == 0, "no clip's frames to hold beside the card"
     estimate = memory_estimate_bytes(10e9) / 1e9
     assert policy.min_gpu_memory_gb == math.ceil(estimate + CARD_RESERVE_GB) == 16
@@ -113,6 +114,12 @@ def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fle
     looser = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, min_cuda_version="12.4", max_gpus=8)
     raised = fleet.next_host_policy(looser)
     assert (raised.min_cuda_version, raised.max_gpus) == ("13.0", 1)
+    # A list of platforms is narrowed to the engine's, never widened.
+    both = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, accelerators=["rocm", "cuda"])
+    assert fleet.next_host_policy(both).accelerators == ["cuda"]
+    other = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, accelerators=["rocm"])
+    assert fleet.next_host_policy(other).accelerators == [], "the operator's list and the engine's share none"
+    assert reject_reasons(card("any"), fleet.next_host_policy(other))[0].startswith("accelerator: cuda, not none")
 
 
 def test_another_engines_search_is_left_as_it_was(make_fleet):
@@ -123,8 +130,9 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
                                 "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}},
     })
     policy = make_fleet(cfg, []).next_host_policy()
-    assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb) == (
-        None, None, None, 0)
+    assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb,
+            policy.accelerators) == (None, None, None, 0, None)
+    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [], "another engine's search is unchanged"
 
 
 @pytest.mark.parametrize(("offer", "filter_name"), [
@@ -133,6 +141,7 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     (card("old-card", compute_capability="7.0"), "compute capability"),
     (card("silent", driver_version=None), "cuda"),
     (card("cuda-12", driver_version=None, cuda_version="12.8"), "cuda"),
+    (card("amd", accelerator="rocm"), "accelerator"),
 ])
 def test_a_machine_that_cannot_run_the_engine_is_refused_by_name(make_fleet, offer, filter_name):
     policy = make_fleet(config(), []).next_host_policy()
@@ -146,6 +155,16 @@ def test_a_machine_saying_neither_its_driver_nor_its_cuda_is_refused_in_fixed_wo
     policy = OfferPolicy(min_cuda_version="13.0")
     (reason,) = reject_reasons(default_offer(), policy)
     assert reason == "cuda: this machine says neither its driver nor the CUDA it runs, and CUDA 13.0 is required"
+
+
+def test_a_machine_that_does_not_say_who_made_its_cards_is_refused_in_fixed_words():
+    policy = OfferPolicy(accelerators=["cuda"])
+    assert reject_reasons(card("unsaid", accelerator=None), policy) == [
+        "accelerator: this machine does not say who made its cards, and cuda is required"]
+    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [
+        "accelerator: rocm, not cuda, which the engine runs on"]
+    assert reject_reasons(card("nvidia"), policy) == []
+    assert reject_reasons(card("unsaid", accelerator=None), OfferPolicy()) == [], "no list, no reason"
 
 
 def test_a_driver_is_judged_by_nvidias_floor_and_a_cuda_figure_only_where_there_is_no_driver():
