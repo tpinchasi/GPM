@@ -251,7 +251,7 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
 | `rewrite_model` | For JSON, `with_model`'s rule. For an upload, returns a **rebuilt** form — its own boundary, canonical part headers, the `model` part rewritten — and the new content type; every file's bytes untouched |
 | `observed_inputs` | What each tag accepts on this host, where the engine can say (Ollama's capabilities); `None` where it cannot, and the catalog's declaration stands (D143) |
 | `image_needs` | Per kind, an image capability a rented host holding such a build must start from (§"Choosing the build per machine") |
-| `residency_from_agent` | The server cannot say what it holds: the host must carry an agent that manages its models, and the host is resident in what that agent reports loaded. Refused at load without one |
+| `residency_from_agent` | The server cannot say what it holds: the host must carry an agent that manages its models, and the host is resident in what that agent reports loaded. Refused at load without one. Where such an engine has no `observed_inputs`, what each build takes besides text is what its agent says on the build's row (`inputs`), and a build it says nothing of is unknown (D282) |
 | `max_workers` | A host running it is refused at load with more workers than this |
 
 The shipped engines: **Ollama** (chat, embeddings), **vLLM** (chat, embeddings, transcription,

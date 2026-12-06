@@ -742,7 +742,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         return found
 
     def served_on(
-        variants: Mapping[str, Sequence[Any]], resident: frozenset[str], available: frozenset[str]
+        variants: Mapping[str, Sequence[Any]], resident: frozenset[str], available: frozenset[str],
+        observed: Optional[Mapping[str, frozenset[str]]] = None,
     ) -> dict[str, Any]:
         """Per logical model, the variant the pool resolved for this host — and whether *that
         tag* is loaded, and on disk. The logical name itself is never what the engine holds."""
@@ -753,6 +754,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "enforces_schema": group[0].enforces_schema,
                 "resident": group[0].tag in resident,
                 "available": group[0].tag in available,
+                # What it takes besides text, as this host's engine or agent says (D143, D282) —
+                # None where it says nothing.
+                "inputs": sorted(observed[group[0].tag]) if observed and group[0].tag in observed else None,
             }
             for name, group in variants.items()
             if group
@@ -809,7 +813,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "engine_configured": supervisor.config.engine_of(host.config),
                 "engine_choice": _engine_choice(host),
                 "holds": supervisor.config.models_held_by(host.config),
-                "served": served_on(host.variants, host.resident, host.available),
+                "served": served_on(host.variants, host.resident, host.available, host.observed),
                 "last_error": host.last_error,
                 # Its models that cannot be served now, one by one — downloading, loading, failed —
                 # while a ready host serves the rest (D277).

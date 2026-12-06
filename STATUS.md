@@ -57,6 +57,18 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Wan 2.2 TI2V-5B animates a photo too, from the same loaded build, built against fakes** (D282,
+  gpm-agent 0.47.0, gpm-server 0.99.0, 2026-12-06, branch `feat/wan-photo-to-video`, committed
+  locally, not pushed): a text-to-video build whose files say its model takes a picture as its first
+  frame (`start_picture.built_from` in the task file: `expand_timesteps` true, transformer `image_dim`
+  null) takes a picture or none; with one, the server builds `WanImageToVideoPipeline` from the
+  loaded build's own components for that clip (not `from_pipe`, which casts the shared modules). The
+  agent reports each clip build's `inputs`; the router routes picture jobs only to builds that take
+  one, refuses `400 input_not_accepted` where none could, and the console's Models screen shows it.
+  Next: review, push and merge on the owner's word; then, once the pool is idle, install gpm-agent
+  0.47.0 on the Mac and run one short clip from a photo through `/v1/videos` with `input_reference`
+  and `size` of the photo's shape (832×480), and one from words after it on the same load.
+
 - **How a speech request's text is read aloud, `"read_as": true`, built against fakes** (D280,
   gpm-server 0.98.0, gpm-agent 0.46.0, gpm-client 0.19.0, 2026-12-06, branch `feat/speech-read-as`,
   on the owner's "add to the steps how the hebrew in latin looks like" and "yes build 1a and 2, merge
@@ -338,6 +350,13 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D282 (a clip from a photo on Wan 2.2 TI2V-5B's text-to-video build):** the picture pipeline built
+  from the loaded build's components has run only against fakes. To check on the Mac, idle, with
+  gpm-agent 0.47.0: the host view's `served` says `inputs: ["image"]` for `wan22-5b`; a 1-second clip at
+  832×480 from a photo of that shape starts from the photo; a clip from words right after runs on the
+  same load (no second load in the server's log); the process's memory during the photo clip is no
+  more than a words clip of that size took.
+
 - **D277 (a host serves its ready models while another downloads):** not yet run on the Mac. To
   check, with the pool restarted on gpm-server 0.95.0 while idle: `mac-pytorch` is `ready` with
   `last_error` empty while `wan22-5b` downloads; `GET /pool/status` shows `models_not_ready` with
@@ -438,6 +457,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **D282 built against fakes** (gpm-agent 0.47.0, gpm-server 0.99.0; worktree branch `feat/wan-photo-to-video`, committed locally, not pushed). The owner wants the Wan 2.2 TI2V-5B build to animate a photo too, from the same load. Read in diffusers 0.43.0's source: `WanPipeline` takes no picture, `WanImageToVideoPipeline` loads this repository and with `expand_timesteps` takes the picture as its first latent frame; `from_pipe` casts the shared modules in place (float32 where no dtype), so the picture pipeline is built from the loaded build's `components` instead. The task file's `start_picture.built_from` says which builds qualify by their own settings; the plan gains `picture_pipeline`; the server says each clip build's `inputs` from the plan it applied and the agent passes it on, which the supervisor takes as D143's observed inputs; the router refuses a picture job no machine's build takes (`400 input_not_accepted`); the console's Models screen shows what each build takes. An independent review ran the real picture pipeline on CPU with random weights (built from components, embeddings-only calls, nothing cast, the shared scheduler leaving a later words clip bit-identical) and found two things, both fixed: a whole-loaded build handed the picture pipeline the text, whose prompt cleaning calls `ftfy` the engine's set lacks (now encoded by the build's own pipeline); and `inputs` read from the files could say "image" while a server kept under a request (D281) still served the old plan (now the server's own word). Real-MPS behaviour unverified. |
 | 2026-12-06 | **#183, #184 and #185 merged** (D278 per-model residency on the console; D279 a Hebrew word an app pointed keeps its pointing; D280 `read_as`; CI's only failures the known flake `test_sdk_local_cache`, green locally). **Seen live**: a `git pull` into the checkout the agents run from restarted the `pytorch` server under a 4-second Wan clip at 80% (34 min in); the router queued it again from nothing. **D281 built** (gpm-agent 0.46.1): the agent waits until no request is in the server before starting it again for a changed file. |
 | 2026-12-06 | **D280 built against fakes** (gpm-server 0.98.0, gpm-agent 0.46.0, gpm-client 0.19.0; worktree branch, committed locally; the main session numbers, pushes and merges): the owner asked to show the Latin the speech model reads. A speech request with the GPM field `"read_as": true` is answered `application/json` with `read_as` (the text the model is handed, by the one function speech uses) and `hebrew`; the engine's server runs only the Hebrew step, takes neither the build's worker nor a memory check, and waits on no generation (the step has its own lock); the build is loaded only for unpointed Hebrew. Routed only to builds on the pool's own machines; a hosted-only model is answered by the pool with the text unchanged and `hebrew: false`; never cached (pool or SDK). The field travels among the build's inputs, so an agent before 0.45.0 refuses it rather than speak; a pass of the step counts as a request for the server's measurements and yields to a clip running alone (an independent review's findings). Named limits: the router still gives it a host worker; `read_as: false` reaches a hosted API as sent. Tests added to `tests/test_local_speech.py`. |
 | 2026-12-06 | **D279 built against fakes** (gpm-agent 0.45.0, gpm-server 0.97.0 for the task list's copy; worktree branch, committed locally — the main session numbers the decision and versions, pushes and merges). The owner's report: a word whose vowels depend on who is addressed (לך: לְךָ / לָךְ) could not be chosen, since one mark made the whole text the app's pointing. Now a Hebrew word the app wrote any mark on keeps its pointing (read by D275's rules for an app's pointing) and every other word is pointed by Phonikud, run once on the whole text with the app's marks taken out; words are told on the text without marks, so the two line up by position. A text pointed whole skips Phonikud; a text with no marks reads as before; a build's vowel classes may no longer hold the block's punctuation, and a character Phonikud's tokenizer normalizes into several tokens ("…") is written once (it came out "………"; found by an independent review). Amends D267 (4), supersedes D275 (5)'s "left as written" and its named limit. Not heard through the pool yet |

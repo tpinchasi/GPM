@@ -58,8 +58,15 @@
         "encoders": ["UMT5EncoderModel"]
       },
       "start_picture": {
-        "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. Any other build refuses a picture before it is loaded or its memory counted.",
-        "pipelines": ["WanImageToVideoPipeline"]
+        "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
+        "pipelines": ["WanImageToVideoPipeline"],
+        "built_from": {
+          "about": "Text-to-video pipelines whose family also starts a clip from a picture with the same components (D282): for a clip sent a picture, the pipeline named is built from the build already loaded — its own components and settings, nothing read from disk, no memory more. Only a build whose model_index.json holds each `index` setting, and each named component's config.json each `configs` setting (a setting left out read as null): what makes its model take the picture as its first frame, with no component it lacks. Each read in the library's own source, each a decision.",
+          "pipelines": {
+            "WanPipeline": {"pipeline": "WanImageToVideoPipeline", "index": {"expand_timesteps": true},
+                            "configs": {"transformer": {"image_dim": null}}}
+          }
+        }
       },
       "files": ["*.safetensors", "*.json"],
       "predict": {

@@ -352,11 +352,37 @@ names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 c
 `negative_prompt`, `width` and `height` (64 to 1,920, multiples of 16), `frames` (1 to 241), `fps`
 (1 to 120; 24 unsaid), `steps` (1 to 100), `guidance` (0 to 50), `seed`, and `image` — one picture,
 read as a reference picture is (D242: at most 4 MB of base64, 16 megapixels declared, scaled down to a
-megapixel), after every other input is checked and before the build is loaded; a build whose pipeline
-does not start from a picture answers `400` `this build takes no picture to start from`, and one whose
-pipeline does answers `400` to a request without one (it is warmed up with a plain picture). The answer's
+megapixel), after every other input is checked and before the build is loaded; a build that takes no
+picture answers `400` `this build takes no picture to start from`, and one whose own pipeline starts
+from a picture answers `400` to a request without one (it is warmed up with a plain picture). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
 one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds`.
+
+**A text-to-video build that also starts from a picture** (D282). Some text-to-video pipelines belong
+to a family whose picture pipeline works with the very same components, where the model takes the
+picture as its first frame rather than through components a text build lacks. The task's
+`start_picture.built_from` names each such pipeline, the pipeline built from it, and the settings
+that decide it — in the build's `model_index.json` (`index`) and in a named component's `config.json`
+(`configs`), a setting left out read as null. The check (`pytorch_builds.py`, both packages) finds
+them from the JSON it already reads, and the agent plans such a build with `start_picture: true` and
+`picture_pipeline` (the class built from it); its own `pipeline`, `classes` and loading are unchanged,
+so the class check holds and what its machine measured is kept. The server builds that pipeline only
+from its own table (`PICTURE_PIPELINES`, held equal to the task's by a test) — a plan naming another
+is the build's fault. Such a build takes a picture or none: from words it draws by its own pipeline
+and is warmed up so; sent `image`, the picture pipeline is made for that clip from the loaded
+pipeline's own `components` and settings — the same modules, nothing read from disk, nothing cast,
+no memory more — in turns from the image half loaded for that turn, the prompts encoded by the text
+half as always; loaded whole, the prompts encoded by the build's own pipeline. Either way the
+picture pipeline is handed embeddings, never the text (its own prompt cleaning needs a library the
+engine's set does not carry). The picture pipeline resizes the picture to exactly the clip's `width` × `height`,
+so an app asks a size of the picture's own shape, in the multiples its model draws in (832×480 or
+480×832 where that is 32); nothing crops it, and no code from the model's repository is run to.
+A clip from a picture is counted and measured as any clip of its pixels and frames (D263). The
+server's `/v1/models` says on each clip build's row what it takes besides text — `inputs`,
+`["image"]` or `[]` — from the plan it applied, and the agent puts that on the build's row of its
+models report; the pool reads it as the engine's word on what the build accepts (D143). It is never
+read from the files alone: a server kept under a request while its file changed (D281) serves its
+older plan, and a server before gpm-agent 0.47.0 says nothing, so nothing is said.
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (4 hours for
 `text-to-video`), never past the request's `deadline_s`; the router sends the shorter of

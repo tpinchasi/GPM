@@ -89,6 +89,23 @@ class FakeWanFromPicture(FakeWan):
                                 guidance_scale, generator, callback_on_step_end, output_type)
 
 
+class FakeWanWhole(FakeWan):
+    """Wan's text-to-video pipeline loaded whole: it encodes its own prompts too, and draws from
+    embeddings where it is handed them, as diffusers' does."""
+
+    def encode_prompt(self, prompt, negative_prompt=None, do_classifier_free_guidance=True, max_sequence_length=226):
+        self.encoded = getattr(self, "encoded", []) + [(prompt, negative_prompt, do_classifier_free_guidance,
+                                                        max_sequence_length)]
+        return f"embeds:{prompt}", (f"negative:{negative_prompt or ''}" if do_classifier_free_guidance else None)
+
+    def __call__(self, prompt=None, negative_prompt=None, num_inference_steps=50, width=832, height=480, num_frames=81,
+                 guidance_scale=5.0, generator=None, callback_on_step_end=None, output_type="np",
+                 prompt_embeds=None, negative_prompt_embeds=None, max_sequence_length=512):
+        self.embedded = getattr(self, "embedded", []) + [(prompt_embeds, negative_prompt_embeds)]
+        return super().__call__(prompt, negative_prompt, num_inference_steps, width, height, num_frames,
+                                guidance_scale, generator, callback_on_step_end, output_type)
+
+
 class Picture:
     width, height = 64, 64
 
@@ -155,7 +172,8 @@ class Machine:
         self.free -= entry["size"]
         self.loaded.append(entry["path"])
         if entry["task"] == "text-to-video":
-            kind = FakeWanFromPicture if entry["pipeline"] == "WanImageToVideoPipeline" else FakeWan
+            kind = (FakeWanFromPicture if entry["pipeline"] == "WanImageToVideoPipeline"
+                    else FakeWanWhole if entry.get("picture_pipeline") else FakeWan)
             made = kind(runtime, entry.get("takes", 0), entry.get("step_delay_s", 0.0))
         else:
             made = Drawing(runtime)
@@ -277,6 +295,180 @@ def test_a_picture_reaches_a_pipeline_that_starts_from_one_and_is_refused_by_one
     given = pipeline.pictures[-1]
     assert given.width * given.height <= pytorch_server.REFERENCE_PIXELS, "scaled down as D242's pictures are"
     assert out["frames"] == 5
+
+
+# --- a build that also starts a clip from a picture, by a pipeline built from it (D282) ---
+
+
+class FakeImageToVideo:
+    """diffusers' picture-to-video pipeline, as a build's own components make it: it holds what it
+    was built with and draws by the transformer it was given, the picture beside the rest."""
+
+    built: list = []
+
+    def __init__(self, tokenizer, text_encoder, vae, scheduler, image_processor=None, image_encoder=None,
+                 transformer=None, transformer_2=None, boundary_ratio=None, expand_timesteps=False):
+        self.parts = {"tokenizer": tokenizer, "text_encoder": text_encoder, "vae": vae, "scheduler": scheduler,
+                      "image_processor": image_processor, "image_encoder": image_encoder, "transformer": transformer,
+                      "transformer_2": transformer_2, "boundary_ratio": boundary_ratio,
+                      "expand_timesteps": expand_timesteps}
+        self.progress = None
+        FakeImageToVideo.built.append(self)
+
+    def set_progress_bar_config(self, **settings):
+        self.progress = settings
+
+    def to(self, *args, **kwargs):
+        raise AssertionError("a pipeline built from a loaded one casts nothing: its modules are the build's")
+
+    def __call__(self, image, prompt=None, negative_prompt=None, num_inference_steps=None, width=None, height=None,
+                 num_frames=None, guidance_scale=None, generator=None, callback_on_step_end=None, output_type=None,
+                 prompt_embeds=None, negative_prompt_embeds=None):
+        said = {k: v for k, v in dict(
+            prompt=prompt, negative_prompt=negative_prompt, num_inference_steps=num_inference_steps, width=width,
+            height=height, num_frames=num_frames, guidance_scale=guidance_scale, generator=generator,
+            callback_on_step_end=callback_on_step_end, output_type=output_type, prompt_embeds=prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds).items() if v is not None}
+        drawing = self.parts["transformer"]
+        drawing.pictures = getattr(drawing, "pictures", []) + [image]
+        return drawing(**said)
+
+
+def wan_components(pipeline, text_encoder=None):
+    """What a loaded text-to-video Wan build holds, as diffusers names it: its modules (a text
+    encoder where it was loaded with one), and its settings (where a component's name stands for
+    its class, as in its model_index.json)."""
+    pipeline.components = {"tokenizer": "tokenizer" if text_encoder else None, "text_encoder": text_encoder,
+                           "vae": ("vae", id(pipeline)), "scheduler": "scheduler", "transformer": pipeline,
+                           "transformer_2": None}
+    pipeline.config = {"_class_name": "WanPipeline", "_diffusers_version": "0.35.0", "boundary_ratio": None,
+                       "expand_timesteps": True, "transformer": ["diffusers", "WanTransformer3DModel"]}
+    return pipeline
+
+
+@pytest.fixture
+def fake_diffusers(monkeypatch):
+    module = types.ModuleType("diffusers")
+    module.WanImageToVideoPipeline = FakeImageToVideo
+    monkeypatch.setitem(__import__("sys").modules, "diffusers", module)
+    monkeypatch.setattr(FakeImageToVideo, "built", [])
+    return FakeImageToVideo
+
+
+def test_the_pipelines_built_from_a_build_are_the_tasks_own():
+    built_from = TASK["start_picture"]["built_from"]["pipelines"]
+    assert pytorch_server.PICTURE_PIPELINES == {name: rule["pipeline"] for name, rule in built_from.items()}
+    assert set(pytorch_server.PICTURE_PIPELINES) <= set(pytorch_server.ENCODERS), \
+        "a build loaded whole encodes its prompts by its own pipeline for a clip from a picture"
+
+
+def test_a_pipeline_built_from_a_loaded_one_holds_its_very_modules_and_casts_nothing(fake_diffusers):
+    loaded = wan_components(FakeWan(Runtime()))
+    built = pytorch_server.picture_pipeline_of(loaded, "WanImageToVideoPipeline")
+    assert built.parts["transformer"] is loaded and built.parts["vae"] is loaded.components["vae"], "shared, not copied"
+    assert built.parts["expand_timesteps"] is True and built.parts["boundary_ratio"] is None, "its settings carried"
+    assert built.parts["image_encoder"] is None and built.parts["image_processor"] is None, "none it lacks is made"
+    assert built.progress == {"disable": True}
+    for name in ("DiffusionPipeline", "AutoPipelineForText2Image", "os.system", "NoSuchPipeline"):
+        with pytest.raises(pytorch_server.ModelFault, match="not one this server builds"):
+            pytorch_server.picture_pipeline_of(loaded, name)
+
+
+def test_a_pipeline_built_from_a_build_that_lacks_what_it_needs_is_the_runs_fault(fake_diffusers):
+    loaded = wan_components(FakeWan(Runtime()))
+    del loaded.components["scheduler"]
+    with pytest.raises(pytorch_server.ModelFault, match="no scheduler"):
+        pytorch_server.picture_pipeline_of(loaded, "WanImageToVideoPipeline")
+
+
+def test_one_loaded_build_makes_a_clip_from_words_and_one_from_a_picture(fake_diffusers):
+    """D282: a build of a text-to-video pipeline whose plan names a pipeline built from it takes a
+    picture or none. From words it draws by its own pipeline — warmed up so, with no picture; from a
+    picture, by the pipeline built from it for that clip, holding the same modules: loaded once.
+    Loaded whole, its prompts are encoded by its own pipeline and the picture pipeline is handed the
+    embeddings — never the text, which diffusers 0.43.0's picture pipeline cleans with a library the
+    engine's set does not carry."""
+    made, machine = server()
+    made.apply_plan(plan(both=clip_entry("both", start_picture=True, picture_pipeline="WanImageToVideoPipeline",
+                                         pinned=False)))
+    original = machine.loader
+
+    def loader(entry, runtime):
+        return wan_components(original(entry, runtime), text_encoder="umt5")
+
+    made.loader = loader
+    out = made.predict("both", ask(), never_gone)
+    pipeline = machine.pipelines["/models/both"]
+    assert out["frames"] == 5 and fake_diffusers.built == [], "from words: its own pipeline, no picture asked"
+    assert not getattr(pipeline, "pictures", None), "warmed up from words: its own pipeline requires no picture"
+    out = made.predict("both", ask(image=png(2048, 1024)), never_gone)
+    assert out["frames"] == 5 and len(fake_diffusers.built) == 1
+    assert fake_diffusers.built[0].parts["transformer"] is pipeline, "built from the very build loaded"
+    given = pipeline.pictures[-1]
+    assert given.width * given.height <= pytorch_server.REFERENCE_PIXELS, "scaled down as D242's pictures are"
+    assert pipeline.encoded[-1] == ("a red kite over the sea", None, True, 512), "encoded by its own pipeline"
+    assert pipeline.embedded[-1] == ("embeds:a red kite over the sea", "negative:")
+    assert pipeline.calls[-1]["prompt"] is None and pipeline.calls[-1]["steps"] == 3, "drawn from the embeddings"
+    made.predict("both", ask(), never_gone)
+    assert len(fake_diffusers.built) == 1, "a clip from words after one from a picture is its own pipeline's again"
+    assert machine.loaded == ["/models/both"], "one load serves both kinds of clip"
+
+
+def test_a_clips_build_in_turns_draws_a_clip_from_a_picture_by_the_pipeline_built_from_its_image_half(
+        tmp_path, fake_diffusers):
+    (tmp_path / "model_index.json").write_text(json.dumps({**WAN_INDEX, "_class_name": "WanPipeline",
+                                                           "image_processor": [None, None]}))
+    loads = []
+
+    def load(entry, runtime, leave_out=()):
+        loads.append(frozenset(leave_out))
+        return WanText() if "transformer" in leave_out else wan_components(
+            WanDrawing(), text_encoder=None if "text_encoder" in leave_out else "umt5")
+
+    entry = {**clip_entry("wan", start_picture=True, picture_pipeline="WanImageToVideoPipeline"),
+             "path": str(tmp_path), "turns": ["text_encoder"]}
+    made = pytorch_server.ClipInTurns(entry, Runtime(), load=load)
+    made(prompt="a kite", num_inference_steps=4, width=64, height=64, num_frames=5, guidance_scale=5.0)
+    assert fake_diffusers.built == [] and "image" not in made.image.calls[-1], "from words: its own image half"
+    picture = object()
+    made(prompt="a kite", negative_prompt="fog", num_inference_steps=4, width=64, height=64, num_frames=5,
+         guidance_scale=5.0, image=picture)
+    built = fake_diffusers.built[-1]
+    assert built.parts["transformer"] is made.image, "built from the image half loaded for this turn"
+    assert built.parts["text_encoder"] is None, "built from the half loaded without its text encoder"
+    drawn = made.image.calls[-1]
+    assert made.image.pictures == [picture]
+    assert drawn["prompt_embeds"] == "embeds:a kite" and drawn["negative_prompt_embeds"] == "negative:fog"
+    assert "image" not in drawn and "prompt" not in drawn
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"picture_pipeline": "StableDiffusionPipeline"}, "a class the plan chose"),
+    ({"picture_pipeline": "WanImageToVideoPipeline", "start_picture": False}, "a build said to take no picture"),
+    ({"picture_pipeline": "WanImageToVideoPipeline", "pipeline": "WanImageToVideoPipeline"}, "not built from itself"),
+    ({"picture_pipeline": 7}, "not a name"),
+])
+def test_a_plan_naming_a_pipeline_this_server_does_not_build_from_the_build_is_that_builds_failure(change, why):
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", **{"start_picture": True, **change})))
+    row = made.describe()["data"][0]
+    assert not row["loaded"] and "start a clip from a picture" in row["error"] and machine.loaded == [], why
+
+
+def test_a_build_that_takes_no_picture_refuses_one_and_each_clip_build_says_what_it_takes(fake_diffusers):
+    made, machine = server()
+    made.apply_plan(plan(t2v=clip_entry("t2v", pinned=False), pic=picture_entry("pic", pinned=False),
+                         both=clip_entry("both", start_picture=True, picture_pipeline="WanImageToVideoPipeline",
+                                         pinned=False),
+                         i2v=clip_entry("i2v", pipeline="WanImageToVideoPipeline", pinned=False)))
+    with pytest.raises(BadInput, match="takes no picture to start from"):
+        made.predict("t2v", ask(image=png(64, 64)), never_gone)
+    said = {row["id"]: row.get("inputs") for row in made.describe()["data"]}
+    assert said == {"t2v": [], "both": ["image"], "i2v": ["image"], "pic": None}, \
+        "what a clip's build takes besides text, from the plan applied; a picture's build says nothing (D282)"
+    assert pytorch_server.warm_up_of(clip_entry("x", start_picture=True, picture_pipeline="WanImageToVideoPipeline")
+                                     ).get("image") is None
+    assert pytorch_server.warm_up_of(clip_entry("x", pipeline="WanImageToVideoPipeline")).get("image") is not None
 
 
 # --- the deadline: the task's own, bounded by the request's (D262) ---

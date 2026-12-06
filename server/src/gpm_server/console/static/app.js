@@ -4758,6 +4758,9 @@ screens.models = (status) => {
     return pill("missing ✗" + label, "bad");
   };
   const schema = (value) => value === true ? "enforces" : value === false ? "ignores" : "unknown";
+  // What the host's engine or agent says the build takes besides text (D143) — for a clip's build,
+  // whether it takes a picture to start from (D282); unknown where it says nothing.
+  const takes = (inputs) => !Array.isArray(inputs) ? "unknown" : inputs.length ? inputs.join(", ") : "nothing";
   // "mlx variant" for gemma4:e4b served as gemma4:e4b-mlx; nothing when the tag is the name.
   const variant = (model, tag) => {
     if (!tag || tag === model) return "";
@@ -4772,13 +4775,14 @@ screens.models = (status) => {
     el("h2", {}, "Per host"),
     el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Host"), el("th", {}, "Model"), el("th", {}, "Build served"),
-        el("th", {}, "Runtime class"), el("th", {}, "Schema"), el("th", {}, "Resident"))),
+        el("th", {}, "Runtime class"), el("th", {}, "Schema"), el("th", {}, "Takes besides text"), el("th", {}, "Resident"))),
       el("tbody", {}, rows.map((row) => el("tr", {},
         el("td", { class: "mono" }, row.host),
         el("td", { class: "mono" }, row.model),
         el("td", { class: "mono" }, row.served ? row.served.tag : el("span", { class: "muted" }, "no usable variant")),
         el("td", { class: "muted" }, row.served ? row.served.runtime_class : "—"),
         el("td", { class: "muted" }, row.served ? schema(row.served.enforces_schema) : "—"),
+        el("td", { class: "muted" }, row.served ? takes(row.served.inputs) : "—"),
         el("td", {}, row.served ? residentPill(row) : pill("not served", "bad")))))),
     el("p", { class: "muted" }, "The models each of your own machines holds are chosen on ",
       el("a", { href: "#hosts" }, "Hosts"), ", under Models on that machine — from this catalog, the model hub or Ollama's library. What each rented machine holds is chosen under ",

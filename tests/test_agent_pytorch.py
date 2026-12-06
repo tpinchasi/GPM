@@ -9,6 +9,7 @@ own Python — so the agent's start, plan, reading and stopping of it are the re
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -1299,6 +1300,48 @@ def test_a_clips_build_is_planned_in_turns_even_where_it_fits_whole_with_its_own
     monkeypatch.setattr(engine, "_tree_checked",
                         lambda tag, spec, directory: a_clip(int(60 * GB), int(11.4 * GB), "WanImageToVideoPipeline"))
     assert engine._plan()["builds"][TAG]["start_picture"] is True, "its pipeline is on the task's list"
+    assert "picture_pipeline" not in engine._plan()["builds"][TAG], "it starts from a picture itself"
+
+
+async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_or_none_and_says_so(tmp_path, monkeypatch):
+    """D282: a text-to-video build whose check found a pipeline built from it to start from a picture
+    is planned as taking a picture (`start_picture`) by that pipeline (`picture_pipeline`), and its
+    agent says what it takes besides text — as the running server says of each clip's build, from
+    the plan it applied, never from the files alone (found in review: a server kept under a request
+    while its file changed, D281, still serves its older plan)."""
+    clip_spec = {**SPEC, "task": "text-to-video", "dtype": "bfloat16"}
+    engine = engine_for(tmp_path, spec=clip_spec, reserve_memory_gb=2)
+    engine._metal_budget = int(40.2 * GB)
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    both = dataclasses.replace(a_clip(int(24.2 * GB), int(11.4 * GB)), picture_pipeline="WanImageToVideoPipeline")
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: both)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["pipeline"] == "WanPipeline" and build["classes"]["pipelines"] == ["WanPipeline"], \
+        "loaded by its own class, as before: what its measured figures are kept under is unchanged"
+    assert build["start_picture"] is True and build["picture_pipeline"] == "WanImageToVideoPipeline"
+    assert "inputs" not in engine._on_disk()[0], "the files alone say nothing of what the server serves"
+
+    async def described(rows):
+        monkeypatch.setattr(engine, "_current", lambda: {"pid": 1, "tags": [TAG]})
+        monkeypatch.setattr(engine, "_alive", lambda record: True)
+
+        async def served(client):
+            return {"data": rows, "memory": {}}
+
+        async def answers(client):
+            return True
+
+        monkeypatch.setattr(engine, "_served", served)
+        monkeypatch.setattr(engine, "_answers", answers)
+        return (await engine.describe(None))["models_on_disk"]
+
+    assert (await described([{"id": TAG, "loaded": True, "inputs": ["image"]}]))[0]["inputs"] == ["image"]
+    assert (await described([{"id": TAG, "loaded": True, "inputs": []}]))[0]["inputs"] == []
+    assert "inputs" not in (await described([{"id": TAG, "loaded": True}]))[0], \
+        "a server before gpm-agent 0.47.0 says nothing, and nothing is said"
+    assert "inputs" not in (await described([{"id": TAG, "loaded": True, "inputs": "image"}]))[0]
 
 
 # --- a build sized at the precision it loads in (D238) ---

@@ -223,7 +223,11 @@ picture of at most 4 MB to bring to life: a form's file or a `data:` address, ne
 Everything is read and bounded before the job is written: a field no engine takes is `400
 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
 letters, digits and `_.-` counted there, not named); a length,
-size or frame count past the pool's is `400 invalid_field`. Accepted, the job is answered at once,
+size or frame count past the pool's is `400 invalid_field`. A picture goes only to a build that takes
+one to start a clip from: a text-to-video build may (D262, D282), and the host's agent says which do;
+where no ready machine's build of the model takes one, and no machine the pool could rent would, the
+job is `400 input_not_accepted`. Such a build resizes the picture to exactly the clip's `size`, so an
+app asks a size of the picture's own shape. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
 completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how it is going —
 `queued` (waiting for a machine, or claimed and waiting for its worker), `in_progress` with

@@ -35,17 +35,20 @@ def quick_retries(monkeypatch):
 
 
 class ClipAgent:
-    """The host's agent, as the supervisor reads it: a PyTorch server holding the build."""
+    """The host's agent, as the supervisor reads it: a PyTorch server holding the build — and, where
+    a test says, what the build takes besides text, as an agent from gpm-agent 0.47.0 says (D282)."""
 
-    def __init__(self):
+    def __init__(self, inputs=None):
         self.transport = httpx.MockTransport(self.answer)
+        self.inputs = inputs
 
     def answer(self, request):
         if request.url.path.endswith("/facts"):
             return httpx.Response(200, json={"agent": {"version": "t", "protocol": "1"}, "os": "Darwin", "arch": "arm64",
                                              "capabilities": [], "engine": {"name": "pytorch", "answers": True}})
+        said = {} if self.inputs is None else {"inputs": self.inputs}
         return httpx.Response(200, json={"engine_answers": True, "surplus": [],
-                                         "models": [{"tag": "clipper", "on_disk": True, "loaded": True}]})
+                                         "models": [{"tag": "clipper", "on_disk": True, "loaded": True, **said}]})
 
 
 def clip_pool(monkeypatch, **videos_settings):
@@ -60,8 +63,8 @@ def clip_pool(monkeypatch, **videos_settings):
     )
 
 
-def ready(pool, host_id="mac"):
-    pool.supervisor._agent_transport = ClipAgent().transport
+def ready(pool, host_id="mac", agent=None):
+    pool.supervisor._agent_transport = (agent or ClipAgent()).transport
     deadline = time.monotonic() + 20
     rows: dict = {}
     while time.monotonic() < deadline:
@@ -175,6 +178,39 @@ def test_a_form_with_a_picture_to_bring_to_life_reaches_the_engine_inside_its_re
         sent = fake(pool).received[-1][1]["inputs"]
         assert sent["image"] == base64.b64encode(png).decode() and sent["frames"] == 48
         assert (sent["width"], sent["height"]) == (832, 480), "the pool's default size"
+
+
+def test_a_picture_job_goes_only_to_a_build_its_agent_says_takes_a_picture(monkeypatch):
+    """D282, by D143's rule: the agent says from a clip's build's files whether it takes a picture to
+    start from. Where every ready machine holding the model says its build takes none, a job with a
+    picture is refused at once — waiting cannot help — and one from words still runs; once the build
+    says it takes one, the picture reaches it. What it takes is in the host's view too."""
+    picture = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x01" * 40).decode()
+    with clip_pool(monkeypatch) as pool:
+        ready(pool, agent=ClipAgent(inputs=[]))
+        assert pool.supervisor.hosts["mac"].observed == {"clipper": frozenset()}
+        refused = start(pool, input_reference=picture)
+        assert (refused.status_code, refused.json()["reason"]) == (400, "input_not_accepted"), refused.text
+        assert "takes a picture to start a clip from" in refused.json()["detail"]
+        assert pool.database.query("SELECT COUNT(*) AS n FROM video_jobs")[0]["n"] == 0, "nothing written"
+        words = start(pool)
+        assert words.status_code == 202 and wait_for(pool, words.json()["id"])["status"] == "completed"
+        ready(pool, agent=ClipAgent(inputs=["image", "a-word-the-pool-does-not-know"]))
+        assert pool.supervisor.hosts["mac"].observed == {"clipper": frozenset({"image"})}, "only inputs the pool knows"
+        started = start(pool, input_reference=picture)
+        assert started.status_code == 202, started.text
+        assert wait_for(pool, started.json()["id"])["status"] == "completed"
+        assert fake(pool).received[-1][1]["inputs"]["image"] == picture.split(",", 1)[1]
+
+
+def test_a_picture_job_for_a_build_whose_agent_says_nothing_of_it_is_taken_as_before(monkeypatch):
+    """An older agent says nothing of what a clip's build takes: nothing is inferred from that, and a
+    job with a picture is queued as before (the engine refuses it where its build takes none)."""
+    picture = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x01" * 40).decode()
+    with clip_pool(monkeypatch) as pool:
+        ready(pool)
+        assert pool.supervisor.hosts["mac"].observed == {}
+        assert start(pool, input_reference=picture).status_code == 202
 
 
 def test_what_a_job_cannot_be_is_refused_before_anything_is_written(monkeypatch):

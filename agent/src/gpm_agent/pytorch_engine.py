@@ -176,6 +176,29 @@ def _own_classes(checked: pytorch_builds.Checked) -> dict[str, list[str]]:
         found.setdefault(library, []).append(name)
     return found
 
+
+def _requires_a_picture(task: dict[str, Any], checked: pytorch_builds.Checked) -> bool:
+    """Whether a build's own pipeline starts every clip from a picture (D262)."""
+    return checked.class_name in ((task.get("start_picture") or {}).get("pipelines") or ())
+
+
+def _takes_a_picture(task: dict[str, Any], checked: pytorch_builds.Checked) -> bool:
+    """Whether a build takes a picture to start a clip from: its own pipeline does (D262), or one
+    built from it does (D282)."""
+    return _requires_a_picture(task, checked) or checked.picture_pipeline is not None
+
+
+def _inputs_served(said: Optional[dict[str, Any]]) -> dict[str, list[str]]:
+    """What each build takes besides text, as the running server says per build (`inputs`, from
+    gpm-agent 0.47.0, for a clip's build: D282) — a build it says nothing of is left out."""
+    found: dict[str, list[str]] = {}
+    for row in (said or {}).get("data") or []:
+        inputs = row.get("inputs")
+        if isinstance(inputs, list) and all(isinstance(i, str) for i in inputs):
+            found[row["id"]] = list(inputs)
+    return found
+
+
 def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     """One build's declarations, checked as data — a task and precision from closed lists, a
     repository id, a commit, patterns that only narrow the task's files, a number — never a path,
@@ -592,6 +615,14 @@ class PytorchFacts:
         elif record is not None and not alive and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
+        takes = _inputs_served(said)
+        for row in on_disk:
+            if row["tag"] in takes:
+                # What the build takes besides text, as the running server says from the plan it
+                # applied (D143, D282) — never from the files alone: a server kept under a request
+                # while its file changed (D281) still serves its older plan, and one before
+                # gpm-agent 0.47.0 says nothing, so nothing is said.
+                row["inputs"] = takes[row["tag"]]
         failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
         described: dict[str, Any] = {
             "name": self.name, "answers": alive and await self._answers(client), "version": version,
@@ -870,8 +901,12 @@ class PytorchFacts:
                 # Its own deadline (a clip's, D262), bounded on the machine by what each request says.
                 builds[tag]["deadline_s"] = task["deadline_s"]
             if "start_picture" in task:
-                # Whether it starts a clip from a picture sent in (D262): its pipeline on the task's list.
-                builds[tag]["start_picture"] = checked.class_name in (task["start_picture"].get("pipelines") or ())
+                # Whether it starts a clip from a picture sent in (D262): its pipeline on the task's
+                # list — or, where its files are of a model that takes one, the pipeline built from it
+                # for such a clip (D282), the picture then the request's choice.
+                builds[tag]["start_picture"] = _takes_a_picture(task, checked)
+                if checked.picture_pipeline is not None and not _requires_a_picture(task, checked):
+                    builds[tag]["picture_pipeline"] = checked.picture_pipeline
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
             if checked.modular is not None:
