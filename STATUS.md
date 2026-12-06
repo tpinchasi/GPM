@@ -7,7 +7,7 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-05
+## Current state — 2026-12-06
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
@@ -57,9 +57,14 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **A machine serves the models it has ready while another downloads or has failed, built against
-  fakes** (D277 — the main session numbers it — gpm-server 0.95.0, 2026-12-05, on the owner's "yes,
-  build it and merge when green"; committed locally in a worktree, not pushed): a configured host is
+- **Each model pinned or on demand from the console** (D278, gpm-server 0.96.0, 2026-12-06, branch
+  `feat/model-residency-toggle`, on the owner's "yes, add the toggle too and merge when green"): a
+  **Held** column on Hosts → Models on this machine with **Pin it** / **Hold on demand** per model;
+  `PUT /pool/config/hosts/{id}/models` takes `model_residency`. Next: restart the pool on it once
+  idle and pin or release a model on `mac-pytorch` from the console.
+- **A machine serves the models it has ready while another downloads or has failed, merged**
+  (D277, gpm-server 0.95.0, #182, 2026-12-06; the pool restarted on it while idle, every enabled
+  host `ready`): a configured host is
   `ready` while any of its builds can be served under its own residency, each model routed only where
   it can be; `models_not_ready` per host in the status, a line per model in the console, events
   `model_not_servable` / `model_servable`. Rented hosts, and hosts whose engine takes a model only by
@@ -74,8 +79,8 @@ balance is counted down from (a typed balance can be older than the retention).
   unloads idle on-demand models of the other hosts on the same machine (`machine_id` from the
   agents) through the new verb `POST /agent/v1/models/unload`. Next: restart the pool on it and
   check a room made on the Mac (see "Not yet run on real hardware").
-  Left for later: a per-model residency toggle on the console (it shows it; the toggle is still
-  per host), per-model residency where every host holds the whole set, and `gpm hostcheck`'s
+  Left for later: per-model residency where every host holds the whole set (the console's
+  per-model toggle is D278), and `gpm hostcheck`'s
   residency check, still per host.
 - **S24's live check on the Mac — done** (2026-12-05): VoxCPM2 speaks through the pool, voices on,
   and Hebrew with D275's romanization reads back through ivrit.ai's Whisper word for word (below).
@@ -419,6 +424,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **#182 merged** (D277, gpm-server 0.95.0; CI's one failure the known console flake `test_console_renting_gaps`, green locally) and the pool restarted on it while idle (8.5 h without a request): every enabled host `ready`. **D278 built** (gpm-server 0.96.0, branch `feat/model-residency-toggle`): the console sets each model's residency — a **Held** column with **Pin it** / **Hold on demand**, `model_residency` on `PUT /pool/config/hosts/{id}/models`, a model held as the machine written back as a plain name; tests against a real file and in a browser. |
 | 2026-12-05 | **Live on the Mac, through the pool (main e29c829: gpm-server 0.94.0, gpm-agent 0.44.0).** **S25 stage 3 passed**: `wan22-5b` (Wan 2.2 TI2V-5B, revision b8fff73…, 34.2 GB fetched by the agent in 11 min) made a 1 s clip at 832×480, 20 steps, seed 7 — 25 frames at 24 fps, H.264, 191 KB — of the prompt as asked, in 5 min 39 s (about 14 s a step) as a `/v1/videos` job; the machine's free memory fell from 82 % to 52 % at its lowest (about 14 GB of 48). While it was fetched, `mac-pytorch` served nothing, voice and pictures included: the fault D277 fixes. **D275 heard**: two unpointed Hebrew sentences spoken by `voxcpm2` (voice `default`) and transcribed back by `speech-he` — the first word for word, the second with one letter of a loanword's spelling — where pointed Hebrew had come back garbled. gpm-chat's `make_video` turned on with `wan22-5b` |
 | 2026-12-05 | **D277 built against fakes** (gpm-server 0.95.0, worktree branch, committed locally; the main session numbers, pushes and merges): seen live, `mac-pytorch` held `preparing` for the whole of `wan22-5b`'s 34 GB download with voice and pictures on disk. A configured host is now ready while any of its models can be served; the router routes per model (unchanged `Host.servable`), and the per-model checks that read "ready" as "serves all" (steady on owned machines, borrowing, the picture `400`) now ask per model. Shown per model in the status, host view, console and Providers card; events once per change. Kept whole-set: rented hosts (delivery, ready event, image trial, not-ready-in-time clock), vLLM and ONNX (a restart takes the others down), and capacity. An independent review found event repeats during an engine upgrade, ONNX's restarting server, and capacity/tear-down counting a partly ready host: all fixed, with tests. Amends D23, D39, D163, D272 |
 | 2026-12-05 | **D276 built** (gpm-server 0.94.0, branch `feat/provider-icons`): each provider's own mark on the Providers screen and in Add provider, bundled in `console/static/provider-icons.js` (Simple Icons, CC0, and the brands' press kits, unaltered; `NOTICE`), a lettermark where none was found (Verda, Groq, Fireworks AI, the fake); the console loads no `icon_url`. Supersedes D134's choice of loading logos from the providers' sites: the owner, asked, chose "Bundle them" |

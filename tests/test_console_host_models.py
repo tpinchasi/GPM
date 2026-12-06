@@ -2,7 +2,7 @@
 
 The API behind the panel is covered in test_host_models.py; this proves the panel draws, that
 "Add a model…" opens its dialog and adds a catalog model after showing the plan, that a model is
-taken off again, and that residency is toggled — each written to the file. Skipped where no
+taken off again, and that residency is toggled, the machine's and one model's — each written to the file. Skipped where no
 browser is installed.
 """
 
@@ -85,6 +85,18 @@ def test_a_model_is_added_from_the_catalog_taken_off_and_residency_toggled(serve
         assert "on-demand" in page.js("document.getElementById('confirm-body').textContent")
         page.js("__confirm(); true")
         page.until("!!__inPanel('laptop', 'Make it pinned')", within=30, what="the laptop on demand")
+        assert hosts_in(path)["laptop"]["residency"] == "on_demand"
+
+        # One model pinned on its own, the machine left on demand (D278).
+        held = "__rowOf('laptop', 'chat-small').querySelector('[data-model-residency]')"
+        page.until(f"{held}.textContent.startsWith('on demand · as the machine')", within=30, what="the model as the machine")
+        page.js(f"[...{held}.querySelectorAll('button')].find((b) => b.textContent === 'Pin it').click(); true")
+        page.until("document.getElementById('confirm-dialog').open", within=30, what="the model's residency plan")
+        assert "chat-small" in page.js("document.getElementById('confirm-body').textContent")
+        page.js("__confirm(); true")
+        page.until(f"{held}.textContent.startsWith('pinned') && !!__inPanel('laptop', 'Hold on demand')",
+                   within=30, what="the model pinned")
+    assert hosts_in(path)["laptop"]["models"] == [{"name": "chat-small", "residency": "pinned"}]
     assert hosts_in(path)["laptop"]["residency"] == "on_demand"
 
 

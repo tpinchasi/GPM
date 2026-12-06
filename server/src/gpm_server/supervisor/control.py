@@ -2319,6 +2319,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 build["size_gb"] = round(reported[variant.tag]["size_bytes"] / 1e9, 2)  # what the machine holds
             state = states.get(variant.tag) or {"state": "not here yet", "detail": "not on this machine yet"}
             models.append({"name": name, "build": build, "residency": host.residency_of(name),
+                           # Whether its own entry says it, so a model that only matches the machine
+                           # is not shown as following it (D278).
+                           "residency_said": name in host.model_residency,
                            **{k: v for k, v in state.items() if k != "tag"}})
         candidates = [{"name": name, "build": _build_view(variant, sizes.get(name))}
                       for name, variant in candidates_of.items() if variant is not None]
@@ -2360,7 +2363,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         one write, through validate → plan → apply like every other edit. `models` is the whole new
         list; `add` the builds new to the catalog among them, each `{name, tag, engine, size_gb?,
         serves?, inputs?}`, written after the builds already there; `residency` `pinned` or
-        `on_demand`; `plan_only` answers what saving would do and writes nothing.
+        `on_demand`, the default for its models; `model_residency` how some of its models are held,
+        by name (D272, D278) — one held as the machine says is written as a plain name again;
+        `plan_only` answers what saving would do and writes nothing.
 
         A model added that is new to the pool joins `pool.model_set`; one taken off that nothing
         else holds or names leaves it, and its catalog entry with it, since the file refuses an
@@ -2377,16 +2382,35 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if not isinstance(body, dict):
             return _error(400, "bad_request", "send a JSON object: `models`, `add`, `residency`")
         wanted, residency, adds = body.get("models"), body.get("residency"), body.get("add") or []
-        if wanted is None and residency is None:
-            return _error(400, "bad_request", "send `models` (the whole new list), `residency`, or both")
+        per_model = body.get("model_residency")
+        if wanted is None and residency is None and per_model is None:
+            return _error(400, "bad_request", "send `models` (the whole new list), `residency`, `model_residency`, "
+                                              "or more than one")
         if residency is not None and residency not in ("pinned", "on_demand"):
             return _error(400, "bad_residency", "residency is `pinned` or `on_demand`")
+        if per_model is not None:
+            if not isinstance(per_model, dict) or not per_model or not all(
+                    isinstance(n, str) and r in ("pinned", "on_demand") for n, r in per_model.items()):
+                return _error(400, "bad_residency", "`model_residency` is each model's name and how it is held: "
+                                                    "`pinned` or `on_demand`")
+            if supervisor.config.pool.models_per_host != "declared":
+                return _error(400, "models_per_host_all", "every machine holds the pool's whole set here "
+                                                          "(pool.models_per_host: all), so each holds its models as "
+                                                          "the machine says: change the machine's residency, or set "
+                                                          "pool.models_per_host to declared and name each machine's "
+                                                          "models")
         if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(n, str) for n in wanted)):
             return _error(400, "bad_request", "`models` is the whole list of model names this machine holds")
         if not isinstance(adds, list) or not all(isinstance(i, dict) for i in adds):
             return _error(400, "bad_request", "`add` is a list of {name, tag, engine, size_gb?}")
         if adds and wanted is None:
             return _error(400, "bad_request", "a build in `add` is for a model in `models`: send the list too")
+        if per_model is not None:
+            held = [n.strip() for n in wanted] if wanted is not None else supervisor.config.models_held_by(host)
+            stranger = next((n for n in per_model if n not in held), None)
+            if stranger is not None:
+                return _error(400, "not_held", f"{stranger!r} is not one of {host_id!r}'s models: a residency is "
+                                               "said for a model the machine holds")
         text, version = store().read()
         try:
             if wanted is not None:
@@ -2406,6 +2430,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 text, refused = _with_host_models(text, host, wanted, added)
                 if refused is not None:
                     return refused
+            if per_model is not None:
+                text = set_in_list_item(text, "hosts", "id", host_id, {"models": _models_held_as(
+                    host, wanted if wanted is not None else supervisor.config.models_held_by(host),
+                    residency or host.residency, per_model)})
             if residency is not None and residency != host.residency:
                 text = set_in_list_item(text, "hosts", "id", host_id, {"residency": residency})
         except CannotEdit as exc:
@@ -2413,6 +2441,19 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if body.get("plan_only"):
             return _plan_only(text, version)
         return _validate_plan_apply(text, version, body)
+
+    def _models_held_as(host: Any, names: list[str], default: str, per_model: dict[str, str]) -> list[Any]:
+        """The host's `models` as written with `per_model`'s residencies (D278): a model said to be
+        held as the machine holds its others is a plain name again, and follows the machine's
+        residency when that changes; one held otherwise is `{name, residency}`. Models not named
+        keep what their entries said."""
+        said = dict(host.model_residency)
+        for name, held in per_model.items():
+            if held == default:
+                said.pop(name, None)
+            else:
+                said[name] = held
+        return [{"name": name, "residency": said[name]} if name in said else name for name in dict.fromkeys(names)]
 
     def _builds_to_add(host: Any, adds: list[dict[str, Any]], wanted: list[str]
                        ) -> tuple[dict[str, list[dict[str, Any]]], Optional[JSONResponse]]:
