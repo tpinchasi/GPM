@@ -16,7 +16,7 @@ fetched it into). OUT must not exist yet. For each component named (by default `
 diffusers model, the tool builds the model with no weights from its `config.json` to find its
 repeated blocks (its class's `_no_split_modules`) and quantizes every linear layer inside them whose
 two sides are multiples of 32, but none inside a module the class keeps in float32
-(`_keep_in_fp32_modules`), of the shards its index names: symmetric, per row, the scale the row's largest magnitude over 127
+(`_keep_in_fp32_modules`), of the shards its index names (or its one file of weights): symmetric, per row, the scale the row's largest magnitude over 127
 rounded up to a value bfloat16 holds exactly — so a scale read in bfloat16 is the same number and
 no integer is clipped by its rounding. Every other tensor of a rewritten shard is written again as
 it was; every other file is copied byte for byte (or hard-linked, `--link`), the shards and their

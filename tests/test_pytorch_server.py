@@ -617,6 +617,20 @@ def test_a_quantized_build_whose_transformers_component_or_unlisted_model_holds_
     assert int8 == []
 
 
+def test_8bit_weights_outside_the_files_a_diffusers_model_loads_from_are_not_taken_for_its_own(
+        tmp_path, monkeypatch):
+    """Found only where its loader reads (D292): a stray file of 8-bit weights beside an index of
+    full-precision shards does not send the model to the 8-bit loader, which would find none of them."""
+    built, calls, int8 = quantized_build(tmp_path, monkeypatch)
+    unet = tmp_path / "unet"
+    (unet / "diffusion_pytorch_model-00001-of-00001.safetensors").write_bytes(
+        weights_file({"down.0.proj.weight": ("F16", [32, 64])}))
+    (unet / "diffusion_pytorch_model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"down.0.proj.weight": "diffusion_pytorch_model-00001-of-00001.safetensors"}}))
+    pytorch_server.load_pipeline(built, Runtime())
+    assert int8 == [], "the 8-bit file is not one the model loads from"
+
+
 def test_the_server_reads_the_8bit_format_from_headers_alone(tmp_path):
     (tmp_path / "a.safetensors").write_bytes(weights_file(
         {**EIGHT_BIT, "codes.weight": ("BF16", [4, 4]), "table": ("I8", [16])}))

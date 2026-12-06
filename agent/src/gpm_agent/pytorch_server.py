@@ -974,6 +974,8 @@ def load_int8_model(model_class: Any, folder: str, dtype: Any, runtime: Any) -> 
     what = os.path.basename(folder)
     files = diffusers_weight_files(folder)
     layout = int8_layout_of(folder, files)
+    if not layout:
+        raise ModelFault(f"the files {what} loads from hold no 8-bit weight")
     config = model_class.load_config(folder, local_files_only=True)
     if isinstance(config, tuple):
         config = config[0]
@@ -1043,6 +1045,19 @@ def load_int8_model(model_class: Any, folder: str, dtype: Any, runtime: Any) -> 
     return model
 
 
+def _holds_int8(folder: str, library: str) -> bool:
+    """Whether a component's folder holds 8-bit weights (D292): a diffusers model's in the files its
+    loader reads, so what is found is what loads; any other component's in any of its files, so an
+    8-bit weight where none loads is refused, not passed over."""
+    if library != "diffusers":
+        return bool(int8_layout_of(folder))
+    try:
+        files = diffusers_weight_files(folder)
+    except ModelFault:
+        return False  # no weights of its own (a scheduler's folder): the pipeline loads it as before
+    return bool(int8_layout_of(folder, files))
+
+
 def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> Any:
     """A text-to-image build, loaded on the device by its own concrete classes only — those its plan
     names, which the agent found among what the libraries ship (D236) — without the
@@ -1070,7 +1085,7 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
             continue
         folder = os.path.join(path, key)
         if (quantized and value[0] in ("diffusers", "transformers") and _IDENTIFIER.match(key)
-                and os.path.isdir(folder) and int8_layout_of(folder)):
+                and os.path.isdir(folder) and _holds_int8(folder, value[0])):
             if value[0] != "diffusers":
                 raise ModelFault(f"the component {key} holds 8-bit weights; only a diffusers model is loaded so (D292)")
             class_name = value[1]
