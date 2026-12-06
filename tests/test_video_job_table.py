@@ -5,9 +5,11 @@ carry, and the clip store (D259). A database of their own; no router, no engine.
 from __future__ import annotations
 
 import os
+import struct
 import threading
 import time
 import types
+import zlib
 
 import pytest
 from gpm_server import clip_store, sealing, video_jobs
@@ -78,7 +80,16 @@ def test_what_a_request_names_neither_of_is_the_pools_default():
     assert (asked.seconds, asked.size, asked.inputs["frames"]) == (4, "832x480", 96)
 
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+def png_header(width=64, height=64) -> bytes:
+    """A PNG's signature and the header chunk that says its size — all the router reads of a picture
+    (D284) — and its end; no pixel."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IEND", b""))
+
+
+PNG = png_header()
 
 
 def test_a_picture_to_bring_to_life_comes_inside_the_request_and_never_by_link():
@@ -154,6 +165,207 @@ def test_a_form_as_openais_own_client_sends_one_is_read_its_picture_a_file():
     with pytest.raises(VideoRefused) as file_prompt:
         video_jobs.read_request(content_type, body, settings())
     assert file_prompt.value.reason == "bad_upload"
+
+
+# --- reference pictures, and the size a picture's header says (D284) ---
+
+
+def data_url(data: bytes, kind: str = "png") -> str:
+    import base64
+
+    return f"data:image/{kind};base64," + base64.b64encode(data).decode()
+
+
+def json_body(**fields) -> bytes:
+    import json
+
+    return json.dumps({"model": "m", "prompt": "two friends on a beach", **fields}).encode()
+
+
+def test_reference_pictures_come_as_a_list_inside_the_request_each_held_as_a_picture():
+    import base64
+
+    asked = video_jobs.read_request("application/json", json_body(reference_images=[data_url(PNG),
+                                                                                  data_url(png_header(32, 48))]),
+                                    settings())
+    assert asked.inputs["images"] == [base64.b64encode(PNG).decode(), base64.b64encode(png_header(32, 48)).decode()]
+    assert asked.carries == frozenset({"reference_images"}) and "image" not in asked.inputs
+    both = video_jobs.read_request("application/json", json_body(input_reference=data_url(PNG),
+                                                                 reference_images=[data_url(PNG)]), settings())
+    assert both.carries == frozenset({"image", "reference_images"})
+    for none in (None, []):
+        plain = video_jobs.read_request("application/json", json_body(reference_images=none), settings())
+        assert "images" not in plain.inputs and plain.carries == frozenset(), "null or none: no reference pictures"
+
+
+NO_SIZE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32  # a PNG's signature, and no header saying its size
+
+
+@pytest.mark.parametrize(("references", "reason", "said"), [
+    (data_url(PNG), "invalid_field", "a list of 1 to 3 pictures"),
+    ([data_url(PNG)] * 4, "invalid_field", "a list of 1 to 3 pictures"),
+    ([7], "invalid_field", "`reference_images[0]` is a picture"),
+    (["https://pictures.example/a.png"], "media_not_inline", "reference_images[0]: send the picture inside"),
+    ([data_url(PNG), data_url(b"GIF89a....")], "invalid_field", "`reference_images[1]` is a PNG, JPEG or WebP"),
+    ([data_url(NO_SIZE)], "invalid_field", "whose header says its size"),
+    ([data_url(png_header(8, 64))], "invalid_field", "at least 16 pixels on its shorter side; this one says 8x64"),
+    ([data_url(png_header(5000, 4000))], "invalid_field", "at most 16 megapixels; this one says 5000x4000"),
+    ([data_url(png_header(900, 100))], "invalid_field", "no more than 8 times as long as it is wide"),
+])
+def test_reference_pictures_outside_their_bounds_are_refused_by_name_before_anything_is_written(references, reason,
+                                                                                                said):
+    with pytest.raises(VideoRefused) as refused:
+        video_jobs.read_request("application/json", json_body(reference_images=references), settings())
+    assert (refused.value.status, refused.value.reason) == (400, reason) and said in refused.value.detail
+
+
+def test_reference_pictures_named_in_another_letter_case_are_refused_not_taken_for_others():
+    with pytest.raises(VideoRefused) as refused:
+        video_jobs.read_request("application/json", json_body(Reference_Images=[data_url(PNG)]), settings())
+    assert refused.value.reason == "ambiguous_field"
+
+
+def test_a_picture_to_bring_to_life_is_held_to_the_size_its_header_says_too():
+    """D284 reads a picture's declared size in the router, for a picture to start from as for each
+    reference: refused at once, rather than queued for an engine that refuses it."""
+    with pytest.raises(VideoRefused, match="16 megapixels; this one says 5000x4000"):
+        video_jobs.read_request("application/json", json_body(input_reference=data_url(png_header(5000, 4000))),
+                                settings())
+    tiny = video_jobs.read_request("application/json", json_body(input_reference=data_url(png_header(1, 1))),
+                                   settings())
+    assert "image" in tiny.inputs, "a picture to start from has no least side of its own"
+
+
+def test_reference_pictures_in_a_form_are_files_each_named_alike():
+    import base64
+
+    content_type, body = form(("model", b"clips", None), ("prompt", b"a kite", None),
+                              ("reference_images", PNG, "a.png"), ("reference_images", png_header(40, 40), "b.png"),
+                              ("input_reference", PNG, "start.png"))
+    asked = video_jobs.read_request(content_type, body, settings())
+    assert asked.inputs["images"] == [base64.b64encode(PNG).decode(), base64.b64encode(png_header(40, 40)).decode()]
+    assert asked.carries == frozenset({"image", "reference_images"})
+    refused = {
+        "a text part": form(("model", b"m", None), ("prompt", b"p", None), ("reference_images", b"data:x", None)),
+        "four files": form(("model", b"m", None), ("prompt", b"p", None),
+                           *[("reference_images", PNG, f"{n}.png") for n in range(4)]),
+        "another case": form(("model", b"m", None), ("prompt", b"p", None), ("Reference_images", PNG, "a.png")),
+        "too small": form(("model", b"m", None), ("prompt", b"p", None),
+                          ("reference_images", png_header(64, 8), "a.png")),
+    }
+    reasons = {}
+    for why, (content_type, body) in refused.items():
+        with pytest.raises(VideoRefused) as said:
+            video_jobs.read_request(content_type, body, settings())
+        reasons[why] = said.value.reason
+    assert reasons == {"a text part": "bad_upload", "four files": "invalid_field", "another case": "ambiguous_field",
+                       "too small": "invalid_field"}
+
+
+def test_a_form_field_the_pool_reads_named_in_another_letter_case_is_refused_as_in_json():
+    """D284: in a form, as in JSON (D256 (2)), a field the pool reads named in another letter case is
+    refused rather than taken for an unknown field — and dropped, where the app allows drops."""
+    content_type, body = form(("model", b"m", None), ("prompt", b"p", None), ("Seed", b"5", None))
+    for lenient in (False, True):
+        with pytest.raises(VideoRefused) as refused:
+            video_jobs.read_request(content_type, body, settings(), lenient=lenient)
+        assert refused.value.reason == "ambiguous_field" and "`Seed`" in refused.value.detail
+    content_type, body = form(("model", b"m", None), ("prompt", b"p", None), ("style", b"vivid", None))
+    assert video_jobs.read_request(content_type, body, settings(), lenient=True).dropped == ("style",)
+
+
+def test_a_pictures_size_is_read_from_its_header_in_each_format_the_pool_takes():
+    PIL_Image = pytest.importorskip("PIL.Image")
+    import io
+
+    for kind, options in (("PNG", {}), ("JPEG", {}), ("JPEG", {"progressive": True}), ("WEBP", {}),
+                          ("WEBP", {"lossless": True})):
+        out = io.BytesIO()
+        PIL_Image.new("RGB", (123, 45), (10, 200, 30)).save(out, format=kind, **options)
+        assert video_jobs.picture_size(out.getvalue()) == (123, 45), (kind, options)
+    out = io.BytesIO()  # an extended WebP (one with transparency) says its size in a chunk of its own
+    PIL_Image.new("RGBA", (77, 66), (10, 200, 30, 128)).save(out, format="WEBP")
+    assert video_jobs.picture_size(out.getvalue()) == (77, 66)
+    out = io.BytesIO()  # a JPEG whose frame header comes after other segments (its camera's own data)
+    PIL_Image.new("RGB", (64, 32)).save(out, format="JPEG", exif=b"Exif\x00\x00" + b"\x00" * 200,
+                                        icc_profile=b"\x00" * 3000)
+    assert video_jobs.picture_size(out.getvalue()) == (64, 32)
+
+
+@pytest.mark.parametrize("data", [
+    b"", b"\x89PNG\r\n\x1a\n", NO_SIZE, png_header(0, 64),
+    b"\xff\xd8\xff\xda\x00\x08" + b"\x00" * 20,  # the scan before any frame header
+    b"\xff\xd8\xff\xe0\x00\x01" + b"\x00" * 20,  # a segment's length shorter than its own
+    b"\xff\xd8\xff\xe0\x00\x10" + b"\x00" * 4,  # cut off inside a segment
+    b"\xff\xd8\x00\x00\x00\x00\x00\x00",  # no marker where one belongs
+    b"\xff\xd8" + b"\xff" * 300_000,  # nothing but fill bytes
+    b"RIFF\x00\x00\x00\x00WEBPVP8 \x00\x00\x00\x00" + b"\x00" * 10,  # no frame tag
+    b"RIFF\x00\x00\x00\x00WEBPXXXX" + b"\x00" * 20,
+    b"GIF89a" + b"\x00" * 20,
+])
+def test_a_header_that_says_no_size_this_reads_says_none(data):
+    assert video_jobs.picture_size(data) is None
+
+
+def test_an_animated_picture_is_refused_and_a_jpeg_carrying_further_images_is_taken():
+    """The router refuses what the engine would (D242: one still picture) by its header: an animated
+    PNG's `acTL`, an animated WebP's flag. A JPEG carrying further images (MPF, as phones write a gain
+    map or a depth map) is taken: the engine reads its first, the picture itself (D284)."""
+    PIL_Image = pytest.importorskip("PIL.Image")
+    import io
+
+    def saved(kind, frames, **options):
+        out = io.BytesIO()
+        frames[0].save(out, format=kind, save_all=len(frames) > 1, append_images=frames[1:], **options)
+        return out.getvalue()
+
+    first, second = PIL_Image.new("RGB", (64, 48), (200, 30, 30)), PIL_Image.new("RGB", (64, 48), (30, 30, 200))
+    for kind in ("PNG", "WEBP"):
+        moving = saved(kind, [first, second])
+        assert video_jobs.moves(moving) and video_jobs.picture_size(moving) == (64, 48), kind
+        for fields in ({"reference_images": [data_url(moving)]}, {"input_reference": data_url(moving)}):
+            with pytest.raises(VideoRefused, match="is one still picture, not an animated PNG or WebP"):
+                video_jobs.read_request("application/json", json_body(**fields), settings())
+        assert not video_jobs.moves(saved(kind, [first])), kind
+    assert not video_jobs.moves(saved("WEBP", [PIL_Image.new("RGBA", (64, 48), (1, 2, 3, 100))])), \
+        "an extended WebP that is still"
+    mpo = saved("MPO", [first, PIL_Image.new("RGB", (32, 24))])
+    assert not video_jobs.moves(mpo) and video_jobs.picture_size(mpo) == (64, 48)
+    asked = video_jobs.read_request("application/json", json_body(reference_images=[data_url(mpo, "jpeg")]),
+                                    settings())
+    assert len(asked.inputs["images"]) == 1
+    endless = b"\x89PNG\r\n\x1a\n" + (b"\x00\x00\x00\x00tEXt\x00\x00\x00\x00" * 2000)
+    assert not video_jobs.moves(endless), "read through a bounded number of chunks"
+
+
+def test_reference_pictures_are_never_a_catalogue_declaration():
+    """D284: only an engine's own word says a build takes reference pictures (a `pytorch` clip build
+    takes no declaration, D282); the control API refuses one as the config file does."""
+    from typing import get_args
+
+    from gpm_server.config import Variant
+    from gpm_server.engines import DECLARED_INPUTS, INPUTS
+    from gpm_server.supervisor import control
+
+    listed, _ = get_args(Variant.model_fields["inputs"].annotation)
+    assert set(get_args(get_args(listed)[0])) == DECLARED_INPUTS and DECLARED_INPUTS < INPUTS
+    said, why = control._traits_from({"inputs": ["reference_images"]})
+    assert said == {} and "reference_images" not in why
+    assert control._traits_from({"inputs": ["image"]}) == ({"inputs": ["image"]}, None)
+
+
+def test_the_routers_picture_bounds_are_the_engines_and_its_tasks():
+    """D284: the router refuses at once what the engine would refuse once the job reached it — the
+    same bounds, held equal here."""
+    from gpm_agent import pytorch_server
+    from gpm_server import pytorch_builds
+
+    images = pytorch_builds.tasks()["text-to-video"]["predict"]["inputs"]["images"]
+    assert video_jobs.MAX_REFERENCE_IMAGES == images["max"]
+    assert video_jobs.REFERENCE_LEAST_SIDE == images["min_side"]
+    assert video_jobs.MAX_PICTURE_BYTES == images["max_bytes"] == pytorch_server.PICTURE_BYTES
+    assert video_jobs.MAX_PICTURE_PIXELS == pytorch_server.PICTURE_DECLARED_PIXELS
+    assert video_jobs.PICTURE_SIDES_RATIO == pytorch_server.PICTURE_SIDES_RATIO
 
 
 def test_the_pools_settings_hold_their_own_defaults_within_their_limits():

@@ -346,15 +346,16 @@ fields that decide how it is loaded and of no other, so a new ability never forg
 
 **A clip, for a video job** (D257, D262). The router's job runner asks one run of a job as
 `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`. The `text-to-video`
-task's pipelines are named on its list — `WanPipeline`, and `WanImageToVideoPipeline`, the one that
-starts from a picture (`start_picture`); diffusers keeps no list of its video pipelines, so the task
-names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
+task's pipelines are named on its list — `WanPipeline`, `WanImageToVideoPipeline`, the one that
+starts from a picture (`start_picture`), and `WanVACEPipeline`, which draws from reference pictures
+(`reference_pictures`, below); diffusers keeps no list of its video pipelines, so the task names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
 `negative_prompt`, `width` and `height` (64 to 1,920, multiples of 16), `frames` (1 to 241), `fps`
 (1 to 120; 24 unsaid), `steps` (1 to 100), `guidance` (0 to 50), `seed`, and `image` — one picture,
 read as a reference picture is (D242: at most 4 MB of base64, 16 megapixels declared, scaled down to a
 megapixel), after every other input is checked and before the build is loaded; a build that takes no
 picture answers `400` `this build takes no picture to start from`, and one whose own pipeline starts
-from a picture answers `400` to a request without one (it is warmed up with a plain picture). The answer's
+from a picture answers `400` to a request without one (it is warmed up with a plain picture); and
+`images`, the reference pictures a build that draws from them takes (below). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
 one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds`.
 
@@ -383,6 +384,35 @@ server's `/v1/models` says on each clip build's row what it takes besides text �
 models report; the pool reads it as the engine's word on what the build accepts (D143). It is never
 read from the files alone: a server kept under a request while its file changed (D281) serves its
 older plan, and a server before gpm-agent 0.47.0 says nothing, so nothing is said.
+
+**A text-to-video build that draws from reference pictures** (D284). A pipeline on the task's
+`reference_pictures` list draws what up to three pictures show — people, objects, a place — into a
+clip of the prompt's scene. The agent plans such a build with `reference_pictures: true`, in turns as
+every clip's build; it takes no picture to start from unless its pipeline does. Its input is
+`images` (type `pictures`): 1 to 3 pictures, each read as a reference picture is (D242: at most 4 MB of
+base64, 16 megapixels declared, 8:1, flattened onto white, scaled down to a megapixel) and at least 16
+pixels on its shorter side (`min_side`: the pipeline rounds each side down to a multiple of 8), after
+every other input. A JPEG carrying further images (MPF: a phone's gain map or depth map) is read by its
+first, the picture itself, for every picture the server reads; an animated PNG or WebP is refused.
+Any other build answers `400` `this build takes no reference pictures` before it is loaded or its
+memory counted. The server hands the pictures to the pipeline as `reference_images` — never an empty
+list — and the pipeline places each whole on a white canvas of the clip's size and draws it as frames
+of its own ahead of the clip's, which it drops before decoding. **Memory**: the server's table
+`CLIP_REFERENCES` (held equal to the task's list by a test) says how many frames each reference is
+drawn as — 4 for the one pipeline on it: one latent frame, its decoder halving time twice — and a clip
+with references is counted and measured on the GPU as a clip of that many more frames (D263's
+figures, kept by the frames drawn; a size never measured runs alone), its frames handed back — the
+server's own memory — as the clip's alone; a refusal says `(and N more drawn for its reference
+pictures)`. **Its prompts**: the pipeline's own prompt encoding cleans text with a library the engine's
+set does not carry, without checking it is there. The server's table `ENCODED_BY` names, for such a
+pipeline, the pipeline of its family whose encoding is the same and checks first; each prompt is
+encoded by that pipeline, built from the text half's own components — the same tokenizer and encoder,
+nothing read from disk — at the build's own longest sequence, and the image half is handed the
+embeddings and the pictures. A plan loading such a build whole is that build's fault. It is warmed up
+with one plain reference of the warm-up's size, so what only references take runs once at load.
+The server's `/v1/models` says on its row `inputs` `["reference_images"]` (after `"image"` where it
+also takes a picture to start from), and the pool sends a job with reference pictures only to a
+build that says so.
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (4 hours for
 `text-to-video`), never past the request's `deadline_s`; the router sends the shorter of

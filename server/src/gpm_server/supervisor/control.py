@@ -62,7 +62,14 @@ from ..configplan import (
 )
 from ..contract import CONTRACT_VERSION
 from ..directory import HUB, DirectoryStore, build_memory_bytes, build_sizes_gb, read_directory
-from ..engines import INPUTS, KINDS, EngineNotFound, available_engines, get_engine, kinds_of
+from ..engines import (
+    DECLARED_INPUTS,
+    KINDS,
+    EngineNotFound,
+    available_engines,
+    get_engine,
+    kinds_of,
+)
 from ..hostcheck import test_connection
 from ..hubbuilds import HubUnavailable, valid_search
 from ..keys import verify
@@ -474,7 +481,7 @@ def _traits_from(item: Any) -> tuple[dict[str, Any], Optional[str]]:
     """`serves` and `inputs` as sent for a build (D143), or why they cannot be: each a list of
     known names, or null for "not said". Only the fields sent are returned."""
     said: dict[str, Any] = {}
-    for key, known, may_be_empty in (("serves", KINDS, False), ("inputs", INPUTS, True)):
+    for key, known, may_be_empty in (("serves", KINDS, False), ("inputs", DECLARED_INPUTS, True)):
         if not isinstance(item, dict) or key not in item:
             continue
         value = item[key]

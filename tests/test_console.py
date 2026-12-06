@@ -305,6 +305,9 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         # What the build takes besides text, where the host's engine or agent says (D143, D282).
         supervisor.hosts["local-1"].observed = {f"{MODEL}-mlx": frozenset({"image"})}
         said = http.get("/pool/status").json()["hosts"][0]["served"][MODEL]["inputs"]
+        # And a clip's build that draws from reference pictures says so too (D284).
+        supervisor.hosts["local-1"].observed = {f"{MODEL}-mlx": frozenset({"reference_images"})}
+        references = http.get("/pool/status").json()["hosts"][0]["served"][MODEL]["inputs"]
 
     served = host["served"][MODEL]
     assert served == {
@@ -313,7 +316,7 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         "inputs": None,  # nothing said of what it takes
         "served_while_loading": False,  # loaded already (D283)
     }
-    assert said == ["image"]
+    assert said == ["image"] and references == ["reference_images"]
     assert host["residency"] == "pinned"
     assert MODEL not in host["resident"]  # what the old screen was checking, and would still call missing
 

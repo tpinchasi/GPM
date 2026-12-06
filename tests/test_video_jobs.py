@@ -10,7 +10,9 @@ download, no network, no cloud account.
 from __future__ import annotations
 
 import base64
+import struct
 import time
+import zlib
 
 import httpx
 import pytest
@@ -32,6 +34,19 @@ def quick_retries(monkeypatch):
     monkeypatch.setattr(videos, "RETRY_AFTER_NO_MACHINE_S", 0.1)
     # The runner's minute beyond the deadline it sends an engine; the fake has no deadline of its own.
     monkeypatch.setattr(videos, "RUN_MARGIN_S", 0.0)
+
+
+def png_header(width=64, height=64) -> bytes:
+    """A PNG's signature and header chunk saying its size, and its end: all the router reads of a
+    picture (D284) — no pixel, since the engine here is a fake."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IEND", b""))
+
+
+def data_url(data: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(data).decode()
 
 
 class ClipAgent:
@@ -167,7 +182,7 @@ def test_a_job_is_found_by_no_other_key(monkeypatch):
 
 
 def test_a_form_with_a_picture_to_bring_to_life_reaches_the_engine_inside_its_request(monkeypatch):
-    png = b"\x89PNG\r\n\x1a\n" + b"\x01" * 40
+    png = png_header()
     with clip_pool(monkeypatch) as pool:
         ready(pool)
         with pool.client() as client:
@@ -185,7 +200,7 @@ def test_a_picture_job_goes_only_to_a_build_its_agent_says_takes_a_picture(monke
     start from. Where every ready machine holding the model says its build takes none, a job with a
     picture is refused at once — waiting cannot help — and one from words still runs; once the build
     says it takes one, the picture reaches it. What it takes is in the host's view too."""
-    picture = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x01" * 40).decode()
+    picture = data_url(png_header())
     with clip_pool(monkeypatch) as pool:
         ready(pool, agent=ClipAgent(inputs=[]))
         assert pool.supervisor.hosts["mac"].observed == {"clipper": frozenset()}
@@ -206,11 +221,62 @@ def test_a_picture_job_goes_only_to_a_build_its_agent_says_takes_a_picture(monke
 def test_a_picture_job_for_a_build_whose_agent_says_nothing_of_it_is_taken_as_before(monkeypatch):
     """An older agent says nothing of what a clip's build takes: nothing is inferred from that, and a
     job with a picture is queued as before (the engine refuses it where its build takes none)."""
-    picture = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x01" * 40).decode()
+    picture = data_url(png_header())
     with clip_pool(monkeypatch) as pool:
         ready(pool)
         assert pool.supervisor.hosts["mac"].observed == {}
         assert start(pool, input_reference=picture).status_code == 202
+
+
+def test_reference_pictures_go_only_to_a_build_its_agent_says_draws_from_them(monkeypatch):
+    """D284, by D143's rule as D282's picture: a job with reference pictures is refused at once where
+    every ready machine holding the model says its build takes none — one that starts from a picture
+    does not take them either — and reaches the engine, as the task's `images`, once one says it
+    does. A build that takes references but no picture to start from refuses a job with both."""
+    references = [data_url(png_header()), data_url(png_header(48, 80))]
+    with clip_pool(monkeypatch) as pool:
+        ready(pool, agent=ClipAgent(inputs=["image"]))
+        refused = start(pool, reference_images=references)
+        assert (refused.status_code, refused.json()["reason"]) == (400, "input_not_accepted"), refused.text
+        assert "takes reference pictures to draw from" in refused.json()["detail"]
+        assert pool.database.query("SELECT COUNT(*) AS n FROM video_jobs")[0]["n"] == 0, "nothing written"
+        ready(pool, agent=ClipAgent(inputs=["reference_images"]))
+        assert pool.supervisor.hosts["mac"].observed == {"clipper": frozenset({"reference_images"})}
+        started = start(pool, reference_images=references)
+        assert started.status_code == 202, started.text
+        assert wait_for(pool, started.json()["id"])["status"] == "completed"
+        sent = fake(pool).received[-1][1]["inputs"]
+        assert sent["images"] == [r.split(",", 1)[1] for r in references] and "image" not in sent
+        both = start(pool, reference_images=references, input_reference=references[0])
+        assert (both.status_code, both.json()["reason"]) == (400, "input_not_accepted"), both.text
+        assert "takes both a picture to start a clip from and reference pictures to draw from" in both.json()["detail"]
+        picture = start(pool, input_reference=references[0])
+        assert "takes a picture to start a clip from" in picture.json()["detail"]
+
+
+def test_a_reference_job_for_a_build_whose_agent_says_nothing_of_it_is_taken_as_before(monkeypatch):
+    """An agent older than gpm-agent 0.49.0 says nothing of reference pictures (or nothing at all):
+    nothing is inferred, and the job is queued and sent; the engine refuses it where its build takes
+    none."""
+    with clip_pool(monkeypatch) as pool:
+        ready(pool)
+        started = start(pool, reference_images=[data_url(png_header())])
+        assert started.status_code == 202, started.text
+        assert wait_for(pool, started.json()["id"])["status"] == "completed"
+        assert fake(pool).received[-1][1]["inputs"]["images"] == [base64.b64encode(png_header()).decode()]
+
+
+def test_a_form_with_reference_pictures_reaches_the_engine_as_files_were_sent(monkeypatch):
+    with clip_pool(monkeypatch) as pool:
+        ready(pool, agent=ClipAgent(inputs=["reference_images"]))
+        with pool.client() as client:
+            started = client.post("/v1/videos", data={"model": "clips", "prompt": "two friends on a beach"},
+                                  files=[("reference_images", ("a.png", png_header(), "image/png")),
+                                         ("reference_images", ("b.png", png_header(32, 32), "image/png"))])
+        assert started.status_code == 202, started.text
+        assert wait_for(pool, started.json()["id"])["status"] == "completed"
+        sent = fake(pool).received[-1][1]["inputs"]
+        assert sent["images"] == [base64.b64encode(png_header()).decode(), base64.b64encode(png_header(32, 32)).decode()]
 
 
 def test_what_a_job_cannot_be_is_refused_before_anything_is_written(monkeypatch):

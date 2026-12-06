@@ -240,8 +240,12 @@ class EngineNotFound(Exception):
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
 IMAGE, SPEECH, REALTIME, VIDEO = "image", "speech", "realtime", "video"
 KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO})
-#: What a request may carry besides text (D143).
-INPUTS = frozenset({"image", "audio"})
+#: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
+#: a sound, and the reference pictures a clip draws what they show from (D284).
+INPUTS = frozenset({"image", "audio", "reference_images"})
+#: What a catalogue variant may declare it takes (`inputs`, D143): reference pictures are said only
+#: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
+DECLARED_INPUTS = frozenset({"image", "audio"})
 #: What an engine that does not say serves: what every engine served before kinds existed.
 VERSION_ONE_KINDS = frozenset({CHAT, EMBED})
 

@@ -188,6 +188,11 @@ def _takes_a_picture(task: dict[str, Any], checked: pytorch_builds.Checked) -> b
     return _requires_a_picture(task, checked) or checked.picture_pipeline is not None
 
 
+def _always_in_turns(task: dict[str, Any]) -> bool:
+    """Whether a task's builds are loaded in turns wherever their halves fit (a clip's, D262)."""
+    return bool((task.get("in_turns") or {}).get("always"))
+
+
 def _inputs_served(said: Optional[dict[str, Any]]) -> dict[str, list[str]]:
     """What each build takes besides text, as the running server says per build (`inputs`, from
     gpm-agent 0.47.0, for a clip's build: D282) — a build it says nothing of is left out."""
@@ -464,7 +469,7 @@ class PytorchFacts:
         # A task whose list says `always` (a clip's, D262) is taken in turns wherever its halves
         # fit, whole or not: its text encoder is used once for a run of hours, and its memory is
         # the frames'.
-        always = bool((pytorch_builds.tasks().get(spec["task"], {}).get("in_turns") or {}).get("always"))
+        always = _always_in_turns(pytorch_builds.tasks().get(spec["task"], {}))
         if not checked.encoder_bytes or (not always and self._never_fits(memory_estimate_bytes(size)) is None):
             return whole, False
         image = memory_estimate_bytes(size - encoders)
@@ -879,8 +884,10 @@ class PytorchFacts:
                 "pipeline": checked.class_name,
                 # The build's own classes, which its check found on its libraries' lists (D236).
                 "classes": _own_classes(checked),
-                # Whether it draws from pictures sent in (D242): its pipeline on the task's list, whole.
-                "reference_pictures": (not turns and checked.class_name
+                # Whether it draws from pictures sent in (D242): its pipeline on the task's list, whole
+                # — or in turns where its task's builds always are, a clip's (D284): its turn hands
+                # the pictures to the image half with the rest.
+                "reference_pictures": ((not turns or _always_in_turns(task)) and checked.class_name
                                        in (task.get("reference_pictures") or {}).get("pipelines", ())),
                 "memory_bytes": int(need),
                 # Only an unpinned build may yield to another's load (D215 (3)), each by its own

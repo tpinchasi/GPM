@@ -622,18 +622,22 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     """D262: `text-to-video` names Wan's pipelines (diffusers registers no video pipelines), its own
     deadline, the pipelines that start from a picture, and every input bounded."""
     task = pytorch_builds.tasks()["text-to-video"]
-    assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline"]
+    assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"]
     assert task["deadline_s"] == 4 * 3600 and task["in_turns"]["always"] is True
     assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"])
+    assert set(task["reference_pictures"]["pipelines"]) <= set(task["in_turns"]["pipelines"]), \
+        "a build that takes reference pictures is one loaded in turns (D284)"
     inputs = task["predict"]["inputs"]
-    assert set(inputs) == {"prompt", "negative_prompt", "image", "width", "height", "frames", "fps", "steps",
-                           "guidance", "seed"}
+    assert set(inputs) == {"prompt", "negative_prompt", "image", "images", "width", "height", "frames", "fps",
+                           "steps", "guidance", "seed"}
     for name, rule in inputs.items():
         if rule["type"] in ("integer", "number"):
             assert rule.get("min") is not None and rule.get("max") is not None, name
         elif rule["type"] == "text":
             assert rule.get("max_length", 4000) <= 4000, name
     assert inputs["image"] == {"type": "picture", "max_bytes": 4 * 1024 * 1024}, "one picture, D242's bound"
+    assert inputs["images"] == {"type": "pictures", "max": 3, "max_bytes": 4 * 1024 * 1024, "min_side": 16}, \
+        "reference pictures, each held as one (D284)"
     assert all(inputs[n]["required"] for n in ("prompt", "width", "height", "frames")), \
         "a clip names its size, so its memory is counted before it runs"
     # A clip's repository is found to be one by its pipeline's name.
@@ -642,6 +646,24 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     assert checked.task == "text-to-video" and checked.class_name == "WanPipeline"
     assert checked.encoders == ("text_encoder",), "its text encoder is what is loaded in turns"
     assert task_of(files, texts) == ("text-to-video", "WanPipeline")
+
+
+def test_a_clip_repository_that_draws_from_reference_pictures_is_found_to_be_one_by_its_pipeline():
+    """D284: a repository of the pipeline that draws what reference pictures show — its own transformer
+    class among the libraries' — is a clip's, its text encoder what is loaded in turns, and it builds
+    no pipeline to start from a picture."""
+    files, texts = wan_pipeline()
+    index = {"_class_name": "WanVACEPipeline", "_diffusers_version": "0.34.0.dev0",
+             "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+             "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+             "transformer": ["diffusers", "WanVACETransformer3DModel"], "vae": ["diffusers", "AutoencoderKLWan"]}
+    texts = {**texts, "model_index.json": json.dumps(index),
+             "transformer/config.json": json.dumps({"_class_name": "WanVACETransformer3DModel"})}
+    checked = check_repository("text-to-video", files, texts)
+    assert checked.class_name == "WanVACEPipeline" and checked.encoders == ("text_encoder",)
+    assert checked.picture_pipeline is None
+    assert task_of(files, texts) == ("text-to-video", "WanVACEPipeline")
+    assert "WanVACEPipeline" in pytorch_builds.tasks()["text-to-video"]["reference_pictures"]["pipelines"]
 
 
 def test_a_text_to_video_build_whose_model_takes_a_picture_as_its_first_frame_starts_from_one_too():

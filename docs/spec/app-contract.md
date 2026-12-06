@@ -227,7 +227,22 @@ size or frame count past the pool's is `400 invalid_field`. A picture goes only 
 one to start a clip from: a text-to-video build may (D262, D282), and the host's agent says which do;
 where no ready machine's build of the model takes one, and no machine the pool could rent would, the
 job is `400 input_not_accepted`. Such a build resizes the picture to exactly the clip's `size`, so an
-app asks a size of the picture's own shape. Accepted, the job is answered at once,
+app asks a size of the picture's own shape. **Reference pictures** (D284; an optional addition — the
+contract version is unchanged): `reference_images`, 1 to 3 pictures of the people, objects or places
+to draw into the prompt's scene — in JSON a list of `data:` addresses, in a form one file part each,
+all named `reference_images`; `null` or `[]` is none. Every picture of a job — `input_reference` and
+each reference — is PNG, JPEG or WebP by its first bytes, at most 4 MB, and its header must say its
+size: at most 16 megapixels, no side more than 8 times the other; each reference is also at least 16
+pixels on its shorter side; and it is still — an animated PNG or WebP is refused, while a JPEG carrying
+further images (a phone's gain map or depth map) is taken and read by its first, the photo itself. A
+picture outside these is `400 invalid_field`, naming it (`reference_images[1]`). They go only to a
+build that draws from reference pictures — the host's agent says which do — and a job no ready
+machine's build takes is `400 input_not_accepted`, as a picture to start from is; a build that takes
+references need not take a picture to start from too. Where a host's agent says nothing of what its
+builds take (one older than gpm-agent 0.49.0), the job is sent as before and its engine refuses it,
+the job `failed` with `engine_refused`. A field the pool reads, named in another letter case, is `400
+ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
+canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
 completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how it is going —
 `queued` (waiting for a machine, or claimed and waiting for its worker), `in_progress` with

@@ -471,6 +471,268 @@ def test_a_build_that_takes_no_picture_refuses_one_and_each_clip_build_says_what
     assert pytorch_server.warm_up_of(clip_entry("x", pipeline="WanImageToVideoPipeline")).get("image") is not None
 
 
+# --- a build that draws what reference pictures show into a clip (D284) ---
+
+
+VACE_INDEX = {"_class_name": "WanVACEPipeline", "_diffusers_version": "0.34.0.dev0",
+              "scheduler": ["diffusers", "UniPCMultistepScheduler"],
+              "text_encoder": ["transformers", "UMT5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+              "transformer": ["diffusers", "WanVACETransformer3DModel"], "vae": ["diffusers", "AutoencoderKLWan"]}
+
+
+class ReferenceText:
+    """The text half of a build that draws from reference pictures: its tokenizer and text encoder,
+    its own call reading a longer sequence than its family's encoding pipeline's default — and its
+    own encoding, which cleans the prompt with a library the engine's set does not carry."""
+
+    def __init__(self):
+        self.components = {"tokenizer": "t5-tokenizer", "text_encoder": "umt5", "vae": None, "scheduler": "unipc",
+                           "transformer": None, "transformer_2": None}
+        self.config = {"_class_name": "WanVACEPipeline", "_diffusers_version": "0.43.0", "boundary_ratio": None}
+
+    def __call__(self, prompt=None, reference_images=None, max_sequence_length=512):
+        raise AssertionError("the text half never draws")
+
+    def encode_prompt(self, *args, **kwargs):
+        raise AssertionError("its own encoding cleans the prompt with ftfy, which the engine's set does not carry")
+
+
+class FakeEncoding:
+    """diffusers' text-to-video pipeline, built from a reference build's text half to encode for it."""
+
+    built: list = []
+
+    def __init__(self, tokenizer, text_encoder, vae, scheduler, transformer=None, transformer_2=None,
+                 boundary_ratio=None, expand_timesteps=False):
+        self.parts = {"tokenizer": tokenizer, "text_encoder": text_encoder, "vae": vae, "scheduler": scheduler,
+                      "transformer": transformer, "transformer_2": transformer_2, "boundary_ratio": boundary_ratio}
+        self.asked: list = []
+        FakeEncoding.built.append(self)
+
+    def set_progress_bar_config(self, **settings):
+        pass
+
+    def __call__(self, prompt=None, max_sequence_length=226):
+        raise AssertionError("built only to encode")
+
+    def encode_prompt(self, prompt, negative_prompt=None, do_classifier_free_guidance=True, max_sequence_length=226):
+        self.asked.append((prompt, negative_prompt, do_classifier_free_guidance, max_sequence_length))
+        return f"embeds:{prompt}", (f"negative:{negative_prompt or ''}" if do_classifier_free_guidance else None)
+
+
+class ReferenceDrawing:
+    """The image half: it draws from embeddings with the reference pictures, as diffusers 0.43.0's
+    pipeline takes them — never an empty list, which it cannot read — and takes, while a clip runs,
+    what a test says."""
+
+    def __init__(self, runtime=None, takes=0):
+        self.runtime, self.takes = runtime, takes
+        self.calls: list = []
+
+    def __call__(self, prompt=None, negative_prompt=None, video=None, mask=None, reference_images=None,
+                 conditioning_scale=1.0, height=480, width=832, num_frames=81, num_inference_steps=50,
+                 guidance_scale=5.0, generator=None, output_type="np", callback_on_step_end=None,
+                 prompt_embeds=None, negative_prompt_embeds=None, max_sequence_length=512):
+        assert reference_images != [], "diffusers 0.43.0 cannot read an empty list of reference pictures"
+        self.calls.append({"prompt": prompt, "reference_images": reference_images, "prompt_embeds": prompt_embeds,
+                           "negative_prompt_embeds": negative_prompt_embeds, "num_frames": num_frames,
+                           "width": width, "height": height, "output_type": output_type})
+        if self.runtime is not None and num_frames > 1:
+            self.runtime.allocated_now += self.takes
+            self.runtime.cache += self.takes
+        for index in range(num_inference_steps):
+            if callback_on_step_end is not None:
+                callback_on_step_end(self, index, 1000 - index, {"latents": None})
+        # The clip's frames alone: the pipeline drops the references' before it decodes.
+        return types.SimpleNamespace(frames=numpy.zeros((1, wan_frames(num_frames), height, width, 3),
+                                                        dtype=numpy.float32))
+
+
+@pytest.fixture
+def encoding_diffusers(monkeypatch):
+    module = types.ModuleType("diffusers")
+    module.WanPipeline = FakeEncoding
+    monkeypatch.setitem(__import__("sys").modules, "diffusers", module)
+    monkeypatch.setattr(FakeEncoding, "built", [])
+    return FakeEncoding
+
+
+def reference_entry(path, need=13 * GB, **extra):
+    return {**clip_entry("refs", need, pipeline="WanVACEPipeline", reference_pictures=True, turns=["text_encoder"]),
+            "path": str(path), **extra}
+
+
+def reference_server(tmp_path, takes=0, **settings):
+    """A server whose loader makes a reference build in turns, as the real one does, of the halves above."""
+    (tmp_path / "model_index.json").write_text(json.dumps(VACE_INDEX))
+    made, machine = server(**settings)
+
+    def loader(entry, runtime):
+        if entry["pipeline"] != "WanVACEPipeline":
+            return machine.loader(entry, runtime)
+        runtime.allocated_now += entry["size"]
+        machine.free -= entry["size"]
+        machine.loaded.append(entry["path"])
+        built = pytorch_server.ClipInTurns(entry, runtime, load=lambda e, r, leave_out=(): (
+            ReferenceText() if "transformer" in leave_out else ReferenceDrawing(r, takes)))
+        machine.pipelines[entry["path"]] = built
+        return built
+
+    made.loader = loader
+    return made, machine
+
+
+def test_the_pipelines_that_draw_from_reference_pictures_are_the_tasks_own():
+    assert set(pytorch_server.CLIP_REFERENCES) == set(TASK["reference_pictures"]["pipelines"])
+    assert all(type(n) is int and n > 0 for n in pytorch_server.CLIP_REFERENCES.values())
+    assert set(TASK["reference_pictures"]["pipelines"]) <= set(TASK["in_turns"]["pipelines"]), \
+        "loaded in turns, where its prompts are encoded by its family's pipeline"
+    for own, by in pytorch_server.ENCODED_BY.items():
+        assert own in pytorch_server.ENCODERS and by in pytorch_server.ENCODERS and by not in pytorch_server.ENCODED_BY
+    assert SHAPE["images"]["max"] == 3 and SHAPE["images"]["min_side"] == 16
+
+
+@pytest.mark.parametrize(("images", "said"), [
+    ("one", "images is a list of 1 to 3 pictures"),
+    ([], "images is a list of 1 to 3 pictures"),
+    ([png(64, 64)] * 4, "images is a list of 1 to 3 pictures"),
+    ([png(15, 64)], "each of images is a picture at least 16 pixels on its shorter side"),
+    ([png(5000, 4000)], "each of images is a picture of at most 16 megapixels"),
+    ([png(64, 64), base64.b64encode(b"not a picture at all").decode()], "each of images is a PNG, JPEG or WebP"),
+])
+def test_reference_pictures_outside_the_shape_are_refused_in_words(images, said):
+    with pytest.raises(BadInput, match=said):
+        pytorch_server.checked_inputs(ask(images=images), SHAPE)
+
+
+def saved(kind, frames, **options) -> bytes:
+    out = io.BytesIO()
+    frames[0].save(out, format=kind, save_all=len(frames) > 1, append_images=frames[1:], **options)
+    return out.getvalue()
+
+
+def test_a_jpeg_carrying_further_images_is_read_by_its_first_and_an_animated_picture_is_refused():
+    """A phone's JPEG may carry further images (MPF: a gain map, a depth map): the picture is its
+    first, which is read; an animated PNG or WebP is no still picture (D284, D242)."""
+    first, second = PIL_Image.new("RGB", (64, 48), (200, 30, 30)), PIL_Image.new("RGB", (32, 24), (30, 30, 200))
+    mpo = base64.b64encode(saved("MPO", [first, second])).decode()
+    read = pytorch_server.checked_inputs(ask(images=[mpo], image=mpo), SHAPE)
+    for picture in (read["images"][0], read["image"]):
+        red, green, blue = picture.getpixel((20, 20))
+        assert picture.size == (64, 48) and red > 150 and blue < 100, "its first image, the picture itself"
+    for kind in ("PNG", "WEBP"):
+        moving = base64.b64encode(saved(kind, [first, PIL_Image.new("RGB", (64, 48), (30, 30, 200))])).decode()
+        with pytest.raises(BadInput, match="each of images is one still picture"):
+            pytorch_server.checked_inputs(ask(images=[moving]), SHAPE)
+
+
+def test_reference_pictures_are_read_as_pictures_each_flattened_and_scaled_as_d242s_are():
+    read = pytorch_server.checked_inputs(ask(images=[png(64, 64), png(2048, 1024)]), SHAPE)["images"]
+    assert [p.mode for p in read] == ["RGB", "RGB"] and read[0].size == (64, 64)
+    assert read[1].width * read[1].height <= pytorch_server.REFERENCE_PIXELS
+
+
+def test_reference_pictures_are_refused_before_loading_by_a_build_that_draws_from_none():
+    made, machine = server()
+    made.apply_plan(plan(t2v=clip_entry("t2v", pinned=False),
+                         i2v=clip_entry("i2v", pipeline="WanImageToVideoPipeline", pinned=False)))
+    for tag, more in (("t2v", {}), ("i2v", {"image": png(64, 64)})):
+        with pytest.raises(BadInput, match="takes no reference pictures"):
+            made.predict(tag, ask(images=[png(64, 64)], **more), never_gone)
+    assert machine.loaded == [], "refused before it was loaded or its memory counted"
+    with pytest.raises(BadInput, match="takes no reference pictures"):
+        pytorch_server.text_to_video(FakeWan(Runtime()), {**ask(), "images": ["a picture"]}, Runtime(), lambda *_: None)
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"pipeline": "WanVACEPipeline", "reference_pictures": True}, "served in turns only"),
+    ({"reference_pictures": True, "turns": ["text_encoder"]}, "not a pipeline this server hands reference pictures to"),
+    ({"pipeline": "WanVACEPipeline", "turns": ["text_encoder"], "reference_pictures": "yes"}, "true or false"),
+])
+def test_a_plan_for_a_reference_build_this_server_cannot_serve_is_that_builds_failure(change, said):
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip", **change)))
+    row = made.describe()["data"][0]
+    assert not row["loaded"] and said in row["error"] and machine.loaded == [], row
+
+
+def test_a_reference_build_in_turns_encodes_by_its_familys_pipeline_and_hands_its_pictures_to_the_image_half(
+        tmp_path, encoding_diffusers):
+    """Its own encoding cleans prompts with a library the engine's set does not carry (diffusers
+    0.43.0): the text half's own tokenizer and encoder are handed to its family's pipeline, which
+    encodes — at the build's own longest sequence. The references go to the image half with the
+    embeddings; a clip from words hands it none, never an empty list."""
+    (tmp_path / "model_index.json").write_text(json.dumps(VACE_INDEX))
+    loads = []
+
+    def load(entry, runtime, leave_out=()):
+        loads.append(frozenset(leave_out))
+        return ReferenceText() if "transformer" in leave_out else ReferenceDrawing()
+
+    made = pytorch_server.ClipInTurns(reference_entry(tmp_path), Runtime(), load=load)
+    assert loads[0] == {"text_encoder", "tokenizer"}
+    references = [object(), object()]
+    made(prompt="two friends on a beach", negative_prompt="blur", num_inference_steps=4, width=64, height=64,
+         num_frames=5, guidance_scale=5.0, reference_images=references, output_type="np")
+    assert loads[1] == {"transformer", "vae"}, "the text half alone: no drawing models"
+    encoding = encoding_diffusers.built[-1]
+    assert (encoding.parts["tokenizer"], encoding.parts["text_encoder"]) == ("t5-tokenizer", "umt5"), \
+        "built from the text half's very own"
+    assert encoding.parts["transformer"] is None and encoding.parts["vae"] is None
+    assert encoding.asked == [("two friends on a beach", "blur", True, 512)], \
+        "at the build's own longest sequence, not the encoding pipeline's default"
+    drawn = made.image.calls[-1]
+    assert drawn["reference_images"] is references and drawn["prompt"] is None
+    assert drawn["prompt_embeds"] == "embeds:two friends on a beach" and drawn["negative_prompt_embeds"] == "negative:blur"
+    made(prompt="a beach", num_inference_steps=4, width=64, height=64, num_frames=5, guidance_scale=5.0)
+    assert made.image.calls[-1]["reference_images"] is None, "from words: no list at all"
+    out = pytorch_server.text_to_video(made, {**ask(), "images": ["a", "b"]}, Runtime(), lambda *_: None)
+    assert out["frames"] == 5 and made.image.calls[-1]["reference_images"] == ["a", "b"]
+    # Unguided: no negative prompt encoded or handed over — and none for the image half to encode
+    # itself, which it could not (no text encoder, and its own cleaning's missing library).
+    made(prompt="a beach", num_inference_steps=4, width=64, height=64, num_frames=5, guidance_scale=1.0,
+         reference_images=references)
+    assert encoding_diffusers.built[-1].asked == [("a beach", None, False, 512)]
+    assert made.image.calls[-1]["negative_prompt_embeds"] is None and made.image.calls[-1]["reference_images"] is references
+
+
+def test_a_clip_with_reference_pictures_is_counted_as_the_frames_its_pipeline_draws_them_as(
+        tmp_path, encoding_diffusers):
+    """Each reference picture is drawn as frames of its own ahead of the clip's (four, read in diffusers
+    0.43.0): its size is measured, kept and counted by those frames; the frames handed back, the
+    server's own memory, are the clip's alone. A reference build says it takes them, and is warmed up
+    with one plain reference, so the path only references take runs at load."""
+    made, machine = reference_server(tmp_path, takes=2 * GB)
+    made.apply_plan(plan(refs=reference_entry(tmp_path)))
+    row = made.describe()["data"][0]
+    assert row["loaded"] and row["inputs"] == ["reference_images"], row
+    pipeline = machine.pipelines[str(tmp_path)]
+    warmed = pipeline.image.calls[-1]
+    assert len(warmed["reference_images"]) == 1 and warmed["num_frames"] == 1, "warmed up with one reference"
+    assert warmed["reference_images"][0].size == (warmed["width"], warmed["height"])
+    warm_up = pytorch_server.warm_up_of(reference_entry(tmp_path))
+    assert "image" not in warm_up and len(warm_up["images"]) == 1
+    assert "images" not in pytorch_server.warm_up_of(clip_entry("t2v")), "a build that takes none: from words"
+    assert "images" not in pytorch_server.warm_up_of(picture_entry("pic", reference_pictures=True)), \
+        "a picture's build drawing from references (D242) is warmed up as before"
+    assert made.builds["refs"].by_clip == {}, "a warm-up sets no clip's figure"
+    out = made.predict("refs", ask(images=[png(96, 64)]), never_gone)
+    given = pipeline.image.calls[-1]["reference_images"]
+    assert out["frames"] == 5 and len(given) == 1 and given[0].size == (96, 64)
+    build = made.builds["refs"]
+    assert set(build.by_clip) == {(64 * 64, 5 + 4)}, "measured by the frames drawn: the clip's and its reference's"
+    made.predict("refs", ask(images=[png(64, 64), png(64, 64)]), never_gone)
+    assert set(build.by_clip) == {(64 * 64, 9), (64 * 64, 13)}
+    # Refused where the frames drawn do not fit: said so, the server's own share by the clip's frames.
+    build.peak = build.held + 20 * GB
+    build.by_clip[(1280 * 704, 125)] = 10 * GB
+    machine.free = 16 * GB
+    with pytest.raises(DoesNotFit, match=r"a clip of 121 frames \(and 4 more drawn for its reference pictures\) "
+                                         r"of 0\.90 megapixels") as refused:
+        made.predict("refs", ask(width=1280, height=704, frames=121, images=[png(64, 64)]), never_gone)
+    assert refused.value.figures["need_bytes"] == 10 * GB + pytorch_server.clip_frames_bytes(1280 * 704, 121)
+
+
 # --- the deadline: the task's own, bounded by the request's (D262) ---
 
 

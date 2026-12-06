@@ -60,7 +60,9 @@ what the GPU takes — and the first run of a size never measured here runs alon
 encoded to a clip with PyAV, in this process, cancellable between frames. The library's own pass
 that decodes the frames, after the last step, cannot be stopped. A text-to-video build whose plan
 names a pipeline built from it (D282) also starts a clip from a picture sent: that pipeline is made
-for the clip from the build's own loaded components — the same modules, no memory more.
+for the clip from the build's own loaded components — the same modules, no memory more. A build of
+a pipeline that draws what reference pictures show into a new scene (D284) takes up to three of
+them, or none: each is counted as the frames its pipeline draws it as, ahead of the clip's.
 
 This module imports nothing from the agent: it is copied into the private environment and run
 there with `python -I`.
@@ -278,11 +280,13 @@ def harden_environment(environ: Any = None) -> None:
 # --- inputs (the task's shape, D216 (4)) ---
 
 
-def read_picture(data: Any, name: str, most_bytes: int, one: bool = False) -> Any:
+def read_picture(data: Any, name: str, most_bytes: int, one: bool = False, least_side: int = 1) -> Any:
     """One reference picture (D242), from base64 to an RGB image of at most `REFERENCE_PIXELS`:
     its length held before it is decoded, its format one of three read by name, its declared size
-    held before its pixels are read, turned as its camera says, flattened onto white. `one`: the
-    input is a single picture (a clip's to start from, D262), and its refusals say so."""
+    held before its pixels are read — its shorter side at least `least_side` (a clip's reference
+    pictures, which their pipeline sizes on its grid: D284) — turned as its camera says, flattened
+    onto white. `one`: the input is a single picture (a clip's to start from, D262), and its
+    refusals say so."""
     name = name if one else f"each of {name}"
     if not isinstance(data, str) or not data or len(data) > (most_bytes + 2) // 3 * 4:
         raise BadInput(f"{name} is a picture as base64, of at most {most_bytes // (1024 * 1024)} MB")
@@ -299,7 +303,12 @@ def read_picture(data: Any, name: str, most_bytes: int, one: bool = False) -> An
             raise BadInput(f"{name} is a picture of at most {PICTURE_DECLARED_PIXELS // 1_000_000} megapixels")
         if max(width, height) > PICTURE_SIDES_RATIO * min(width, height):
             raise BadInput(f"{name} is a picture no more than {PICTURE_SIDES_RATIO} times as long as it is wide")
-        if getattr(picture, "n_frames", 1) != 1:
+        if min(width, height) < least_side:
+            raise BadInput(f"{name} is a picture at least {least_side} pixels on its shorter side")
+        # A JPEG carrying further images (MPF: a phone's gain map or depth map, a second view) is
+        # read by its first, the picture itself, which Pillow opens on; they are no frames of it
+        # (D284). An animated PNG or WebP is refused.
+        if getattr(picture, "n_frames", 1) != 1 and picture.format != "MPO":
             raise BadInput(f"{name} is one still picture")
         if width * height > REFERENCE_PIXELS:
             # A JPEG is decoded at a half, a quarter or an eighth where that still holds the size it
@@ -634,7 +643,7 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
             most = int(rule.get("max") or PICTURES_MOST)
             if not isinstance(value, list) or not 1 <= len(value) <= most:
                 raise BadInput(f"{name} is a list of 1 to {most} pictures, each as base64")
-            read[name] = [read_picture(item, name, int(rule.get("max_bytes") or PICTURE_BYTES)) for item in value]
+            later.append((name, value, rule))
         elif kind == "picture":
             later.append((name, value, rule))
         elif kind == "audio":
@@ -650,9 +659,14 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
         if needed and inputs.get(needed) is None:
             raise BadInput(f"{name} goes with {needed}: send them together")
     for name, value, rule in later:
-        # One picture (a clip's to start from, D262), held to D242's bounds as each of those is —
-        # decoded only once every other input has been held to its shape.
-        read[name] = read_picture(value, name, int(rule.get("max_bytes") or PICTURE_BYTES), one=True)
+        # Pictures — a clip's one to start from (D262), the references a build draws from (D242,
+        # D284) — each held to D242's bounds, decoded only once every other input has been held to
+        # its shape.
+        most_bytes, least_side = int(rule.get("max_bytes") or PICTURE_BYTES), int(rule.get("min_side") or 1)
+        if rule.get("type") == "pictures":
+            read[name] = [read_picture(item, name, most_bytes, least_side=least_side) for item in value]
+        else:
+            read[name] = read_picture(value, name, most_bytes, one=True, least_side=least_side)
     return {name: read.get(name, value) for name, value in inputs.items() if value is not None}
 
 
@@ -897,11 +911,14 @@ def _encode_flux2_klein(pipeline: Any, prompt: str) -> dict[str, Any]:
     return found
 
 
-def _encode_wan(pipeline: Any, prompt: str, negative_prompt: Optional[str] = None, guided: bool = True) -> dict[str, Any]:
-    """Wan's prompt, encoded as its own pipeline encodes it, at its own longest sequence — and the
-    negative prompt's too (the empty one where none is sent) where the clip is drawn with guidance,
-    since the drawing half has no encoder to make it (D262)."""
-    length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
+def _encode_wan(pipeline: Any, prompt: str, negative_prompt: Optional[str] = None, guided: bool = True,
+                length: Optional[int] = None) -> dict[str, Any]:
+    """Wan's prompt, encoded as its own pipeline encodes it, at its own longest sequence (or
+    `length`, a build's own where another pipeline encodes for it: D284) — and the negative
+    prompt's too (the empty one where none is sent) where the clip is drawn with guidance, since
+    the drawing half has no encoder to make it (D262)."""
+    if length is None:
+        length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
     embeds, negative = pipeline.encode_prompt(prompt=prompt, negative_prompt=negative_prompt,
                                               do_classifier_free_guidance=guided, max_sequence_length=length)
     found = {"prompt_embeds": embeds}
@@ -910,12 +927,44 @@ def _encode_wan(pipeline: Any, prompt: str, negative_prompt: Optional[str] = Non
     return found
 
 
+#: Pipelines whose own prompt encoding the engine's set cannot run, and the pipeline of their family
+#: that encodes for them (D284): read in diffusers 0.43.0, the first's `encode_prompt` and its text
+#: step are the second's, copied ("Copied from" in the library's source), but its prompt cleaning
+#: calls `ftfy` without checking it is there, which the engine's set does not carry; the second's
+#: checks. The encoding pipeline is built from the build's own loaded text components — the same
+#: tokenizer and encoder, nothing read from disk — at the build's own longest sequence. A build of
+#: one is served in turns only, where every prompt goes through this; loaded whole, its own
+#: pipeline would encode it.
+ENCODED_BY: dict[str, str] = {"WanVACEPipeline": "WanPipeline"}
+
+
+def _encoded_by(name: str) -> Callable[..., dict[str, Any]]:
+    """How a build of a pipeline on `ENCODED_BY` encodes its prompts: by the pipeline `name`,
+    built from the build's own components, with `name`'s encoding."""
+    def encode(pipeline: Any, prompt: str, negative_prompt: Optional[str] = None, guided: bool = True) -> dict[str, Any]:
+        length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
+        return ENCODERS[name](picture_pipeline_of(pipeline, name), prompt, negative_prompt=negative_prompt,
+                              guided=guided, length=length)
+
+    return encode
+
+
 #: How each pipeline that may be loaded in turns encodes a prompt apart from drawing (D235). Each
 #: family is a decision; the task's `in_turns` list names no pipeline missing here, held by a test.
 ENCODERS: dict[str, Callable[..., dict[str, Any]]] = {"FluxPipeline": _encode_flux,
                                                       "Flux2KleinPipeline": _encode_flux2_klein,
                                                       "WanPipeline": _encode_wan,
-                                                      "WanImageToVideoPipeline": _encode_wan}
+                                                      "WanImageToVideoPipeline": _encode_wan,
+                                                      **{own: _encoded_by(by) for own, by in ENCODED_BY.items()}}
+
+#: Text-to-video pipelines that draw what reference pictures show into a clip, and how many frames
+#: of it each picture is drawn as (D284) — the task's `reference_pictures` list, held equal by a
+#: test. Read in diffusers 0.43.0's `WanVACEPipeline`: each picture is placed on a white canvas of
+#: the clip's size, VAE-encoded as one latent frame and put ahead of the clip's, and the latents are
+#: made for `num_frames + pictures × vae_scale_factor_temporal` frames (4: its VAE halves time twice) — so a
+#: clip with references is counted as one of that many more frames. Its call takes them as
+#: `reference_images`.
+CLIP_REFERENCES: dict[str, int] = {"WanVACEPipeline": 4}
 
 #: Text-to-video pipelines whose family also starts a clip from a picture, and the pipeline that
 #: does, built from the loaded one for such a clip (D282) — the task's `start_picture.built_from`,
@@ -1062,16 +1111,19 @@ class ClipInTurns(InTurns):
     def __call__(self, prompt: str, negative_prompt: Optional[str] = None, num_inference_steps: Optional[int] = None,
                  width: Optional[int] = None, height: Optional[int] = None, num_frames: Optional[int] = None,
                  guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
-                 callback_on_step_end: Any = None, output_type: Optional[str] = None) -> Any:
+                 callback_on_step_end: Any = None, output_type: Optional[str] = None,
+                 reference_images: Any = None) -> Any:
         """A clip drawn by the image half from the encoded prompts. Guided unless the request says
         a guidance of 1 or less, as the pipeline itself is. Sent a picture, a build whose plan names a
         pipeline built from it to start from one draws with that pipeline, made from the image half
-        just loaded (D282); its prompts are encoded as they always are."""
+        just loaded (D282); its prompts are encoded as they always are. Reference pictures go to the
+        image half with the rest (D284)."""
         guided = guidance_scale is None or guidance_scale > 1
         encoding = ENCODERS[self.entry["pipeline"]]
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
-                 "callback_on_step_end": callback_on_step_end, "output_type": output_type}
+                 "callback_on_step_end": callback_on_step_end, "output_type": output_type,
+                 "reference_images": reference_images}
         built = self.entry.get("picture_pipeline") if image is not None else None
         return self._turn(lambda encoders: encoding(encoders, prompt, negative_prompt=negative_prompt, guided=guided),
                           asked, (lambda drawing: picture_pipeline_of(drawing, built)) if built else (lambda d: d))
@@ -1400,6 +1452,12 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         if "image" not in accepts:
             raise BadInput("this build takes no picture to start from")
         kwargs["image"] = inputs["image"]
+    if inputs.get("images"):
+        # Reference pictures to draw into the clip (D284), under the name the library's pipeline
+        # takes them by — never an empty list, which it cannot read.
+        if "reference_images" not in accepts:
+            raise BadInput("this build takes no reference pictures")
+        kwargs["reference_images"] = list(inputs["images"])
     if "output_type" in accepts:
         kwargs["output_type"] = "np"
     steps = kwargs.get("num_inference_steps")
@@ -1435,12 +1493,19 @@ def _requires_picture(entry: dict[str, Any]) -> bool:
 def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
     """The made-up input a build is warmed up with: its task's, and for a pipeline that starts
     from a picture — which it requires — a plain one of the warm-up's size (D262). A build that
-    takes a picture by a pipeline built from it is warmed up from words, by its own (D282)."""
+    takes a picture by a pipeline built from it is warmed up from words, by its own (D282). One that
+    draws from reference pictures (D284) is warmed up with one plain reference of the warm-up's size:
+    what only references take — each prepared, placed on its canvas and encoded — then runs once at
+    load, where a failure says the build failed rather than the first job, for one more encoded frame."""
     inputs = WARM_UPS[entry["task"]]
     if _requires_picture(entry):
         from PIL import Image
 
         inputs = {**inputs, "image": Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))}
+    if entry.get("reference_pictures") and entry.get("pipeline") in CLIP_REFERENCES:
+        from PIL import Image
+
+        inputs = {**inputs, "images": [Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))]}
     return inputs
 
 
@@ -2458,6 +2523,17 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         # Only the pipeline this server builds from the build's own, for a clip's build that takes a
         # picture (D282): never a class the plan chose.
         raise ModelFault(f"{tag}: not a pipeline this server builds from {name} to start a clip from a picture")
+    if not isinstance(entry.get("reference_pictures", False), bool):
+        raise ModelFault(f"{tag}: the plan says whether it draws from reference pictures by something other than "
+                         "true or false")
+    if entry["task"] == TEXT_TO_VIDEO and entry.get("reference_pictures") and name not in CLIP_REFERENCES:
+        # Only a pipeline this server counts and hands reference pictures to for a clip (D284).
+        raise ModelFault(f"{tag}: not a pipeline this server hands reference pictures to for a clip")
+    if name in ENCODED_BY and not entry.get("turns"):
+        # Loaded whole, its own pipeline would encode its prompts, which needs a library the engine's
+        # set does not carry (D284): every prompt of such a build goes through its text half.
+        raise ModelFault(f"{tag}: a build of {name} is served in turns only — its own prompt encoding needs a "
+                         "library the engine's set does not carry")
     if entry["task"] == TEXT_TO_VIDEO:
         missing = encoder_missing()
         if missing:
@@ -3312,13 +3388,21 @@ class Server:
     def _clip(self, build: Build, checked: dict[str, Any], gone: Callable[[], bool], deadline: float,
               progress: Optional[Callable[[int, Optional[int]], None]]) -> dict[str, Any]:
         """One clip (D262, D263): refused before the build is loaded where it sends a picture its
-        pipeline does not start from; loaded at its whole figure; counted by its pixels and frames,
-        its frames' own memory beside the GPU's; run alone where its size was never measured here."""
+        pipeline does not start from, or reference pictures it does not draw from (D284); loaded at
+        its whole figure; counted by its pixels and frames — each reference picture as the frames its
+        pipeline draws it as — its frames' own memory beside the GPU's; run alone where its size was
+        never measured here."""
         if checked.get("image") is not None and not build.entry.get("start_picture"):
             raise BadInput("this build takes no picture to start from")
         if checked.get("image") is None and _requires_picture(build.entry):
             raise BadInput("this build makes a clip from a picture: send `image`")
+        references = len(checked.get("images") or ())
+        if references and not (build.entry.get("reference_pictures") and build.entry["pipeline"] in CLIP_REFERENCES):
+            raise BadInput("this build takes no reference pictures")
         pixels, frames = int(checked["width"]) * int(checked["height"]), int(checked["frames"])
+        # What the GPU draws: the clip's frames and, ahead of them, each reference picture's (D284).
+        # The frames handed back, which the server's own memory holds, are the clip's alone.
+        drawn = frames + references * CLIP_REFERENCES.get(build.entry["pipeline"], 0)
         while True:
             # A clip waits — its caller there, up to its deadline — for another build's clip running
             # alone to end, rather than be refused its load meanwhile (D263 (3)).
@@ -3332,7 +3416,7 @@ class Server:
         try:
             build.last_used = self.clock()
             step = self._stepper(deadline, gone, progress)
-            began, alone = self._start_clip(build, gone, deadline, pixels, frames)
+            began, alone = self._start_clip(build, gone, deadline, pixels, frames, drawn)
             before, answered = None, False
             try:
                 if isinstance(build.pipeline, InTurns):
@@ -3350,15 +3434,15 @@ class Server:
                 try:
                     # Only a whole clip drawn with guidance says what its size takes, as a picture's (D233).
                     whole = answered and _guided(checked)
-                    self._end_request(build, began, before, counts=whole, clip=(pixels, frames) if whole else None)
+                    self._end_request(build, began, before, counts=whole, clip=(pixels, drawn) if whole else None)
                 finally:
                     with self._state:
                         build.extra = 0
                         if self._alone is build:
                             self._alone = None
                 if alone:
-                    log.info("%s: a clip of %d frames of %d pixels ran alone (%s)", build.tag, frames, pixels,
-                             "measured" if (pixels, frames) in build.by_clip else "not measured")
+                    log.info("%s: a clip of %d frames of %d pixels ran alone (%s)", build.tag, drawn, pixels,
+                             "measured" if (pixels, drawn) in build.by_clip else "not measured")
         finally:
             build.last_used = self.clock()
             build.worker.release()
@@ -3377,7 +3461,7 @@ class Server:
             self.sleep(SETTLE_POLL_S)
 
     def _start_clip(self, build: Build, gone: Callable[[], bool], deadline: float, pixels: int,
-                    frames: int) -> tuple[tuple[bool, int], bool]:
+                    frames: int, drawn: Optional[int] = None) -> tuple[tuple[bool, int], bool]:
         """Before a clip runs (D263): what it takes on the GPU — a size measured, or one below a
         size measured — and its frames' own memory must fit what the machine has beyond the reserve
         and other builds' running requests, as a picture's must (D220, D222). A size never measured
@@ -3387,6 +3471,9 @@ class Server:
         mark, and whether it runs alone."""
         now = self.clock()
         settle_until = min(now if now < build.short_until else now + self.settle_s, deadline)
+        # The GPU's share by the frames drawn — reference pictures' among them (D284); the server's own
+        # by the frames handed back.
+        drawn = frames if drawn is None else drawn
         cpu = clip_frames_bytes(pixels, frames)
         claimed = waited = False
         try:
@@ -3398,7 +3485,7 @@ class Server:
                     settle_until = min(now + self.settle_s, deadline)
                 available = self.available()
                 with self._state:
-                    gpu = build.clip_working(pixels, frames)
+                    gpu = build.clip_working(pixels, drawn)
                     alone = gpu is None
                     holder = self._alone
                     if holder is not None and holder is not build:
@@ -3436,8 +3523,9 @@ class Server:
                         build.short_until = self.clock() + SETTLED_SHORT_S
                     running = f", {gb(others)} kept for requests running in other builds" if others else ""
                     counted = "the build's whole figure, a size not measured here" if alone else "what its size takes"
+                    beside = f" (and {drawn - frames} more drawn for its reference pictures)" if drawn > frames else ""
                     raise DoesNotFit(
-                        f"does_not_fit: a clip of {frames} frames of {pixels / 1e6:.2f} megapixels on {build.tag} needs "
+                        f"does_not_fit: a clip of {frames} frames{beside} of {pixels / 1e6:.2f} megapixels on {build.tag} needs "
                         f"{gb(need)} — {counted}, with {gb(cpu)} of it for its frames; the machine has "
                         f"{gb(max(available - self.reserve - others, 0))} available beyond its reserve "
                         f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
@@ -3559,8 +3647,10 @@ class Server:
                     row["error"] = build.error
                 if build.fault is None and build.entry.get("task") == TEXT_TO_VIDEO:
                     # What a clip's build takes besides text, from the plan applied (D143, D282): the
-                    # pool sends a clip with a picture only to a build that takes one.
-                    row["inputs"] = ["image"] if build.entry.get("start_picture") else []
+                    # pool sends a clip with a picture only to a build that takes one — and with
+                    # reference pictures only to one that draws from them (D284).
+                    row["inputs"] = ((["image"] if build.entry.get("start_picture") else [])
+                                     + (["reference_images"] if build.entry.get("reference_pictures") else []))
                 rows.append(row)
             # Every request in the server, a build set aside by a new plan included (D281).
             busy = sum(build.busy for build in [*self.builds.values(), *self._retiring])
