@@ -234,7 +234,11 @@ its agent runs and that `gpm-agent init --engine auto --install-engines` there, 
 engine here, settles it; it holds nothing and is not upgraded. A host that names an engine whose
 agent chose another (it is set to `auto` on the machine) is kept `preparing` and holds nothing
 until the two agree (`engine_mismatch`). The choice is kept while the agent is silent — the Hosts
-screen says it is the last one said — and through changes of configuration.
+screen says it is the last one said — and through changes of configuration. So is the platform an
+agent found, through answers that name none, and a host whose agent says it cannot read the NVIDIA
+cards it has read on that machine before, with no platform known otherwise, is sent no set until it can
+(`set_held_for_cards`; host-agent spec §3, D289): an answer of "none" during a driver fault would
+otherwise narrow its set, and its agent delete the builds that need the cards.
 
 ### 3.3 Making room on a machine several hosts share (D273)
 

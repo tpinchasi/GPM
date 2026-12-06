@@ -72,6 +72,9 @@ class MachineNow:
     models: Optional[Mapping[str, Any]] = None
     #: Whether the machine's owner lets its agent delete models at all (`allows.delete`).
     allows_delete: Optional[bool] = None
+    #: Whether its set is held back while its agent cannot read its cards (D289): sent no set, its
+    #: agent deletes nothing.
+    held_for_cards: bool = False
 
 
 #: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB) — or None where
@@ -650,10 +653,10 @@ def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow],
         )
         wanted = {group[0].tag for group in variants.values() if group}
         # A machine out of service is sent no set, and neither is one whose agent runs another engine
-        # than the configuration names (it holds nothing until the two agree): its agent deletes
-        # nothing meanwhile.
+        # than the configuration names (it holds nothing until the two agree), nor one whose cards its
+        # agent cannot read: its agent deletes nothing meanwhile.
         runs_another = not chose and machine.chosen_engine is not None and machine.chosen_engine != engine
-        if not host.disabled and not runs_another:
+        if not host.disabled and not runs_another and not machine.held_for_cards:
             deletes = _agent_deletes(host.id, chose, machine, wanted)
             if deletes is not None:
                 changes.append(deletes)

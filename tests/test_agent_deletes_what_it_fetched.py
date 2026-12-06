@@ -705,3 +705,171 @@ def test_taking_a_model_off_a_machine_plans_its_deletion_and_its_agent_deletes_i
         server.stop()
         loop.stop()
         database.close()
+
+
+# --- a machine whose cards cannot be read for a while: its set does not narrow (D289) ---
+
+CARDS = "NVIDIA RTX A6000, 49140\n"
+DRIVER_FILE = "/proc/driver/nvidia/version"
+
+
+class CardPool:
+    """A supervisor and one machine's agent over the fake Ollama, the machine described by what its
+    commands and files say — which a test changes between passes, as a driver fault would."""
+
+    def __init__(self, tmp_path, monkeypatch, *, outputs, files):
+        from fakes.harness import BackgroundLoop
+        from gpm_server.db import Database
+
+        monkeypatch.setenv("GPM_TEST_AGENT_KEY", AGENT_KEY)
+        self.path = tmp_path / "pool.yaml"
+        self.path.write_text(textwrap.dedent(f"""
+            pool: {{name: p, model_set: [chat], models_per_host: declared, probe_interval_s: 3600}}
+            auth: {{app_keys: ["gpma_x"], admin_keys: ["gpmx_admin"]}}
+            catalog:
+              chat: {{variants: [{{tag: "chat-cuda:8b", requires: [cuda]}}, {{tag: "chat:8b"}}]}}
+            hosts:
+              - id: box
+                kind: local
+                residency: on_demand
+                models: [chat]
+                transport: {{type: http, base_url: "http://127.0.0.1:1"}}
+                agent: {{url: "http://127.0.0.1:8095", bearer_env: GPM_TEST_AGENT_KEY}}
+            request_log: {tmp_path / 'gpm.sqlite3'}
+        """))
+        self.engine = FakeOllama()
+        self.agent = create_app(Settings(key_hash=fingerprint(AGENT_KEY)),
+                                probes=probes("Linux", "x86_64", outputs, files),
+                                engine_transport=httpx.ASGITransport(app=self.engine.app))
+        self.loop, self.database = BackgroundLoop(), Database(tmp_path / "gpm.sqlite3")
+        self.supervisor = self.fresh_supervisor()
+
+    def fresh_supervisor(self):
+        from gpm_server.supervisor import Supervisor
+
+        supervisor = Supervisor(load_config(self.path), self.database, config_path=str(self.path))
+        supervisor._agent_transport = httpx.ASGITransport(app=self.agent)
+        return supervisor
+
+    def a_pass(self):
+        self.loop.run(self.supervisor._ask_agent(self.supervisor.hosts["box"]))
+
+        async def finished():
+            task = self.agent.state.work._task
+            if task is not None:
+                await task
+
+        self.loop.run(finished())
+
+    def pulls(self):
+        return sum(1 for path, _, _ in self.engine.received if path == "/api/pull")
+
+    def close(self):
+        self.loop.stop()
+        self.database.close()
+
+
+def test_a_machine_whose_cards_cannot_be_read_keeps_its_set_and_deletes_nothing(tmp_path, monkeypatch):
+    """`nvidia-smi` fails during a driver fault and the agent says "no accelerator": taken for a
+    change, the set would fall to the build without the cards and the agent delete the one it
+    fetched for them once the wait is over (none, here)."""
+    outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
+    pool = CardPool(tmp_path, monkeypatch, outputs=outputs, files=files)
+    try:
+        pool.a_pass()
+        pool.a_pass()
+        host = pool.supervisor.hosts["box"]
+        assert host.required_tags == {"chat-cuda:8b"} and pool.engine.available == {"chat-cuda:8b"}
+        pulls = pool.pulls()
+
+        del outputs["nvidia-smi"]  # the driver fault: nvidia-smi answers nothing
+        for _ in range(3):
+            pool.a_pass()
+        assert host.agent.facts["capabilities"] == [] and host.agent.facts["cards_unread"] is True
+        assert host.required_tags == {"chat-cuda:8b"}, "a platform found is not lost to an answer of none"
+        assert host.agent.models is not None, "its set still sent, unchanged"
+        assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
+
+        # The supervisor restarted during the fault: no platform known to it, and none it can trust.
+        pool.supervisor = pool.fresh_supervisor()
+        for _ in range(2):
+            pool.a_pass()
+        restarted = pool.supervisor.hosts["box"]
+        assert restarted.agent.models is None and restarted.held_for_cards, "no set sent while the cards are unread"
+        assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls
+        held = [e for e in pool.supervisor.events.recent(20) if e["kind"] == "set_held_for_cards"]
+        assert len(held) == 1 and "cannot read the NVIDIA cards" in held[0]["summary"], held
+
+        outputs["nvidia-smi"] = CARDS  # the driver back
+        pool.a_pass()
+        assert restarted.required_tags == {"chat-cuda:8b"} and restarted.agent.models is not None
+        assert not restarted.held_for_cards and pool.engine.available == {"chat-cuda:8b"}
+    finally:
+        pool.close()
+
+
+def test_a_machine_with_no_accelerator_from_the_start_is_given_the_build_without_one(tmp_path, monkeypatch):
+    pool = CardPool(tmp_path, monkeypatch, outputs={}, files={})  # no nvidia-smi, no NVIDIA driver
+    try:
+        pool.a_pass()
+        pool.a_pass()
+        host = pool.supervisor.hosts["box"]
+        assert host.agent.facts["cards_unread"] is False and not host.held_for_cards
+        assert host.required_tags == {"chat:8b"} and pool.engine.available == {"chat:8b"}
+    finally:
+        pool.close()
+
+
+def test_a_driver_on_a_machine_with_no_card_is_not_taken_for_unread_cards(tmp_path, monkeypatch):
+    """NVIDIA's driver installed on a machine without a card — a cloud image on a machine without
+    one: `nvidia-smi` fails from the start. Its agent never read a card there, so the machine has
+    none, and is given the build without one, as before."""
+    pool = CardPool(tmp_path, monkeypatch, outputs={}, files={DRIVER_FILE: "NVRM version: 580.0"})
+    try:
+        pool.a_pass()
+        pool.a_pass()
+        host = pool.supervisor.hosts["box"]
+        assert host.agent.facts["cards_unread"] is False and not host.held_for_cards
+        assert host.required_tags == {"chat:8b"} and pool.engine.available == {"chat:8b"}
+    finally:
+        pool.close()
+
+
+def test_that_the_agent_has_read_cards_here_survives_its_restart(tmp_path):
+    state_file = tmp_path / "agent.state.json"
+    first = work_on(Engine(), state_path=state_file)
+    assert first.cards_read is False
+    first.note_cards_read()
+    assert json.loads(state_file.read_text())["cards_read"] is True
+    assert work_on(Engine(), state_path=state_file).cards_read is True
+
+
+def test_a_platform_found_is_kept_through_answers_that_name_none_but_another_platform_is_taken():
+    """An older agent says nothing of unread cards; a machine's own answer of "none" after "cuda" is
+    still taken for unknown. Another platform named is a change; a silent agent is as before."""
+    from gpm_server.supervisor.agents import AgentView, effective_capabilities, platform_of
+
+    cuda = frozenset({"cuda"})
+    said = lambda found: AgentView(True, facts={"agent": {}, "capabilities": found})  # noqa: E731
+    assert platform_of(said([]), cuda) == cuda and platform_of(said(None), cuda) == cuda
+    assert platform_of(said(["rocm"]), cuda) == {"rocm"}
+    assert platform_of(AgentView(False, "silent"), cuda) is None
+    assert platform_of(said([])) == frozenset(), "none found before: none it is"
+    assert effective_capabilities(["fp8"], said([]), cuda) == {"fp8", "cuda"}
+    assert effective_capabilities(["rocm"], said([]), cuda) == {"rocm"}, "a typed platform stands"
+
+    # A 0.51.0 agent on Linux says outright that no driver is left whose cards it read: taken.
+    linux = lambda found, unread: AgentView(True, facts={"agent": {}, "os": "Linux", "capabilities": found,  # noqa: E731
+                                                          "cards_unread": unread})
+    assert platform_of(linux([], False), cuda) == frozenset(), "the driver was removed"
+    assert platform_of(linux([], True), cuda) == cuda, "a fault, not a change"
+    assert platform_of(linux([], False), frozenset({"cuda", "rocm"})) == {"cuda", "rocm"}, "not NVIDIA's alone"
+    windows = AgentView(True, facts={"agent": {}, "os": "Windows", "capabilities": None, "cards_unread": False})
+    assert platform_of(windows, cuda) == cuda, "the flag is read on Linux only"
+
+
+def test_the_plan_names_no_deletion_for_a_machine_whose_cards_cannot_be_read(tmp_path):
+    machine = MachineNow(frozenset(), frozenset({"small:4b", "big:27b", "owners:7b"}), 100 * 10**9,
+                         models=holding(), allows_delete=True, held_for_cards=True)
+    plan = plan_changes(config_of(tmp_path, "small, big"), config_of(tmp_path, "small"), machines={"mac": machine})
+    assert "agent_delete" not in {c.kind for c in plan}

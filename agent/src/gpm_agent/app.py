@@ -493,9 +493,20 @@ def create_app(
             # pool publishes the host's engine from this, and holds nothing there until it is said.
             described["choice"] = {"engine": choice["engine"], "reasons": list(choice["reasons"])}
         applied = control.applied() if control is not None else None
+        gathered = gather(probes, settings.models_path)
+        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in gathered.get("accelerators") or [])
+        if cards_read and work is not None:
+            work.note_cards_read()
         body: dict[str, Any] = {
             "agent": {"version": __version__, "protocol": PROTOCOL_VERSION},
-            **gather(probes, settings.models_path),
+            **gathered,
+            # An NVIDIA driver here whose cards this agent has read before and this look could not
+            # (D289 (7)): "none" in `capabilities` is then a fault, not a machine with no card, and
+            # the pool does not narrow this machine's set on it — the builds that need the cards
+            # would be dropped and deleted. A driver whose cards were never read here (installed on
+            # a machine without one) is not flagged: that machine is given the builds without a card.
+            "cards_unread": (not cards_read and work is not None and work.cards_read
+                             and _cards_unread(probes, gathered, shutil.which)),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),

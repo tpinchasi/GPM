@@ -131,6 +131,13 @@ class SupervisedHost:
     restart_again_at: Optional[float] = None
     #: A restart through the agent in flight — the pool's (D160) or an operator's: one at a time.
     restart_task: Optional[asyncio.Task] = None
+    #: The platform its agent last found on the machine (`apple-silicon`, `cuda`, `rocm`), kept
+    #: while its answers name none: a machine does not lose its cards between two looks, and an
+    #: answer of "none" during a driver fault must not narrow its set (D289). Since this start.
+    platform_found: frozenset[str] = frozenset()
+    #: Whether its set is held back because its agent cannot read its cards (D289), so the event
+    #: is said once, not every pass.
+    held_for_cards: bool = False
 
     @property
     def host_id(self) -> str:
@@ -148,7 +155,7 @@ class SupervisedHost:
     @property
     def capabilities(self) -> frozenset[str]:
         """The configured list, with the platform the agent found where it names none."""
-        return agents.effective_capabilities(self.config.capabilities, self.agent)
+        return agents.effective_capabilities(self.config.capabilities, self.agent, self.platform_found)
 
     @property
     def required_tags(self) -> frozenset[str]:
@@ -1239,6 +1246,9 @@ class Supervisor:
         was_reachable = host.agent.reachable if host.agent else None
         models_before = host.agent.models if host.agent else None
         host.agent = await agents.ask(host.agent_endpoint, transport=self._agent_transport)
+        if host.agent.derived_capabilities:
+            # Kept while its answers name none (D289): see `agents.platform_of`.
+            host.platform_found = host.agent.derived_capabilities
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)
         if host.agent.reachable is not was_reachable:
@@ -1257,10 +1267,17 @@ class Supervisor:
                 host_id=host.host_id,
                 numbers={"capabilities": sorted(host.capabilities)},
             )
-        if host.agent.reachable and host.config.agent.manage_models and self._engine_unsettled(host) is None:
+        held = self._held_for_cards(host)
+        if (held is not None) is not host.held_for_cards:
+            host.held_for_cards = held is not None
+            if held is not None:
+                self.events.record("set_held_for_cards", f"host {host.host_id}: {held}", host_id=host.host_id)
+        if (host.agent.reachable and host.config.agent.manage_models and self._engine_unsettled(host) is None
+                and held is None):
             # Never before an `auto` host's engine is known: its set would be empty, and an agent
             # told to hold nothing may remove what it has. Nor while the machine runs another
-            # engine than the configuration names: those builds would be the wrong engine's.
+            # engine than the configuration names: those builds would be the wrong engine's. Nor
+            # while its platform is unknown for cards its agent cannot read (D289).
             # After the platform is known, so the machine is asked for the right builds.
             models = await agents.hold(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
@@ -1429,6 +1446,22 @@ class Supervisor:
                 numbers={"engine": chosen, "previous": before, "reasons": reasons},
             )
         return True
+
+    @staticmethod
+    def _held_for_cards(host: SupervisedHost) -> Optional[str]:
+        """Why a host's set is not sent its agent, or None: its agent names no platform while it
+        says it cannot read the NVIDIA cards it has read on this machine before, and no platform is
+        known otherwise — not typed in its configuration, not found by its agent since this
+        supervisor started (D289 (7)). Its platform is then unknown, not "none": a set resolved
+        without the cards would drop the builds that need them, and its agent would delete them.
+        Sent again once the cards are read."""
+        if (host.config.agent is None or not host.config.agent.manage_models
+                or frozenset(host.config.capabilities) & agents.PLATFORM_CAPABILITIES or host.platform_found
+                or not agents.cards_unread(host.agent)):
+            return None
+        return ("its agent cannot read the NVIDIA cards it has read on this machine before, so its models are not "
+                "sent to it until it can — taking that for no card would drop, and its agent delete, the builds "
+                "that need them; repair the driver — or, where the card was taken out, remove the driver too")
 
     def _engine_unsettled(self, host: SupervisedHost) -> Optional[str]:
         """Why the pool cannot yet say which engine this host runs, or None when it can: an
@@ -2094,7 +2127,8 @@ class Supervisor:
                     # The agent's own words, while it fails to fetch or hold one — and how often it
                     # has tried — rather than only that something is missing.
                     said = host.agent.models if host.agent else None
-                    host.last_error = agents.model_trouble(said, missing) or (
+                    # Held for its cards (D289 (7)): what is missing was never asked of its agent.
+                    host.last_error = self._held_for_cards(host) or agents.model_trouble(said, missing) or (
                         f"model set {what}: missing {sorted(missing)}")
                     own = {tag: r for tag, r in host.model_residency.items() if tag in host.required_tags}
                     if agents.residency_unheard(said, own):

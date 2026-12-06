@@ -44,10 +44,12 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
   restarted or reinstalled converges on the next pass. "The console broadcasts configuration to
   the agents" is this: the console changes configuration through validate → plan → apply, and
   the supervisor's next pass carries it to every agent.
-- **The agent is all but stateless about the pool.** It persists its own settings and two
+- **The agent is all but stateless about the pool.** It persists its own settings and a few
   things more, in an owner-only file beside them: which models *it* pinned — or it would forget
-  across its own restart and never release them — and which models *it* fetched, the only ones
-  it ever deletes without an operator's act, once the pool's set no longer names them (§4, D289).
+  across its own restart and never release them — which models *it* fetched, the only ones it
+  ever deletes without an operator's act, once the pool's set no longer names them (§4, D289),
+  and whether it has read NVIDIA cards on this machine, so a look that cannot read them is told
+  for a fault (§3, D289 (7)).
   A remembered pin the engine has since dropped is forgotten, not re-asserted; a fetched model
   found gone from the disk is forgotten too. Desired state lives in the pool's configuration, the
   single source of truth, and is said again every pass.
@@ -1036,6 +1038,22 @@ pull is.
 From facts the pool **derives the host's capabilities** (`apple-silicon`, `cuda`, …) instead of
 trusting what someone typed, and the console can say *before* a change is applied that a model
 set does not fit this host's memory or disk, by how much.
+
+**An answer of "no accelerator" is not taken for a change** (D289). A machine does not lose its
+cards between two looks, but an `nvidia-smi` that fails — a driver fault, often until a reboot —
+makes the agent's facts say `capabilities: []`; taken at its word, the pool would resolve the host's
+set without the cards, and its agent would delete the builds that need them. So: where an answering
+agent names no platform, the platform it found before since the supervisor started is kept; another
+platform named is a change, and so is "none" from Linux after `cuda` alone where the agent says
+`cards_unread: false` — no NVIDIA driver left whose cards it read: the driver was removed. And
+`cards_unread: true` in the facts says that an NVIDIA driver is there (`nvidia-smi` on the PATH, or
+`/proc/driver/nvidia/version`) whose cards this look could not read — the test the agent makes at
+its start (D161), made on every facts call — though this agent has read NVIDIA cards on this
+machine before (`cards_read`, remembered in its state file): a fault, not a machine with no card. A
+driver installed on a machine where no card was ever read is not flagged, and that machine is given
+the builds without a card. Where its agent says so, names no platform, and no platform is known
+otherwise (typed in configuration, or found before), the pool sends that host no set until the cards
+are read (`set_held_for_cards`, once), and the plan names no deletion for it.
 
 A capability typed in configuration that the facts contradict is an error shown in plan, not a
 silent override in either direction.

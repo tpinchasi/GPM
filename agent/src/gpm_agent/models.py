@@ -118,6 +118,10 @@ class ModelWork:
         #: by hand, is never in it. Remembered in the same file, so a restart forgets nothing; a
         #: model fetched before this record existed (gpm-agent 0.51.0) is not in it either.
         self.fetched_by_agent: set[str] = remembered.get("fetched_by_agent", set())
+        #: Whether this agent has read NVIDIA cards on this machine (D289 (7)): a look that finds the
+        #: driver and cannot read them is then a fault, said as `cards_unread` — not a machine with no
+        #: card, as one with the driver installed and no card ever read may be. Remembered too.
+        self.cards_read: bool = remembered.get("cards_read") is True
         #: Why the last automatic deletion of a model failed, by tag: shown with it, and logged
         #: once rather than on every pass that tries again.
         self.delete_errors: dict[str, str] = {}
@@ -128,9 +132,10 @@ class ModelWork:
         #: The one load allowed in flight, running beside the next download (D83).
         self._loading: Optional[asyncio.Task[None]] = None
 
-    def _read_state(self) -> dict[str, set[str]]:
-        """The pins this agent set and the models it fetched, as last written. Unreadable, or a
-        list of the wrong shape: forgotten — which errs toward leaving models loaded, and on disk."""
+    def _read_state(self) -> dict[str, Any]:
+        """The pins this agent set, the models it fetched and whether it has read NVIDIA cards here,
+        as last written. Unreadable, or of the wrong shape: forgotten — which errs toward leaving
+        models loaded, and on disk."""
         if self.state_path is None:
             return {}
         try:
@@ -138,10 +143,11 @@ class ModelWork:
         except (OSError, ValueError):
             return {}
         valid = getattr(self.engine, "valid_tag", None) or valid_tag
-        found: dict[str, set[str]] = {}
+        found: dict[str, Any] = {}
         for key in ("pinned_by_agent", "fetched_by_agent"):
             tags = said.get(key) if isinstance(said, dict) else None
             found[key] = {tag for tag in tags if valid(tag)} if isinstance(tags, list) else set()
+        found["cards_read"] = isinstance(said, dict) and said.get("cards_read") is True
         return found
 
     def _remember(self) -> None:
@@ -151,8 +157,15 @@ class ModelWork:
         descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w") as handle:
             json.dump({"pinned_by_agent": sorted(self.pinned_by_agent),
-                       "fetched_by_agent": sorted(self.fetched_by_agent)}, handle)
+                       "fetched_by_agent": sorted(self.fetched_by_agent),
+                       "cards_read": self.cards_read}, handle)
         os.replace(draft, self.state_path)
+
+    def note_cards_read(self) -> None:
+        """This agent has read NVIDIA cards on this machine: remembered, once (D289 (7))."""
+        if not self.cards_read:
+            self.cards_read = True
+            self._remember()
 
     def _keeps_record(self) -> bool:
         """Whether this engine's models are recorded as fetched, and deleted from that record."""
