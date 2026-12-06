@@ -2104,6 +2104,62 @@ def load_speech(entry: dict[str, Any], runtime: Any) -> Speaking:
     return Speaking(model, watermark, hebrew, entry["voices"])
 
 
+#: A silence inside a speech longer than this is shortened to it (D285): a full stop's pause, about.
+LONGEST_PAUSE_S = 0.35
+#: The frames silence is measured in, how far under the speech's loud frames a frame is silent, and
+#: the level under which a whole answer counts as silent (and is left as it is).
+PAUSE_FRAME_S = 0.02
+PAUSE_QUIET_DB = -38.0
+PAUSE_SILENT_DB = -50.0
+#: The fade each side of a cut, so that no cut clicks.
+PAUSE_FADE_S = 0.01
+
+
+def shorten_pauses(samples: Any, rate: int) -> Any:
+    """The speech with every silence *inside* it longer than `LONGEST_PAUSE_S` shortened to that
+    (D285): its middle cut out, a short fade each side. Silence before the first sound and after the
+    last is left as it is, and so is every pause no longer than that. Measured live, a voice reading
+    Hebrew in Latin letters paused 0.7–1.5 s in the middle of sentences, where the words have none;
+    a pause between sentences longer than 0.35 s (one of 0.48 s measured in English) is shortened too. A frame is silent when it is `PAUSE_QUIET_DB` under
+    the speech's loud frames (their 95th percentile); an answer whose loud frames are themselves
+    under `PAUSE_SILENT_DB` is silence, and left whole."""
+    import numpy
+
+    audio = numpy.asarray(samples, dtype=numpy.float32)
+    size = max(1, int(PAUSE_FRAME_S * rate))
+    frames = len(audio) // size
+    if audio.ndim != 1 or frames < 3:
+        return samples
+    power = (audio[: frames * size].reshape(frames, size).astype(numpy.float64) ** 2).mean(axis=1)
+    level = 10 * numpy.log10(power + 1e-12)
+    loud = float(numpy.percentile(level, 95))
+    if loud < PAUSE_SILENT_DB:
+        return samples
+    quiet = level < loud + PAUSE_QUIET_DB
+    longest, fade = int(LONGEST_PAUSE_S * rate), max(1, int(PAUSE_FADE_S * rate))
+    cuts: list[tuple[int, int]] = []
+    start: Optional[int] = None
+    for index, silent in enumerate(quiet):
+        if silent and start is None:
+            start = index
+        elif not silent and start is not None:
+            if start > 0 and (index - start) * size > longest:  # inside: sound before and after it
+                begin, end = start * size, index * size
+                cuts.append((begin + longest // 2, end - (longest - longest // 2)))
+            start = None
+    if not cuts:
+        return samples
+    audio = audio.copy()  # faded in place: never the caller's samples
+    pieces, at = [], 0
+    for cut_from, cut_to in cuts:
+        audio[cut_from - fade:cut_from] *= numpy.linspace(1.0, 0.0, fade, dtype=numpy.float32)
+        audio[cut_to:cut_to + fade] *= numpy.linspace(0.0, 1.0, len(audio[cut_to:cut_to + fade]), dtype=numpy.float32)
+        pieces.append(audio[at:cut_from])
+        at = cut_to
+    pieces.append(audio[at:])
+    return numpy.concatenate(pieces)
+
+
 def stretch(samples: Any, speed: float) -> Any:
     """Speech `speed` times as fast, its pitch kept: librosa's time stretch (the set holds it as
     VoxCPM2's package does), which no model of the task does itself."""
@@ -2205,6 +2261,9 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
                 handle.write(sample.wav)
         samples, rate = speaking.model.speak(text, where, None if transcript is None else transcript.strip(), seed)
     step()
+    # Its long silences in mid-speech shortened (D285), before the speed and the watermark: the mark
+    # is always on the samples answered.
+    samples = shorten_pauses(samples, rate)
     if speed != 1.0:
         samples = stretch(samples, speed)
     marked = watermark(samples, rate)

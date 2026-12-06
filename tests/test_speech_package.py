@@ -1111,3 +1111,61 @@ def test_the_hebrew_step_reads_its_tokenizer_from_its_own_file(tmp_path):
     (tmp_path / "hebrew" / "tokenizer.json").unlink()
     with pytest.raises(ModelFault, match="has no tokenizer.json"):
         pytorch_server.load_hebrew(folder, Runtime())
+
+
+# --- long pauses in mid-speech (D285) ---
+
+
+def _tone(seconds: float, rate: int = RATE) -> numpy.ndarray:
+    times = numpy.arange(int(seconds * rate)) / rate
+    return (0.5 * numpy.sin(2 * numpy.pi * 220 * times)).astype("float32")
+
+
+def _hush(seconds: float, rate: int = RATE, floor: float = 0.0) -> numpy.ndarray:
+    """Silence, or a room's hiss at `floor` (a peak of 0.001 is −60 dBFS)."""
+    if not floor:
+        return numpy.zeros(int(seconds * rate), dtype="float32")
+    return (floor * numpy.random.default_rng(7).uniform(-1, 1, int(seconds * rate))).astype("float32")
+
+
+def test_a_long_silence_inside_a_speech_is_shortened_and_nothing_else_is_touched():
+    rate = RATE
+    pieces = [_hush(0.3), _tone(0.5), _hush(1.2, floor=0.001), _tone(0.5), _hush(0.2), _tone(0.3), _hush(0.5)]
+    said = numpy.concatenate(pieces)
+    kept = said.copy()
+    short = pytorch_server.shorten_pauses(said, rate)
+    assert numpy.array_equal(said, kept), "the caller's samples are never changed"
+    cut = len(said) - len(short)
+    assert abs(cut - int((1.2 - pytorch_server.LONGEST_PAUSE_S) * rate)) <= int(0.04 * rate), \
+        "only the long pause, shortened to the longest kept"
+    lead = int(0.3 * rate)
+    assert not short[:lead].any() and short[lead:lead + 100].any(), "the silence before it begins is left"
+    assert not short[-int(0.5 * rate):].any(), "and the silence after it ends"
+    assert numpy.array_equal(short[-int(1.0 * rate):], said[-int(1.0 * rate):]), "a short pause is left as it was"
+    assert numpy.abs(numpy.diff(short)).max() < 0.05, "no cut clicks"
+    # Each side of the cut fades to nothing: the hiss goes to zero where the two ends meet.
+    joint = lead + int(0.5 * rate) + int(pytorch_server.LONGEST_PAUSE_S * rate) // 2
+    assert numpy.abs(short[joint - 2:joint + 2]).max() < 1e-4 < numpy.abs(said[joint - 2000:joint + 2000]).max()
+
+
+def test_speech_without_a_long_pause_or_without_sound_comes_back_as_it_was():
+    plain = numpy.concatenate([_tone(0.4), _hush(0.3), _tone(0.4)])
+    assert pytorch_server.shorten_pauses(plain, RATE) is plain
+    silent = _hush(2.0)
+    assert pytorch_server.shorten_pauses(silent, RATE) is silent
+    assert pytorch_server.shorten_pauses(_hush(0.01), RATE) is not None
+
+
+def test_every_answer_has_its_long_pauses_shortened_before_its_speed_and_its_watermark(monkeypatch):
+    loaded = speaking()
+    long_pause = numpy.concatenate([_tone(0.5), _hush(1.5), _tone(0.5)])
+    monkeypatch.setattr(loaded.model, "speak", lambda *args: (long_pause, RATE))
+    stretched = []
+    monkeypatch.setattr(pytorch_server, "stretch", lambda samples, speed: stretched.append(len(samples)) or samples)
+    pytorch_server.text_to_speech(loaded, {"text": "Hello", "format": "wav", "speed": 1.5}, None, lambda: None)
+    assert abs(stretched[0] / RATE - (1.0 + pytorch_server.LONGEST_PAUSE_S)) < 0.05, "shortened before its speed"
+    out = pytorch_server.text_to_speech(loaded, {"text": "Hello", "format": "wav"}, None, lambda: None)
+    rate, samples = heard(out)
+    assert loaded.watermark.marked == 2, "marked after it: the mark's constant would hide the silence"
+    assert abs(len(samples) / rate - (1.0 + pytorch_server.LONGEST_PAUSE_S)) < 0.05
+    assert out["audio_seconds"] == round(len(samples) / rate, 3)
