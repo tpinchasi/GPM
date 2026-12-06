@@ -498,7 +498,9 @@ class ModelWork:
         if not state.get("answers") and not getattr(self.engine, "fetches_without_engine", False):
             return  # an engine that does not answer says nothing of what is on its disk
         on_disk = {m["tag"] for m in state.get("models_on_disk", []) if isinstance(m, dict)}
-        gone = self.fetched_by_agent - on_disk
+        # One whose delete failed is kept for one more: a removal stopped halfway leaves files that
+        # no listing shows (an engine lists only a model all there), and the next try removes them.
+        gone = {tag for tag in self.fetched_by_agent - on_disk if tag not in self.delete_errors}
         if gone:
             # Gone already — deleted by hand, or from the console: forgotten, so a copy the machine's
             # owner fetches again later is theirs, not this agent's.
@@ -523,6 +525,15 @@ class ModelWork:
                 await self.engine.delete(self.client, tag)
             except (EngineRefused, httpx.HTTPError, OSError) as exc:
                 why = str(exc) or type(exc).__name__
+                if tag not in on_disk:
+                    # Failed again on what is no longer listed: forgotten, and said once.
+                    log.warning("could not finish deleting %s, which this machine no longer lists; forgotten — "
+                                "anything left of it is for its owner to remove by hand: %s", tag, why)
+                    self.fetched_by_agent.discard(tag)
+                    self.delete_errors.pop(tag, None)
+                    self._out_of_set_since.pop(tag, None)
+                    self._remember()
+                    continue
                 if self.delete_errors.get(tag) != why:
                     log.warning("could not delete %s, which the pool no longer names here: %s", tag, why)
                 self.delete_errors[tag] = why

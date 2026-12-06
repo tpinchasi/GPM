@@ -767,7 +767,7 @@ function agentModels(host, agent, facts) {
     if (model.loaded) return "downloaded by its agent: deleted once no longer loaded";
     // Out of the set for a while first, so a change undone in that time deletes nothing.
     const minutes = Math.ceil((model.delete_in_s || 0) / 60);
-    return minutes > 0 ? `downloaded by its agent: deleted in about ${minutes} min` : "downloaded by its agent: being deleted";
+    return minutes > 0 ? `downloaded by its agent: deleted in about ${minutes} min` : "downloaded by its agent: due to be deleted";
   };
   return el("div", {},
     el("h2", {}, "Models the pool asked this machine to hold ", el("span", { class: "muted" }, `· ${models.residency === "on_demand" ? "on demand" : "pinned"}`)),

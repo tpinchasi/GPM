@@ -357,6 +357,45 @@ def test_a_state_file_of_the_wrong_shape_vouches_for_nothing_but_plain_tags(tmp_
     assert work.pinned_by_agent == set()
 
 
+class StoppedHalfway(Engine):
+    """A removal that fails partway: the model no longer listed (not all there), files left."""
+
+    def __init__(self, *args, fails=1, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fails = fails
+
+    async def delete(self, client, tag):
+        self.deleted.append(tag)
+        self.on_disk.discard(tag)
+        if self.fails:
+            self.fails -= 1
+            raise EngineRefused(f"could not remove {tag} from disk: device busy")
+
+
+async def test_a_removal_stopped_halfway_is_tried_again_though_the_model_is_no_longer_listed():
+    engine = StoppedHalfway(on_disk={"old"})
+    work = work_on(engine)
+    work.fetched_by_agent = {"old"}
+    work.desired = Desired(tags=("new",))
+    await work._delete_what_left()
+    assert work.fetched_by_agent == {"old"} and "device busy" in work.delete_errors["old"]
+    await work._delete_what_left()  # not listed now, and still removed: what was left goes
+    assert engine.deleted == ["old", "old"] and work.fetched_by_agent == set() and work.delete_errors == {}
+
+
+async def test_a_removal_that_fails_again_on_a_model_no_longer_listed_is_forgotten_and_logged(caplog):
+    engine = StoppedHalfway(on_disk={"old"}, fails=2)
+    work = work_on(engine)
+    work.fetched_by_agent = {"old"}
+    work.desired = Desired(tags=("new",))
+    await work._delete_what_left()
+    await work._delete_what_left()
+    assert work.fetched_by_agent == set() and work.delete_errors == {}
+    assert any("could not finish deleting old" in r.getMessage() for r in caplog.records)
+    await work._delete_what_left()
+    assert engine.deleted == ["old", "old"], "not tried for ever"
+
+
 def test_removing_a_build_takes_its_complete_marker_first(tmp_path, monkeypatch):
     """A removal cut short leaves a directory nothing reads as a whole model — not an engine
     starting, not the agent saying what is on disk."""
