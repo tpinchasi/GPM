@@ -80,6 +80,9 @@ class FakeOllama:
         self.pinned: set[str] = set()
         #: What each loaded tag takes in memory, as `/api/ps` says (`size`); 1 where unset.
         self.sizes: dict[str, int] = {}
+        #: What each tag's files take on disk, as `/api/tags` says, where a test makes it differ from
+        #: `sizes` — a runner whose figure leaves the weights out (D288); `sizes` where unset.
+        self.disk_sizes: dict[str, int] = {}
         #: Tags unloaded with `keep_alive: 0`, in order (D274).
         self.unloaded: list[str] = []
         #: Every request as it arrived: (path, raw body bytes, headers).
@@ -116,13 +119,14 @@ class FakeOllama:
             return JSONResponse({"error": "engine down"}, status_code=500)
         return JSONResponse({"version": "0.0.0-fake"})
 
-    def _model_list(self, tags: set[str]) -> dict[str, Any]:
+    def _model_list(self, tags: set[str], *, on_disk: bool = False) -> dict[str, Any]:
         # `size_vram` is how this engine says where a loaded model actually runs: zero means
         # the processor is serving it (D81). Scripted, so a host on the CPU can be drilled.
         # `expires_at` as the engine says it: centuries away for a model held for ever.
         return {
             "models": [
-                {"name": tag, "model": tag, "size": self.sizes.get(tag, 1),
+                {"name": tag, "model": tag,
+                 "size": self.disk_sizes.get(tag, self.sizes.get(tag, 1)) if on_disk else self.sizes.get(tag, 1),
                  "size_vram": 0 if tag in self.on_cpu else self.sizes.get(tag, 1),
                  "expires_at": "2318-11-30T12:00:00Z" if tag in self.pinned else "2026-12-05T12:05:00Z"}
                 for tag in sorted(tags)
@@ -143,7 +147,7 @@ class FakeOllama:
 
     async def _tags(self, request: Request) -> Response:
         # A loaded tag is on disk by definition, however the test put it in memory.
-        return JSONResponse(self._model_list(self.available | self.resident))
+        return JSONResponse(self._model_list(self.available | self.resident, on_disk=True))
 
     def _use(self, model: str) -> Optional[Response]:
         """What the engine does with the model field of an inference call: a tag on disk is

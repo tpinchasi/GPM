@@ -415,13 +415,26 @@ def _gb(value: Any) -> Optional[float]:
     return round(value / 1e9, 3) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+#: Under this share of a build's size on disk, an Ollama figure for it leaves the weights out (D288):
+#: the agent's own line (`gpm_agent.engines.OLLAMA_SHORT_SHARE`), held equal by a test. Such a figure
+#: is never kept as measured, whichever agent reported it, and one kept before is dropped.
+OLLAMA_SHORT_SHARE = 0.5
+
+
+def _short(engine: str, memory_gb: Optional[float], disk_gb: Optional[float]) -> bool:
+    return (engine == "ollama" and memory_gb is not None and disk_gb is not None
+            and memory_gb < disk_gb * OLLAMA_SHORT_SHARE)
+
+
 def record_measurements(database: Database, engine: Any, host_id: Optional[str]) -> int:
     """Keep what a host's engine says about each build it holds (D207): its digest, its files'
     size and, where loaded, what it takes in memory and at what context. One row per build and
     digest, written only when something in it changed. Where hosts hold the same build at
     different contexts or cards, the most memory any was seen to take is kept: the figure a
-    machine is sized from, and one that does not swing between hosts on every pass. Returns how
-    many rows were written.
+    machine is sized from, and one that does not swing between hosts on every pass. Only the
+    engine's own figure is kept (D288) — never the one an agent counted a model at instead, a Mac
+    runner's footprint or the files' size — and not an Ollama one under half the files, which is
+    dropped where kept before. Returns how many rows were written.
 
     `engine` is the engine part of what the host's agent reports; one that names no digests
     (an older agent, or an engine that keeps none) leaves nothing to keep.
@@ -444,17 +457,30 @@ def record_measurements(database: Database, engine: Any, host_id: Optional[str])
         disk = _gb(held.get("size_bytes"))
         running = loaded.get(tag) or loaded.get(held.get("tag")) or {}
         same = _bare_digest(running.get("digest") or digest) == _bare_digest(digest)
-        memory = _gb(running.get("size_bytes")) if running and same else None
-        context = running.get("context") if running and same and isinstance(running.get("context"), int) else None
+        # The engine's own figure (D288): `reported_bytes` where the agent says which figure it
+        # counted the model at, else `size_bytes`. Not what it counted it at instead: a Mac runner's
+        # physical footprint leaves out the weights it maps from the file, which a card of its own
+        # holds, and the files' size is no measurement. Nor an Ollama figure under half the files,
+        # which leaves the weights out: D207's estimate from the files stands in for both.
+        said = running.get("reported_bytes") if "size_from" in running else running.get("size_bytes")
+        measured = bool(running) and same
+        memory = _gb(said) if measured else None
+        if _short(name, memory, disk):
+            measured, memory = False, None
+        context = running.get("context") if measured and isinstance(running.get("context"), int) else None
         rows = database.query(
             "SELECT disk_gb, memory_gb, context FROM build_measurements WHERE engine = ? AND tag = ? AND digest = ?",
             (name, tag, digest),
         )
         if rows:
             was = rows[0]
+            kept_memory, kept_context = was["memory_gb"], was["context"]
+            if _short(name, kept_memory, disk):
+                # Kept before the line was drawn, from an agent that took the engine's figure as said.
+                kept_memory, kept_context = None, None
             # A build not loaded right now, or seen taking less elsewhere, keeps the most it took.
-            if memory is None or (was["memory_gb"] or 0) >= memory:
-                memory, context = was["memory_gb"], was["context"]
+            if memory is None or (kept_memory or 0) >= memory:
+                memory, context = kept_memory, kept_context
             if (was["disk_gb"], was["memory_gb"], was["context"]) == (disk, memory, context):
                 continue
         database.execute(

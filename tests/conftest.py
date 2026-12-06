@@ -42,6 +42,14 @@ def _no_registry(monkeypatch):
     monkeypatch.setattr("gpm_server.engine_images._fetch", away)
 
 
+@pytest.fixture(autouse=True)
+def _no_runner_reading(monkeypatch):
+    """Every test sees the same machine wherever it runs: an Ollama agent made in a test reads no
+    runner's memory from this machine's processes (D288), which on a Mac it otherwise would. A test
+    of that hands the agent stand-ins of its own (`OllamaFacts.runners`)."""
+    monkeypatch.setattr("gpm_agent.runner_memory.for_this_system", lambda sys_platform=None: None)
+
+
 @pytest.fixture
 def allow_size_lookups():
     """Asked for by a test of the supervisor's own size lookups (D207), which points them at

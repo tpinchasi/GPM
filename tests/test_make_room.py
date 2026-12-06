@@ -239,11 +239,72 @@ async def test_the_unload_verb_unloads_an_idle_on_demand_model_and_deletes_nothi
     await machine.hold(["a"], "on_demand")
     answer = await machine.unload("a")
     assert answer.status_code == 200, answer.text
-    assert answer.json() == {"tag": "a", "unloaded": True, "freed_bytes": 7 * GB}
+    assert answer.json() == {"tag": "a", "unloaded": True, "freed_bytes": 7 * GB, "freed_from": "engine"}
     assert engine.unloaded == ["a"] and "a" not in engine.resident
     assert "a" in engine.available, "nothing leaves the disk"
     again = await machine.unload("a")
     assert again.status_code == 200 and again.json()["unloaded"] is False
+
+
+async def test_a_model_its_engine_says_holds_under_half_its_files_is_counted_at_its_size_on_disk():
+    """Ollama's `llama-server` runner said 0.97 GB in `/api/ps` for a Gemma 4 build of 15.6 GB on
+    disk whose runner held 17.9 GB (D288): the facts and the unload count it at its files, and say
+    so. Its own runner said 22.3 GB for Qwen4 35B-A3B, 37.0 GB on disk, and held 22.6 GB: a figure
+    over half the files is taken as said."""
+    engine = FakeOllama(resident={"a", "b", "c"}, available={"a", "b", "c"})
+    engine.sizes.update(a=970_000_000, b=22_300_000_000, c=22_400_000_000)  # what /api/ps says
+    engine.disk_sizes.update(a=15_600_000_000, b=36_981_026_162, c=19_900_000_000)  # what /api/tags says
+    machine = Machine(engine)
+    await machine.hold(["a", "b", "c"], "on_demand")
+    facts = (await machine.call("GET", "/facts", None)).json()
+    counted = {m["tag"]: (m["size_bytes"], m["size_from"], m["reported_bytes"])
+               for m in facts["engine"]["models_loaded_sizes"]}
+    assert counted == {"a": (15_600_000_000, "disk", 970_000_000),
+                       "b": (22_300_000_000, "engine", 22_300_000_000),
+                       "c": (22_400_000_000, "engine", 22_400_000_000)}
+    answer = await machine.unload("a")
+    assert answer.json() == {"tag": "a", "unloaded": True, "freed_bytes": 15_600_000_000, "freed_from": "disk"}
+    assert (await machine.unload("b")).json() == {"tag": "b", "unloaded": True, "freed_bytes": 22_300_000_000,
+                                                  "freed_from": "engine"}
+
+
+async def test_an_unload_whose_engine_does_not_list_its_files_in_time_counts_its_own_figure():
+    from gpm_agent.engines import OllamaFacts
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": [{"name": "a", "size": 970_000_000,
+                                                         "expires_at": "2026-12-06T12:05:00Z"}]})
+        if request.url.path == "/api/tags":
+            return httpx.Response(500, json={"error": "busy"})
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://engine") as client:
+        done = await OllamaFacts().unload(client, "a")
+    assert done == {"unloaded": True, "freed_bytes": 970_000_000, "freed_from": "engine"}
+
+
+async def test_on_a_mac_the_facts_and_the_unload_verb_count_a_model_at_its_runners_footprint(tmp_path, monkeypatch):
+    """Gemma 4 E4B as seen live under Ollama 0.40.21 (D288): 0.65 GB said, 5.2 GB on disk, and its
+    runner's physical footprint 2.08 GB — the weights it maps from the file given back on demand.
+    The facts count it at the footprint and the verb says so; `b`, whose runner is not found, is
+    counted as Ollama says, not at its files."""
+    from test_runner_memory import FOOTPRINT, StandInRunners, runner_argv, stored
+
+    blob = stored(tmp_path, "a", "d")
+    engine = FakeOllama(resident={"a", "b"}, available={"a", "b"})
+    engine.sizes.update(a=650_000_000, b=650_000_000)
+    engine.disk_sizes.update(a=5_207_249_170, b=5_207_249_170)
+    runners = StandInRunners({64387: (1, runner_argv(blob))}, {64387: FOOTPRINT},
+                             alive=lambda pid: "a" in engine.resident)
+    monkeypatch.setattr("gpm_agent.runner_memory.for_this_system", lambda sys_platform=None: runners)
+    machine = Machine(engine, models_path=str(tmp_path))
+    await machine.hold(["a", "b"], "on_demand")
+    facts = (await machine.call("GET", "/facts", None)).json()
+    assert {m["tag"]: (m["size_bytes"], m["size_from"]) for m in facts["engine"]["models_loaded_sizes"]} == \
+        {"a": (FOOTPRINT, "footprint"), "b": (650_000_000, "engine")}
+    answer = await machine.unload("a")
+    assert answer.json() == {"tag": "a", "unloaded": True, "freed_bytes": FOOTPRINT, "freed_from": "footprint"}
 
 
 @pytest.mark.parametrize(("body", "status", "error"), [
@@ -366,17 +427,24 @@ class Rounds:
             setattr(self.settings, key, value)
         self.asked: list[tuple[str, str]] = []
         self.events: list[tuple[str, str]] = []
+        self.numbers: list[dict] = []
         self.refuse = set(refuse)
+        #: What an agent's answer adds for a tag: `freed_bytes`, `freed_from`; none given otherwise.
+        self.answers: dict[str, dict] = {}
 
         async def unload(host, tag):
             self.asked.append((host.host_id, tag))
             if (host.host_id, tag) in self.refuse:
                 return 409, {"error": "model_busy"}
             host.loaded.pop(tag, None)
-            return 200, {"tag": tag, "unloaded": True, "freed_bytes": None}
+            return 200, {"tag": tag, "unloaded": True, "freed_bytes": None, **self.answers.get(tag, {})}
+
+        def record(kind, summary, numbers=None, **_):
+            self.events.append((kind, summary))
+            self.numbers.append(numbers or {})
 
         self.room = RoomMaker(
-            db=self.db, events=types.SimpleNamespace(record=lambda kind, summary, **_: self.events.append((kind, summary))),
+            db=self.db, events=types.SimpleNamespace(record=record),
             settings=lambda: self.settings, hosts=lambda: self.hosts,
             busy=lambda: dict((busy() if callable(busy) else busy) or {}),
             unload=unload, clock=lambda: self.clock.now)
@@ -423,6 +491,33 @@ async def test_the_least_recently_used_idle_model_on_the_same_machine_goes_first
     assert [u["tag"] for u in unloaded] == ["older", "old"]
     assert [kind for kind, _ in rounds.events] == ["model_unloaded_for_room"] * 2
     assert "pictures refused" in rounds.events[0][1] and "8.0 GB short" in rounds.events[0][1]
+
+
+async def test_the_event_says_which_figure_an_agent_counted_a_freed_model_at(tmp_path):
+    """An Ollama agent's unload says which figure its `freed_bytes` is (D288): its runner's
+    footprint on a Mac, or its size on disk; its engine's own goes unsaid, and an answer that gives
+    no figure, or names one the pool does not know, says nothing of where it came from."""
+    rounds = Rounds(tmp_path, [
+        StandInHost("pictures", MAC, {}, {}),
+        StandInHost("chat", MAC, {"m1": GB, "m2": GB, "m3": GB, "m4": GB, "m5": GB, "m6": GB}, {}),
+    ], max_unloads=6)
+    for ago, tag in enumerate(["m1", "m2", "m3", "m4", "m5", "m6"]):
+        rounds.used("chat", tag, 900 - ago)
+    rounds.answers = {"m1": {"freed_bytes": 2_080_003_448, "freed_from": "footprint"},
+                      "m2": {"freed_bytes": 3 * GB, "freed_from": "disk"},
+                      "m3": {"freed_bytes": GB, "freed_from": "engine"},
+                      "m4": {"freed_from": "footprint"},  # no figure: the pool's own stands in
+                      "m5": {"freed_bytes": GB, "freed_from": "a guess"},
+                      "m6": {"freed_bytes": GB, "freed_from": ["footprint"]}}  # not a word at all
+    rounds.refused("pictures", need=12 * GB, available=4 * GB)
+    unloaded = await rounds.look()
+    assert [u.get("freed_from") for u in unloaded] == ["footprint", "disk", None, None, None, None]
+    summaries = [summary for kind, summary in rounds.events if kind == "model_unloaded_for_room"]
+    assert len(summaries) == 6
+    assert "(2.1 GB, its runner's physical footprint, last used" in summaries[0]
+    assert "(3.0 GB, its size on disk: its engine said less, last used" in summaries[1]
+    assert all("footprint" not in s and "size on disk" not in s for s in summaries[2:])
+    assert [n.get("freed_from") for n in rounds.numbers[:6]] == ["footprint", "disk", None, None, None, None]
 
 
 async def test_another_machine_a_pinned_model_a_busy_host_and_a_model_just_loaded_are_left_alone(tmp_path):
@@ -599,7 +694,15 @@ class ByPort(httpx.AsyncBaseTransport):
         return await self.transports[request.url.port].handle_async_request(request)
 
 
-def test_the_supervisor_frees_memory_on_another_host_of_the_same_machine_after_a_refusal(monkeypatch):
+@pytest.mark.parametrize(("big_said", "big_on_disk"), [
+    (8 * GB, None),
+    # The engine says far less than the model holds, as Ollama's `llama-server` runner does for a
+    # Gemma 4 build (D288): counted at its 8 GB on disk, it covers the shortfall alone — counted as
+    # said, the round would go on to unload `small` too, and still call itself short.
+    (GB // 2, 8 * GB),
+])
+def test_the_supervisor_frees_memory_on_another_host_of_the_same_machine_after_a_refusal(
+        monkeypatch, big_said, big_on_disk):
     monkeypatch.setenv("TEST_AGENT_KEY", AGENT_KEY)
 
     def agent(port):
@@ -615,7 +718,9 @@ def test_the_supervisor_frees_memory_on_another_host_of_the_same_machine_after_a
                         "far": {"models": ["far-one"], **agent(8097)}},
     ) as pool:
         chat_engine, far_engine = pool.engines["chat"].fake, pool.engines["far"].fake
-        chat_engine.sizes.update(small=2 * GB, big=8 * GB)
+        chat_engine.sizes.update(small=2 * GB, big=big_said)
+        if big_on_disk:
+            chat_engine.disk_sizes["big"] = big_on_disk
         far_engine.sizes["far-one"] = 20 * GB
         same, other = "4C4C4544-0042-3010-8052-B4C04F4E4B31", "4C4C4544-0042-3010-8052-000000000000"
         pool.supervisor._agent_transport = ByPort({
@@ -645,4 +750,8 @@ def test_the_supervisor_frees_memory_on_another_host_of_the_same_machine_after_a
         assert "big" in chat_engine.available, "nothing leaves the disk"
         (event,) = pool.supervisor.events.recent(20, kind="model_unloaded_for_room")
         assert event["host_id"] == "chat" and "pictures refused" in event["summary"]
+        assert event["numbers"]["freed_bytes"] == 8 * GB
+        assert ("its size on disk" in event["summary"]) == bool(big_on_disk)
+        assert event["numbers"].get("freed_from") == ("disk" if big_on_disk else None)
+        assert pool.supervisor.events.recent(20, kind="room_not_made") == []
         assert pool.supervisor.hosts["chat"].state.value == "ready", "an on-demand host stays in routing"

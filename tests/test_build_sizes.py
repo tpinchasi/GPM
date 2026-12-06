@@ -257,7 +257,137 @@ async def test_the_agent_reports_each_builds_digest_and_what_it_takes_loaded():
         described = await OllamaFacts().describe(client)
     assert described["models_on_disk"] == [{"tag": BIG, "size_bytes": 19_900_000_000, "digest": DIGEST}]
     assert described["models_loaded_sizes"] == [{"tag": BIG, "digest": DIGEST, "size_bytes": 22_400_000_000,
+                                                 "size_from": "engine", "reported_bytes": 22_400_000_000,
                                                  "vram_bytes": 22_400_000_000, "context": 8192}]
+
+
+GEMMA4 = "gemma4:26b-a4b-it-qat"
+GEMMA4_DIGEST = "5a6b7c8d9e0f" + "d" * 52
+
+
+async def gemma4_described(said: int = 970_000_000) -> dict:
+    """What an Ollama whose `llama-server` runner under-reports says, as seen live under 0.40.21:
+    0.97 GB in `/api/ps` for a model of 15.6 GB on disk whose runner held 17.9 GB (D288)."""
+    from gpm_agent.engines import OllamaFacts
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": "0.40.21"})
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": GEMMA4, "size": 15_600_000_000,
+                                                         "digest": GEMMA4_DIGEST}]})
+        return httpx.Response(200, json={"models": [{"name": GEMMA4, "digest": GEMMA4_DIGEST, "size": said,
+                                                     "size_vram": said, "context_length": 8192}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url="http://engine") as client:
+        return await OllamaFacts().describe(client)
+
+
+async def test_a_loaded_model_the_engine_says_is_a_sliver_of_its_files_is_counted_at_its_size_on_disk():
+    described = await gemma4_described()
+    assert described["models_loaded_sizes"] == [{
+        "tag": GEMMA4, "digest": GEMMA4_DIGEST, "size_bytes": 15_600_000_000, "size_from": "disk",
+        "reported_bytes": 970_000_000, "vram_bytes": 970_000_000, "context": 8192}]
+    over_half = await gemma4_described(said=7_800_000_001)
+    assert (over_half["models_loaded_sizes"][0]["size_bytes"], over_half["models_loaded_sizes"][0]["size_from"]) == \
+        (7_800_000_001, "engine")
+
+
+@pytest.mark.parametrize(("said", "disk", "counted"), [
+    (970_000_000, 15_600_000_000, (15_600_000_000, "disk")),    # Gemma 4 26B-A4B, `llama-server`
+    (650_000_000, 5_207_249_170, (5_207_249_170, "disk")),      # Gemma 4 E4B, `llama-server`
+    (22_300_000_000, 36_981_026_162, (22_300_000_000, "engine")),  # Qwen4 35B-A3B: right, though under its file
+    (22_400_000_000, 19_900_000_000, (22_400_000_000, "engine")),  # over its files
+    (5_000_000_000, 10_000_000_000, (5_000_000_000, "engine")),    # half exactly: taken as said
+    (None, 10_000_000_000, (10_000_000_000, "disk")),           # said nothing
+    (1_000_000_000, None, (1_000_000_000, "engine")),           # its files not listed
+])
+def test_ollamas_figure_is_raised_to_the_files_only_where_it_is_under_half_of_them(said, disk, counted):
+    from gpm_agent.engines import counted_size, sizes_on_disk
+
+    on_disk = sizes_on_disk([{"name": "m:1", "digest": "abc", "size": disk}] if disk else [])
+    assert counted_size({"name": "m:1", "size": said}, on_disk) == counted
+    assert counted_size({"name": "alias:1", "digest": "abc", "size": said}, on_disk) == counted, "matched by digest"
+
+
+def test_a_figure_raised_to_the_size_on_disk_is_not_kept_as_measured_and_the_estimate_stands(tmp_path):
+    db = Database(tmp_path / "gpm.sqlite3")
+    report = engine_report(disk=15_600_000_000, memory=15_600_000_000)
+    report["models_loaded_sizes"][0].update(size_from="disk", reported_bytes=970_000_000)
+    assert record_measurements(db, report, "laptop") == 1
+    assert build_sizes_gb(db, {BIG: BIG}) == {BIG: 15.6}, "its size on disk is still measured"
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: None}
+    assert needs_for({BIG: 15.6}, 1, build_memory_gb(db, {BIG: BIG})).card_memory_gb == \
+        needs_for({BIG: 15.6}, 1).card_memory_gb, "sized by D207's estimate from its files, not by 15.6 GB"
+
+
+def raised_report(disk: int = 15_600_000_000, said: int = 970_000_000) -> dict:
+    report = engine_report(disk=disk, memory=disk)
+    report["models_loaded_sizes"][0].update(size_from="disk", reported_bytes=said)
+    return report
+
+
+def test_an_ollama_figure_under_half_the_files_is_never_kept_whichever_agent_said_it(tmp_path):
+    db = Database(tmp_path / "gpm.sqlite3")
+    older = engine_report(disk=15_600_000_000, memory=970_000_000)  # an agent before 0.52.0: no `size_from`
+    assert record_measurements(db, older, "laptop") == 1
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: None}
+    # Two hosts holding the build at once, one agent older than the other: the row settles.
+    assert [record_measurements(db, report, host) for _ in range(3)
+            for report, host in ((older, "laptop"), (raised_report(), "other"))] == [0] * 6
+    # A short figure kept before the line was drawn is dropped at the build's next report, loaded or not.
+    db.execute("UPDATE build_measurements SET memory_gb = 0.97, context = 8192")
+    assert record_measurements(db, engine_report(disk=15_600_000_000, loaded=False), "laptop") == 1
+    row = db.query("SELECT memory_gb, context FROM build_measurements")[0]
+    assert (row["memory_gb"], row["context"]) == (None, None)
+
+
+def test_a_figure_over_half_the_files_stays_kept_beside_a_raised_one_and_the_row_settles(tmp_path):
+    """Qwen4 35B-A3B: 22.3 GB said of a 37.0 GB file, and right (D288); another host raising the same
+    build — another runner, or an engine that said nothing — neither erases it nor makes it swing."""
+    db = Database(tmp_path / "gpm.sqlite3")
+    full = engine_report(disk=36_981_026_162, memory=22_300_000_000)
+    record_measurements(db, full, "laptop")
+    assert [record_measurements(db, report, host) for _ in range(3)
+            for report, host in ((raised_report(disk=36_981_026_162, said=0), "other"), (full, "laptop"))] == [0] * 6
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: 22.3}
+    # And a figure another host's engine gave above the files is kept through a raised report.
+    record_measurements(db, engine_report(disk=36_981_026_162, memory=39_000_000_000), "rented-1")
+    assert record_measurements(db, raised_report(disk=36_981_026_162), "other") == 0
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: 39.0}
+
+
+def test_a_mac_runners_footprint_is_never_kept_and_the_engines_own_figure_is_where_not_short(tmp_path):
+    """A Mac's agent counts a model at its runner's footprint (D288), which leaves out the weights
+    the runner maps from the file — weights a rented card must hold. The pool keeps the engine's own
+    figure beside it instead: Qwen4's 22.3 GB of a 37.0 GB file, not its 22.6 GB footprint; and for
+    E4B, whose engine said 0.65 GB of 5.2 GB, nothing — D207's estimate from its files stands."""
+    db = Database(tmp_path / "gpm.sqlite3")
+    qwen = engine_report(disk=36_981_026_162, memory=22_600_000_000)
+    qwen["models_loaded_sizes"][0].update(size_from="footprint", reported_bytes=22_300_000_000)
+    record_measurements(db, qwen, "mac")
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: 22.3}
+    db.execute("DELETE FROM build_measurements")
+    e4b = engine_report(disk=5_207_249_170, memory=2_080_003_448)
+    e4b["models_loaded_sizes"][0].update(size_from="footprint", reported_bytes=650_000_000)
+    record_measurements(db, e4b, "mac")
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: None}
+    # A footprint above the engine's figure does not replace it either.
+    over = engine_report(disk=10_000_000_000, memory=12_000_000_000)
+    over["models_loaded_sizes"][0].update(size_from="footprint", reported_bytes=9_000_000_000)
+    record_measurements(db, over, "mac")
+    assert build_memory_gb(db, {BIG: BIG}) == {BIG: 9.0}
+
+
+def test_the_line_is_ollamas_alone_and_the_pools_copy_of_it_is_the_agents(tmp_path):
+    from gpm_agent.engines import OLLAMA_SHORT_SHARE as AGENTS
+
+    assert directory_module.OLLAMA_SHORT_SHARE == AGENTS
+    db = Database(tmp_path / "gpm.sqlite3")
+    pytorch = engine_report(disk=30_000_000_000, memory=12_000_000_000)  # a float32 file loaded in bfloat16
+    pytorch["name"] = "pytorch"
+    record_measurements(db, pytorch, "mac")
+    assert db.query("SELECT memory_gb FROM build_measurements")[0]["memory_gb"] == 12.0
 
 
 def test_what_the_agent_reports_is_what_the_pool_keeps(tmp_path):
