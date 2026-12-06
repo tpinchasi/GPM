@@ -240,9 +240,10 @@ def plan_changes(
                 detail = (f"host {host_id!r} becomes on-demand: each of its models is routable once it is on disk, "
                           "the engine loads a model on first use, and an evicted model is no longer taken out of routing")
             else:
-                detail = (f"host {host_id!r} becomes pinned: each of its models is routable only while it is loaded, "
-                          "and one that is not leaves routing at the next probe; the host leaves with it only "
-                          "where it can serve no other")
+                detail = (f"host {host_id!r} becomes pinned: each of its models is routable only while it is loaded "
+                          "(or, where its engine loads on first use, while its agent loads it, D283), and one that "
+                          "is not leaves routing at the next probe; the host leaves with it only where it can serve "
+                          "no other")
             changes.append(Change("host_residency", detail))
         for name in sorted(set(candidate.models_held_by(new)) & set(current.models_held_by(old))):
             was, now = old.residency_of(name), new.residency_of(name)
@@ -253,7 +254,8 @@ def plan_changes(
                     "engine loads it on first use and may unload it, and the pool may unload it for room (D272, D273)"
                     if now == "on_demand" else
                     f"host {host_id!r} holds {name!r} pinned: loaded and kept loaded, never unloaded for room, "
-                    "and routable for it only while it is loaded (D272)")))
+                    "and routable for it only while it is loaded — or, where its engine loads on first use, "
+                    "while its agent loads it (D272, D283)")))
         if old.models != new.models:
             changes.append(Change("host_models", _host_models_words(host_id, current.models_held_by(old),
                                                                     candidate.models_held_by(new), new,

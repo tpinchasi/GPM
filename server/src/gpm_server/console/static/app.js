@@ -597,7 +597,7 @@ screens.hosts = async (status) => [
       el("td", { class: "muted" }, (host.capabilities || []).join(", ") || "—"),
       el("td", { class: "muted", title: host.residency === "on_demand"
           ? "each model routable once it is on disk; the engine loads a model on first use and may evict it"
-          : "each model routable only while it is loaded" },
+          : "each model routable only while it is loaded — or, where the engine loads on first use, while its agent loads it (D283)" },
         host.residency === "on_demand" ? "on demand" : "pinned"),
       el("td", {}, host.tunnel ? pill(host.tunnel.up ? "up" : "down", host.tunnel.up ? "ok" : "bad") : "—",
         host.tunnel ? el("div", { class: "muted mono" }, `:${host.tunnel.local_port} · ${host.tunnel.restarts} restart(s)`) : null),
@@ -3771,7 +3771,7 @@ function hostControls(host) {
 
 const MODEL_STATE_PILL = { loaded: "ok", "on disk": "ok", loading: "warn", downloading: "warn", failed: "bad", "not here yet": "warn", "no build": "bad" };
 const RESIDENCY_WORDS = {
-  pinned: "Pinned: each model routed to only while it is loaded, and kept loaded — for a machine that only serves.",
+  pinned: "Pinned: each model routed to only while it is loaded (or, where the engine loads on first use, while its agent loads it), and kept loaded — for a machine that only serves.",
   on_demand: "On demand: each model routed to once it is on disk; the engine loads one on first use and may unload it when memory is wanted elsewhere — for a machine also used for other work.",
 };
 
@@ -4744,7 +4744,7 @@ screens.models = (status) => {
     for (const model of status.model_set || []) {
       const served = (host.served || {})[model];
       // A model's own residency where its entry says one, else the host's (D272).
-      const own = served && served.tag ? (host.model_residency || {})[served.tag] : undefined;
+      const own = (host.model_residency || {})[model];  // by model name, as /pool/status gives it
       rows.push({ host: host.host_id, model, served, residency: own || host.residency || "pinned" });
     }
   }
@@ -4754,6 +4754,8 @@ screens.models = (status) => {
     const label = variant(row.model, row.served.tag);
     if (row.served.resident) return pill("resident ✓" + label, "ok");
     if (row.served.available && row.residency === "on_demand") return pill("on disk · loads on use" + label, "ok");
+    // Pinned, and served while its agent loads it: the engine would load it on first use (D283).
+    if (row.served.served_while_loading) return pill("on disk · loading, served meanwhile" + label, "ok");
     if (row.served.available) return pill("on disk, not loaded ✗" + label, "bad");
     return pill("missing ✗" + label, "bad");
   };

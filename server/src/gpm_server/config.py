@@ -721,7 +721,8 @@ class HostConfig(BaseModel):
     #: not say itself (S12). `false` sends requests as they came.
     cache_prompts: bool = True
     #: `pinned`: each model is routable here only while it is loaded, and one found evicted is
-    #: taken out of routing — for a machine dedicated to serving. `on_demand`: each is routable
+    #: taken out of routing — except, where the engine loads on first use, while the agent loads it
+    #: again (D283) — for a machine dedicated to serving. `on_demand`: each is routable
     #: once it is *on disk*; the engine loads a model on first use and may evict it when memory is
     #: wanted elsewhere — for a laptop that is also used for other work. The host is ready while
     #: any of its models can be served (D277). Either way nothing is ever downloaded because a

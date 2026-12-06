@@ -311,6 +311,7 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         "tag": f"{MODEL}-mlx", "runtime_class": "apple-mlx", "enforces_schema": False,
         "resident": True, "available": False,  # never probed: the engine at :1 is unreachable
         "inputs": None,  # nothing said of what it takes
+        "served_while_loading": False,  # loaded already (D283)
     }
     assert said == ["image"]
     assert host["residency"] == "pinned"

@@ -460,7 +460,7 @@ How a host holds what it was given is its **residency** policy, set per host:
 
 | `residency` | A model is servable when | A model found evicted | For |
 |---|---|---|---|
-| `pinned` (default) | Each model is **loaded**, in one engine process, kept indefinitely | Takes that model out of routing, the event logged; the host leaves `ready` only when it can serve none of its models (D277) | A machine dedicated to serving: nothing is swapped, no request can evict a model another needs, no host thrashes |
+| `pinned` (default) | Each model is **loaded**, in one engine process, kept indefinitely — or on disk while its agent loads it, where the engine loads on first use (D283) | Takes that model out of routing, the event logged; the host leaves `ready` only when it can serve none of its models (D277). Where the engine loads on first use and the agent reports it held pinned, it stays routed while the agent loads it again, and a request that finds it cold pays the load (D283) | A machine dedicated to serving: nothing is swapped while its pinned models fit together |
 | `on_demand` | Each model is **on disk**; the engine loads a model on first use and may evict it when memory is wanted elsewhere | Nothing: the next request for it pays the load again | A machine also used for other work — a laptop — where keeping tens of gigabytes resident is not acceptable |
 
 Hosts the pool creates are always `pinned`: it configures them, so it sets this at creation.
@@ -482,8 +482,13 @@ of a host's models name, held two ways, is held pinned):
 
 Each build is then held, verified and routed by its own residency: a request is routed to the host
 for a pinned build only while that build is loaded, for an on-demand one while it is on disk; and the agent loads
-and pins the pinned builds and leaves the others to the engine. The host table publishes, beside the
-host's `residency`, the builds held otherwise (`model_residency`, by tag), which the router reads. An
+and pins the pinned builds and leaves the others to the engine. A pinned build on disk that its agent
+is still loading — just pinned, or released by the engine and being loaded again — is routed meanwhile
+as an on-demand one, where the host's engine loads a model on first use (Ollama, the `pytorch` server;
+not vLLM, ONNX, whisper.cpp or a container), and its agent's report lists the build held pinned, with
+no failure (D283): the request that finds it cold pays the load, and the agent is still told to pin it. The host
+table publishes, beside the host's `residency`, the builds routed otherwise (`model_residency`, by tag:
+held otherwise, or pinned and being loaded), which the router reads. An
 engine that cannot load a model on first use (whisper.cpp, ONNX, a container — D148) takes no model
 on demand, as it takes no host on demand. Where every host holds the whole set (`all`) a host names no
 models, and its residency is its models'.
@@ -501,8 +506,8 @@ holds it, and the host answers only while every server does. Under `pinned` the 
 model on every server; under `on_demand` each server loads and unloads by itself.
 
 - The model set belongs to the pool, with its hosts, key and budget. **Leases do not name models.**
-- **A model a host cannot hold is not routed to it** — not loaded where it is pinned, not on disk
-  where it is on demand. Under `all` a host is asked for the whole set; under `declared`, for the
+- **A model a host cannot hold is not routed to it** — not loaded where it is pinned (unless its
+  agent is loading it, on an engine that loads on first use — D283), not on disk where it is on demand. Under `all` a host is asked for the whole set; under `declared`, for the
   models it declares. **A machine of the operator's own is `ready` while any of its models can be
   served** (D277): one still downloading, loading or failed leaves the others serving, and is said
   per model — `models_not_ready` in the host's status, a line under its state in the console, an
@@ -931,7 +936,8 @@ Per request:
 
 1. **Eligible hosts** = state `ready` (everything that host holds loaded on a pinned host, on
    disk on an on-demand one); a usable variant of the requested model for this request (§4.1, including
-   the schema rule) — one that is loaded, or on disk where the host is on-demand; runtime class
+   the schema rule) — one that is loaded, or on disk where it is held on demand or its agent is
+   loading it (D283); runtime class
    acceptable if the request pinned one. Priority only orders eligible hosts.
 2. Take the **highest-priority tier with an idle worker**.
 3. Within that tier, the machine that last answered the request's session for this model, where
