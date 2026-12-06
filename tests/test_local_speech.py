@@ -232,6 +232,9 @@ def test_hebrew_is_given_its_vowels_where_the_build_has_its_step(pool):
     assert speak(pool, input="שָׁלוֹם").status_code == 200
     assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם", "the step's model is not run on it"
     assert pool.machine.speaking.model.calls[-1]["text"] == "Shalóm", "the app's own marks, read in Latin letters"
+    assert speak(pool, input="עולם לָךְ").status_code == 200
+    assert pool.machine.speaking.hebrew.calls[-1] == "עולם לך", "the whole text, the app's marks taken out (D279)"
+    assert pool.machine.speaking.model.calls[-1]["text"] == "Avalamá lakh", "the step's word, then the app's"
 
 
 @pytest.mark.parametrize("pool", [{"entry": {"parts": ["watermark"]}}], indirect=True)

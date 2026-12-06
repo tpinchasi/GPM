@@ -108,14 +108,20 @@ class Mark:
 
 
 class Vowels:
-    """A Hebrew step that writes `VOWEL` after each Hebrew letter."""
+    """A Hebrew step that writes `VOWEL` after each Hebrew letter — or, for a word in `words` (its
+    letters, unpointed), that word's pointing, as Phonikud would point it — and changes nothing else.
+    `letters` stands in for a broken step that changes the text's letters too."""
 
-    def __init__(self) -> None:
+    def __init__(self, words: dict[str, str] | None = None, letters: dict[str, str] | None = None) -> None:
         self.calls: list[str] = []
+        self.words, self.letters = words or {}, letters or {}
 
     def __call__(self, text: str) -> str:
         self.calls.append(text)
-        return "".join(c + VOWEL if "א" <= c <= "ת" else c for c in text)
+        out = pytorch_server._HEBREW_WORD.sub(
+            lambda m: self.words.get(m.group(0), "".join(c + VOWEL if "א" <= c <= "ת" else c for c in m.group(0))),
+            text)
+        return "".join(self.letters.get(c, c) for c in out)
 
 
 def speech_loader(loaded: list[Any]) -> Any:

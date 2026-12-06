@@ -148,6 +148,9 @@ by whether its files hold `hebrew/`. Phonikud's model runs by the server's own c
 and no ONNX. **Whoever builds `hebrew/` attributes Dicta** (the base model, CC-BY-4.0) **and Phonikud**
 (a visible link to the Phonikud project) in the repository's card, and keeps it private: the weights'
 own licence is not explicit ("cc" on their card, D267), so publishing them waits for the authors.
+Since D275 the step also writes Phonikud's stress and spoken shva, and the model is handed the
+Hebrew as Latin letters with its stress; since D279 the app's pointing wins word by word — a word it
+pointed keeps its marks, every other word is pointed by Phonikud, run on the whole text.
 
 ### 6. Where no local model is good enough
 
