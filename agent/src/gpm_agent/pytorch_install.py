@@ -63,8 +63,9 @@ SETS_DIR = Path(__file__).parent / "pytorch_sets"
 INSTALLED_ON = frozenset({"macos", "linux"})
 #: The least compute capability a Linux set runs on: CUDA 13's own floor, Turing onward (D2xx) —
 #: every card the machine has is held to it, as for vLLM. A card below 8.0 has no bfloat16 of its
-#: own: a bfloat16 build is to be refused there where a build is checked against the card it runs
-#: on, with the server on a card — not in this release.
+#: own: a bfloat16 build is refused there build by build, against the card it runs on
+#: (`pytorch_engine.BFLOAT16_CAPABILITY`, D2yy). The server's own (`pytorch_server.MIN_CAPABILITY`),
+#: held equal by a test.
 MIN_CAPABILITY = (7, 5)
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"

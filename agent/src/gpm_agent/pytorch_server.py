@@ -43,12 +43,20 @@ it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to 
 shared memory an offload keeps a second copy. PyTorch itself is held to the same working set, so a
 load past it fails rather than swaps.
 
+**On an NVIDIA card** (Linux, D2yy) the builds run on the one card the agent leaves this process
+(`CUDA_VISIBLE_DEVICES`), CUDA's `cuda:0`: the budget is the card's whole memory, what is available
+its free memory — which leaves out what this process holds there, so nothing is taken off it — and
+PyTorch is held to the card less the reserve. A clip's frames, which are the machine's own memory
+and not the card's, are counted against the machine's `MemAvailable` less a margin, apart. A
+bfloat16 build is refused on a card below compute capability 8.0.
+
 **A request's memory counts, and is given back** (D220): before it runs, the machine must have
 available beyond the reserve what the build needs beyond what it holds idle — read again each
 second for up to 30 s while it does not, since the machine's count lags what was just freed
 (D222) — else `does_not_fit`;
 after it — answered, failed or cancelled — the peak it reached is read (Metal's driver-allocated
-memory, its cache included, before the cache is emptied), raises the build's figure where it is
+memory, or on a card the memory PyTorch has reserved, its cache included, before the cache is
+emptied), raises the build's figure where it is
 more, and the cache is emptied so the memory goes back to the machine.
 
 One worker per build. A request runs to a deadline — the server's, or its task's own (a clip's),
@@ -192,6 +200,17 @@ CLIP_BYTES_A_PIXEL = 32
 MOST_CLIP_BYTES = 1024 * 1024 * 1024
 #: The share of the machine's memory taken as the budget until Metal's figure is read (D215 (1)).
 UNREAD_BUDGET_SHARE = 0.75
+#: The least compute capability the server runs builds on a card at: CUDA 13's own floor, Turing
+#: onward — the agent's (`pytorch_install.MIN_CAPABILITY`), held equal by a test (D2xx).
+MIN_CAPABILITY = (7, 5)
+#: The least compute capability with bfloat16 of its own (Ampere): a bfloat16 build is refused on a
+#: card below it (D2yy) — the agent's (`pytorch_engine.BFLOAT16_CAPABILITY`), held equal by a test.
+BFLOAT16_CAPABILITY = (8, 0)
+#: On a card, what of the machine's own memory is kept for the system when a clip's frames are
+#: counted against it (D2yy): a fifth of it, and at least 4 GB — the agent's default reserve where
+#: memory is shared (`pytorch_engine.RESERVE_SHARE`, `LEAST_RESERVE`), held equal by a test.
+HOST_MARGIN_SHARE = 0.2
+LEAST_HOST_MARGIN = 4 * 10**9
 GB = 1e9
 
 #: The environment both libraries read as they are imported (D216 (3)).
@@ -781,12 +800,13 @@ def gb(value: Optional[float]) -> str:
 
 
 def fit_problem(need: int, budget: Optional[int], counted: int, available: Optional[int], reserve: int,
-                working: int = 0, need_now: Optional[int] = None) -> Optional[str]:
+                working: int = 0, need_now: Optional[int] = None, where: str = "the machine") -> Optional[str]:
     """Why a build needing `need` bytes does not fit now, with the numbers — or None where it fits
     both what is left of the budget — what the GPU may use less the owner's reserve and what the
     loaded builds are counted at (`counted`) — and what is available beyond the reserve and what
     the loaded builds' requests may still take (`working`) (D215 (1), D220). Against what is
-    available it may need less now (`need_now`): a load for a picture of a known size (D234)."""
+    available it may need less now (`need_now`): a load for a picture of a known size (D234).
+    `where` is what has it available: the machine, or a card with memory of its own (D2yy)."""
     problems = []
     now = need if need_now is None else min(need, need_now)
     needs = f"needs {gb(need)}"
@@ -795,7 +815,7 @@ def fit_problem(need: int, budget: Optional[int], counted: int, available: Optio
                         f"{gb(reserve)} reserve and the {gb(counted)} this server's loaded builds may use)")
     if available is not None and now > available - reserve - working:
         kept = f", {gb(working)} kept for the loaded builds' requests" if working else ""
-        problems.append(f"the machine has {gb(max(available - reserve - working, 0))} available beyond its reserve "
+        problems.append(f"{where} has {gb(max(available - reserve - working, 0))} available beyond its reserve "
                         f"({gb(available)} available, {gb(reserve)} reserved{kept})")
         if now < need and len(problems) == 1:
             needs = f"needs {gb(now)} for this picture ({gb(need)} for the largest)"
@@ -807,20 +827,47 @@ def fit_problem(need: int, budget: Optional[int], counted: int, available: Optio
 # --- PyTorch, as the server uses it ---
 
 
-class TorchRuntime:
-    """PyTorch on an Apple-silicon Mac's GPU (MPS) — the one device this release runs builds on."""
+class _Runtime:
+    """What PyTorch's runtimes share, whichever device a build runs on."""
+
+    device = ""
+    #: Where the budget is read from, as the server's facts say it (D215 (5)).
+    budget_from = ""
+    #: Whether the device's memory is its own, apart from the machine's — a card's (D2yy): what is
+    #: available is then the device's, and what the server holds on the processor's side (a clip's
+    #: frames) is counted against the machine's memory apart. False on shared memory (a Mac's).
+    own_memory = False
+
+    def __init__(self, torch: Any) -> None:
+        self.torch = torch
+
+    def dtype(self, name: str) -> Any:
+        if name not in ("float16", "bfloat16", "float32"):
+            raise ModelFault(f"{name!r} is not a precision this server loads")
+        return getattr(self.torch, name)
+
+    def generator(self, seed: int) -> Any:
+        return self.torch.Generator("cpu").manual_seed(int(seed))
+
+    def inference(self) -> Any:
+        """A context in which nothing is recorded for gradients (D235)."""
+        return self.torch.inference_mode()
+
+    def refusal(self, entry: dict[str, Any]) -> Optional[str]:
+        """Why a planned build cannot run on this device, in fixed words — None where it can."""
+        return None
+
+
+class MpsRuntime(_Runtime):
+    """PyTorch on an Apple-silicon Mac's GPU (MPS), its memory the machine's own."""
 
     device = "mps"
-
-    def __init__(self) -> None:
-        import torch
-
-        self.torch = torch
+    budget_from = "metal"
 
     def unavailable(self) -> Optional[str]:
         if not self.torch.backends.mps.is_available():
-            return ("PyTorch's Metal backend (MPS) is not available here: this release's pytorch engine runs "
-                    "builds on an Apple-silicon Mac's GPU only")
+            return ("PyTorch's Metal backend (MPS) is not available here: the pytorch engine runs builds on an "
+                    "Apple-silicon Mac's GPU, or on Linux on an NVIDIA card")
         return None
 
     def budget(self) -> Optional[int]:
@@ -830,9 +877,10 @@ class TorchRuntime:
         except Exception:  # noqa: BLE001 — said as unread; the budget falls back
             return None
 
-    def hold_to_budget(self) -> None:
+    def hold_to_budget(self, reserve: int = 0) -> None:
         """PyTorch's own limit at the recommended working set, not past it (its default lets
-        allocations pass it, which is how a machine comes to swap)."""
+        allocations pass it, which is how a machine comes to swap). The reserve is the fit check's
+        to keep, on memory the machine shares (D219 (3))."""
         try:
             self.torch.mps.set_per_process_memory_fraction(1.0)
         except Exception as exc:  # noqa: BLE001 — the server's own check still holds
@@ -852,17 +900,131 @@ class TorchRuntime:
         except Exception:  # noqa: BLE001
             pass
 
+
+class CudaRuntime(_Runtime):
+    """PyTorch on one NVIDIA card (CUDA, D2yy), its memory its own: `card` is the card's number as
+    this process sees it — the agent leaves it one card (`CUDA_VISIBLE_DEVICES`), which CUDA
+    numbers 0. The budget is the card's whole memory and what is available its free memory, which
+    leaves out what this process holds there already; PyTorch is held to the card less the reserve."""
+
+    budget_from = "card"
+    own_memory = True
+
+    def __init__(self, torch: Any, card: int = 0) -> None:
+        super().__init__(torch)
+        self.card = int(card)
+        self.device = f"cuda:{self.card}"
+
+    def unavailable(self) -> Optional[str]:
+        if not sys.platform.startswith("linux"):
+            return ("PyTorch's Metal backend (MPS) is not available here, and the pytorch engine runs builds on an "
+                    "NVIDIA card on Linux only in this release")
+        try:
+            built_for = self.torch.version.cuda
+            seen = bool(built_for) and bool(self.torch.cuda.is_available())
+        except Exception:  # noqa: BLE001 — said as not seen
+            built_for, seen = None, False
+        if not built_for:
+            return "this PyTorch is not a CUDA build (torch.version.cuda is not set): it runs no build on a card"
+        if not seen:
+            return (f"PyTorch (CUDA {built_for}) sees no NVIDIA card here (torch.cuda.is_available() is false): the "
+                    "driver does not run it, or the agent's environment hides the card (CUDA_VISIBLE_DEVICES)")
+        found = self.capability()
+        if found is None:
+            return "the NVIDIA card's compute capability could not be read: no build is run on it"
+        if found < MIN_CAPABILITY:
+            return (f"the NVIDIA card has compute capability {found[0]}.{found[1]}; PyTorch's CUDA here runs on "
+                    f"{MIN_CAPABILITY[0]}.{MIN_CAPABILITY[1]} or higher")
+        return None
+
+    def capability(self) -> Optional[tuple[int, int]]:
+        try:
+            major, minor = self.torch.cuda.get_device_capability(self.card)
+            return int(major), int(minor)
+        except Exception:  # noqa: BLE001 — unread
+            return None
+
+    def _memory(self) -> Optional[tuple[int, int]]:
+        """The card's free and total memory, read now — None where they cannot be."""
+        try:
+            free, total = self.torch.cuda.mem_get_info(self.card)
+            return int(free), int(total)
+        except Exception:  # noqa: BLE001 — unread
+            return None
+
+    def budget(self) -> Optional[int]:
+        """The card's whole memory: the budget on a card (D215 (1))."""
+        read = self._memory()
+        return read[1] if read else None
+
+    def total(self) -> Optional[int]:
+        return self.budget()
+
+    def available(self) -> Optional[int]:
+        """The card's free memory now. It already leaves out what this process holds on the card —
+        its builds, a build loading, PyTorch's cache — so nothing is taken off it, as D251 takes
+        a Mac's builds off the figure macOS counts free."""
+        read = self._memory()
+        return read[0] if read else None
+
+    def hold_to_budget(self, reserve: int = 0) -> None:
+        """PyTorch's own limit at the card's memory less the owner's reserve (D219 (3) on a card), so
+        a load the check let through and that grows past it fails rather than takes the reserve."""
+        total = self.total()
+        if not total:
+            log.warning("PyTorch's memory limit could not be set: the card's memory could not be read")
+            return
+        try:
+            self.torch.cuda.set_per_process_memory_fraction(max(0.0, min(1.0, (total - int(reserve)) / total)),
+                                                            self.card)
+        except Exception as exc:  # noqa: BLE001 — the server's own check still holds
+            log.warning("PyTorch's memory limit could not be set: %s", exc)
+
+    def allocated(self) -> Optional[int]:
+        """What PyTorch holds on the card, its cache included, after a synchronize: read before the
+        cache is emptied it is the most the run held, as Metal's driver-allocated memory is (D220)."""
+        try:
+            self.torch.cuda.synchronize(self.card)
+            return int(self.torch.cuda.memory_reserved(self.card))
+        except Exception:  # noqa: BLE001 — unknown: the plan's figure stands for what it holds
+            return None
+
+    def release(self) -> None:
+        gc.collect()
+        try:
+            self.torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def refusal(self, entry: dict[str, Any]) -> Optional[str]:
+        """A bfloat16 build on a card below compute capability 8.0, which has no bfloat16 of its own."""
+        found = self.capability()
+        if entry.get("dtype") == "bfloat16" and found is not None and found < BFLOAT16_CAPABILITY:
+            return (f"bfloat16 is not run on this card: it has compute capability {found[0]}.{found[1]}, and a card "
+                    f"below {BFLOAT16_CAPABILITY[0]}.{BFLOAT16_CAPABILITY[1]} has no bfloat16 of its own — serve "
+                    "the build in float16 or float32 here")
+        return None
+
     def dtype(self, name: str) -> Any:
-        if name not in ("float16", "bfloat16", "float32"):
-            raise ModelFault(f"{name!r} is not a precision this server loads")
-        return getattr(self.torch, name)
+        refused = self.refusal({"dtype": name})
+        if refused is not None:
+            raise ModelFault(refused)
+        return super().dtype(name)
 
-    def generator(self, seed: int) -> Any:
-        return self.torch.Generator("cpu").manual_seed(int(seed))
 
-    def inference(self) -> Any:
-        """A context in which nothing is recorded for gradients (D235)."""
-        return self.torch.inference_mode()
+def TorchRuntime(card: int = 0) -> Any:  # noqa: N802 — what the server runs builds with, as it was named
+    """PyTorch's runtime here: MPS where an Apple-silicon Mac's Metal backend is available, else CUDA
+    on one card, `card` (D2yy) — where neither runs, the one whose `unavailable` says why: CUDA's on
+    Linux, Metal's elsewhere."""
+    import torch
+
+    mps = MpsRuntime(torch)
+    if mps.unavailable() is None:
+        return mps
+    cuda = CudaRuntime(torch, card)
+    if cuda.unavailable() is None or sys.platform.startswith("linux"):
+        return cuda
+    return mps
 
 
 def int8_layout_of(folder: str, names: Optional[Collection[str]] = None) -> dict[str, tuple[int, int]]:
@@ -3053,7 +3215,9 @@ class Server:
 
     def __init__(self, plan_path: Optional[str], *, runtime: Any = None, loader: Callable[..., Any] = load_build,
                  available: Optional[Callable[[], Optional[int]]] = None,
-                 total: Callable[[], Optional[int]] = total_memory,
+                 total: Optional[Callable[[], Optional[int]]] = None,
+                 host_available: Optional[Callable[[], Optional[int]]] = None,
+                 host_total: Callable[[], Optional[int]] = total_memory,
                  clock: Callable[[], float] = time.monotonic, deadline_s: float = DEADLINE_S,
                  sleep: Callable[[float], None] = time.sleep, settle_s: float = SETTLE_S) -> None:
         self.plan_path = plan_path
@@ -3061,9 +3225,20 @@ class Server:
         self.loader = loader
         #: What the build loading now was let in at: in memory before it counts as loaded (D251).
         self._loading_need = 0
-        #: What the machine has available beyond what this server's builds hold (D251).
-        self.available = available or (lambda: available_memory(self._in_memory))
-        self.total, self.clock, self.deadline_s = total, clock, deadline_s
+        #: Whether the device's memory is its own, apart from the machine's — a card's (D2yy).
+        self.own_memory = bool(getattr(runtime, "own_memory", False))
+        #: What the device has available: on a card its free memory, which leaves out what this
+        #: process holds there already; on shared memory what the machine has beyond what this
+        #: server's builds hold (D251). And the device's whole memory: the card's, or the machine's.
+        self.available = available or (runtime.available if self.own_memory
+                                        else (lambda: available_memory(self._in_memory)))
+        self.total = total or (runtime.total if self.own_memory else total_memory)
+        #: On a card, the machine's own memory, which what the server holds on the processor's side
+        #: — a clip's frames (D263) — is counted against apart from the card (D2yy): `MemAvailable`
+        #: on Linux, and its total, of which a margin is kept for the system.
+        self.host_available = host_available or available_memory
+        self.host_total = host_total
+        self.clock, self.deadline_s = clock, deadline_s
         self.sleep, self.settle_s = sleep, settle_s
         self.builds: dict[str, Build] = {}
         #: Builds the plan no longer names, with a request still in them.
@@ -3125,8 +3300,11 @@ class Server:
         plan = json.loads(raw)
         if not isinstance(plan, dict):
             raise ValueError("the plan is not an object")
-        reserve = plan.get("reserve_bytes")
+        reserve, before = plan.get("reserve_bytes"), self.reserve
         self.reserve = int(reserve) if isinstance(reserve, int) and reserve >= 0 else 0
+        if self.own_memory and self.reserve != before and self.why_not is None:
+            # PyTorch's own limit on a card is the card less the reserve (D2yy): set again as it moves.
+            self.runtime.hold_to_budget(self.reserve)
         asked_again = plan.get("attempt") != self.attempt
         self.attempt = plan.get("attempt")
         planned = plan.get("builds") if isinstance(plan.get("builds"), dict) else {}
@@ -3140,6 +3318,12 @@ class Server:
                     entry, fault = _checked_entry(tag, entry), None
                 except ModelFault as no:
                     entry, fault = {}, str(no)
+                if fault is None and self.why_not is None and self.runtime is not None:
+                    # What the device itself cannot run — bfloat16 on a card below 8.0 (D2yy) — is the
+                    # build's fault, said before anything of it loads.
+                    refusal = getattr(self.runtime, "refusal", None)
+                    said = refusal(entry) if refusal is not None else None
+                    fault = f"{tag}: {said}" if said else None
                 if current is not None and fault is None and current.fault is None and _same_build(current.entry, entry):
                     current.entry = entry  # pinned or not, and the memory it needs, may change
                     continue
@@ -3278,7 +3462,7 @@ class Server:
     def budget(self) -> tuple[Optional[int], str]:
         read = self.runtime.budget() if self.runtime is not None else None
         if read:
-            return read, "metal"
+            return read, getattr(self.runtime, "budget_from", "metal")
         total = self.total()
         return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
 
@@ -3299,8 +3483,24 @@ class Server:
 
     def working(self) -> int:
         """What the loaded builds' requests may take beyond what they hold idle — and a running
-        clip's frames (D263)."""
-        return sum(b.working + b.extra for b in self._loaded())
+        clip's frames (D263), on memory the machine shares."""
+        return sum(self._kept(b) for b in self._loaded())
+
+    def _kept(self, build: Build) -> int:
+        """What a loaded build's request may take of the device beyond what it holds idle: its working
+        memory, and a running clip's frames where the device's memory is the machine's (D263) — on a
+        card they are the machine's memory, not the card's, counted apart (D2yy)."""
+        return build.working + (0 if self.own_memory else build.extra)
+
+    def _where(self) -> str:
+        """What the fit check's available memory is, as its refusals say it."""
+        return "the card" if self.own_memory else "the machine"
+
+    def host_margin(self) -> int:
+        """What of the machine's own memory is kept for the system on a card (D2yy): a fifth of it,
+        and at least 4 GB."""
+        total = self.host_total()
+        return max(int((total or 0) * HOST_MARGIN_SHARE), LEAST_HOST_MARGIN)
 
     def memory(self) -> dict[str, Any]:
         budget, source = self.budget()
@@ -3447,7 +3647,8 @@ class Server:
             with self._state:
                 # Each loaded build at its figure, and its requests' share of what is available (D220).
                 counted, working = self.counted(), self.working()
-                problem = fit_problem(need, budget, counted, available, self.reserve, working, need_now)
+                problem = fit_problem(need, budget, counted, available, self.reserve, working, need_now,
+                                      self._where())
                 if problem is None:
                     return
                 # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
@@ -3763,6 +3964,7 @@ class Server:
                     now, waited = self.clock(), False
                     settle_until = min(now + self.settle_s, deadline)
                 available = self.available()
+                host = self.host_available() if self.own_memory else None
                 with self._state:
                     gpu = build.clip_working(pixels, drawn)
                     alone = gpu is None
@@ -3779,10 +3981,16 @@ class Server:
                         # measured (what it holds was taken as its whole figure), the plan's figure.
                         whole = (build.working if build.measured
                                  else max(build.working, build.need - build.known_held))
-                        need = (whole if alone else gpu) + cpu
-                        others = 0 if alone else sum(b.working + b.extra for b in self._loaded()
+                        need = (whole if alone else gpu) + (0 if self.own_memory else cpu)
+                        others = 0 if alone else sum(self._kept(b) for b in self._loaded()
                                                      if b is not build and b.running)
-                        if available is None or need <= available - self.reserve - others:
+                        # On a card the frames are the machine's memory, counted apart (D2yy): what
+                        # the machine has beyond its margin and other clips' frames running now.
+                        framed = 0 if alone else sum(b.extra for b in self._loaded() if b is not build and b.running)
+                        on_device = available is None or need <= available - self.reserve - others
+                        on_host = (not self.own_memory or host is None
+                                   or cpu <= host - self.host_margin() - framed)
+                        if on_device and on_host:
                             build.running, build.extra = True, cpu
                             # Alone, it holds the server until `_clip` lets it go after the run.
                             self._alone = build if alone else self._alone
@@ -3800,16 +4008,26 @@ class Server:
                 if self.clock() >= settle_until:
                     if settle_until > now:
                         build.short_until = self.clock() + SETTLED_SHORT_S
-                    running = f", {gb(others)} kept for requests running in other builds" if others else ""
                     counted = "the build's whole figure, a size not measured here" if alone else "what its size takes"
                     beside = f" (and {drawn - frames} more drawn for its reference pictures)" if drawn > frames else ""
+                    clip = f"does_not_fit: a clip of {frames} frames{beside} of {pixels / 1e6:.2f} megapixels on {build.tag}"
+                    if not on_device:
+                        running = f", {gb(others)} kept for requests running in other builds" if others else ""
+                        where, frames_said = (("the card has", "") if self.own_memory
+                                              else ("the machine has", f", with {gb(cpu)} of it for its frames"))
+                        raise DoesNotFit(
+                            f"{clip} needs {gb(need)} — {counted}{frames_said}; {where} "
+                            f"{gb(max(available - self.reserve - others, 0))} available beyond its reserve "
+                            f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
+                            {"need_bytes": need, "available_bytes": available, "reserve_bytes": self.reserve,
+                             "kept_bytes": others})
+                    margin = self.host_margin()
+                    running = f", {gb(framed)} held for other clips' frames" if framed else ""
                     raise DoesNotFit(
-                        f"does_not_fit: a clip of {frames} frames{beside} of {pixels / 1e6:.2f} megapixels on {build.tag} needs "
-                        f"{gb(need)} — {counted}, with {gb(cpu)} of it for its frames; the machine has "
-                        f"{gb(max(available - self.reserve - others, 0))} available beyond its reserve "
-                        f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
-                        {"need_bytes": need, "available_bytes": available, "reserve_bytes": self.reserve,
-                         "kept_bytes": others})
+                        f"{clip} needs {gb(cpu)} of the machine's own memory for its frames, beside the card; the "
+                        f"machine has {gb(max(host - margin - framed, 0))} available beyond the {gb(margin)} kept "
+                        f"for the system ({gb(host)} available{running})",
+                        {"need_bytes": cpu, "available_bytes": host, "reserve_bytes": margin, "kept_bytes": framed})
                 self.sleep(SETTLE_POLL_S)
         finally:
             if claimed:
@@ -3845,7 +4063,7 @@ class Server:
                     raise DoesNotFit(f"does_not_fit: a clip of {holder.tag} of a size not yet measured here runs alone "
                                      "on this machine (D263); no other request runs until it ends")
                 need = build.working_with(pixels, references)
-                others = sum(b.working + b.extra for b in self._loaded() if b is not build and b.running)
+                others = sum(self._kept(b) for b in self._loaded() if b is not build and b.running)
                 if not (need > 0 and available is not None and need > available - self.reserve - others):
                     build.running = True
                     return self._begin()
@@ -3859,7 +4077,7 @@ class Server:
                     (f" with its reference pictures ({references / 1e6:.2f} megapixels)" if references else "")
                 raise DoesNotFit(
                     f"does_not_fit: a request to {build.tag} needs {gb(need)} beyond what the build holds{sized}; "
-                    f"the machine has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
+                    f"{self._where()} has {gb(max(available - self.reserve - others, 0))} available beyond its reserve "
                     f"({gb(available)} available, {gb(self.reserve)} reserved{running})",
                     {"need_bytes": need, "available_bytes": available, "reserve_bytes": self.reserve,
                      "kept_bytes": others})

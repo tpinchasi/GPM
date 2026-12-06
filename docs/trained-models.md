@@ -200,12 +200,12 @@ is not rented from for an image that needs one.
 > password. Removing a login removes the pool's copy; a credential RunPod saved for it stays in your
 > RunPod account until you delete it there.
 
-## 6. Hub models on PyTorch, on a Mac's GPU
+## 6. Hub models on PyTorch, on a Mac's GPU or an NVIDIA card
 
 The engine `pytorch` (D216) runs a model on the hub that Ollama and vLLM do not serve — text to
-image first — with the agent's own PyTorch server, on an Apple-silicon Mac's GPU, with no
-container image and none of your code. In this release it runs on a Mac you set up; Linux with an
-NVIDIA card, rented machines and Windows come later.
+image first — with the agent's own PyTorch server, on an Apple-silicon Mac's GPU or, on Linux, one
+NVIDIA card, with no container image and none of your code. In this release it runs on a machine
+you set up; rented machines and Windows come later.
 
 **1. The agent, on the Mac.** One agent for this engine, beside any other the Mac runs (Ollama's,
 say), on a port of its own:
@@ -221,6 +221,16 @@ locked set it carries — about 220 MB of wheels, each checked against its diges
 environment of its own the first time the pool names a version (`latest` by default). macOS 14 or
 later. To use a Python of your own instead, leave `--install-engines` out and set `engine_binary`
 to a Python with `torch`, `diffusers`, `transformers` and `safetensors`.
+
+**On Linux with an NVIDIA card** (D2xx, D2yy) the same commands install PyTorch with CUDA 13 and
+its libraries — about 3.2 GB on x86_64, 3.4 GB on aarch64 — where the machine has glibc 2.28 or
+later, cards of compute capability 7.5 or higher (Turing onward) and NVIDIA's driver 580.65.06 or
+later; `gpm-agent prerequisites` says what is missing. The server runs on one card: the first, by
+`nvidia-smi`'s numbering, of those `CUDA_VISIBLE_DEVICES` in the agent's environment leaves visible.
+Its memory is the card's, and `reserve_memory_gb` is the card's too — 1 GB unset. A video model's
+frames are counted against the machine's own memory, beside the card. A `bfloat16` build is refused
+on a card below compute capability 8.0 (a T4, an RTX 20), before it is downloaded: catalogue it in
+`float16` for such a card.
 
 Two settings in the agent's own file are yours, and the pool cannot change them:
 

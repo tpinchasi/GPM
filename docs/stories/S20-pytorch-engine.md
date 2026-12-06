@@ -353,7 +353,16 @@ protection the Mac check called for first, and needs nothing of one agent per ma
 6. **Adding an engine from the console** (D214 (6), (8)): `url: agent`, `engines_allowed`, a view
    of the machine, `gpm-agent merge`.
 7. **The card** (D217).
-8. **Linux with an NVIDIA card; rented machines** from each provider's image line (D216 (6)).
+8. **Linux with an NVIDIA card; rented machines** from each provider's image line (D216 (6)):
+   1. the locked sets for Linux, CUDA 13 from PyPI alone, held to the Mac's (D2xx);
+   2. installing them, refused before anything is fetched where the machine's glibc, card or driver
+      cannot run them (D2xx);
+   3. the server and the agent on one card a machine: the card's memory as the budget, a clip's
+      frames against the machine's, bfloat16 refused below compute capability 8.0 (D2yy);
+   4. one engine server per card;
+   5. a model split across cards;
+   6. one clip across cards;
+   7. rented machines from each provider's image line.
 9. **The owner's live checks**: on their Mac (SDXL, within its fit); a rented machine, capped,
    with the owner's word.
 10. **Windows** (answer 5); **embeddings** (answer 9), its shape a decision of its own.
