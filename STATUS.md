@@ -55,6 +55,25 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **VACE 14B on the Mac: run once, out of memory** (2026-12-06, through the pool, D290's stated
+  37.5 GB in its entry): downloaded (46.6 GB, ~15 min), planned in turns, loaded; its drawing half
+  holds **36.58 GB** as loaded (the files say 35.24), leaving about 3 GiB of Metal's 40.2 GB budget.
+  A 1 s clip at 480×832 (17 frames, one reference picture, 20 steps) failed after 160 s before its
+  first step — `MPS backend out of memory (MPS allocated: 37.03 GiB … max allowed: 37.44 GiB)` —
+  cleanly, nothing swapped, the job `engine_failed`. The server's own log is not kept, so where in
+  the drawing it ran out (the VAE encoding the clip's frames, or VACE's hints) is not known. A 5 s
+  clip needs more again (8 hints of ~34,000 tokens alone are ~2.8 GB). Unloaded after; its files
+  stay on disk (`wan21-vace-14b` on `mac-pytorch`, `on_demand`); `videos.fps` back to 24. Ways it
+  could fit, each the owner's: the VAE tiled (a small engine change), 8-bit weights for the
+  transformer (a new kind of build), a raised macOS GPU limit (`sysctl iogpu.wired_limit_mb`,
+  sudo, until reboot), or a rented card once S20 runs on NVIDIA.
+
+- **Attention on the Mac is memory-efficient — checked** (2026-12-06, PyTorch 2.15.0 on macOS,
+  random bf16 tensors [1, 40, N, 128], one call each in a fresh process): extra peak 0 GB at N =
+  2,000–16,000 and 1.07 GB at N = 32,760 (a 5 s clip at 480×832), 3.9 s a call; the whole matrix
+  would be 86 GB there. The process's footprint counter was first shown to see a 4 GB GPU tensor.
+  Chunked attention (the plan's D293) is not needed; attention does not keep long clips off the Mac.
+
 - **Wan 2.2 I2V-A14B on the Mac: planned, not built** (2026-12-06; the owner: "start planning for the
   GPM change + the download", then "choose different paths automatically" on rented hosts). The plan:
   (0) **an attention check first** — PyTorch 2.15 on Metal offers only the math kernel for
@@ -396,13 +415,10 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Open owner decisions
 
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
-- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): D290 is merged and deployed. Waiting on the owner: the
-  attention check (~2 min, pool idle) that says whether a 5 s clip of either can run on the Mac; the VACE
-  live check (a 46.6 GB download, over half the Mac's memory; `videos.fps: 16` for 81 frames); building
-  D292 (and D293 if the check calls for it); the A14B bf16 copy (~126 GB downloaded for the conversion,
-  ~69 GB uploaded; the free plan's private-storage limit checked first); 20 or 40 steps for its 5 s clip.
-  If a clip's GPU work does not fit, the earlier choices stand — Wan 2.1 VACE 1.3B, a rented 48 GB card
-  under a capped lease, or raising macOS's GPU limit (`sysctl iogpu.wired_limit_mb`).
+- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B ran out of memory on its first 1 s clip
+  (above); whether to try one of the ways it could fit, or leave it; and whether to go on with the
+  A14B (D292 and its ~69 GB copy; its held half, one expert, leaves ~11 GB beside it), which the
+  owner put on hold after the 5B's clip looked good.
 - **S23–S25** (2026-12-04): which of the three to build first; downloading Qwen3.5-4B and MiniCPM-V for S23's comparison; the dollar cap for S25's rental check (set when it is run).
 - **Checking a container image before money is spent on it** (asked 2026-11-30). Today a container
   build is checked as text only; a rented host is ready when `GET /health` answers, and a failed
@@ -574,6 +590,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |
 | 2026-12-06 | **D288–D291 merged and deployed** (#193 D289 gpm-agent 0.50.0 / gpm-server 0.102.0; #194 D291 0.51.0; #195 D288 0.52.0 / 0.102.1; #196 D290 0.53.0 / 0.103.0; each renumbered at its rebase onto the one before; CI green but for unrelated flakes named in each: `test_provider_credentials` sign-in, `test_sdk_local_cache`, each passing alone). Pool restarted on 5d1dc58 when idle; D288 checked live (E4B 2.08 GB by footprint against Ollama's 0.65 GB). The Wan 5B clip from the owner's photo ran through the pool (5 s, 59 min) and was sent. The Wan 2.2 I2V-A14B plan written (D292 proposed, the attention check as its gate, renting's choice of way as a separate stage); waiting on the owner. |
 | 2026-12-06 | **D289 built against fakes** (gpm-agent 0.50.0, gpm-server 0.102.0; worktree branch `feat/delete-removed-models`, committed locally, not pushed; the version numbers assume D288 takes gpm-agent 0.50.0). The owner asked that removing a model in the console also delete its files. The agent now records each model it fetched (a finished pull, or a file the pool sent that was not on disk already) as `fetched_by_agent` in its state file, and deletes only those, through the engine's own delete, ten minutes after every set has left the model out. It never deletes before the pool's set arrives, never one loaded on any server (nothing at all while a per-card server is silent), starting or being pulled, and never where `allow_delete: false`. A build's directory goes complete marker first, and a pull the owner made meanwhile is neither repeated nor recorded. Per engine: Ollama, vLLM, whisper.cpp and ONNX keep the record; `pytorch` is unchanged (its own marker, D216 (2)); container builds are never deleted on its own. The plan says it first (`agent_delete`, with sizes and the wait, and what stays and why), and the console's surplus list says which model is being deleted and when. Amends D40 and D260 (3); extends D216 (2). An independent review found the wait, the silent per-card server, the marker order, the pull race and the plan's engine-mismatch case; all fixed, with tests. Its recheck found a removal stopped halfway was forgotten unseen (now tried once more), and that an NVIDIA driver fault making the agent report no accelerator for longer than the wait would narrow the set and delete the builds that need the cards; on the owner's "D289 - do the fix", D289 (7): the supervisor keeps the platform an agent found through answers that name none, and holds the set of a host whose agent reports `cards_unread` (NVIDIA cards it has read there before, unreadable now) with no platform known otherwise; "none" is taken at its word only from Linux after `cuda` alone where the agent says no driver is left (`cards_unread: false`). Reviewed again: no blocking finding; its suggestions taken (the held reason as the host's error, the driver-removed case, Windows and copied state named as limits). Full suite 4741 passed, 2 skipped, 1 failed: the browser test `test_console_try_models::test_a_browser_draws_each_answer_as_what_it_is`, which passes alone (its file 32 passed) and touches nothing changed here. |
 | 2026-12-06 | **D291 built against fakes** (gpm-agent 0.51.0; branch `feat/speech-without-stress-marks`, committed locally, not pushed): the owner heard blind sets in their own cloned voice — every word marked, marks only on irregular or closed final stress, no marks — and no marks was best on "בוקר טוב, מה שלומך היום?" and by far on "תודה רבה על העזרה, היה לי יום נהדר.", all three the same on the third sentence. `read_aloud` now reads with the reading's stress marks off, so speech, a voice's transcript (D287) and `read_as` (D280) get e.g. "Ani mekhake lakh bapark"; `hebrew_in_latin` keeps the stressed reading its tests pin; Latin the app writes is handed over accents and all. `read_as` keeps its shape (no field for the stressed reading). The task's descriptions in `pytorch_tasks.json` and the gpm-client docstrings of `ReadAs` and `read_as()` still say "with its stress": fixing them needs gpm-server and gpm-client versions, left out of this change (in Next actions). Independently reviewed (no code bug; wording fixed). Full suite after the review's fixes: 4792 passed, 2 skipped (the run before them had one failure, the console's focus test in a headless browser, untouched here, which passed on its own). |
