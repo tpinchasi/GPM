@@ -173,10 +173,13 @@ async def pull(engine, tag=TAG):
 def test_a_builds_declarations_are_checked_and_kept_as_data():
     said = checked_spec(TAG, {**SPEC, "variant": "fp16", "memory_bytes": 12 * GB, "needs": {"card": True},
                               "weights": [{"hub": REPO, "revision": COMMIT, "include": ["unet/*"], "role": "main"}]})
-    assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "hub": REPO, "revision": COMMIT,
-                    "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None}
+    assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "quantized": None, "hub": REPO,
+                    "revision": COMMIT, "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None}
     said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_bytes": 37_500_000_000})
     assert said["memory_in_turns_bytes"] == 37_500_000_000, "D290: what it needs in turns, as its entry states it"
+    said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "quantized": "int8"})
+    assert said["quantized"] == "int8", "D292: GPM's own 8-bit linear layers"
+    assert checked_spec(TAG, {**SPEC, "quantized": "int8"})["quantized"] == "int8", "a picture's build in float16"
 
 
 @pytest.mark.parametrize(("change", "said"), [
@@ -207,6 +210,11 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     ({"memory_in_turns_bytes": "37.5 GB"}, "memory_in_turns_bytes is a whole number of bytes"),
     ({"task": "text-to-speech", "dtype": "float32", "memory_in_turns_bytes": 12 * GB},
      "text-to-speech's builds never are"),
+    ({"quantized": "int4"}, "quantized is int8, or unset"),
+    ({"quantized": True}, "quantized is int8, or unset"),
+    ({"quantized": "int8", "dtype": "float32"}, "loads in bfloat16 or float16"),
+    ({"quantized": "int8", "variant": "fp16"}, "takes no variant"),
+    ({"task": "text-to-speech", "dtype": "float32", "quantized": "int8"}, "text-to-speech's are not"),
 ])
 def test_declarations_outside_the_shape_are_refused(change, said):
     with pytest.raises(ValueError, match=said):
@@ -1304,7 +1312,7 @@ def test_a_clips_build_is_planned_in_turns_even_where_it_fits_whole_with_its_own
     engine._wanted = {TAG}
     build = engine._plan()["builds"][TAG]
     assert build["task"] == "text-to-video" and build["turns"] == ["text_encoder"]
-    assert build["deadline_s"] == 4 * 3600 and build["start_picture"] is False
+    assert build["deadline_s"] == 24 * 3600 and build["start_picture"] is False
     assert build["inputs"] == pytorch_builds.tasks()["text-to-video"]["predict"]["inputs"]
     monkeypatch.setattr(engine, "_tree_checked",
                         lambda tag, spec, directory: a_clip(int(60 * GB), int(11.4 * GB), "WanImageToVideoPipeline"))
@@ -1554,6 +1562,135 @@ def test_a_figure_stated_in_turns_leaves_a_build_loaded_whole_as_it_was(tmp_path
         (28 * GB, True), "too large whole (D235): in turns at the stated figure"
 
 
+# --- a build of GPM's own 8-bit linear layers (D292) ---
+
+QUANTIZED_CLIP = {**CLIP_SPEC, "quantized": "int8"}
+EIGHT_BIT_LAYER = {"blocks.0.attn1.to_q.weight": ("I8", [64, 64]), "blocks.0.attn1.to_q.weight_scale": ("F32", [64]),
+                   "blocks.0.attn1.to_q.bias": ("BF16", [64]), "proj_out.weight": ("BF16", [64, 64])}
+
+
+def int8_vace(transformer=None) -> dict[str, bytes]:
+    """A Wan VACE repository whose every weights file has a header: its transformer's as given — by
+    default one block linear in 8-bit, with its scale — the rest in bfloat16."""
+    files = vace_repository()
+    files["transformer/diffusion_pytorch_model.safetensors"] = safetensors_file(
+        EIGHT_BIT_LAYER if transformer is None else transformer)
+    files["text_encoder/model.safetensors"] = safetensors_file({"shared.weight": ("BF16", [32, 8])})
+    files["vae/diffusion_pytorch_model.safetensors"] = safetensors_file({"decoder.weight": ("BF16", [8, 8])})
+    return files
+
+
+async def test_a_quantized_build_whose_files_hold_8bit_weights_is_fetched_and_planned_so(tmp_path):
+    hub = Hub(int8_vace())
+    engine = a_48gb_mac(tmp_path, spec=QUANTIZED_CLIP, hub=hub)
+    await pull(engine)
+    assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG]))
+    engine.set_residency("on_demand")
+    build = engine._plan()["builds"][TAG]
+    assert build["quantized"] == "int8", "the server is told to load its 8-bit layers by its own code"
+    assert build["turns"] == ["text_encoder"] and build["pipeline"] == "WanVACEPipeline"
+    plain = a_48gb_mac(tmp_path / "plain", hub=Hub(int8_vace(transformer={"proj_out.weight": ("BF16", [64, 64])})))
+    await pull(plain)
+    plain.set_residency("on_demand")
+    assert "quantized" not in plain._plan()["builds"][TAG], "a build that does not say it is planned as before"
+
+
+@pytest.mark.parametrize(("spec", "transformer", "said"), [
+    (CLIP_SPEC, None, "its files hold 8-bit weights (I8 tensors with their scales), and its catalog entry does not "
+                      "say `quantized: int8`"),
+    (QUANTIZED_CLIP, {"proj_out.weight": ("BF16", [64, 64])},
+     "its catalog entry says `quantized: int8`, and none of its files holds an 8-bit weight"),
+    (QUANTIZED_CLIP, {"blocks.0.attn1.to_q.weight": ("I8", [64, 64])},
+     "the 8-bit weight blocks.0.attn1.to_q.weight has no scale beside it in its file"),
+    (QUANTIZED_CLIP, {"blocks.0.attn1.to_q.weight": ("I8", [4096]), "blocks.0.attn1.to_q.weight_scale": ("F32", [64])},
+     "the 8-bit weight blocks.0.attn1.to_q.weight is not two-dimensional"),
+    (QUANTIZED_CLIP, {"blocks.0.attn1.to_q.weight": ("I8", [64, 64]),
+                      "blocks.0.attn1.to_q.weight_scale": ("BF16", [64])},
+     "the scale of the 8-bit weight blocks.0.attn1.to_q.weight is not float32 with one value a row"),
+])
+async def test_a_build_whose_quantized_and_files_disagree_is_refused_before_its_weights_move(
+        tmp_path, spec, transformer, said):
+    hub = Hub(int8_vace(transformer))
+    engine = a_48gb_mac(tmp_path, spec=spec, hub=hub)
+    with pytest.raises(Exception) as refused:
+        await pull(engine)
+    assert f"{REPO} at {COMMIT[:12]} is not a build this engine runs: {said}" in str(refused.value)
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}, "only headers were read"
+
+
+def rewritten(path: str, body: bytes | dict):
+    """A tamper that puts `body` (or a weights file of these tensors) in the place of a fetched file,
+    padded to at least the size it had, so the model still looks whole (`modelhub.is_complete`) and
+    only the tree check can see it."""
+    def tamper(directory: pathlib.Path) -> None:
+        new = safetensors_file(body) if isinstance(body, dict) else body
+        old = (directory / path).stat().st_size
+        (directory / path).write_bytes(new + b"\0" * max(0, old - len(new)))
+    return tamper
+
+
+@pytest.mark.parametrize(("tamper", "said"), [
+    (rewritten("transformer/diffusion_pytorch_model.safetensors", {"proj_out.weight": ("BF16", [64, 64])}),
+     "none of its files holds an 8-bit weight"),
+    (rewritten("vae/diffusion_pytorch_model.safetensors", b"not a header"),
+     "the header of vae/diffusion_pytorch_model.safetensors could not be read"),
+    (rewritten("transformer/diffusion_pytorch_model.safetensors", {"blocks.0.attn1.to_q.weight": ("I8", [64, 64])}),
+     "has no scale beside it"),
+])
+async def test_a_quantized_builds_files_on_the_machine_are_held_to_its_word_before_anything_loads(
+        tmp_path, tamper, said):
+    engine = a_48gb_mac(tmp_path, spec=QUANTIZED_CLIP, hub=Hub(int8_vace()))
+    await pull(engine)
+    tamper(tmp_path / "models" / directory_name(engine.specs[TAG]))
+    assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG]))
+    async with client(engine) as c:
+        with pytest.raises(Exception, match=said):
+            await engine.hold(c, TAG, pinned=True)
+        assert "refused before loading" in (await engine.describe(c))["models_failed"][TAG]
+    assert engine._current() is None, "nothing was started for it"
+
+
+def test_files_with_8bit_weights_are_refused_on_the_machine_for_a_build_that_does_not_say_it(tmp_path):
+    engine = a_48gb_mac(tmp_path)
+    directory = tmp_path / "models" / directory_name(engine.specs[TAG])
+    for path, body in int8_vace().items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(body)
+    assert engine._tree_checked(TAG, engine.specs[TAG], directory) is None
+    assert "does not say `quantized: int8`" in engine._refusals[TAG]
+    engine.set_specs({TAG: checked_spec(TAG, QUANTIZED_CLIP)})
+    assert engine._tree_checked(TAG, engine.specs[TAG], directory) is not None, "the field is part of what it is kept by"
+
+
+def test_an_8bit_build_of_a_14b_video_model_is_planned_in_turns_at_about_half_its_bfloat16_figure(tmp_path):
+    """A 14B video model in turns (D292's measured example): its transformer's block linears are
+    17.097 billion of its 17.338 billion weights. In bfloat16 its half held is about 42 GB by D207's
+    estimate, past the 40.2 GB Metal gives a 48 GB Mac; in 8-bit about 23.2 GB, its float32 scales
+    counted at the precision (D238)."""
+    engine = a_48gb_mac(tmp_path)
+    spec = checked_spec(TAG, QUANTIZED_CLIP)
+    rows, rest = 17_097_000, 241_000_000
+    files = {"transformer/diffusion_pytorch_model.safetensors": safetensors_file(
+                 {"blocks.weight": ("I8", [rows, 1000]), "blocks.weight_scale": ("F32", [rows]),
+                  "rest": ("BF16", [rest])}),
+             "vae/diffusion_pytorch_model.safetensors": safetensors_file({"weight": ("BF16", [255_000_000])}),
+             "text_encoder/model.safetensors": safetensors_file({"weight": ("BF16", [5_680_000_000])})}
+    directory = tmp_path / "vace"
+    for path, body in files.items():
+        (directory / path).parent.mkdir(parents=True, exist_ok=True)
+        (directory / path).write_bytes(body)
+    sizes = {p: len(b) for p, b in files.items()}
+    checked = pytorch_builds.Checked(task="text-to-video", class_name="WanVACEPipeline", files=tuple(sorted(sizes)),
+                                     size_bytes=sum(sizes.values()), encoder_bytes=sizes["text_encoder/model.safetensors"],
+                                     encoders=("text_encoder",), file_sizes=tuple(sorted(sizes.items())))
+    held = rows * 1000 + rows * 2 + rest * 2 + 255_000_000 * 2
+    need, turns = engine._planned(spec, directory, checked)
+    assert turns and need == pytorch_engine.memory_estimate_bytes(held)
+    assert 23.1 * GB < need < 23.2 * GB and engine._never_fits(need) is None
+    bf16 = pytorch_engine.memory_estimate_bytes((rows * 1000 + rest) * 2 + 255_000_000 * 2)
+    assert engine._never_fits(bf16) is not None, "the same model in bfloat16 never fits by the estimate"
+
+
 # --- a build sized at the precision it loads in (D238) ---
 
 
@@ -1771,6 +1908,15 @@ async def test_a_modular_pipeline_is_fetched_without_another_repositorys_parts_a
     assert build["classes"] == {"pipelines": ["Flux3DistilledModularPipeline"],
                                 "diffusers": ["AutoencoderKLFlux2", "Flux3Transformer2DModel"],
                                 "transformers": ["Qwen3VLForConditionalGeneration", "Qwen3VLProcessor"]}
+
+
+async def test_a_modular_pipelines_build_that_says_quantized_is_refused_before_its_weights_move(tmp_path):
+    """Its blocks load its models by the library's own code, which takes no 8-bit layer (D292)."""
+    hub = Hub(modular_repository())
+    engine = engine_for(tmp_path, hub, spec={**SPEC, "dtype": "bfloat16", "quantized": "int8"})
+    with pytest.raises(Exception, match="a modular pipeline's build takes no 8-bit layers"):
+        await pull(engine)
+    assert not {p for p in hub.fetched() if p.endswith(".safetensors")}
 
 
 def test_the_servers_own_import_check_is_the_installs():

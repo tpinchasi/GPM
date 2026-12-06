@@ -50,7 +50,7 @@
       "roles": ["main"],
       "models": [],
       "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"],
-      "deadline_s": 14400,
+      "deadline_s": 86400,
       "in_turns": {
         "about": "A clip's text encoder is used once for a run of minutes or hours, so a build of these pipelines is always loaded in turns where both halves fit (D262): the video model held, the text encoders (these classes) loaded for the prompt and freed before drawing, leaving their memory to the frames.",
         "always": true,

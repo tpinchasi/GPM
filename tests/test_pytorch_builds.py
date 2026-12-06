@@ -674,7 +674,7 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     deadline, the pipelines that start from a picture, and every input bounded."""
     task = pytorch_builds.tasks()["text-to-video"]
     assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"]
-    assert task["deadline_s"] == 4 * 3600 and task["in_turns"]["always"] is True
+    assert task["deadline_s"] == 24 * 3600 and task["in_turns"]["always"] is True, "D293: a clip of hours"
     assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"])
     assert set(task["reference_pictures"]["pipelines"]) <= set(task["in_turns"]["pipelines"]), \
         "a build that takes reference pictures is one loaded in turns (D284)"
@@ -1086,6 +1086,124 @@ def test_a_headers_length_is_bounded():
 def test_a_file_whose_header_was_not_read_counts_at_the_most_it_may_take():
     assert pytorch_builds.stored_bound(1000, "bfloat16") == 1000 and pytorch_builds.stored_bound(1000, "float16") == 1000
     assert pytorch_builds.stored_bound(1000, "float32") == 2000, "half-precision files widen in float32"
+
+
+# --- 8-bit builds (D292) ---
+
+
+def int8_header(**tensors) -> str:
+    """A safetensors header: each tensor by name, (type, shape)."""
+    return json.dumps({"__metadata__": {"format": "pt"},
+                       **{name.replace("__", "."): {"dtype": kind, "shape": shape, "data_offsets": [0, 0]}
+                          for name, (kind, shape) in tensors.items()}})
+
+
+EIGHT_BIT = {"blocks__0__to_q__weight": ("I8", [64, 32]), "blocks__0__to_q__weight_scale": ("F32", [64]),
+             "blocks__0__to_q__bias": ("BF16", [64]), "norm__weight": ("BF16", [32])}
+
+
+def test_a_quantized_build_is_int8_on_a_diffusers_task_in_half_precision_and_sent_to_the_agent():
+    loaded = config({**CLIP_BUILD, "quantized": "int8"})
+    assert loaded.catalog["drawing"].variants[0].quantized == "int8"
+    assert loaded.trained_build_specs(["clipper"])["clipper"]["quantized"] == "int8"
+    assert "quantized" not in config(CLIP_BUILD).trained_build_specs(["clipper"])["clipper"], \
+        "unset, nothing is sent: an agent is told what it always was"
+    assert config({**BUILD, "quantized": "int8"}).trained_build_specs(["drawer"])["drawer"]["quantized"] == "int8"
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"quantized": "int4"}, "quantized"),
+    ({"quantized": True}, "quantized"),
+    ({"dtype": "float32", "quantized": "int8"}, "loads in bfloat16 or float16"),
+    ({"variant": "fp16", "dtype": "float16", "quantized": "int8"}, "takes no `variant`"),
+    ({"task": "text-to-speech", "dtype": "float32", "quantized": "int8"}, "a text-to-speech build is not one"),
+])
+def test_a_quantized_build_outside_its_shape_is_refused_in_words(change, said):
+    with pytest.raises(ValueError, match=said):
+        config({**CLIP_BUILD, **change})
+
+
+def test_quantized_is_a_pytorch_builds_alone_and_two_names_for_one_build_say_the_same():
+    with pytest.raises(ValueError, match="trained model's build"):
+        config({"tag": "chatter:8b", "quantized": "int8"})
+    with pytest.raises(ValueError, match="are a pytorch build's"):
+        config({"tag": "registry.example/me/drawer@sha256:" + "a" * 64, "engine": "container", "port": 8080,
+                "quantized": "int8"}, containers={"enabled": True})
+    with pytest.raises(ValueError, match="declare it differently"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chatter"]}, "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"a": {"variants": [{**CLIP_BUILD, "quantized": "int8"}], "workloads_only": True},
+                        "b": {"variants": [CLIP_BUILD], "workloads_only": True},
+                        "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+            "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        })
+
+
+def test_the_agent_takes_what_the_pool_sends_for_a_quantized_build():
+    from gpm_agent.pytorch_engine import checked_spec
+
+    said = config({**CLIP_BUILD, "quantized": "int8"}).trained_build_specs(["clipper"])["clipper"]
+    assert checked_spec("clipper", said)["quantized"] == "int8"
+
+
+def test_a_files_8bit_weights_are_counted_and_other_i8_tensors_left_alone():
+    assert pytorch_builds.int8_layout(int8_header(**EIGHT_BIT)) == 1
+    assert pytorch_builds.int8_layout(int8_header(norm__weight=("BF16", [32]))) == 0
+    assert pytorch_builds.int8_layout(int8_header(mask=("I8", [4]), ids__weight=("I64", [4, 4]))) == 0, \
+        "an I8 tensor not named as a weight is no 8-bit weight; a weight of another type neither"
+    assert pytorch_builds.int8_layout("not json") is None and pytorch_builds.int8_layout("[]") is None
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"blocks__0__to_q__weight": ("I8", [64])}, "is not two-dimensional"),
+    ({"blocks__0__to_q__weight": ("I8", [64, 0])}, "is not two-dimensional"),
+    ({"blocks__0__to_q__weight": ("I8", [64, 32, 1])}, "is not two-dimensional"),
+    ({"blocks__0__to_q__weight_scale": None}, "has no scale beside it"),
+    ({"blocks__0__to_q__weight_scale": ("BF16", [64])}, "not float32 with one value a row"),
+    ({"blocks__0__to_q__weight_scale": ("F32", [32])}, "not float32 with one value a row"),
+    ({"blocks__0__to_q__weight_scale": ("F32", [64, 1])}, "not float32 with one value a row"),
+])
+def test_an_8bit_weight_not_in_the_format_is_refused_naming_it(change, said):
+    tensors = {k: v for k, v in {**EIGHT_BIT, **change}.items() if v is not None}
+    with pytest.raises(Refused, match=said) as refused:
+        pytorch_builds.int8_layout(int8_header(**tensors))
+    assert "blocks.0.to_q.weight" in str(refused.value)
+
+
+def test_a_builds_quantized_must_agree_with_its_files():
+    check = pytorch_builds.check_quantized
+    check(None, {"a.safetensors": 0, "b.safetensors": None}, every_read=True)
+    check("int8", {"a.safetensors": 3, "b.safetensors": 0}, every_read=True)
+    with pytest.raises(Refused, match="does not say `quantized: int8`"):
+        check(None, {"a.safetensors": 3}, every_read=False)
+    with pytest.raises(Refused, match="none of its files holds an 8-bit weight"):
+        check("int8", {"a.safetensors": 0, "b.safetensors": 0}, every_read=False)
+    check("int8", {"a.safetensors": 0, "b.safetensors": None}, every_read=False)  # before download: not yet known
+    with pytest.raises(Refused, match="header of b.safetensors could not be read"):
+        check("int8", {"a.safetensors": 3, "b.safetensors": None}, every_read=True)
+    with pytest.raises(Refused, match="not one the engine takes"):
+        check("int4", {"a.safetensors": 3}, every_read=True)
+    with pytest.raises(Refused, match="a modular pipeline's build takes no 8-bit layers"):
+        check("int8", {"a.safetensors": 3}, every_read=False, modular=True)
+    check(None, {"a.safetensors": 0}, every_read=True, modular=True)  # a modular build as before
+
+
+def test_an_8bit_weight_counts_a_byte_an_element_and_its_scale_at_the_precision():
+    """D238 already counted I8 at a byte; the float32 scale is a floating tensor like any other."""
+    header = int8_header(**EIGHT_BIT)
+    assert pytorch_builds.loaded_bytes(header, "bfloat16") == 64 * 32 + 64 * 2 + 64 * 2 + 32 * 2
+    assert pytorch_builds.loaded_bytes(header, "float16") == pytorch_builds.loaded_bytes(header, "bfloat16")
+
+
+def test_the_quantized_forms_and_their_precisions_are_the_agents_and_its_servers():
+    from gpm_agent import pytorch_builds as agents
+    from gpm_agent import pytorch_server
+
+    assert pytorch_builds.QUANTIZED == agents.QUANTIZED == pytorch_server.QUANTIZED_FORMS == ("int8",)
+    assert pytorch_builds.QUANTIZED_PRECISIONS == ("bfloat16", "float16")
+    assert (pytorch_builds.WEIGHT_SUFFIX, pytorch_builds.SCALE_SUFFIX) == \
+        (pytorch_server.INT8_WEIGHT_SUFFIX, pytorch_server.INT8_SCALE_SUFFIX)
+    assert pytorch_builds.MAX_HEADER_BYTES == pytorch_server.MAX_HEADER_BYTES
 
 
 # --- a modular pipeline from one repository (D239) ---

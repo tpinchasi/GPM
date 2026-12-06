@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Make a `pytorch` build's 8-bit copy in GPM's own format (D292), from a diffusers pipeline on disk.
+
+A build that says `quantized: int8` holds the linear layers of its models' repeated blocks as 8-bit
+weights inside ordinary safetensors files: `X.weight` of type I8 with `X.weight_scale` beside it,
+float32, one value a row, so that each weight is its integers times its row's scale. This tool
+makes such a copy of a pipeline's repository once, outside the pool; the copy is then published as
+a repository of its own and catalogued, pinned to its commit, like any build. The pool never
+quantizes anything.
+
+    "<engine>/venv/bin/python" -I tools/pytorch-int8 SOURCE OUT \\
+        --repository owner/name --revision <its 40-hex commit> [--component transformer] [--link]
+
+SOURCE is the repository at that commit on this machine (a snapshot, or the directory the agent
+fetched it into). OUT must not exist yet. For each component named (by default `transformer`), a
+diffusers model, the tool builds the model with no weights from its `config.json` to find its
+repeated blocks (its class's `_no_split_modules`) and quantizes every linear layer inside them whose
+two sides are multiples of 32: symmetric, per row, the scale the row's largest magnitude over 127
+rounded up to a value bfloat16 holds exactly — so a scale read in bfloat16 is the same number and
+no integer is clipped by its rounding. Every other tensor of a rewritten shard is written again as
+it was; every other file is copied byte for byte (or hard-linked, `--link`), the shards and their
+index keeping their names, the index naming each scale's shard. The copy's README.md says where it
+came from, at which commit, how it was made and by which version of this tool; the source's own
+model card follows it, its front matter first.
+
+Run it with the Python of an installed engine (torch, safetensors, diffusers and accelerate, as the
+engine's locked set holds them). It reads no network.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+import numpy
+
+#: This tool's version, recorded in every copy's README.md: a copy made by another version may differ.
+TOOL_VERSION = "1"
+#: The method, as the copy's README says it and D292 records it.
+METHOD = ("symmetric per-row int8: q = round(w / s), s = max|row| / 127 rounded up to a bfloat16-exact float32; "
+          "only the linear layers of the model's repeated blocks whose sides are multiples of 32")
+WEIGHT_SUFFIX = ".weight"
+SCALE_SUFFIX = "_scale"
+#: A linear layer's sides must be multiples of this to be quantized: what Metal's int8 matmul asks,
+#: kept so that a later release may use it on the same files.
+SIDE_MULTIPLE = 32
+REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+REVISION = re.compile(r"^[0-9a-f]{40}$")
+FOLDER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+
+
+class ToolError(Exception):
+    """What stops the tool, said in words."""
+
+
+# --- the arithmetic, in numpy, so the suite can hold it to its rules without torch ---
+
+
+def scale_up_to_bf16(values: Any) -> numpy.ndarray:
+    """Each positive float32 rounded up to the nearest value bfloat16 holds exactly: its low 16 bits
+    cleared after adding all ones to them, so a value already exact stays as it is."""
+    bits = numpy.ascontiguousarray(values, dtype=numpy.float32).view(numpy.uint32)
+    return ((bits + numpy.uint32(0xFFFF)) & numpy.uint32(0xFFFF0000)).view(numpy.float32)
+
+
+def quantize_rows(weight: Any) -> tuple[numpy.ndarray, numpy.ndarray]:
+    """One linear layer's weight, `[out, in]`, as int8 and a float32 scale a row: each row's scale its
+    largest magnitude over 127, rounded up to a bfloat16-exact value; a row of zeros scaled by 1."""
+    w = numpy.asarray(weight, dtype=numpy.float32)
+    if w.ndim != 2 or 0 in w.shape:
+        raise ToolError("a linear layer's weight is a two-dimensional array")
+    largest = numpy.abs(w).max(axis=1)
+    if not numpy.all(numpy.isfinite(largest)):
+        raise ToolError("a weight holds a value that is not finite")
+    scale = scale_up_to_bf16(numpy.where(largest > 0, largest / numpy.float32(127), numpy.float32(1)).astype(numpy.float32))
+    q = numpy.clip(numpy.rint(w / scale[:, None]), -127, 127).astype(numpy.int8)
+    return q, scale
+
+
+def selected(linears: Mapping[str, tuple[int, int]], blocks: Iterable[str]) -> list[str]:
+    """The weights to quantize: of the model's linear layers (`path: (out, in)`), those inside one of
+    its repeated blocks (by path) whose two sides are multiples of `SIDE_MULTIPLE`."""
+    prefixes = tuple(f"{block}." for block in blocks)
+    return sorted(f"{path}{WEIGHT_SUFFIX}" for path, (rows, columns) in linears.items()
+                  if path.startswith(prefixes) and rows % SIDE_MULTIPLE == 0 and columns % SIDE_MULTIPLE == 0)
+
+
+def updated_index(index: Mapping[str, Any], scales: Mapping[str, str], total_size: int) -> dict[str, Any]:
+    """A shards' index with each new scale named in its weight's shard (`scales`: scale → shard) and
+    the total size of its tensors as they now are."""
+    weight_map = dict(index.get("weight_map") or {})
+    for scale, shard in scales.items():
+        weight_map[scale] = shard
+    return {**index, "metadata": {**(index.get("metadata") or {}), "total_size": int(total_size)},
+            "weight_map": dict(sorted(weight_map.items()))}
+
+
+def readme(source: Optional[str], repository: str, revision: str, counts: Mapping[str, int]) -> str:
+    """The copy's README.md: where it came from and how it was made, then the source's own model card
+    — its YAML front matter first, where it has one, so the hub still reads its licence."""
+    front, body = "", source or ""
+    if body.startswith("---\n"):
+        end = body.find("\n---", 4)
+        if end != -1:
+            cut = body.find("\n", end + 4)
+            cut = len(body) if cut == -1 else cut + 1
+            front, body = body[:cut], body[cut:]
+    made = "\n".join(f"- `{component}`: {count} linear layers in 8-bit" for component, count in sorted(counts.items()))
+    notes = (f"# 8-bit copy of {repository}\n\n"
+             f"This repository is an 8-bit copy of [{repository}](https://huggingface.co/{repository}) at commit "
+             f"`{revision}`, made by GPM's `tools/pytorch-int8` version {TOOL_VERSION} in GPM's own format "
+             "(decision D292): each quantized layer's weight is `X.weight` (int8) with `X.weight_scale` (float32, one "
+             "value a row) beside it in the same file, and every other tensor and file is the source's own.\n\n"
+             f"Method: {METHOD}.\n\n{made}\n\n"
+             "A pool loads it as a `pytorch` build that says `quantized: int8`, pinned to this repository's commit.\n")
+    return front + notes + ("\n---\n\n" + body if body.strip() else "")
+
+
+# --- reading, quantizing and writing, with torch ---
+
+
+def _model_linears(model_class: Any, folder: Path) -> tuple[dict[str, tuple[int, int]], list[str]]:
+    """The model's linear layers by path with their sides, and the paths of its repeated blocks —
+    the model built with no weights from its config."""
+    import accelerate
+    import torch
+
+    config = model_class.load_config(str(folder), local_files_only=True)
+    if isinstance(config, tuple):
+        config = config[0]
+    with accelerate.init_empty_weights():
+        model = model_class.from_config(config)
+    names = set(getattr(model, "_no_split_modules", None) or ())
+    if not names:
+        raise ToolError(f"{model_class.__name__} names no repeated blocks (_no_split_modules)")
+    linears, blocks = {}, []
+    for path, module in model.named_modules():
+        if type(module).__name__ in names:
+            blocks.append(path)
+        if isinstance(module, torch.nn.Linear):
+            linears[path] = (module.out_features, module.in_features)
+    return linears, blocks
+
+
+def _put(source: Path, target: Path, link: bool) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if link:
+        os.link(source, target)
+    else:
+        shutil.copyfile(source, target)
+
+
+def _tensor_bytes(path: Path) -> int:
+    """What a safetensors file's tensors take, from its header."""
+    with path.open("rb") as handle:
+        length = int.from_bytes(handle.read(8), "little")
+        header = json.loads(handle.read(length))
+    sizes = {"BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "I16": 2, "U16": 2, "F16": 2, "BF16": 2,
+             "I32": 4, "U32": 4, "F32": 4, "I64": 8, "U64": 8, "F64": 8}
+    total = 0
+    for name, tensor in header.items():
+        if name == "__metadata__":
+            continue
+        elements = 1
+        for side in tensor["shape"]:
+            elements *= side
+        total += elements * sizes[tensor["dtype"]]
+    return total
+
+
+def quantize_component(source: Path, out: Path, name: str, link: bool) -> tuple[int, set[Path]]:
+    """One component's folder written to `out` with its chosen linear layers in 8-bit: the shards
+    that hold one rewritten, the rest copied, and its index updated. The number of layers made
+    8-bit, and the source files it wrote in its own way."""
+    import diffusers
+    import torch
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    index = json.loads((source / "model_index.json").read_text(encoding="utf-8"))
+    said = index.get(name)
+    if not (isinstance(said, list) and len(said) == 2 and said[0] == "diffusers" and isinstance(said[1], str)):
+        raise ToolError(f"model_index.json names no diffusers model {name}")
+    model_class = getattr(diffusers, said[1], None)
+    if not (isinstance(model_class, type) and issubclass(model_class, diffusers.ModelMixin)):
+        raise ToolError(f"{said[1]} is not a model diffusers ships")
+    folder = source / name
+    linears, blocks = _model_linears(model_class, folder)
+    chosen = set(selected(linears, blocks))
+    if not chosen:
+        raise ToolError(f"{name} has no linear layer the tool quantizes")
+    shards = sorted(folder.glob("*.safetensors"))
+    if not shards:
+        raise ToolError(f"{name} holds no safetensors weights")
+    written: set[Path] = set()
+    scales: dict[str, str] = {}
+    found: set[str] = set()
+    total = 0
+    for shard in shards:
+        target = out / name / shard.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with safe_open(str(shard), framework="pt", device="cpu") as handle:
+            keys = list(handle.keys())
+            metadata = handle.metadata() or {"format": "pt"}
+            for key in keys:
+                if key.endswith(WEIGHT_SUFFIX + SCALE_SUFFIX) or handle.get_slice(key).get_dtype() == "I8":
+                    raise ToolError(f"{name} already holds 8-bit weights or scales ({key[:100]})")
+            if not chosen & set(keys):
+                _put(shard, target, link)
+            else:
+                tensors = {}
+                for key in keys:
+                    tensor = handle.get_tensor(key)
+                    if key in chosen:
+                        if not torch.is_floating_point(tensor) or tensor.ndim != 2:
+                            raise ToolError(f"{key[:100]} is not a floating two-dimensional weight")
+                        q, scale = quantize_rows(tensor.to(torch.float32).numpy())
+                        tensors[key] = torch.from_numpy(q)
+                        tensors[key + SCALE_SUFFIX] = torch.from_numpy(scale)
+                        scales[key + SCALE_SUFFIX] = shard.name
+                        found.add(key)
+                    else:
+                        tensors[key] = tensor
+                save_file(tensors, str(target), metadata=metadata)
+                del tensors
+        written.add(shard)
+        total += _tensor_bytes(target)
+    missing = sorted(chosen - found)
+    if missing:
+        raise ToolError(f"{name}'s files leave out {len(missing)} of the weights chosen, {missing[0][:100]} first")
+    indexes = sorted(folder.glob("*.safetensors.index.json"))
+    if len(indexes) > 1:
+        raise ToolError(f"{name} holds more than one shards' index")
+    for path in indexes:
+        source_index = json.loads(path.read_text(encoding="utf-8"))
+        (out / name / path.name).write_text(json.dumps(updated_index(source_index, scales, total), indent=2) + "\n",
+                                            encoding="utf-8")
+        written.add(path)
+    if not indexes and len(shards) > 1:
+        raise ToolError(f"{name} has several shards and no index")
+    return len(found), written
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="pytorch-int8", description=__doc__.splitlines()[0])
+    parser.add_argument("source", type=Path, help="the pipeline's repository at one commit, on this machine")
+    parser.add_argument("out", type=Path, help="where the copy is written; must not exist yet")
+    parser.add_argument("--repository", required=True, help="the source's hub repository, owner/name")
+    parser.add_argument("--revision", required=True, help="the source's commit, all 40 hex digits")
+    parser.add_argument("--component", action="append", help="a diffusers model to quantize (default: transformer)")
+    parser.add_argument("--link", action="store_true", help="hard-link the files copied unchanged instead of copying")
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except ToolError as error:
+        print(f"pytorch-int8: {error}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
+    source, out = args.source.resolve(), args.out.resolve()
+    if not REPO_ID.match(args.repository) or not REVISION.match(args.revision):
+        raise ToolError("--repository is owner/name and --revision the commit, all 40 hex digits")
+    if not (source / "model_index.json").is_file():
+        raise ToolError("the source is not a diffusers pipeline's repository (no model_index.json)")
+    if out.exists():
+        raise ToolError("the output directory exists already; name a new one")
+    if out == source or source in out.parents or out in source.parents:
+        raise ToolError("the output directory may be neither inside the source nor hold it")
+    components = args.component or ["transformer"]
+    for name in components:
+        if not FOLDER.match(name) or not (source / name).is_dir():
+            raise ToolError(f"the source has no component folder {name!r}")
+    out.mkdir(parents=True)
+    counts: dict[str, int] = {}
+    written: set[Path] = set()
+    for name in components:
+        counts[name], own = quantize_component(source, out, name, args.link)
+        written |= own
+        print(f"{name}: {counts[name]} linear layers in 8-bit")
+    source_readme = None
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        if any(part.startswith(".") for part in relative.parts) or path.is_dir() or path in written:
+            continue
+        if relative.as_posix() == "README.md":
+            source_readme = path.read_text(encoding="utf-8")
+            continue
+        _put(path, out / relative, args.link)
+    (out / "README.md").write_text(readme(source_readme, args.repository, args.revision, counts), encoding="utf-8")
+    print(f"wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

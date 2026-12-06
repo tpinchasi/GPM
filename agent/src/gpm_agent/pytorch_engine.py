@@ -8,9 +8,11 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   (`pytorch_builds.check_repository`) before any weights move, then only the files that check
   chooses — the task's patterns, narrowed by the build's `include`, of its variant — into a
   directory named for the repository, the commit and that choice, which it marks as its own;
+  a build that says `quantized: int8` (D292) is held to its weights files' headers there too —
+  the 8-bit weights it says it holds, in GPM's format, and none in a build that does not say so;
 - **checks the fetched tree again** on the machine before anything loads
   (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
-  beside the files chosen;
+  beside the files chosen, and every weights file's header held to its `quantized` (D292);
 - **runs the pool's own server** (`pytorch_server.py`) on loopback with a plan of the builds to
   serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
   models* body, else D207's estimate — for a build loaded in turns, the figure its catalog entry
@@ -135,13 +137,13 @@ def default_reserve(total_bytes: Optional[int]) -> int:
     return max(int((total_bytes or 0) * RESERVE_SHARE), LEAST_RESERVE)
 
 
-_SPEC_KEYS = {"engine", "task", "dtype", "variant", "weights", "needs", "memory_bytes", "memory_in_turns_bytes"}
+_SPEC_KEYS = {"engine", "task", "dtype", "variant", "quantized", "weights", "needs", "memory_bytes",
+              "memory_in_turns_bytes"}
 _WEIGHT_KEYS = {"hub", "revision", "include", "role"}
 
 
-def _local_loaded(path: Path, dtype: str) -> Optional[int]:
-    """What one safetensors file on this machine takes loaded in `dtype`, from its header (D238);
-    None where the file or its header cannot be read."""
+def _local_header(path: Path) -> Optional[bytes]:
+    """One safetensors file's header on this machine; None where the file or its header cannot be read."""
     try:
         with path.open("rb") as handle:
             length = pytorch_builds.header_length(handle.read(8))
@@ -150,7 +152,14 @@ def _local_loaded(path: Path, dtype: str) -> Optional[int]:
             header = handle.read(length)
     except OSError:
         return None
-    return pytorch_builds.loaded_bytes(header, dtype) if len(header) == length else None
+    return header if len(header) == length else None
+
+
+def _local_loaded(path: Path, dtype: str) -> Optional[int]:
+    """What one safetensors file on this machine takes loaded in `dtype`, from its header (D238);
+    None where the file or its header cannot be read."""
+    header = _local_header(path)
+    return pytorch_builds.loaded_bytes(header, dtype) if header is not None else None
 
 
 def _answering(task: dict[str, Any], modular: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -220,6 +229,17 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     variant = said.get("variant")
     if variant is not None and variant not in pytorch_builds.VARIANTS:
         raise ValueError(f"{tag}: the variant is not one the engine takes")
+    # GPM's own 8-bit linear layers (D292): a diffusers pipeline's build, in half precision, of no variant.
+    quantized = said.get("quantized")
+    if quantized is not None:
+        if quantized not in pytorch_builds.QUANTIZED:
+            raise ValueError(f"{tag}: quantized is int8, or unset")
+        if tasks[task].get("library") != "diffusers":
+            raise ValueError(f"{tag}: quantized is for a diffusers pipeline's build, and {task}'s are not")
+        if said.get("dtype") not in pytorch_builds.QUANTIZED_PRECISIONS:
+            raise ValueError(f"{tag}: a quantized build loads in bfloat16 or float16")
+        if variant is not None:
+            raise ValueError(f"{tag}: a quantized build takes no variant")
     weights = said.get("weights")
     if not isinstance(weights, list) or not weights:
         raise ValueError(f"{tag}: weights are a list of pinned hub repositories")
@@ -257,8 +277,8 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     needs = said.get("needs")
     if needs is not None and (not isinstance(needs, dict) or not set(needs) <= {"card", "memory_gb"}):
         raise ValueError(f"{tag}: needs are `card` and `memory_gb`")
-    return {"task": task, "dtype": said["dtype"], "variant": variant, "hub": hub, "revision": revision,
-            "include": list(include) if include is not None else None, "memory_bytes": memory,
+    return {"task": task, "dtype": said["dtype"], "variant": variant, "quantized": quantized, "hub": hub,
+            "revision": revision, "include": list(include) if include is not None else None, "memory_bytes": memory,
             "memory_in_turns_bytes": in_turns}
 
 
@@ -318,6 +338,9 @@ class PytorchFacts:
         #: path: what it takes (None: its header was not read) and whether that was read from the
         #: file on this machine, which is preferred to the hub's once it is here.
         self._loaded: dict[tuple[str, str], dict[str, tuple[Optional[int], bool]]] = {}
+        #: How many 8-bit weights each weights file holds (D292), from its header on the hub, by its
+        #: weights directory then path — None where the hub did not give the header.
+        self._layouts: dict[str, dict[str, Optional[int]]] = {}
         self._refusals: dict[str, str] = {}
         #: The builds the last plan loads in turns (D235): their peaks are kept and reported apart.
         self._in_turns: set[str] = set()
@@ -548,16 +571,20 @@ class PytorchFacts:
                              checked: pytorch_builds.Checked) -> None:
         """Each chosen weights file's header read from the hub at the build's commit, before any
         weights move (D238) — a file whose header the hub does not give is counted at the most it may
-        take."""
+        take — and the 8-bit weights it holds (D292), whose layout is checked as it is read: a file
+        holding one not in GPM's format raises `pytorch_builds.Refused`."""
         known = self._loaded.setdefault((directory.name, spec["dtype"]), {})
+        layouts = self._layouts.setdefault(directory.name, {})
         for path in checked.files:
-            if not path.endswith(".safetensors") or path in known:
+            if not path.endswith(".safetensors") or (path in known and path in layouts):
                 continue
             try:
                 header = await modelhub.safetensors_header(spec["hub"], path, client=hub, revision=spec["revision"])
             except (httpx.HTTPError, httpx.InvalidURL, modelhub.HubRefused):
                 header = None
-            known[path] = (pytorch_builds.loaded_bytes(header, spec["dtype"]) if header is not None else None, False)
+            if path not in known:
+                known[path] = (pytorch_builds.loaded_bytes(header, spec["dtype"]) if header is not None else None, False)
+            layouts[path] = pytorch_builds.int8_layout(header) if header is not None else None
 
     def _need(self, spec: dict[str, Any], directory: Path, size: int) -> int:
         """The memory a build needs loaded (D215 (2), D219 (4), D220): the pool's figure, else D207's
@@ -784,6 +811,11 @@ class PytorchFacts:
         # counted at what it takes loaded in the build's precision, from its header (D238) — or, for
         # a build weighed in turns, by its figure in turns (D235, D262), stated or estimated (D290).
         await self._remote_loaded(hub, spec, directory, checked)
+        # Its `quantized` held to the 8-bit weights its headers show (D292), before they move.
+        layouts = self._layouts.get(directory.name, {})
+        pytorch_builds.check_quantized(spec.get("quantized"), {path: layouts.get(path) for path in checked.files
+                                                           if path.endswith(".safetensors")}, every_read=False,
+                                       modular=checked.modular is not None)
 
         def refusal() -> Optional[str]:
             need, _ = self._planned(spec, directory, checked)
@@ -814,14 +846,24 @@ class PytorchFacts:
                              for p in directory.rglob("*"))
         except OSError as exc:
             return self._refuse(tag, f"its files on this machine could not be read: {exc}")
-        key = (str(directory), spec["task"], spec["variant"], json.dumps(spec["include"]),
+        key = (str(directory), spec["task"], spec["variant"], json.dumps(spec["include"]), str(spec.get("quantized")),
                hashlib.sha256(json.dumps(listing).encode()).hexdigest())
         if key not in self._checked:
             if len(self._checked) > 256:
                 self._checked.clear()
             try:
-                self._checked[key] = pytorch_builds.check_tree(spec["task"], directory, variant=spec["variant"],
-                                                               include=spec["include"], repository=spec["hub"])
+                found = pytorch_builds.check_tree(spec["task"], directory, variant=spec["variant"],
+                                                  include=spec["include"], repository=spec["hub"])
+                # Its `quantized` held to the 8-bit weights of the files on this machine, every header
+                # read (D292).
+                layouts = {}
+                for path in found.files:
+                    if path.endswith(".safetensors"):
+                        header = _local_header(directory / path)
+                        layouts[path] = pytorch_builds.int8_layout(header) if header is not None else None
+                pytorch_builds.check_quantized(spec.get("quantized"), layouts, every_read=True,
+                                               modular=found.modular is not None)
+                self._checked[key] = found
             except pytorch_builds.Refused as no:
                 self._checked[key] = f"its files on this machine were refused before loading: {no}"
             except OSError as exc:
@@ -969,6 +1011,9 @@ class PytorchFacts:
                     builds[tag]["picture_pipeline"] = checked.picture_pipeline
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
+            if spec.get("quantized"):
+                # Its diffusers models' 8-bit linear layers, loaded by the server's own code (D292).
+                builds[tag]["quantized"] = spec["quantized"]
             if checked.modular is not None:
                 # A modular pipeline (D239): its blocks, the steps left out and the components kept.
                 builds[tag]["modular"] = checked.modular

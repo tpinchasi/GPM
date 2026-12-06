@@ -13,6 +13,11 @@ versions, never by hand: D236) — each read as the package's own resource, so i
 the archive the agent ships in too. A refusal
 is said in fixed words: nothing read from the repository is echoed but a class name or a path
 that matches a plain pattern.
+
+A build that says `quantized: int8` (D292) holds some of its linear layers' weights in GPM's own
+8-bit format inside ordinary safetensors files — no quantiser's settings, no other file type:
+`int8_layout` reads one file's header for them, and `check_quantized` holds the build's word to
+its files, before its weights move and again on the machine.
 """
 
 from __future__ import annotations
@@ -44,6 +49,10 @@ CODE_SUFFIXES = (".py", ".pyc")
 OTHER_WEIGHTS = (".msgpack", ".onnx", ".onnx_data", ".h5", ".gguf")
 #: The precision variants a build may name (D216 (2)).
 VARIANTS = ("fp16",)
+#: The quantized forms a build may name (D292): GPM's own 8-bit linear layers, `int8`.
+QUANTIZED = ("int8",)
+#: The precisions a quantized build may load in: its 8-bit weights become one of these as each layer runs.
+QUANTIZED_PRECISIONS = ("bfloat16", "float16")
 
 #: Never a class a build may name, whatever the libraries export: the generic loaders, which resolve
 #: a class from the repository's own words (D216 (3)).
@@ -294,8 +303,10 @@ def loaded_bytes(header: bytes | str, dtype: str) -> Optional[int]:
     tensor at that precision, as the libraries cast it, every other at its own type — so a file
     stored in float32 and loaded in bfloat16 counts half its size. The modules a library keeps in
     float32 whatever the precision (`_keep_in_fp32_modules`: T5's feed-forward output in float16,
-    a few norms) are counted at the precision too, within D207's working space. None where the
-    header is not one this reads: the caller then counts the file as `stored_bound` says."""
+    a few norms) are counted at the precision too, within D207's working space — as is an 8-bit
+    weight's scale (D292), held in float32: two bytes a row under, a few MB for a model of billions
+    of weights. An 8-bit weight counts a byte an element, as it is held. None where the header is
+    not one this reads: the caller then counts the file as `stored_bound` says."""
     if dtype not in PRECISION_BYTES:
         return None
     try:
@@ -320,6 +331,70 @@ def loaded_bytes(header: bytes | str, dtype: str) -> Optional[int]:
             elements *= size
         total += elements * (PRECISION_BYTES[dtype] if kind in _FLOATING else _ELEMENT_BYTES[kind])
     return total
+
+
+# --- 8-bit weights (D292) ---
+
+#: An 8-bit weight's name ends so, and its scale's is the weight's and `_scale`: `X.weight`, `X.weight_scale`.
+WEIGHT_SUFFIX = ".weight"
+SCALE_SUFFIX = "_scale"
+
+
+def int8_layout(header: bytes | str) -> Optional[int]:
+    """How many 8-bit weights one safetensors file holds in GPM's format (D292): a tensor named
+    `X.weight` of type I8, two-dimensional, with `X.weight_scale` in the same file — float32, one
+    value a row of the weight. None where the header is not one this reads; nothing else in the
+    file is looked at (another I8 tensor is loaded as the library loads it). Raises `Refused`, in
+    fixed words, where an I8 weight is not two-dimensional or its scale is missing or not that shape."""
+    try:
+        parsed = json.loads(header)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(parsed, dict) or len(parsed) > MAX_TENSORS:
+        return None
+    found = 0
+    for name, tensor in parsed.items():
+        if name == "__metadata__" or not isinstance(tensor, dict):
+            continue
+        if tensor.get("dtype") != "I8" or not isinstance(name, str) or not name.endswith(WEIGHT_SUFFIX):
+            continue
+        shape = tensor.get("shape")
+        if not (isinstance(shape, list) and len(shape) == 2 and all(type(n) is int and n > 0 for n in shape)):
+            raise Refused(f"the 8-bit weight {shown(name, _PLAIN_PATH)} is not two-dimensional")
+        scale = parsed.get(name + SCALE_SUFFIX)
+        if not isinstance(scale, dict):
+            raise Refused(f"the 8-bit weight {shown(name, _PLAIN_PATH)} has no scale beside it in its file")
+        if scale.get("dtype") != "F32" or scale.get("shape") != [shape[0]]:
+            raise Refused(f"the scale of the 8-bit weight {shown(name, _PLAIN_PATH)} is not float32 with one value a row")
+        found += 1
+    return found
+
+
+def check_quantized(quantized: Optional[str], layouts: Mapping[str, Optional[int]], *, every_read: bool,
+                    modular: bool = False) -> None:
+    """Whether a build's `quantized` agrees with its files (D292), from each weights file's
+    `int8_layout` by path: a build that does not say `int8` holds no 8-bit weight; one that says it
+    holds at least one, and is a pipeline of `model_index.json` — a modular pipeline's (D239) is
+    loaded by the library's own blocks, which take no 8-bit layer. Before its weights move, a file
+    whose header the hub did not give is not counted against it; on the machine (`every_read`),
+    such a file refuses a quantized build, whose 8-bit weights could not all be checked. Raises
+    `Refused` saying why."""
+    if quantized is not None and quantized not in QUANTIZED:
+        raise Refused("the build's quantized form is not one the engine takes (int8)")
+    if quantized is not None and modular:
+        raise Refused("its catalog entry says `quantized: int8`, and a modular pipeline's build takes no 8-bit layers")
+    eight_bit = sum(count for count in layouts.values() if count)
+    if quantized is None:
+        if eight_bit:
+            raise Refused("its files hold 8-bit weights (I8 tensors with their scales), and its catalog entry does not "
+                          "say `quantized: int8`")
+        return
+    unread = sorted(path for path, count in layouts.items() if count is None)
+    if unread and every_read:
+        raise Refused(f"the header of {shown(unread[0], _PLAIN_PATH)} could not be read, so its 8-bit weights could "
+                      "not be checked")
+    if not unread and not eight_bit:
+        raise Refused("its catalog entry says `quantized: int8`, and none of its files holds an 8-bit weight")
 
 
 #: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.

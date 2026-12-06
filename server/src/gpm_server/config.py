@@ -393,6 +393,11 @@ class Variant(BaseModel):
     task: Optional[str] = None
     dtype: Optional[Literal["float16", "bfloat16", "float32"]] = None
     variant: Optional[Literal["fp16"]] = None
+    #: A `pytorch` build of a diffusers pipeline whose files hold some of its models' linear layers
+    #: in GPM's own 8-bit format (D292): `int8`, loaded in `bfloat16` or `float16`, of no `variant`.
+    #: Its agent refuses a build whose files and this field disagree; unset is a build of no 8-bit
+    #: weights, as before.
+    quantized: Optional[Literal["int8"]] = None
     #: A `pytorch` build of a task whose builds may be loaded in turns (D235, D262): the memory it
     #: needs loaded so, in GB — the half it holds and what a request takes beside it, its text turn
     #: within it — stated by the operator in place of D207's estimate of that half and its margin
@@ -432,7 +437,7 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "memory_in_turns_gb")
+                                 "quantized", "memory_in_turns_gb")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -452,7 +457,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant", "memory_in_turns_gb") if getattr(self, k) is not None]
+        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
         if isinstance(self.weights, (PytorchWeights, list)):
@@ -498,6 +503,17 @@ class Variant(BaseModel):
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
                              "its inputs from the task (D216)")
+        if self.quantized is not None:
+            # GPM's own 8-bit linear layers (D292): a diffusers pipeline's models, made in half precision.
+            if tasks[self.task].get("library") != "diffusers":
+                raise ValueError(f"{self.tag!r}: `quantized` is for a diffusers pipeline's build (D292), and a "
+                                 f"{self.task} build is not one")
+            if self.dtype not in pytorch_builds.QUANTIZED_PRECISIONS:
+                raise ValueError(f"{self.tag!r}: a quantized build loads in bfloat16 or float16 (D292): its 8-bit "
+                                 "weights become that precision as each layer runs")
+            if self.variant is not None:
+                raise ValueError(f"{self.tag!r}: a quantized build takes no `variant` (D292): its files are of one "
+                                 "precision, the 8-bit weights beside the rest")
         if self.memory_in_turns_gb is not None and not tasks[self.task].get("in_turns"):
             raise ValueError(f"{self.tag!r}: `memory_in_turns_gb` is the memory a build needs loaded in turns (D290), "
                              f"and a {self.task} build never is")
@@ -3635,7 +3651,7 @@ class PoolConfig(BaseModel):
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
-                        variant.task, variant.dtype, variant.variant, variant.memory_in_turns_gb)
+                        variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
@@ -3692,7 +3708,7 @@ class PoolConfig(BaseModel):
                     said["needs"] = variant.needs.model_dump(exclude_none=True)
                 if variant.weights is not None:
                     said["weights"] = variant.weights_said()
-                for key in ("task", "dtype", "variant"):  # a pytorch build's (D216)
+                for key in ("task", "dtype", "variant", "quantized"):  # a pytorch build's (D216, D292)
                     if getattr(variant, key) is not None:
                         said[key] = getattr(variant, key)
                 if variant.memory_in_turns_gb is not None:

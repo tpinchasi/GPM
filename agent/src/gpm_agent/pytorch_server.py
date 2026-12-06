@@ -64,6 +64,14 @@ for the clip from the build's own loaded components — the same modules, no mem
 a pipeline that draws what reference pictures show into a new scene (D284) takes up to three of
 them, or none: each is counted as the frames its pipeline draws it as, ahead of the clip's.
 
+**A build that says `quantized: int8`** (D292) holds some of its diffusers models' linear layers in
+GPM's own 8-bit format: each such model is built empty from its `config.json` by its own concrete
+class, its 8-bit linears replaced by this server's own layer (`Int8Linear`: an int8 weight and a
+float32 scale a row, the weight made the build's precision just before each matmul and freed after),
+and every tensor read from its safetensors files one at a time onto the device — never a quantiser's
+library, never a second copy of a layer in the build's precision. The pipeline is then loaded around
+it as any build is, so a build in turns loads it so at every turn.
+
 This module imports nothing from the agent: it is copied into the private environment and run
 there with `python -I`.
 """
@@ -201,6 +209,15 @@ REMOVED_ENVIRONMENT = ("TRUST_REMOTE_CODE", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"
 #: what a repository's files say.
 _NEVER = re.compile(r"^(DiffusionPipeline|Auto(?!encoder)[A-Za-z0-9_]*|pipeline)$")
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
+
+
+#: The quantized forms a plan may name (D292) — `pytorch_builds.QUANTIZED`, held equal by a test.
+QUANTIZED_FORMS = ("int8",)
+#: An 8-bit weight's name ends so, and its scale's is the weight's and `_scale` (D292).
+INT8_WEIGHT_SUFFIX = ".weight"
+INT8_SCALE_SUFFIX = "_scale"
+#: The longest safetensors header the server reads for 8-bit weights, as the agent's check reads.
+MAX_HEADER_BYTES = 16 * 2**20
 
 
 #: Libraries no environment that runs a build may hold (D218): code fetched at run time, quantisers,
@@ -844,10 +861,153 @@ class TorchRuntime:
         return self.torch.inference_mode()
 
 
+def int8_layout_of(folder: str) -> dict[str, tuple[int, int]]:
+    """The 8-bit weights a component's folder holds in GPM's format (D292), by name, each with its
+    rows and columns — read from its safetensors files' headers with the standard library alone. An
+    I8 weight that is not two-dimensional, or whose float32 scale of one value a row is not beside
+    it in its file, is the build's fault; the agent refused such files before they loaded."""
+    found: dict[str, tuple[int, int]] = {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if not name.endswith(".safetensors") or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as handle:
+            length = int.from_bytes(handle.read(8), "little")
+            if not 0 < length <= MAX_HEADER_BYTES:
+                raise ModelFault(f"the header of {name} could not be read, so its 8-bit weights could not be found")
+            try:
+                header = json.loads(handle.read(length))
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                raise ModelFault(f"the header of {name} could not be read, so its 8-bit weights could not be found") from None
+        if not isinstance(header, dict):
+            raise ModelFault(f"the header of {name} could not be read, so its 8-bit weights could not be found")
+        for key, tensor in header.items():
+            if key == "__metadata__" or not isinstance(tensor, dict) or tensor.get("dtype") != "I8" \
+                    or not key.endswith(INT8_WEIGHT_SUFFIX):
+                continue
+            shape, scale = tensor.get("shape"), header.get(key + INT8_SCALE_SUFFIX)
+            if not (isinstance(shape, list) and len(shape) == 2 and all(type(n) is int and n > 0 for n in shape)) \
+                    or not isinstance(scale, dict) or scale.get("dtype") != "F32" or scale.get("shape") != [shape[0]]:
+                raise ModelFault(f"the 8-bit weight {key[:100]} is not in the engine's format (D292)")
+            found[key] = (shape[0], shape[1])
+    return found
+
+
+def _int8_linear(torch: Any) -> Any:
+    """GPM's 8-bit linear layer (D292), a class of this server's own code: its weight int8 and its
+    scale float32, one value a row — both buffers, so nothing casts them as a model is moved — and
+    its bias, where it has one, in the build's precision. Each call makes the weight the input's
+    precision and scales it in place (the product at float32, written in that precision), runs the
+    matmul and frees it: what a layer holds is a byte a weight, and what a call takes beside is one
+    layer's weight in the input's precision."""
+
+    class Int8Linear(torch.nn.Module):
+        def __init__(self, in_features: int, out_features: int, bias: bool, dtype: Any) -> None:
+            super().__init__()
+            self.in_features, self.out_features = in_features, out_features
+            self.register_buffer("weight", torch.empty((out_features, in_features), dtype=torch.int8, device="meta"))
+            self.register_buffer("weight_scale", torch.empty((out_features,), dtype=torch.float32, device="meta"))
+            if bias:
+                self.bias = torch.nn.Parameter(torch.empty(out_features, dtype=dtype, device="meta"),
+                                               requires_grad=False)
+            else:
+                self.register_parameter("bias", None)
+
+        def forward(self, x: Any) -> Any:
+            weight = self.weight.to(x.dtype)
+            weight.mul_(self.weight_scale[:, None])
+            return torch.nn.functional.linear(x, weight, self.bias)
+
+        def extra_repr(self) -> str:
+            return f"in_features={self.in_features}, out_features={self.out_features}, int8"
+
+    return Int8Linear
+
+
+def load_int8_model(model_class: Any, folder: str, dtype: Any, runtime: Any) -> Any:
+    """One diffusers model of a build that says `quantized: int8` (D292), from its folder: its
+    `config.json` read by its own class and the model built from it with no weights (on the meta
+    device, by accelerate, which the engine's set holds), each linear layer its files hold 8-bit
+    replaced by `Int8Linear`, and every tensor of its safetensors files read one at a time and put on
+    the device — floating ones in the build's precision, or in float32 where the model keeps a module
+    so (its `_keep_in_fp32_modules`, as diffusers loads it); a scale in float32; anything else as
+    stored. Refused where a tensor in its files is not the model's or its shape, where one the model
+    has is left out, or where an 8-bit weight is not one of its linear layers."""
+    import accelerate
+    import torch
+    from safetensors import safe_open
+
+    what = os.path.basename(folder)
+    layout = int8_layout_of(folder)
+    config = model_class.load_config(folder, local_files_only=True)
+    if isinstance(config, tuple):
+        config = config[0]
+    if not isinstance(config, dict) or config.get("_class_name") not in (None, model_class.__name__):
+        raise ModelFault(f"the config of {what} names another class than the one checked")
+    with accelerate.init_empty_weights():
+        model = model_class.from_config(config)
+    linear = _int8_linear(torch)
+    for key, (rows, columns) in layout.items():
+        parent_name, _, child = key[:-len(INT8_WEIGHT_SUFFIX)].rpartition(".")
+        try:
+            parent = model.get_submodule(parent_name) if parent_name else model
+        except AttributeError:
+            parent = None
+        old = getattr(parent, child, None) if parent is not None else None
+        if not isinstance(old, torch.nn.Linear) or (old.out_features, old.in_features) != (rows, columns):
+            raise ModelFault(f"the 8-bit weight {key[:100]} is not one of the model's linear layers")
+        setattr(parent, child, linear(columns, rows, old.bias is not None, dtype))
+    keep = list(getattr(model_class, "_keep_in_fp32_modules", None) or ())
+    own = model.state_dict(keep_vars=True)
+    seen: set[str] = set()
+    unexpected: list[str] = []
+    with torch.no_grad():
+        for name in sorted(n for n in os.listdir(folder) if n.endswith(".safetensors")):
+            with safe_open(os.path.join(folder, name), framework="pt", device="cpu") as handle:
+                for key in handle.keys():
+                    target = own.get(key)
+                    if target is None:
+                        unexpected.append(key)
+                        continue
+                    tensor = handle.get_tensor(key)
+                    if tuple(tensor.shape) != tuple(target.shape):
+                        raise ModelFault(f"{what}'s weight {key[:100]} is not the shape the model's is")
+                    if key in layout:
+                        made = tensor  # int8, as its layout says
+                    elif key.endswith(INT8_SCALE_SUFFIX) and key[:-len(INT8_SCALE_SUFFIX)] in layout:
+                        made = tensor.to(torch.float32)
+                    elif torch.is_floating_point(tensor):
+                        made = tensor.to(torch.float32 if any(m in key.split(".") for m in keep) else dtype)
+                    else:
+                        made = tensor
+                    made = made.to(runtime.device)
+                    module_name, _, leaf = key.rpartition(".")
+                    module = model.get_submodule(module_name) if module_name else model
+                    if leaf in module._parameters:
+                        module._parameters[leaf] = torch.nn.Parameter(made, requires_grad=False)
+                    else:
+                        module._buffers[leaf] = made
+                    seen.add(key)
+                    del tensor, made
+    if unexpected:
+        raise ModelFault(f"{what}'s weights hold {len(unexpected)} the model does not have, {unexpected[0][:100]} first")
+    missing = [key for key in own if key not in seen]
+    if missing:
+        raise ModelFault(f"{what}'s weights leave out {len(missing)} of the model's, {missing[0][:100]} first")
+    left = [n for n, t in (*model.named_parameters(), *model.named_buffers()) if t.is_meta]
+    if left:
+        raise ModelFault(f"{what} left {len(left)} of the model's tensors unloaded, {left[0][:100]} first")
+    model.to(runtime.device)  # the buffers the model makes itself, not in its files, made on the processor
+    model.eval()
+    return model
+
+
 def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> Any:
     """A text-to-image build, loaded on the device by its own concrete classes only — those its plan
     names, which the agent found among what the libraries ship (D236) — without the
-    components named in `leave_out`, which the pipeline is given as None (D235)."""
+    components named in `leave_out`, which the pipeline is given as None (D235). A build that says
+    `quantized: int8` has each diffusers model whose files hold 8-bit weights loaded first by
+    `load_int8_model` and handed to the pipeline (D292)."""
     import diffusers
     import transformers
 
@@ -862,11 +1022,24 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
         raise ModelFault("model_index.json names another pipeline than the one checked")
     dtype = runtime.dtype(entry["dtype"])
     variant = entry.get("variant")
+    quantized = entry.get("quantized")
     components: dict[str, Any] = {}
     for key, value in index.items():
-        if key.startswith("_") or not isinstance(value, list) or len(value) != 2 or value[0] != "transformers":
+        if key.startswith("_") or not isinstance(value, list) or len(value) != 2 or key in leave_out:
             continue
-        if key in leave_out:
+        folder = os.path.join(path, key)
+        if (quantized and value[0] in ("diffusers", "transformers") and _IDENTIFIER.match(key)
+                and os.path.isdir(folder) and int8_layout_of(folder)):
+            if value[0] != "diffusers":
+                raise ModelFault(f"the component {key} holds 8-bit weights; only a diffusers model is loaded so (D292)")
+            class_name = value[1]
+            model_class = getattr(diffusers, class_name, None) if isinstance(class_name, str) else None
+            if (class_name not in allowed.get("diffusers", ()) or _NEVER.match(class_name)
+                    or not isinstance(model_class, type) or not issubclass(model_class, diffusers.ModelMixin)):
+                raise ModelFault(f"the component class {class_name} is not a model this server loads 8-bit")
+            components[key] = load_int8_model(model_class, folder, dtype, runtime)
+            continue
+        if value[0] != "transformers":
             continue
         class_name = value[1]
         if class_name not in allowed.get("transformers", ()) or _NEVER.match(class_name):
@@ -2574,6 +2747,11 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     if entry["task"] == TEXT_TO_VIDEO and entry.get("reference_pictures") and name not in CLIP_REFERENCES:
         # Only a pipeline this server counts and hands reference pictures to for a clip (D284).
         raise ModelFault(f"{tag}: not a pipeline this server hands reference pictures to for a clip")
+    quantized = entry.get("quantized")
+    if quantized is not None and (quantized not in QUANTIZED_FORMS or entry["task"] == SPEECH_TASK
+                                  or entry.get("modular") is not None):
+        # GPM's own 8-bit layers (D292): a pipeline's diffusers models, loaded by this server's own code.
+        raise ModelFault(f"{tag}: not a build this server loads 8-bit (quantized: int8, a pipeline of model_index.json)")
     if name in ENCODED_BY and not entry.get("turns"):
         # Loaded whole, its own pipeline would encode its prompts, which needs a library the engine's
         # set does not carry (D284): every prompt of such a build goes through its text half.
@@ -2788,7 +2966,7 @@ def _sized_with(by_pixels: dict[int, int], whole: int, pixels: Optional[int], re
 #: What makes a build the one it is, loaded the way it is: the fields of its plan entry a figure
 #: measured of it depends on. A field the plan gains later — what a request may ask of the build —
 #: is no part of it, so a new ability never makes a machine forget what it measured (D243).
-_IDENTITY_FIELDS = ("path", "task", "dtype", "variant", "pipeline", "classes", "modular", "turns")
+_IDENTITY_FIELDS = ("path", "task", "dtype", "variant", "pipeline", "classes", "modular", "turns", "quantized")
 
 
 def _identity(entry: dict[str, Any]) -> str:

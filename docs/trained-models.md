@@ -266,7 +266,7 @@ hosts:
 
 **What happens.** The agent reads the repository's JSON files at that commit and checks them
 before any weights move: a repository with Python files, pickle-only weights, custom code
-(`auto_map`), a quantised build (`quantization_config`), a pipeline or class the engine's libraries
+(`auto_map`), a quantiser's build (`quantization_config`), a pipeline or class the engine's libraries
 do not ship, or a generic loader (`Auto*`) is refused there, saying why. Any pipeline diffusers
 registers for text to image is accepted (D236) — FLUX.1 and FLUX.2, Qwen-Image, Z-Image, Stable
 Diffusion and more — with no change to GPM. Then it fetches only the safetensors, JSON and tokenizer files the task
@@ -298,6 +298,15 @@ work beside it (D290, gpm-agent 0.53.0). A figure too low lets the Mac's memory 
 until a run measures the model. Nothing is offloaded to the processor: on a Mac that keeps a
 second copy. Your reserve (`reserve_memory_gb`, by default a fifth of memory) is the dial: with
 SDXL's 18 GB and a 10.3 GB reserve, it loads only while the Mac has about 28 GB free.
+
+**A model too large even in turns** may be served as an **8-bit build** (D292, gpm-agent 0.54.0):
+its transformer's block linear layers held a byte a weight, about half the memory. Make the copy once
+with `tools/pytorch-int8`, run with an installed engine's Python on a pinned copy of the pipeline
+(`"<engine>/venv/bin/python" -I tools/pytorch-int8 <the pipeline at its commit> <a new folder>
+--repository owner/name --revision <its commit>`), publish the folder as a repository of its own,
+and catalogue it with `quantized: int8` beside `dtype: bfloat16` (or `float16`). The agent refuses
+a build whose files and field disagree, before any weights move. Measured on a 14B video model's
+real layers: about 1% error on each layer's output, at the same speed as half precision on a Mac.
 
 **What an app sends** is what the [live-check image
 server](../examples/live-checks/text-to-image-server/server.py) takes — `prompt` (required, up to

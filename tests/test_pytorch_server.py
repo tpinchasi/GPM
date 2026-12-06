@@ -447,6 +447,14 @@ def stand_in_libraries(monkeypatch, calls):
     class DiffusionPipeline(StableDiffusionXLPipeline):
         pass
 
+    class ModelMixin:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            raise AssertionError("a diffusers model is the pipeline's to load, or the 8-bit loader's (D292)")
+
+    class UNet2DConditionModel(ModelMixin):
+        pass
+
     transformers = types.ModuleType("transformers")
     transformers.PreTrainedModel = PreTrainedModel
     transformers.CLIPTextModel = CLIPTextModel
@@ -455,6 +463,8 @@ def stand_in_libraries(monkeypatch, calls):
     diffusers = types.ModuleType("diffusers")
     diffusers.StableDiffusionXLPipeline = StableDiffusionXLPipeline
     diffusers.DiffusionPipeline = DiffusionPipeline
+    diffusers.ModelMixin = ModelMixin
+    diffusers.UNet2DConditionModel = UNet2DConditionModel
     monkeypatch.setitem(sys.modules, "transformers", transformers)
     monkeypatch.setitem(sys.modules, "diffusers", diffusers)
 
@@ -522,6 +532,132 @@ def test_the_loader_refuses_a_model_index_naming_another_pipeline_or_an_unlisted
     (tmp_path / "model_index.json").write_text(json.dumps({**INDEX, "text_encoder": ["transformers", "AutoModel"]}))
     with pytest.raises(ModelFault, match="AutoModel is not one this task loads"):
         pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path)}, Runtime())
+
+
+# --- a build of GPM's own 8-bit linear layers (D292) ---
+#
+# `Int8Linear` and `load_int8_model` need PyTorch, which the suite never imports: what is read here
+# is which components the loader hands them, and the server's own reading of the format.
+
+
+def weights_file(tensors: dict) -> bytes:
+    """A safetensors file of these (dtype, shape) tensors, its data zeros."""
+    sizes = {"I8": 1, "F32": 4, "BF16": 2, "F16": 2}
+    header, offset = {}, 0
+    for name, (dtype, shape) in tensors.items():
+        length = sizes[dtype]
+        for n in shape:
+            length *= n
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + length]}
+        offset += length
+    raw = json.dumps(header).encode()
+    return len(raw).to_bytes(8, "little") + raw + b"\0" * offset
+
+
+EIGHT_BIT = {"down.0.proj.weight": ("I8", [32, 64]), "down.0.proj.weight_scale": ("F32", [32]),
+             "down.0.proj.bias": ("F16", [32]), "conv_in.weight": ("F16", [8, 4, 3, 3])}
+
+
+def quantized_build(tmp_path, monkeypatch, *, quantized="int8"):
+    """An SDXL-shaped build whose unet holds an 8-bit layer, the libraries stood in for and
+    `load_int8_model` recording what it was handed."""
+    calls, int8 = [], []
+    stand_in_libraries(monkeypatch, calls)
+    (tmp_path / "model_index.json").write_text(json.dumps(INDEX))
+    for folder, tensors in (("unet", EIGHT_BIT), ("vae", {"decoder.weight": ("F16", [8, 8])}),
+                            ("text_encoder", {"embed.weight": ("F16", [8, 8])})):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "diffusion_pytorch_model.safetensors").write_bytes(weights_file(tensors))
+        (tmp_path / folder / "config.json").write_text("{}")
+
+    def load_int8_model(model_class, folder, dtype, runtime):
+        int8.append((model_class.__name__, folder, dtype))
+        return f"8-bit {model_class.__name__}"
+
+    monkeypatch.setattr(pytorch_server, "load_int8_model", load_int8_model)
+    built = {**entry("a", GB), "path": str(tmp_path), **({"quantized": quantized} if quantized else {})}
+    return built, calls, int8
+
+
+def test_a_quantized_builds_diffusers_model_holding_8bit_weights_is_loaded_by_the_servers_own_code(
+        tmp_path, monkeypatch):
+    built, calls, int8 = quantized_build(tmp_path, monkeypatch)
+    pytorch_server.load_pipeline(built, Runtime())
+    assert int8 == [("UNet2DConditionModel", str(tmp_path / "unet"), "float16")], \
+        "only the model whose files hold 8-bit weights, in the build's precision"
+    _, _, kwargs = next(c for c in calls if c[0] == "StableDiffusionXLPipeline")
+    assert kwargs["unet"] == "8-bit UNet2DConditionModel" and "vae" not in kwargs, \
+        "handed to the pipeline as its component; the rest it loads itself as before"
+    assert kwargs["trust_remote_code"] is False and kwargs["use_safetensors"] is True
+
+
+def test_the_8bit_loader_is_not_used_for_a_build_that_does_not_say_it_or_for_a_component_left_out(
+        tmp_path, monkeypatch):
+    built, calls, int8 = quantized_build(tmp_path, monkeypatch, quantized=None)
+    pytorch_server.load_pipeline(built, Runtime())
+    assert int8 == [] and "unet" not in calls[-1][2], "a build that does not say int8 loads as it always did"
+    (tmp_path / "turns").mkdir()
+    built, calls, int8 = quantized_build(tmp_path / "turns", monkeypatch)
+    pytorch_server.load_pipeline(built, Runtime(), leave_out=("unet",))
+    assert int8 == [] and calls[-1][2]["unet"] is None, "a turn without the model loads none of it"
+
+
+def test_a_quantized_build_whose_transformers_component_or_unlisted_model_holds_8bit_weights_is_refused(
+        tmp_path, monkeypatch):
+    built, _, int8 = quantized_build(tmp_path, monkeypatch)
+    (tmp_path / "text_encoder" / "diffusion_pytorch_model.safetensors").write_bytes(weights_file(EIGHT_BIT))
+    with pytest.raises(ModelFault, match="the component text_encoder holds 8-bit weights; only a diffusers model"):
+        pytorch_server.load_pipeline(built, Runtime())
+    (tmp_path / "text_encoder" / "diffusion_pytorch_model.safetensors").write_bytes(
+        weights_file({"embed.weight": ("F16", [8, 8])}))
+    unlisted = {**built, "classes": {**CLASSES, "diffusers": [c for c in CLASSES["diffusers"]
+                                                              if c != "UNet2DConditionModel"]}}
+    with pytest.raises(ModelFault, match="UNet2DConditionModel is not a model this server loads 8-bit"):
+        pytorch_server.load_pipeline(unlisted, Runtime())
+    assert int8 == []
+
+
+def test_the_server_reads_the_8bit_format_from_headers_alone(tmp_path):
+    (tmp_path / "a.safetensors").write_bytes(weights_file(
+        {**EIGHT_BIT, "codes.weight": ("BF16", [4, 4]), "table": ("I8", [16])}))
+    (tmp_path / "config.json").write_text("{}")
+    assert pytorch_server.int8_layout_of(str(tmp_path)) == {"down.0.proj.weight": (32, 64)}, \
+        "an I8 tensor not named as a weight is not one of the format's"
+    (tmp_path / "b.safetensors").write_bytes(weights_file({"up.weight": ("I8", [16, 8])}))
+    with pytest.raises(ModelFault, match="the 8-bit weight up.weight is not in the engine's format"):
+        pytorch_server.int8_layout_of(str(tmp_path))
+    (tmp_path / "b.safetensors").write_bytes(weights_file({"up.weight": ("I8", [16, 8]),
+                                                           "up.weight_scale": ("F32", [8])}))
+    with pytest.raises(ModelFault, match="not in the engine's format"):
+        pytorch_server.int8_layout_of(str(tmp_path))
+    (tmp_path / "b.safetensors").write_bytes(b"\xff" * 16)
+    with pytest.raises(ModelFault, match="the header of b.safetensors could not be read"):
+        pytorch_server.int8_layout_of(str(tmp_path))
+
+
+def test_a_plan_entry_says_int8_only_for_a_pipeline_of_model_index_json():
+    from fakes.speech import speech_entry
+
+    assert pytorch_server._checked_entry("a", entry("a", GB, quantized="int8"))["quantized"] == "int8"
+    for bad in ("int4", True, 8):
+        with pytest.raises(ModelFault, match="not a build this server loads 8-bit"):
+            pytorch_server._checked_entry("a", entry("a", GB, quantized=bad))
+    for other in (speech_entry(quantized="int8"),):
+        with pytest.raises(ModelFault, match="not a build this server loads 8-bit"):
+            pytorch_server._checked_entry("s", other)
+    modular = {**entry("m", GB), "pipeline": "DrawModularPipeline", "quantized": "int8",
+               "modular": {"blocks": "DrawBlocks", "drop": [], "components": {}}}
+    with pytest.raises(ModelFault, match="not a build this server loads 8-bit"):
+        pytorch_server._checked_entry("m", modular)
+
+
+def test_the_quantized_form_is_part_of_what_a_builds_figures_are_kept_by_and_nothing_else_changes():
+    built = entry("a", GB)
+    before = {k: built[k] for k in ("path", "task", "dtype", "variant", "pipeline", "classes") if k in built}
+    assert pytorch_server._identity(built) == hashlib.sha256(
+        json.dumps(before, sort_keys=True, default=str).encode()).hexdigest(), \
+        "a build that does not say it keeps the figures a server before D292 measured"
+    assert pytorch_server._identity({**built, "quantized": "int8"}) != pytorch_server._identity(built)
 
 
 def test_the_environment_is_offline_with_remote_code_off_before_either_library_is_imported():

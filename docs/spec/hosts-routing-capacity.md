@@ -815,6 +815,28 @@ catalog:
     weights: { hub: owner/vace-model, revision: <the commit, 40 hex digits> }
     memory_in_turns_gb: 37.5          # its video half held, and a clip's work beside it
   ```
+- **`quantized`** is optional (D292): `int8` says the build's files hold some of its diffusers
+  models' linear layers in GPM's own 8-bit format — `X.weight` of type I8 `[out, in]` with
+  `X.weight_scale`, float32, one value a row, beside it in the same file; no quantiser's settings,
+  no other file type — which the agent's own server loads by its own code (host-agent §2.1), at about
+  half a half-precision build's memory. Only on a `pytorch` build of a diffusers task (`text-to-image`,
+  `text-to-video`), with `dtype` `bfloat16` or `float16` and no `variant`; elsewhere it is refused, and
+  two entries naming one build must say the same. The pool sends it to the agent as `quantized`; the
+  agent refuses a build whose files and field disagree — 8-bit weights without the field, the field
+  with none, or one not in the format — from the hub's headers before any weights move and from the
+  files on the machine before they load. The files are made once, outside the pool, by
+  `tools/pytorch-int8` from a pinned copy of the pipeline (the linear layers of the model's repeated
+  blocks, per row), published as a repository of their own and catalogued by its commit. Needs
+  gpm-agent 0.54.0 on the host: an older agent refuses the set's declarations.
+
+  ```yaml
+  - tag: clips-8bit
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    quantized: int8                   # its transformer's block linears in 8-bit
+    weights: { hub: owner/video-model-int8, revision: <the commit, 40 hex digits> }
+  ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
   this release the pool does not call it yet: it is what the console's card (D217) will run when a

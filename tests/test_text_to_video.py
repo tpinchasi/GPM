@@ -740,9 +740,9 @@ def test_a_clip_runs_to_its_tasks_deadline_never_past_what_the_request_says():
     made, _ = server(deadline_s=600.0)
     made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
     clip, pic = made.builds["clip"], made.builds["pic"]
-    assert made._deadline_s(clip, None) == 4 * 3600, "its task's own, not the server's 600 s"
+    assert made._deadline_s(clip, None) == 24 * 3600, "its task's own, not the server's 600 s"
     assert made._deadline_s(clip, 3600) == 3600, "the job's, where shorter"
-    assert made._deadline_s(clip, 10 * 3600) == 4 * 3600, "never longer than its task's"
+    assert made._deadline_s(clip, 30 * 3600) == 24 * 3600, "never longer than its task's"
     assert made._deadline_s(pic, None) == 600 and made._deadline_s(pic, 30) == 30
     for bad in (0, -1, True, "3600", float("nan")):
         with pytest.raises(BadInput, match="deadline_s"):
@@ -1279,7 +1279,8 @@ def test_the_run_a_job_asks_of_a_clip_build_is_its_tasks_deadline_or_max_run_s_w
     the task names, which is what the engine stops at."""
     clip = types.SimpleNamespace(engine="pytorch", task="text-to-video")
     assert videos.run_seconds(clip, VideoJobsConfig()) == 4 * 3600
-    assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=8 * 3600)) == 4 * 3600, "the task's own is the most"
+    assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=8 * 3600)) == 8 * 3600, "the pool's, where shorter (D293)"
+    assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=7 * 86400)) == 24 * 3600, "the task's own is the most"
     assert videos.run_seconds(clip, VideoJobsConfig(max_run_s=1800)) == 1800
     assert videos.run_seconds(types.SimpleNamespace(engine="container", task=None),
                               VideoJobsConfig(max_run_s=8 * 3600)) == 8 * 3600
