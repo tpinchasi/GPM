@@ -5,9 +5,11 @@ A version is a private Python environment with exactly the wheels of one set —
 libraries the tasks load with (diffusers, transformers, safetensors, accelerate) and what their
 classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kernels`, `bitsandbytes`, a quantiser
 or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
-GPM's release by `tools/pytorch-lock`; this release carries them for Apple-silicon Macs (PyTorch's
-Metal backend, MPS) only. An owner may instead give the agent a Python of their own
-(`engine_binary`) with those libraries in it.
+GPM's release by `tools/pytorch-lock`: for Apple-silicon Macs (PyTorch's Metal backend, MPS), and
+for Linux on x86_64 and aarch64 with an NVIDIA card (CUDA 13, its libraries as wheels too), the
+same libraries at the same versions as the Mac's (D2xx). This release installs the Mac's only
+(`INSTALLED_ON`). An owner may instead give the agent a Python of their own (`engine_binary`) with
+those libraries in it.
 
 A version is named by its PyTorch version, or that and a fourth number where its set was revised after
 a release carried it (D240). Nothing is fetched before the machine is found able to
@@ -53,6 +55,10 @@ from .vllm_install import (
 )
 
 SETS_DIR = Path(__file__).parent / "pytorch_sets"
+#: The systems the agent installs PyTorch on: a set for any other is never taken. The sets carried
+#: for Linux are not yet installed: that waits for the checks of a machine's glibc, NVIDIA card
+#: and driver before anything is fetched.
+INSTALLED_ON = frozenset({"macos"})
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
@@ -73,18 +79,25 @@ IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('vo
 class PytorchSet:
     torch: str
     python: str
-    #: "macos" so far.
+    #: "macos" or "linux".
     system: str
-    #: "aarch64" so far.
+    #: "aarch64" on a Mac; "x86_64" or "aarch64" on Linux.
     platform: str
-    #: "mps" so far.
+    #: "mps" on a Mac, "cuda" on Linux.
     accelerator: str
     requirements: str
     size_bytes: int
+    #: The oldest macOS a Mac set's wheels run on.
     macos: Optional[str] = None
     #: The engine version it installs as: its PyTorch version, or that and a fourth number where
     #: the set was revised after a release carried it (D240) — so a machine upgrades to it.
     release: str = ""
+    #: A Linux set's: the oldest glibc every wheel in it runs on (its manylinux level), the least
+    #: NVIDIA driver its CUDA needs, as `nvidia-smi` prints a version, and the CUDA runtime it
+    #: holds (D2xx). None on a Mac set, and in a set written before they were.
+    glibc: Optional[str] = None
+    driver_floor: Optional[str] = None
+    cuda_runtime: Optional[str] = None
 
     @property
     def version(self) -> str:
@@ -92,12 +105,16 @@ class PytorchSet:
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "PytorchSet":
+        def said(key: str) -> Optional[str]:
+            value = data.get(key)
+            return str(value) if value is not None else None
+
         return cls(
             torch=str(data["torch"]), python=str(data["python"]), system=str(data["system"]),
             platform=str(data["platform"]), accelerator=str(data["accelerator"]),
             requirements=str(data["requirements"]), size_bytes=int(data["size_bytes"]),
-            macos=str(data["macos"]) if data.get("macos") is not None else None,
-            release=_release_of(data),
+            macos=said("macos"), release=_release_of(data),
+            glibc=said("glibc"), driver_floor=said("driver_floor"), cuda_runtime=said("cuda_runtime"),
         )
 
 
@@ -194,7 +211,7 @@ class PytorchSource:
     # --- versions ---
 
     def _carried(self) -> list[PytorchSet]:
-        return list(load_sets() if self.sets is None else self.sets)
+        return [s for s in (load_sets() if self.sets is None else self.sets) if s.system in INSTALLED_ON]
 
     def _mine(self) -> list[PytorchSet]:
         version_key = _installs().version_key

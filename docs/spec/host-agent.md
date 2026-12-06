@@ -781,7 +781,13 @@ a clip's encoder, D264) — with what those depend on — and the **model packag
 its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3), each without the
 dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
 **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
-refuses a resolution that pulls one in. A version is kept only if its interpreter imports torch,
+refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with
+CUDA 13 (D2xx): from PyPI alone, CUDA's libraries as wheels, at the oldest glibc every wheel is
+published for, with the least NVIDIA driver the set's CUDA runtime needs written in (`glibc`,
+`cuda_runtime`, `driver_floor`). Each is held to the Mac set of its release and Python
+(`--keep-versions-from macos-aarch64-mps`): the libraries at that set's versions, and every package
+the two hold alike at the version there — so `pytorch_classes.json` (D236) holds on both. The agent
+carries them and does not install them yet. A version is kept only if its interpreter imports torch,
 diffusers, transformers, safetensors and Pillow — and torchvision, PyAV, `voxcpm.model.voxcpm2`
 and `audioseal.builder` where its set holds them — and says the version. It is refused, saying why,
 before anything is fetched, on anything but an Apple-silicon Mac with the set's macOS; `latest` is

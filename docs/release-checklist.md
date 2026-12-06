@@ -144,13 +144,17 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       longer supported. The sets ship inside the agent: the release carries them, and a machine's
       `latest` is the newest of them.
 
-- [ ] **The `pytorch` engine's locked sets** (D216, D218): for the PyTorch version the agent
-      supports, run `tools/pytorch-lock <version>` (`uv` on PATH; it reads PyPI and installs nothing).
-      It writes one set for each Python 3.11–3.14 for an Apple-silicon Mac, from PyPI as it stood when
-      the run began, or none if any fails — including a resolution that pulls in `kernels`,
-      `bitsandbytes`, `peft` or a quantiser, which it refuses. Read its summary (each set's diffusers
-      and transformers versions and size) before committing `agent/src/gpm_agent/pytorch_sets/`, and
-      remove the sets of a version no longer supported. **Where diffusers or transformers moved**, run
+- [ ] **The `pytorch` engine's locked sets** (D216, D218, D2xx): for the PyTorch version the agent
+      supports, run `tools/pytorch-lock <version> --target macos-aarch64-mps` (`uv` on PATH; it reads
+      PyPI and installs nothing), then `tools/pytorch-lock <version> --keep-versions-from
+      macos-aarch64-mps` — with the same `--release` for a revised set — for Linux on x86_64 and
+      aarch64 with CUDA, each held to the Mac set of its release and Python. Each run writes one set
+      for each Python 3.11–3.14 and target, from PyPI as it stood when the run began, or none if any
+      fails — including a resolution that pulls in `kernels`, `bitsandbytes`, `peft` or a quantiser,
+      a Linux set whose CUDA is not 13, and a version the Mac set pins with no wheel for Linux, which
+      it refuses. Read its summary (each set's libraries' versions and size, and a Linux set's glibc,
+      CUDA and driver floor) before committing `agent/src/gpm_agent/pytorch_sets/`, and remove the
+      sets of a version no longer supported. **Where diffusers or transformers moved**, run
       `tools/pytorch-classes` with the Python of an engine of the new versions (D236): it rewrites
       `pytorch_classes.json` in both packages from what the libraries ship, and a test refuses the
       file until it is run.

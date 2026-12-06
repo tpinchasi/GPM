@@ -6,14 +6,30 @@ its sha256, for one Python minor version, one system and processor, and one acce
 release runs this for each PyTorch version it supports and commits what it writes
 (docs/release-checklist.md):
 
-    tools/pytorch-lock 2.9.1
+    tools/pytorch-lock 2.9.1 --target macos-aarch64-mps
+    tools/pytorch-lock 2.9.1 --keep-versions-from macos-aarch64-mps
     tools/pytorch-lock 2.9.1 --python 3.12 --target macos-aarch64-mps
 
 One file per target and Python, `agent/src/gpm_agent/pytorch_sets/pytorch-<version>-py<python>-<target>.json`.
 The targets, so far:
 
 - `macos-aarch64-mps` — PyTorch with its Metal backend (MPS), for an Apple-silicon Mac's GPU, from
-  PyPI. Linux with CUDA, and Windows from PyTorch's own index, come later (S20 stages 8 and 10).
+  PyPI;
+- `linux-x86_64-cuda`, `linux-aarch64-cuda` — PyTorch with CUDA 13, for a Linux machine with an
+  NVIDIA card, from PyPI alone: PyTorch's Linux wheels there carry CUDA's libraries as wheels too
+  (`cuda-toolkit`, `nvidia-*`), so a machine needs nothing but the NVIDIA driver. Resolved at the
+  oldest glibc every wheel is published for, as vllm-lock's are, with the least driver the set's
+  CUDA needs written in (`cuda_runtime` → `DRIVER_FLOORS`). Another CUDA major is refused
+  (`CUDA_MAJOR`).
+
+Windows, from PyTorch's own index, comes later (S20 stage 10).
+
+**One release is one stack on every system** (D2xx): a release's sets for Linux are made after its
+Mac sets, with `--keep-versions-from macos-aarch64-mps` — each held to the Mac set of the same
+release and Python: its libraries pinned to that set's, and every package the two hold alike at
+the version there (uv's constraints, which add no package one system does not need). So the class
+list read from the libraries (`pytorch_classes.json`, D236) holds for each. A version the other
+target's set pins with no wheel for this one refuses the set.
 
 What a set holds is D218's list: PyTorch, the libraries the tasks load with (diffusers,
 transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
@@ -64,10 +80,18 @@ V = ONNX.V
 LockFailed = V.LockFailed
 
 PYTHONS = ("3.11", "3.12", "3.13", "3.14")
-#: Each target: the system, the processor, the accelerator, and the oldest system it is for.
+#: Each target: the system, the processor, the accelerator, and the levels of the system a
+#: resolution is tried at, oldest first — for a Mac, the oldest macOS it is for; for Linux, the
+#: glibc (manylinux) levels vllm-lock tries, a set resolved at the first every wheel is published for.
 TARGETS = {
-    "macos-aarch64-mps": ("macos", "aarch64", "mps", "14.0"),
+    "macos-aarch64-mps": ("macos", "aarch64", "mps", ("14.0",)),
+    "linux-x86_64-cuda": ("linux", "x86_64", "cuda", V.LEVELS),
+    "linux-aarch64-cuda": ("linux", "aarch64", "cuda", V.LEVELS),
 }
+#: The CUDA major a Linux set is for (D2xx): PyPI's PyTorch wheels for Linux carry CUDA 13 — no
+#: CUDA 12 build of 2.15.0 exists — and the agent holds a card to CUDA 13's own floor, compute
+#: capability 7.5. A resolution with another CUDA is refused: another major is a decision of its own.
+CUDA_MAJOR = 13
 #: What a set asks of PyPI beside PyTorch itself (D218): the tasks' libraries, and what their
 #: classes need — scipy for the schedulers' beta sigmas, sentencepiece and protobuf for the T5
 #: tokenizer, Pillow for pictures — and torchvision, PyTorch's own, which transformers' video
@@ -127,22 +151,38 @@ def forbidden_in(pins: dict[str, Any]) -> list[str]:
 def lock(version: str, python: str, target: str, *, compile: Callable[..., str] = ONNX.uv_compile_for,
          files: Callable[[str, str], list[dict[str, Any]]] = V.pypi_files, index: str = V.INDEX,
          exclude_newer: Optional[str] = None, workers: int = 8, release: Optional[str] = None,
-         keep: Optional[dict[str, str]] = None) -> dict[str, Any]:
+         keep: Optional[dict[str, str]] = None, matching: Optional[dict[str, str]] = None,
+         matching_target: Optional[str] = None) -> dict[str, Any]:
     """One set. `release` is the engine version it installs as, where a version's set changes
     after a release carried it — the PyTorch version and a fourth number (`2.15.0.1`), so a
     machine upgrades to it as to a newer version (D240); `keep` pins libraries to the versions
     given — every package of the set it revises, which uv is asked for as pins — so the change is
-    only what was added."""
+    only what was added. `matching` is every package of the same release's set for another target
+    (`matching_target`), by its version: the set's libraries are pinned to that set's, and every
+    package the two hold alike is held to the version there — uv's constraints, which add no
+    package this target does not need — so one release is one stack on every system (D2xx)."""
     if not V.VERSION.fullmatch(version):
         raise LockFailed(f"{version!r} is not a version of digits and dots, which the agent names a directory by")
     release = release or version
     if release != version and not re.fullmatch(re.escape(version) + r"\.[1-9]\d{0,3}", release):
         raise LockFailed(f"{release!r} is not {version} with a fourth number, as a set's revision is named")
-    system, processor, accelerator, level = TARGETS[target]
+    system, processor, accelerator, levels = TARGETS[target]
     keep = {V.normalized(name): pinned for name, pinned in (keep or {}).items()}
+    matching = {V.normalized(name): pinned for name, pinned in (matching or {}).items()}
+    if keep and matching:
+        raise LockFailed("a set keeps the versions of its own target's set or of another target's, not both")
+    other = f"the {matching_target or 'other'} set it is held to"
+    if matching:
+        if matching.get("torch") != version:
+            raise LockFailed(f"{other} is not of PyTorch {version}")
+        absent = [name for name in (*ALSO, *PACKAGES) if V.normalized(name) not in matching]
+        if absent:
+            raise LockFailed(f"{other} holds no {', '.join(absent)}")
     requirements = [f"torch=={version}", *(f"{name}=={pinned}" for name, pinned in sorted(keep.items()) if name != "torch"),
-                    *(name for name in ALSO if V.normalized(name) not in keep),
+                    *(f"{name}=={matching[V.normalized(name)]}" if matching else name
+                      for name in ALSO if V.normalized(name) not in keep),
                     *(f"{name}=={pinned}" for name, (pinned, _) in sorted(PACKAGES.items()) if V.normalized(name) not in keep)]
+    constraints = tuple(f"{name}=={pinned}" for name, pinned in sorted(matching.items()))
     left_out = {V.normalized(n) for _, without in PACKAGES.values() for n in without}
     # A revision keeps what was there (D240): a kept pin a package leaves out, or a package kept at
     # another version than it is admitted at, would move it silently.
@@ -154,11 +194,23 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     if moved:
         raise LockFailed(f"the set being revised holds {', '.join(moved)} at another version than it is admitted at; "
                          "a package's new version is not a revision that keeps versions")
-    try:
-        compiled = compile(requirements, python, system, processor, level, index, exclude_newer,
-                           overrides=overrides_for(PACKAGES))
-    except LockFailed as no:
-        raise LockFailed(f"{requirements} do not resolve for Python {python} on {target}: {no}") from no
+    moved = sorted(name for name, (pinned, _) in PACKAGES.items() if matching.get(V.normalized(name), pinned) != pinned)
+    if moved:
+        raise LockFailed(f"{other} holds {', '.join(moved)} at another version than it is admitted at")
+    tried = []
+    for level in levels:
+        try:
+            compiled = compile(requirements, python, system, processor, level, index, exclude_newer,
+                               overrides=overrides_for(PACKAGES), constraints=constraints)
+            break
+        except LockFailed as no:
+            tried.append((level, str(no)))
+    else:
+        held = f", every version of {other} held" if matching else ""
+        if len(tried) == 1:
+            raise LockFailed(f"{requirements} do not resolve for Python {python} on {target}{held}: {tried[0][1]}")
+        said = "\n  ".join(f"{system_named(system)} {level}: {no.splitlines()[-1] if no else no}" for level, no in tried)
+        raise LockFailed(f"{requirements} do not resolve for Python {python} on {target}{held}:\n  {said}")
     pins = V.parse_compiled(compiled)
     if pins.get("torch", ("",))[0] != version:
         raise LockFailed(f"uv's resolution does not pin torch=={version}")
@@ -172,7 +224,12 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     kept_out = sorted(name for name in pins if V.normalized(name) in left_out)
     if kept_out:
         raise LockFailed(f"the resolution holds {', '.join(kept_out)}, which a package's unused dependencies leave out")
-    preference = ONNX.macos_tags(python, level)
+    # uv's constraints hold this already; said in the tool's own words should a resolver not.
+    strayed = sorted(f"{name} {pins[name][0]} (not {matching[name]})" for name in pins
+                     if name in matching and pins[name][0] != matching[name])
+    if strayed:
+        raise LockFailed(f"the resolution for Python {python} on {target} moves {', '.join(strayed)} from {other}")
+    preference = ONNX.macos_tags(python, level) if system == "macos" else V.supported_tags(python, processor, level)
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         listed = dict(zip(pins, pool.map(lambda name: files(name, pins[name][0]), pins)))  # noqa: B905 - both come from `pins`; the tool runs on an older Python too
     chosen, size = [], 0
@@ -180,20 +237,39 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
         pinned, digests = pins[name]
         wheel = V.choose_wheel(listed[name], preference)
         if wheel is None:
-            raise LockFailed(f"{name} {pinned} has no wheel for Python {python} on {target}")
+            at = f" with glibc {level}" if system == "linux" else ""
+            raise LockFailed(f"{name} {pinned} has no wheel for Python {python} on {target}{at}")
         if wheel["sha256"] not in digests:
             raise LockFailed(f"{wheel['filename']}'s digest on PyPI is not one uv listed for {name} {pinned}")
         if not isinstance(wheel["size"], int):
             raise LockFailed(f"PyPI gives no size for {wheel['filename']}")
         chosen.append((name, pinned, wheel["sha256"]))
         size += wheel["size"]
+    locked: dict[str, Any] = {
+        "torch": version, "release": release, "python": python, "system": system, "platform": processor,
+        "accelerator": accelerator,
+    }
+    if system == "macos":
+        locked["macos"] = level
+    else:
+        locked["glibc"] = level
+    if accelerator == "cuda":
+        major, runtime = V.cuda_runtime(pins)
+        if major != CUDA_MAJOR:
+            raise LockFailed(f"the set's CUDA is {runtime} (CUDA {major}); the sets are for CUDA {CUDA_MAJOR}, whose "
+                             "floor of compute capability the agent holds a card to: another major is a decision of its own")
+        locked["driver_floor"], locked["cuda_runtime"] = V.DRIVER_FLOORS[major], runtime
     return {
-        "torch": version, "release": release, "python": python, "system": system, "platform": processor, "accelerator": accelerator,
-        "macos": level, "index": index, "wheels": len(chosen), "size_bytes": size,
+        **locked, "index": index, "wheels": len(chosen), "size_bytes": size,
         # The versions of what the tasks load with, for the record and the agent's facts.
         "versions": {name: pins[V.normalized(name)][0] for name in ("torch", *ALSO, *PACKAGES)},
         "requirements": V.requirements_text(chosen),
     }
+
+
+def system_named(system: str) -> str:
+    """What a target's level is a version of, for a refusal's words."""
+    return "glibc" if system == "linux" else "macOS"
 
 
 def kept_versions(sets_dir: Path, version: str, python: str, target: str) -> dict[str, str]:
@@ -213,6 +289,17 @@ def kept_versions(sets_dir: Path, version: str, python: str, target: str) -> dic
     return {name: pinned for name, (pinned, _) in V.parse_compiled(locked["requirements"]).items()}
 
 
+def matched_versions(sets_dir: Path, release: str, python: str, target: str) -> dict[str, str]:
+    """Every package the set of this release for this Python and another target holds, by its
+    pinned version — what the release's set for a new target is held to (D2xx)."""
+    system, processor, accelerator, _ = TARGETS[target]
+    path = sets_dir / f"pytorch-{release}-py{python}-{system}-{processor}-{accelerator}.json"
+    if not path.is_file():
+        raise LockFailed(f"there is no set of PyTorch {release} for Python {python} on {target} to hold the new sets to")
+    locked = json.loads(path.read_text())
+    return {name: pinned for name, (pinned, _) in V.parse_compiled(locked["requirements"]).items()}
+
+
 def file_name(locked: dict[str, Any]) -> str:
     return (f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-"
             f"{locked['system']}-{locked['platform']}-{locked['accelerator']}.json")
@@ -224,15 +311,24 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     parser = argparse.ArgumentParser(prog="pytorch-lock", description=__doc__.splitlines()[0])
     parser.add_argument("version", help="the PyTorch version, e.g. 2.9.1")
     parser.add_argument("--python", nargs="+", default=list(PYTHONS))
-    parser.add_argument("--target", nargs="+", default=list(TARGETS), choices=list(TARGETS))
+    parser.add_argument("--target", nargs="+", choices=list(TARGETS),
+                        help="the targets to make sets for (default: every one, but the one --keep-versions-from names)")
     parser.add_argument("--out", type=Path, default=SETS_DIR)
     parser.add_argument("--release", help="the engine version the sets install as, for a revised set: the "
                         "PyTorch version and a fourth number (2.15.0.1) (D240)")
     parser.add_argument("--keep-versions", action="store_true", help="pin each library to the version the "
                         "PyTorch version's sets already hold, so only what was added changes")
+    parser.add_argument("--keep-versions-from", choices=list(TARGETS), metavar="TARGET", help="hold each set to "
+                        "the same release's set for TARGET and the same Python: its libraries pinned to that set's, "
+                        "every package both hold at the version there (D2xx)")
     args = parser.parse_args(argv)
     if args.keep_versions and not args.release:
         parser.error("--keep-versions makes a revised set: name its --release (the PyTorch version and a fourth number)")
+    if args.keep_versions and args.keep_versions_from:
+        parser.error("--keep-versions keeps each target's own versions, --keep-versions-from another target's: one or the other")
+    targets = args.target or [target for target in TARGETS if target != args.keep_versions_from]
+    if args.keep_versions_from in targets:
+        parser.error("--keep-versions-from names the target the sets are held to, not one of those made")
     for python in args.python:
         if not re.fullmatch(r"3\.\d{1,2}", python):
             parser.error(f"{python!r} is not a Python minor version such as 3.12")
@@ -248,11 +344,14 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     print(f"PyTorch {args.version}: resolving from {V.INDEX} as it stood at {moment}", file=sys.stderr, flush=True)
     made = []
     try:
-        for target in args.target:
+        for target in targets:
             for python in args.python:
                 keep = kept_versions(args.out, args.version, python, target) if args.keep_versions else None
+                matching = (matched_versions(args.out, args.release or args.version, python, args.keep_versions_from)
+                            if args.keep_versions_from else None)
                 made.append(lock(args.version, python, target, compile=compile, files=cached, exclude_newer=moment,
-                                 release=args.release, keep=keep))
+                                 release=args.release, keep=keep, matching=matching,
+                                 matching_target=args.keep_versions_from))
     except LockFailed as no:
         print(f"pytorch-lock: {no}", file=sys.stderr)
         return 1
@@ -270,7 +369,9 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
         path = args.out / file_name(locked)
         path.write_text(json.dumps(locked, indent=2) + "\n")
         said = ", ".join(f"{name} {version}" for name, version in locked["versions"].items())
-        print(f"{path.name}: {locked['wheels']} wheels, {locked['size_bytes'] / 1e6:.0f} MB ({said})")
+        cuda = (f", glibc {locked['glibc']}, CUDA {locked['cuda_runtime']}, driver {locked['driver_floor']} or later"
+                if locked["accelerator"] == "cuda" else "")
+        print(f"{path.name}: {locked['wheels']} wheels, {locked['size_bytes'] / 1e6:.0f} MB{cuda} ({said})")
     print(f"{len(made)} sets in {args.out}, from PyPI as it stood at {moment}")
     return 0
 
