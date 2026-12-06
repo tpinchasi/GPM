@@ -227,6 +227,30 @@ def size_on_disk(models_dir: str | Path, tag: str) -> Optional[int]:
     return total or None
 
 
+#: The layer of a manifest that is the model's weights — the file a runner is started on.
+MODEL_LAYER = "application/vnd.ollama.image.model"
+_BLOB_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def model_file(models_dir: str | Path, tag: str) -> Optional[Path]:
+    """Where `tag`'s weights are in the store — `blobs/sha256-<hex>`, by its manifest's model layer
+    (D288) — or None where its manifest cannot be read or names no one model layer. `/api/ps`'s
+    `digest` is the manifest's, not this file's."""
+    path = manifest_path(models_dir, tag)
+    if path is None:
+        return None
+    try:
+        manifest = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    layers = manifest.get("layers") if isinstance(manifest, dict) else None
+    digests = [layer.get("digest") for layer in (layers if isinstance(layers, list) else []) if isinstance(layer, dict)
+               and layer.get("mediaType") == MODEL_LAYER and isinstance(layer.get("digest"), str)]
+    if len(digests) != 1 or not _BLOB_DIGEST.fullmatch(digests[0]):
+        return None
+    return Path(models_dir).expanduser() / "blobs" / digests[0].replace(":", "-", 1)
+
+
 def tags_on_disk(models_dir: str | Path) -> list[str]:
     """Every model in the store, by tag as Ollama names it — what a machine the pool rents holds,
     since nothing but the pool's models is put there."""
@@ -435,6 +459,12 @@ class OllamaCards:
             return (len(copies) == len(layout["servers"]) and all(copy.ours(fresh=fresh) for copy in copies)
                     and self._router().ours(fresh=fresh))
         return self.single.ours(fresh=fresh)
+
+    def pid(self) -> Optional[int]:
+        """The one server's process, where this agent runs it — None with a server per card, whose
+        runners are found by their files alone (D288)."""
+        layout = self.recorded()
+        return None if layout and layout["servers"] else self.single.pid()
 
     def running_version(self) -> Optional[str]:
         layout = self.recorded()

@@ -267,17 +267,22 @@ supervisor — never the router — frees the room:
 - **What it unloads.** Models a sibling holds loaded that are `on_demand` there (D272), on a host
   with no request in flight through the router, and that the supervisor did not see loaded within
   `make_room.recently_loaded_s` (120 s) — least recently used first, by the request log and the
-  load the supervisor saw, until the size its engine reported freed covers the shortfall, and at
-  most `make_room.max_unloads` (4) of them. Each is asked of its agent through `POST
-  /models/unload` (host-agent §7), which refuses again whatever is pinned, busy or not of the
+  load the supervisor saw, until the size its agent answered freed covers the shortfall, and at
+  most `make_room.max_unloads` (4) of them. An Ollama agent counts a model at its runner's physical
+  footprint on a Mac, and elsewhere at its size on disk where Ollama's own figure is under half of
+  it (host-agent §3, D288); a model whose agent answered
+  no figure counts what its last facts said, and one with neither counts nothing. Each is asked of
+  its agent through `POST /models/unload` (host-agent §7), which refuses again whatever is pinned, busy or not of the
   host's set. Nothing is deleted from disk: the model loads again on its next request.
 - **Limits.** One round per refusal; after a round on a machine, none there for
   `make_room.cooldown_s` (60 s), so the refused app's retries do not start another; a refusal older
   than `make_room.refusal_max_age_s` (120 s) when first read is left alone.
 - **What is said.** Each unload is an event, `model_unloaded_for_room`, naming the model, its size,
   when it was last used and the refusal it was for (host, time, tag, shortfall), and the same line
-  in the supervisor's log; a round that frees less than the shortfall says what it left loaded and
-  why (`room_not_made`: pinned, busy, loaded just now, or an engine that cannot unload one model
+  in the supervisor's log — where the size is not the engine's own figure the line says which it
+  is, its runner's physical footprint or its size on disk because its engine said under half of it,
+  and the event carries `freed_from` (`footprint` or `disk`, D288); a round that
+  frees less than the shortfall says what it left loaded and why (`room_not_made`: pinned, busy, loaded just now, or an engine that cannot unload one model
   alone).
 
 **Timing.** The `pytorch` server writes its refusal only after waiting up to 30 s for room (D222);
@@ -490,8 +495,14 @@ model set. **Parked hosts are tried first** (§8).
    The whole directory is still refreshed only when `refresh_hours` says. Each host agent reports
    every build's digest and, where loaded, what its engine says it takes in memory. The pool
    keeps one row per build and digest (`build_measurements`), with the most memory any host was
-   seen to take for it. A measured memory figure replaces
-   the estimate for that model in the card memory below. Where the library shows another digest
+   seen to take for it. Only the engine's own figure is kept (D288): `reported_bytes` where the agent
+   says which figure it counted (`size_from`), else `size_bytes` — never a Mac runner's physical
+   footprint, which leaves out the weights it maps from the file and a card must hold, nor a size on
+   disk the agent raised a figure to. Nor is an Ollama figure under half the build's size on disk,
+   which leaves the weights out — that build is sized by the estimate — and such a figure kept
+   before is dropped at the build's next report. A figure of half the files or more stays kept beside
+   a raised one. A
+   measured memory figure replaces the estimate for that model in the card memory below. Where the library shows another digest
    for the tag (pushed again), the measurement is set aside until a host holds the new build.
 
    **What the next host holds sets the least card and disk searched for (D111).** The pool

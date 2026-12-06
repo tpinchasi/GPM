@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
+from .engines import SIZE_FROM as FREED_FROM
 from .engines import EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
 
 log = logging.getLogger("gpm_agent")
@@ -311,6 +312,8 @@ class ModelWork:
         except (EngineRefused, httpx.HTTPError) as exc:
             raise Refused(502, "engine_refused", str(exc) or type(exc).__name__) from exc
         return {"tag": tag, "unloaded": bool(done.get("unloaded")), "freed_bytes": done.get("freed_bytes"),
+                # Which figure that is, where the engine's own may be short (Ollama, D288).
+                **({"freed_from": done["freed_from"]} if done.get("freed_from") in FREED_FROM else {}),
                 **({"detail": str(done["detail"])[:300]} if done.get("detail") else {})}
 
     async def snapshot(self) -> dict[str, Any]:

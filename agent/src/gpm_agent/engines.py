@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import facts as machine_facts
-from . import modelhub, ollama_cards, vllm_state
+from . import modelhub, ollama_cards, runner_memory, vllm_state
 from . import volume as model_volume
 from .whisper_cpp import WhisperCppFacts
 
@@ -46,6 +46,55 @@ def _from_the_cloud(entry: Any) -> bool:
         return True
     return cloud_tag(entry.get("name") or entry.get("model"))
 
+
+def sizes_on_disk(on_disk: Any) -> dict[str, int]:
+    """Each model's size on disk as Ollama's `/api/tags` says it, by name and by digest."""
+    found: dict[str, int] = {}
+    for entry in on_disk if isinstance(on_disk, list) else []:
+        size = entry.get("size") if isinstance(entry, dict) else None
+        if type(size) is int and size > 0:
+            for key in (entry.get("name"), entry.get("digest")):
+                if isinstance(key, str) and key:
+                    found.setdefault(key, size)
+    return found
+
+
+#: Below this share of a model's size on disk, Ollama's figure for it is taken to leave its weights
+#: out (D288). Seen under 0.40.21: its `llama-server` runner said 6% and 12% of two builds' files;
+#: its own runner said 60% of a file it does not hold whole, and was right.
+OLLAMA_SHORT_SHARE = 0.5
+#: The figures a loaded model is counted from (D288), furthest from the engine's own first.
+SIZE_FROM = ("footprint", "disk", "engine")
+
+
+def counted_size(
+    entry: dict[str, Any], on_disk: dict[str, int], footprint: Optional[int] = None, *, floor: bool = True,
+) -> tuple[Optional[int], str]:
+    """What one loaded model is counted as holding, and which figure that is (D288):
+
+    - `footprint` — its runner's physical footprint, read from the system where one was (a Mac);
+    - `disk` — its size on disk (`/api/tags`), where `floor` allows it and Ollama's own figure is
+      under half of that or absent: Ollama's `llama-server` runner leaves the weights out of its
+      figure for some builds, and where a card has memory of its own a model holding its weights
+      holds about its files;
+    - `engine` — Ollama's own (`/api/ps` `size`), otherwise; or nothing.
+
+    No floor on a Mac (`floor` false there): its weights are mapped from the file and given back to
+    whoever needs memory, so the files overcount what unloading it frees; without a footprint read,
+    Ollama's figure is taken as said. A figure of half the files or more is taken as said anywhere:
+    a runner may rightly hold less than a file it does not load whole. A raised figure is still short
+    of the memory its context takes beyond the weights."""
+    if type(footprint) is int and footprint > 0:
+        return footprint, "footprint"
+    reported = entry.get("size")
+    reported = reported if type(reported) is int and reported > 0 else None
+    disk = next((on_disk[key] for key in (entry.get("name"), entry.get("digest"))
+                 if isinstance(key, str) and key in on_disk), None)
+    if floor and disk is not None and (reported is None or reported < disk * OLLAMA_SHORT_SHARE):
+        return disk, "disk"
+    return reported, "engine"
+
+
 class OllamaFacts:
     name = "ollama"
     #: This engine fetches through its own API, so there is nothing to fetch with until it runs.
@@ -65,6 +114,30 @@ class OllamaFacts:
         self.settings = settings
         #: Where each tag's blobs came from on this host, by tag (D139), as for vLLM.
         self.sources: dict[str, tuple[model_volume.Report, float]] = {}
+        #: Where a loaded model's runner is read for what it holds — the system's answers on a Mac
+        #: (D288) — or None, where Ollama's figure and the size on disk are all there is.
+        self.runners: Optional[runner_memory.Runners] = runner_memory.for_this_system()
+        #: The server this agent runs, where it runs one: its process is the runners' parent.
+        self.server: Any = None
+
+    def use_installer(self, installer: Any) -> None:
+        """Know the server `installer` runs (D288): its runners are looked for among its children."""
+        self.server = getattr(installer, "server", None)
+
+    def _footprints(self, tags: list[str]) -> dict[str, int]:
+        """By tag, what the one runner holding each of `tags` holds, read from the system (D288) —
+        none where nothing is read here (not a Mac), or the store or the runner is not found. A read
+        that fails in any way finds none: the facts and an unload go on with Ollama's figures."""
+        models = getattr(self.settings, "models_path", None)
+        if self.runners is None or not isinstance(models, str) or not models or not tags:
+            return {}
+        try:
+            blobs = {tag: path for tag in tags if (path := ollama_cards.model_file(models, tag)) is not None}
+            pid = getattr(self.server, "pid", None)
+            parent = pid() if callable(pid) else None
+            return runner_memory.footprints(self.runners, blobs, parent=parent)
+        except Exception:  # noqa: BLE001 - never more than a figure not read
+            return {}
 
     def copies(self) -> list[str]:
         """The servers this machine runs one per card, by URL — the first is pulled through, each
@@ -102,6 +175,9 @@ class OllamaFacts:
         # its own, and none is on this machine.
         on_disk = [m for m in on_disk if not _from_the_cloud(m)]
         loaded = [m for m in loaded if not _from_the_cloud(m)]
+        disk_sizes = sizes_on_disk(on_disk)
+        held = sorted({m["name"] for m in loaded if isinstance(m.get("name"), str) and m["name"]})
+        footprints = await asyncio.to_thread(self._footprints, held) if self.runners is not None else {}
         return {
             "name": self.name,
             "answers": True,
@@ -112,18 +188,24 @@ class OllamaFacts:
                 key=lambda m: m["tag"],
             ),
             "models_loaded": sorted(m.get("name") for m in loaded if m.get("name")),
-            # What each loaded model takes in memory, as the engine says — weights, cache and
-            # working space at the context it was loaded with. The pool keeps it by digest and
-            # sizes the next machine for that build from it (D207).
+            # What each loaded model takes in memory — weights, cache and working space at the
+            # context it was loaded with — and which figure that is (D288): its runner's physical
+            # footprint on a Mac, else the engine's own, raised to its size on disk where the engine
+            # says under half of that. `reported_bytes` is the engine's own figure, which the pool
+            # keeps by digest and sizes the next machine for that build from (D207).
             "models_loaded_sizes": sorted(
-                ({"tag": m.get("name"), "digest": m.get("digest"), "size_bytes": m.get("size"),
-                  "vram_bytes": m.get("size_vram"), "context": m.get("context_length")}
-                 for m in loaded if m.get("name")),
+                (self._loaded_size(m, disk_sizes, footprints.get(m["name"])) for m in loaded if m.get("name")),
                 key=lambda m: m["tag"],
             ),
             **({"model_sources": _sources_fact(self.sources)} if self.sources else {}),
             **per_card,
         }
+
+    def _loaded_size(self, entry: dict[str, Any], disk_sizes: dict[str, int], footprint: Optional[int]) -> dict[str, Any]:
+        size, source = counted_size(entry, disk_sizes, footprint, floor=self.runners is None)
+        return {"tag": entry.get("name"), "digest": entry.get("digest"), "size_bytes": size, "size_from": source,
+                "reported_bytes": entry.get("size"), "vram_bytes": entry.get("size_vram"),
+                "context": entry.get("context_length")}
 
     async def _per_card(self, client: httpx.AsyncClient) -> dict[str, Any]:
         """`layout` — the cards, how many servers, and why — and `copies`, what each server holds,
@@ -333,12 +415,31 @@ class OllamaFacts:
             if expires[:4].isdigit() and int(expires[:4]) >= OLLAMA_FOR_EVER_YEAR:
                 raise UnloadRefused("model_pinned", f"Ollama holds {tag} loaded for ever (keep_alive -1); "
                                     "this agent unloads only what is held on demand")
-        freed = 0
+        # Each server's copy counted as the facts count it (D288), and said which figure that is:
+        # its runner read before it is let go, while it still runs. The one runner found is a
+        # copy's only where one server holds it. The files' sizes are asked only where they count.
+        disk_sizes = await self._sizes_on_disk(client) if self.runners is None else {}
+        found = await asyncio.to_thread(self._footprints, [tag]) if self.runners is not None and len(held) == 1 else {}
+        freed, sources = 0, set()
         for url, entry in held:
             await self._release_now(client, url, tag)
-            size = entry.get("size")
-            freed += size if type(size) is int and size > 0 else 0
-        return {"unloaded": True, "freed_bytes": freed or None}
+            size, source = counted_size(entry, disk_sizes, found.get(tag), floor=self.runners is None)
+            freed += size or 0
+            if size is not None:
+                sources.add(source)
+        # Where copies were counted from different figures, the one furthest from Ollama's own.
+        said = next((source for source in SIZE_FROM if source in sources), None)
+        return {"unloaded": True, "freed_bytes": freed or None, **({"freed_from": said} if freed and said else {})}
+
+    async def _sizes_on_disk(self, client: httpx.AsyncClient) -> dict[str, int]:
+        """Each model's size on disk, from the first server where there are several (they share one
+        store); none where the engine does not say in time — the unload goes ahead on its own figures."""
+        first = (self.copies() or [""])[0]
+        try:
+            listed = (await client.get(f"{first}/api/tags", timeout=COPY_LOOK_S)).raise_for_status().json()
+            return sizes_on_disk(listed.get("models"))
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return {}
 
     async def _release_now(self, client: httpx.AsyncClient, url: str, tag: str) -> None:
         body = {"model": tag, "keep_alive": 0}

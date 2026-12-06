@@ -227,9 +227,11 @@ def answered(body: dict) -> httpx.Response:
 class Servers:
     """Two Ollama servers, one per card, each holding what it is told."""
 
-    def __init__(self, loaded=(("small:1",), ("small:1",)), down=()):
+    def __init__(self, loaded=(("small:1",), ("small:1",)), down=(), reported=10):
         self.loaded = [list(models) for models in loaded]
         self.down = set(down)
+        #: What `/api/ps` says each loaded model takes; `small:1` is 10 bytes on disk (D288).
+        self.reported = reported
         self.seen: list[tuple[int, str, bytes]] = []
 
     def transport(self) -> httpx.MockTransport:
@@ -245,7 +247,8 @@ class Servers:
                 return httpx.Response(200, json={"models": [{"name": "small:1", "size": 10}, {"name": "big:1"}]})
             if path == "/api/ps":
                 return httpx.Response(200, json={"models": [
-                    {"name": name, "size": 10, "size_vram": 10 if card == 0 else 4} for name in self.loaded[card]]})
+                    {"name": name, "size": self.reported, "size_vram": self.reported if card == 0 else 4}
+                    for name in self.loaded[card]]})
             if path == "/api/show":
                 return httpx.Response(200, json={"capabilities": ["completion"], "from_card": card})
             return answered({"served_by_card": card})
@@ -471,6 +474,20 @@ async def test_a_pin_held_by_one_server_is_still_released(tmp_path, router_up):
         await work._task
     assert servers.loaded == [[], []]
     assert work.pinned_by_agent == set()
+
+
+async def test_each_servers_copy_unloaded_is_counted_at_the_models_size_on_disk_where_it_says_under_half(
+        tmp_path, router_up):
+    """A model held on both cards, each server saying 4 bytes of a model of 10 on disk (D288): each
+    copy holds the model whole, so each is counted at its files, and the answer says so."""
+    servers = Servers(loaded=(("small:1",), ("small:1",)), reported=4)
+    facts, client = facts_with_servers(tmp_path, servers)
+    async with client:
+        done = await facts.unload(client, "small:1")
+    assert done == {"unloaded": True, "freed_bytes": 20, "freed_from": "disk"}
+    assert servers.loaded == [[], []]
+    tags_asked = [card for card, path, _ in servers.seen if path == "/api/tags"]
+    assert tags_asked == [0], "the files' sizes are asked once, of the first server: the store is theirs together"
 
 
 async def test_one_server_is_worked_with_as_before(tmp_path):

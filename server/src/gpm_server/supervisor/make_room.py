@@ -34,6 +34,12 @@ LAST_USE_LOOKBACK_S = 7 * 86400.0
 FIRST_LOOK_ROWS = 10_000
 #: The most refusals one look reads; any more are read at the next.
 REFUSALS_PER_LOOK = 50
+#: A figure an unload's answer may say it counted instead of its engine's own (an Ollama agent,
+#: D288), as the event says it.
+COUNTED_FROM = {
+    "footprint": "its runner's physical footprint",
+    "disk": "its size on disk: its engine said less",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -253,10 +259,15 @@ class RoomMaker:
             given = answer.get("freed_bytes")
             amount = given if type(given) is int and given >= 0 else candidate.size_bytes
             freed += amount or 0
+            # Which figure that is, where not its engine's own (an Ollama agent, D288).
+            source = answer.get("freed_from") if type(given) is int else None
+            source = source if isinstance(source, str) and source in COUNTED_FROM else None
             record = {"host_id": candidate.host_id, "tag": candidate.tag, "freed_bytes": amount,
+                      **({"freed_from": source} if source else {}),
                       "refusal": refusal.row_id, "refused_host": refusal.host_id}
             unloaded.append(record)
-            summary = (f"host {candidate.host_id}: unloaded {candidate.tag} ({_gb(amount)}, last used "
+            counted = f"{_gb(amount)}, {COUNTED_FROM[source]}" if source else _gb(amount)
+            summary = (f"host {candidate.host_id}: unloaded {candidate.tag} ({counted}, last used "
                        f"{_ago(now - candidate.last_used)} ago) {why}")
             log.info(summary)
             self.events.record("model_unloaded_for_room", summary, host_id=candidate.host_id,

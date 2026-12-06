@@ -251,6 +251,14 @@ class OllamaServer:
         record = self._current()
         return record is not None and self._alive(record, fresh=fresh)
 
+    def pid(self) -> Optional[int]:
+        """The process number recorded for the server this agent started, while a process has it —
+        the parent of the runners it starts, one per loaded model (D288) — else None. Not checked
+        to be the server: a number gone to another program has no runner of this store's files
+        among its children, and so finds none."""
+        record = self._current()
+        return record["pid"] if record is not None and host_platform.alive(record["pid"], os_name=self.os_name) else None
+
     def running_version(self) -> Optional[str]:
         record = self._current()
         return record.get("version") if record is not None and self._alive(record) else None
