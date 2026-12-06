@@ -1,4 +1,4 @@
-"""The pool's own PyTorch server on one NVIDIA card (D2yy): its runtime chosen, the card's memory
+"""The pool's own PyTorch server on one NVIDIA card (D295): its runtime chosen, the card's memory
 as the budget and what is available, PyTorch held to the card less the reserve, a clip's frames
 counted against the machine's own memory apart from the card, and bfloat16 refused on a card below
 compute capability 8.0.
@@ -269,6 +269,22 @@ def test_a_run_that_did_not_begin_alone_resets_no_peak_and_keeps_no_figure():
     made.predict("a", mac.BIG, mac.never_gone)
     made._end(other)
     assert ("reset_peak", 0) not in calls and made.builds["a"].peak < 15 * GB
+
+
+def test_a_run_begun_beside_another_reads_no_peak_left_from_an_older_runs_reset():
+    """From review: once a run alone has reset the peak, one begun beside another must not read the
+    peak since that older reset — what is held now stands for it, so nothing can over-count."""
+    made, runtime, _ = card_server()
+    made.apply_plan(mac.plan(reserve=1 * GB, a=mac.entry("a", 10 * GB, pinned=True, size=9 * GB, grows=6 * GB)))
+    made.predict("a", mac.BIG, mac.never_gone)  # alone: the peak reset, 15 GB reached
+    assert runtime.torch.cuda.max_memory_reserved(0) == 15 * GB
+    with made._state:
+        other = made._begin()
+        beside = made._begin()
+    made._from_here(beside)
+    assert runtime.peak() == runtime.allocated() == runtime.torch.cuda.reserved
+    made._end(beside)
+    made._end(other)
 
 
 def test_where_the_peak_cannot_be_reset_the_figure_held_at_the_end_is_read_as_before():

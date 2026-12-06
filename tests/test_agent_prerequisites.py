@@ -458,7 +458,7 @@ def test_auto_installs_what_the_engine_it_would_choose_here_needs_and_says_why_n
     assert "Nothing to install for ollama" in out
 
 
-# --- PyTorch on Linux with an NVIDIA card, where the agent installs it (D2xx) ---
+# --- PyTorch on Linux with an NVIDIA card, where the agent installs it (D294) ---
 
 TORCH_SETS = tuple(
     PytorchSet(torch="2.15.0", python=python, system=system, platform=processor, accelerator=accelerator,
@@ -519,6 +519,8 @@ def test_one_card_pytorch_runs_on_is_enough_and_the_others_are_said_as_not_used(
     assert report.still_needed == [] and dict(report.present)["nvidia card"].endswith(
         "— CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUDA_DEVICE_ORDER is not PCI_BUS_ID: the server "
         "is not pinned, and runs on the card CUDA puts first")
+    # Not pinned, the card found is said as one that runs the set, not as the one used.
+    assert dict(report.present)["nvidia card"].startswith("NVIDIA RTX A6000 (8.6), card 1, runs it")
     empty = dataclasses.replace(TORCH_HERE, visible="")
     report = prerequisites.ensure(a_machine("Linux", ("apt-get",), runner), engine="pytorch", install_engines=True,
                                   admin=True, pytorch=empty)

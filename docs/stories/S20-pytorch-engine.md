@@ -354,12 +354,12 @@ protection the Mac check called for first, and needs nothing of one agent per ma
    of the machine, `gpm-agent merge`.
 7. **The card** (D217).
 8. **Linux with an NVIDIA card; rented machines** from each provider's image line (D216 (6)):
-   1. the locked sets for Linux, CUDA 13 from PyPI alone, held to the Mac's (D2xx);
+   1. the locked sets for Linux, CUDA 13 from PyPI alone, held to the Mac's (D294);
    2. installing them, refused before anything is fetched where the machine's glibc, or no card
       at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) with the set's driver, can
-      run them — one card is enough — and kept only where a kernel runs on that card (D2xx);
+      run them — one card is enough — and kept only where a kernel runs on that card (D294);
    3. the server and the agent on one card a machine: the card's memory as the budget, a clip's
-      frames against the machine's, bfloat16 refused below compute capability 8.0 (D2yy);
+      frames against the machine's, bfloat16 refused below compute capability 8.0 (D295);
    4. one engine server per card;
    5. a model split across cards;
    6. one clip across cards;

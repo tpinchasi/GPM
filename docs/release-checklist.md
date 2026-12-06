@@ -144,7 +144,7 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       longer supported. The sets ship inside the agent: the release carries them, and a machine's
       `latest` is the newest of them.
 
-- [ ] **The `pytorch` engine's locked sets** (D216, D218, D2xx): for the PyTorch version the agent
+- [ ] **The `pytorch` engine's locked sets** (D216, D218, D294): for the PyTorch version the agent
       supports, run `tools/pytorch-lock <version>` (`uv` on PATH; it reads PyPI and installs
       nothing), which makes the Mac's sets alone, then `tools/pytorch-lock <version>
       --keep-versions-from macos-aarch64-mps` — with the same `--release` for a revised set — for

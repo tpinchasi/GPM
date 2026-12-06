@@ -222,7 +222,7 @@ environment of its own the first time the pool names a version (`latest` by defa
 later. To use a Python of your own instead, leave `--install-engines` out and set `engine_binary`
 to a Python with `torch`, `diffusers`, `transformers` and `safetensors`.
 
-**On Linux with an NVIDIA card** (D2xx, D2yy) the same commands install PyTorch with CUDA 13 and
+**On Linux with an NVIDIA card** (D294, D295) the same commands install PyTorch with CUDA 13 and
 its libraries — about 3.2 GB on x86_64, 3.4 GB on aarch64 — where the machine has glibc 2.28 or
 later, NVIDIA's driver 580.65.06 or later, and a card PyTorch has kernels for: compute capability
 7.5 or higher on x86_64 (Turing onward), 8.0 or higher on aarch64 (Ampere onward — PyTorch builds

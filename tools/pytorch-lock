@@ -25,7 +25,7 @@ The targets, so far:
 
 Windows, from PyTorch's own index, comes later (S20 stage 10).
 
-**One release is one stack on every system** (D2xx): a release's sets for Linux are made after its
+**One release is one stack on every system** (D294): a release's sets for Linux are made after its
 Mac sets, with `--keep-versions-from macos-aarch64-mps` — each held to the Mac set of the same
 release and Python: its libraries pinned to that set's, and every package the two hold alike at
 the version there (uv's constraints, which add no package one system does not need). So the class
@@ -89,7 +89,7 @@ PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 #: is tried at, oldest first — for a Mac, the oldest macOS it is for; for Linux, the glibc
 #: (manylinux) levels vllm-lock tries, a set resolved at the first every wheel is published for —
 #: and for CUDA the least compute capability its PyTorch has kernels for, written into each set as
-#: `min_capability` (D2xx). Those are PyTorch's own: v2.15.0's `.ci/wheel/linux/build_env_setup.py`,
+#: `min_capability` (D294). Those are PyTorch's own: v2.15.0's `.ci/wheel/linux/build_env_setup.py`,
 #: `TORCH_CUDA_ARCH_LIST_TABLE`, builds CUDA 13.2's wheels for 7.5, 8.0, 8.6, 9.0, 10.0 and 12.0 on
 #: x86_64, and for 8.0, 9.0, 10.0, 11.0 and 12.0 on aarch64, with no PTX — so an aarch64 machine
 #: with a Turing card (a T4G) runs none of its kernels. Read again for each PyTorch version locked
@@ -99,7 +99,7 @@ TARGETS = {
     "linux-x86_64-cuda": ("linux", "x86_64", "cuda", V.LEVELS, (7, 5)),
     "linux-aarch64-cuda": ("linux", "aarch64", "cuda", V.LEVELS, (8, 0)),
 }
-#: The CUDA major a Linux set is for (D2xx): PyPI's PyTorch wheels for Linux carry CUDA 13 — no
+#: The CUDA major a Linux set is for (D294): PyPI's PyTorch wheels for Linux carry CUDA 13 — no
 #: CUDA 12 build of 2.15.0 exists — and the targets' floors of compute capability are read for it.
 #: A resolution with another CUDA is refused: another major is a decision of its own.
 CUDA_MAJOR = 13
@@ -171,7 +171,7 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     only what was added. `matching` is every package of the same release's set for another target
     (`matching_target`), by its version: the set's libraries are pinned to that set's, and every
     package the two hold alike is held to the version there — uv's constraints, which add no
-    package this target does not need — so one release is one stack on every system (D2xx). A
+    package this target does not need — so one release is one stack on every system (D294). A
     Linux set is always so held; a revision of one may be given both, `keep` its own earlier set's
     versions, which then hold what the other target's set does not (CUDA's packages, triton) as
     constraints too."""
@@ -185,7 +185,7 @@ def lock(version: str, python: str, target: str, *, compile: Callable[..., str] 
     matching = {V.normalized(name): pinned for name, pinned in (matching or {}).items()}
     if system == "linux" and not matching:
         raise LockFailed(f"a set for {target} is held to another target's set of its release (--keep-versions-from); "
-                         "it is never resolved on its own (D2xx)")
+                         "it is never resolved on its own (D294)")
     if keep and matching and not (system == "linux" and release != version):
         raise LockFailed("a set keeps the versions of its own target's set or of another target's, not both — but a "
                          "Linux set's revision, which keeps both")
@@ -330,7 +330,7 @@ def earlier_versions(sets_dir: Path, version: str, python: str, target: str) -> 
 
 def matched_versions(sets_dir: Path, release: str, python: str, target: str) -> dict[str, str]:
     """Every package the set of this release for this Python and another target holds, by its
-    pinned version — what the release's set for a new target is held to (D2xx)."""
+    pinned version — what the release's set for a new target is held to (D294)."""
     system, processor, accelerator = TARGETS[target][:3]
     path = sets_dir / f"pytorch-{release}-py{python}-{system}-{processor}-{accelerator}.json"
     if not path.is_file():
@@ -360,7 +360,7 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
                         "PyTorch version's sets already hold, so only what was added changes")
     parser.add_argument("--keep-versions-from", choices=list(TARGETS), metavar="TARGET", help="hold each set to "
                         "the same release's set for TARGET and the same Python: its libraries pinned to that set's, "
-                        "every package both hold at the version there (D2xx)")
+                        "every package both hold at the version there (D294)")
     args = parser.parse_args(argv)
     if args.keep_versions and not args.release:
         parser.error("--keep-versions makes a revised set: name its --release (the PyTorch version and a fourth number)")
@@ -373,7 +373,7 @@ def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = ONNX
     alone = [target for target in targets if TARGETS[target][0] == "linux" and not args.keep_versions_from]
     if alone:
         parser.error(f"{', '.join(alone)} is never resolved on its own: hold it to the release's Mac sets with "
-                     "--keep-versions-from macos-aarch64-mps (D2xx)")
+                     "--keep-versions-from macos-aarch64-mps (D294)")
     for python in args.python:
         if not re.fullmatch(r"3\.\d{1,2}", python):
             parser.error(f"{python!r} is not a Python minor version such as 3.12")

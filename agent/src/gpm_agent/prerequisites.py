@@ -19,7 +19,7 @@ they are installed once, here, at a terminal, by the person who owns the machine
   distribution, a card is hardware, and a driver is the owner's to choose and install, with a
   restart — only said, with what is needed: the same reasons the installer refuses a version
   for, so the command it names says why.
-- **For PyTorch on Linux**, where this agent installs it (D2xx): the same five — Python's `venv`, a
+- **For PyTorch on Linux**, where this agent installs it (D294): the same five — Python's `venv`, a
   locked set for the agent's Python and the processor, the glibc and the NVIDIA driver the newest
   set needs, and an NVIDIA card at the compute capability its PyTorch has kernels for (the set's:
   7.5 on x86_64, 8.0 on aarch64) — one such card is enough — the first installed, the rest said. A
@@ -49,7 +49,7 @@ from .vllm_install import LockedSet
 NEEDS_FFMPEG = frozenset({"whisper-cpp"})
 BUILT_FROM_SOURCE = frozenset({"whisper-cpp"})
 #: The engines installed into a Python environment of their own, from a locked set with CUDA's
-#: wheels on Linux (D157, D158, D2xx) — each with the need that names its set.
+#: wheels on Linux (D157, D158, D294) — each with the need that names its set.
 IN_AN_ENVIRONMENT = {"vllm": "vllm set", "pytorch": "pytorch set"}
 #: What only a release of the agent, or the machine's owner, can change: said, never installed.
 NEVER_INSTALLED = frozenset({"linux", "vllm set", "pytorch set", "glibc", "nvidia card", "nvidia driver"})
@@ -178,7 +178,7 @@ class ForVllm(ForLockedSets):
 
 @dataclasses.dataclass(frozen=True)
 class ForPytorch(ForLockedSets):
-    """What a PyTorch set for Linux must be for (D2xx) — and the cards the owner leaves visible
+    """What a PyTorch set for Linux must be for (D294) — and the cards the owner leaves visible
     (`CUDA_VISIBLE_DEVICES` and `CUDA_DEVICE_ORDER` where this command runs, None where unset, read
     as the agent reads them), of which one at the newest set's compute capability is enough (one
     card a machine for now)."""
@@ -209,8 +209,11 @@ class ForPytorch(ForLockedSets):
         choice = self._choice(cards)
         listed = choice.listed or {}
         others = "".join(f"; {name} (card {number}) not used: {why}" for number, name, why in choice.not_used)
-        unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
-        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}{unpinned}"
+        if choice.unpinned and not choice.pinned:
+            # Which card CUDA puts first is not known here: this one runs the set, and is not said as used.
+            return (f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}, runs it{others}"
+                    f" — {choice.unpinned}")
+        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}"
 
     def sets_here(self) -> list[PytorchSet]:
         return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets)

@@ -1,4 +1,4 @@
-"""The host agent's `pytorch` engine on Linux with an NVIDIA card (D2yy): the card the server is
+"""The host agent's `pytorch` engine on Linux with an NVIDIA card (D295): the card the server is
 pinned to — the first that its set runs on — and the cards it does not use, its memory as the
 budget before the server runs, 1 GB a card as the reserve, the
 card's budget taken from the server once it says it, and a bfloat16 build refused on a card below

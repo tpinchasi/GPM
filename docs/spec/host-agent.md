@@ -65,7 +65,7 @@ without the pool's server package, so it cannot share the pool's adapters.
 | `vllm` | **The agent fetches it**, over plain HTTP from a model hub, into one directory per repository under the machine's models path (D90) | Nothing to do: the engine is started with its model and holds it for the life of the process |
 | `onnx` (D179) | From a hub as vLLM's builds — one `.onnx` file, at the repository's root or in its folders up to 8 deep (`owner/repo/onnx/model.onnx`, D205) — or **sent by the pool** (`PUT /model-file`, D182), kept by its sha256 | The agent's own ONNX server, on loopback, holding every ONNX build the machine is told to hold, prepared as each build's declarations say; started again when that set changes. Run by the version the agent installed from a locked set (`tools/onnx-lock`: Linux x86_64 and aarch64 and Windows x86_64, CUDA or processor; Apple-silicon Macs — D185), or by the owner's Python (`engine_binary`) |
 | `container` (D180) | **Pulled by digest** through the Docker Engine API on the machine's socket, with the machine's own registry login (D181) — then, for a build that names `weights` (D208), its weights **fetched from the hub** as vLLM's are, by pattern, into `weights-<24 hex of the declaration>` under the models path (a new image declaring the same weights reuses them; no `.gpm-*` file is fetched); on disk once both are | One build per machine, its port published at the agent's `engine_url` on loopback; no host network, not privileged, no new privileges, no added capability, no host directory but the build's own weights (read-only, at `/gpm/weights`, with `GPM_WEIGHTS` and `HF_HUB_OFFLINE=1` — D208), the build's memory as its limit, a card only where it needs one — only where the pool's `containers.enabled` is on and the machine's owner has not set `run_containers: never` (agent settings: `run_containers: follow|never`, `docker_socket`) |
-| `pytorch` (D216, D218) | **The agent fetches it** from the hub **at the build's commit** (`revision`): the listing and every file are read at that commit, with the machine's own `HF_TOKEN` sent to the hub's own host only — scheme, host and port those of `HF_ENDPOINT` — never on a redirect to another host (the hub hands large files to its storage with a signed address), never from https to plain http, at most 5 redirects. It reads the repository's JSON files first and holds them to the task's rules — the check the pool runs (`pytorch_builds.py`, in both packages byte for byte) — before any weights move; then it fetches only the files that check chooses: the task's patterns (`*.safetensors`, `*.json`, named tokenizer files; never `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` or `.py`) in the folders `model_index.json` names, of the build's variant, narrowed by `include`. A JSON file read for the check and not chosen is removed. They land in `<owner>__<name>.<commit>.<12 hex of the files chosen>` under the models path (`~/gpm-pytorch-models` by default), which the agent marks as its own (`.gpm-pytorch`, written first): a new pin never finds the old files and counts them complete. A directory so marked that no build the pool names any more is removed at the end of the pool's pass — never before the pool has said its set, never one being fetched, never where the owner set `allow_delete: false`. **Before loading, the fetched tree is checked again on the machine** (`check_tree`), and again whenever anything in it changes (a file's name, size or time): every file listed; a link, a `.py` or a pickle refused wherever it is; every JSON file read and held to the rules; nothing beside the files the check chooses but the agent's markers and a `.DS_Store` macOS's Finder writes. **A build's `quantized` is held to its files** (D292), from each weights file's header — read from the hub before any weights move, then from every file on the machine: a build that does not say `quantized: int8` holds no 8-bit weight, one that says it holds at least one, and every 8-bit weight is in the engine's format (below); a modular pipeline's build that says it is refused; on the machine a file whose header cannot be read refuses a quantized build. A refusal is the build's error; nothing is started for it, and the build is not reported on disk — so an `on_demand` host is never routable for it | **The agent's own server** (`pytorch_server.py`, below), on loopback, holding every build of the set that is whole on disk and passed its check — on an Apple-silicon Mac's GPU (MPS), or on Linux on one NVIDIA card (D2yy). Run by the version the agent installed from a locked set (§2.3, D218), or by the owner's Python (`engine_binary`). Pinned builds are loaded at once; under `on_demand` — allowed for this engine — a build loads on its first request. Each load must fit the machine's memory (D215) |
+| `pytorch` (D216, D218) | **The agent fetches it** from the hub **at the build's commit** (`revision`): the listing and every file are read at that commit, with the machine's own `HF_TOKEN` sent to the hub's own host only — scheme, host and port those of `HF_ENDPOINT` — never on a redirect to another host (the hub hands large files to its storage with a signed address), never from https to plain http, at most 5 redirects. It reads the repository's JSON files first and holds them to the task's rules — the check the pool runs (`pytorch_builds.py`, in both packages byte for byte) — before any weights move; then it fetches only the files that check chooses: the task's patterns (`*.safetensors`, `*.json`, named tokenizer files; never `.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl` or `.py`) in the folders `model_index.json` names, of the build's variant, narrowed by `include`. A JSON file read for the check and not chosen is removed. They land in `<owner>__<name>.<commit>.<12 hex of the files chosen>` under the models path (`~/gpm-pytorch-models` by default), which the agent marks as its own (`.gpm-pytorch`, written first): a new pin never finds the old files and counts them complete. A directory so marked that no build the pool names any more is removed at the end of the pool's pass — never before the pool has said its set, never one being fetched, never where the owner set `allow_delete: false`. **Before loading, the fetched tree is checked again on the machine** (`check_tree`), and again whenever anything in it changes (a file's name, size or time): every file listed; a link, a `.py` or a pickle refused wherever it is; every JSON file read and held to the rules; nothing beside the files the check chooses but the agent's markers and a `.DS_Store` macOS's Finder writes. **A build's `quantized` is held to its files** (D292), from each weights file's header — read from the hub before any weights move, then from every file on the machine: a build that does not say `quantized: int8` holds no 8-bit weight, one that says it holds at least one, and every 8-bit weight is in the engine's format (below); a modular pipeline's build that says it is refused; on the machine a file whose header cannot be read refuses a quantized build. A refusal is the build's error; nothing is started for it, and the build is not reported on disk — so an `on_demand` host is never routable for it | **The agent's own server** (`pytorch_server.py`, below), on loopback, holding every build of the set that is whole on disk and passed its check — on an Apple-silicon Mac's GPU (MPS), or on Linux on one NVIDIA card (D295). Run by the version the agent installed from a locked set (§2.3, D218), or by the owner's Python (`engine_binary`). Pinned builds are loaded at once; under `on_demand` — allowed for this engine — a build loads on its first request. Each load must fit the machine's memory (D215) |
 
 **Every fetch from the hub** (vLLM's, ONNX's, whisper.cpp's, a container build's weights,
 `pytorch`'s) follows its redirects itself (D219 (6)): the machine's `HF_TOKEN`, where its owner set
@@ -537,7 +537,7 @@ the loaded builds' working memory — as the build's error, never loaded. PyTorc
 the same working set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass
 it), so a load the check let through and that grows past it fails rather than swaps.
 
-**On an NVIDIA card** (Linux, D2yy; one card a machine for now). The server takes PyTorch's Metal
+**On an NVIDIA card** (Linux, D295; one card a machine for now). The server takes PyTorch's Metal
 backend where it is available, else CUDA on Linux, else loads nothing and says why — not a CUDA
 build, no card seen (`torch.cuda.is_available()` false), a card below compute capability 7.5, or
 a card this PyTorch has no kernels for (`torch.cuda.get_arch_list()`, where it can be read). On
@@ -590,7 +590,7 @@ check, when the files chosen and their sizes are known from the listing — a bu
 over the machine's budget less the reserve is the build's error, `does_not_fit` with the numbers:
 nothing fetched, nothing reported on disk, the host's reason and the event
 `agent_model_does_not_fit` as for a refused load. The budget is Metal's working set once the server
-has said it, else three quarters of the machine's memory — on an NVIDIA card the card's memory (D2yy). A build that would fit the machine empty
+has said it, else three quarters of the machine's memory — on an NVIDIA card the card's memory (D295). A build that would fit the machine empty
 but not now is fetched; its load waits for room.
 
 **Requests**: `POST /v1/predict` with the task's inputs, checked against its shape — a declared
@@ -748,7 +748,7 @@ build or a check — open no console window: at logon it runs under `pythonw.exe
 | Ollama | `ollama-darwin.tgz`, signed by team `3MU9H2V9Y9` | `ollama-linux-<arch>.tar.zst`, with `-rocm` on AMD | `ollama-windows-<arch>.zip`, with `-rocm` on AMD |
 | whisper.cpp | Built from the tag's source: static, Metal | Built from the tag's source: static, CUDA where `nvcc` is, else CPU | The release's archive: CUDA 12.4 or 11.8 by the driver, else BLAS |
 | vLLM (D157, D158) | — (Ollama under `auto`) | PyPI's wheels from the version's locked set, NVIDIA cards of compute capability 7.5 or higher | — (Ollama under `auto`) |
-| `pytorch` (D216, D218, D2xx) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver | — (a later release) |
+| `pytorch` (D216, D218, D294) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver | — (a later release) |
 | ffmpeg | Homebrew, at `init` | apt or dnf, at `init` | winget, at `init` |
 
 Every file is checked against its release's published digest; on macOS, every Mach-O program
@@ -809,7 +809,7 @@ serving and starts the new program with it, with the same arguments and uploads 
 (§2.1), emptied as the server stops and before it starts; with no file held yet, the check is
 `--help`.
 
-**`pytorch`** (an Apple-silicon Mac, or Linux with an NVIDIA card; D216, D218, D2xx) is installed
+**`pytorch`** (an Apple-silicon Mac, or Linux with an NVIDIA card; D216, D218, D294) is installed
 as ONNX Runtime's and vLLM's are: a
 private Python environment per version under `<engines>/pytorch/<port>/<version>/`, a version
 named by its PyTorch version — or, where its set was revised after a release carried it, that and a
@@ -825,7 +825,7 @@ its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and Py
 dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
 **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with
-CUDA 13 (D2xx): from PyPI alone, CUDA's libraries as wheels, at the oldest glibc every wheel is
+CUDA 13 (D294): from PyPI alone, CUDA's libraries as wheels, at the oldest glibc every wheel is
 published for, with the least NVIDIA driver the set's CUDA runtime needs written in (`glibc`,
 `cuda_runtime`, `driver_floor`), and the least compute capability its PyTorch has kernels for
 (`min_capability`: by PyTorch's own build table for the processor, 7.5 on x86_64 and 8.0 on aarch64).
@@ -851,7 +851,7 @@ CUDA reads it, §2.1 — set and empty, none), one with its compute capability a
 `min_capability` and a driver at its `driver_floor`. One such
 card is enough; the refusal names each card and why it will not do, and `gpm-agent prerequisites`;
 `latest` is the newest version the agent has a set for. On Linux the server runs builds on one
-card, the first that its set runs on (§2.1, D2yy): one card a machine for now.
+card, the first that its set runs on (§2.1, D295): one card a machine for now.
 
 **The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
 PyTorch's): before the agent starts it, the version's copy is made the same as the server file the
@@ -1025,7 +1025,7 @@ apt, for cmake from PyPI); for vLLM, Python's `venv` for the agent's own interpr
 says, never installs, what only the owner or a release can change: a locked set for the agent's
 Python, glibc at the newest set's floor, every NVIDIA card at compute capability 7.5 or higher, and
 the driver at the set's floor — every reason the installer refuses a version for; for PyTorch on
-Linux the same five, by PyTorch's sets and in its words (D2xx) — save that one card at the newest
+Linux the same five, by PyTorch's sets and in its words (D294) — save that one card at the newest
 set's compute capability is enough, of those `CUDA_VISIBLE_DEVICES` leaves visible where the command
 runs, the others said as not used — and on a Mac nothing — with
 administrator rights only under `--admin` at a terminal, and otherwise prints the exact commands;
@@ -1159,7 +1159,7 @@ copy, as the router in front of them answers it.
 For `pytorch` (D215 (5), D220): `engine.memory` — the budget (`budget_bytes`, and `budget_from`:
 `metal`, `card` or `three quarters of memory`), the owner's reserve, what is available, what its loaded
 builds hold idle (`held_bytes`) and what the fit check counts them at (`counted_bytes`), and the
-machine's total — on an NVIDIA card the card's memory, free and total (D2yy) — as the server counts them; with no server running, the budget, reserve and total
+machine's total — on an NVIDIA card the card's memory, free and total (D295) — as the server counts them; with no server running, the budget, reserve and total
 as the agent counts them. On a machine with NVIDIA cards, `engine.card` — the card the server is
 pinned to — `engine.cards_not_used`, each other card with why, and `engine.card_not_pinned`, why
 the server is not pinned where it is not (§2.1). `engine.models_loaded_sizes` — the most each loaded build was measured

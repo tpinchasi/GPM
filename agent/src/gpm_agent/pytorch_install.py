@@ -7,7 +7,7 @@ classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kerne
 or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
 GPM's release by `tools/pytorch-lock`: for Apple-silicon Macs (PyTorch's Metal backend, MPS), and
 for Linux on x86_64 and aarch64 with an NVIDIA card (CUDA 13, its libraries as wheels too), the
-same libraries at the same versions as the Mac's (D2xx). An owner may instead give the agent a
+same libraries at the same versions as the Mac's (D294). An owner may instead give the agent a
 Python of their own (`engine_binary`) with those libraries in it.
 
 A version is named by its PyTorch version, or that and a fourth number where its set was revised after
@@ -62,11 +62,11 @@ from .vllm_install import (
 SETS_DIR = Path(__file__).parent / "pytorch_sets"
 #: The systems the agent installs PyTorch on: a set for any other is never taken.
 INSTALLED_ON = frozenset({"macos", "linux"})
-#: The least compute capability any Linux set runs on: CUDA 13's own floor, Turing onward (D2xx) —
+#: The least compute capability any Linux set runs on: CUDA 13's own floor, Turing onward (D294) —
 #: each set says its own (`min_capability`, by PyTorch's build table for its processor: 7.5 on x86_64,
 #: 8.0 on aarch64), and one card at it is enough (one card a machine for now). A card below 8.0 has no
 #: bfloat16 of its own: a bfloat16 build is refused there build by build, against the card it runs on
-#: (`pytorch_engine.BFLOAT16_CAPABILITY`, D2yy). The server's own (`pytorch_server.MIN_CAPABILITY`),
+#: (`pytorch_engine.BFLOAT16_CAPABILITY`, D295). The server's own (`pytorch_server.MIN_CAPABILITY`),
 #: held equal by a test.
 MIN_CAPABILITY = (7, 5)
 #: A card's number as `CUDA_VISIBLE_DEVICES` may give it: decimal digits only.
@@ -74,7 +74,7 @@ CARD_NUMBER = re.compile(r"[0-9]{1,4}")
 #: A card as `CUDA_VISIBLE_DEVICES` may name it by its UUID: a whole card's, or a MIG instance's.
 CARD_UUID = re.compile(r"(GPU|MIG)-\S+")
 #: Why the agent leaves the server unpinned where the owner names cards otherwise than by
-#: `nvidia-smi`'s numbers (D2yy): the owner's setting stands, and the install's check runs on the
+#: `nvidia-smi`'s numbers (D295): the owner's setting stands, and the install's check runs on the
 #: card CUDA puts first, as the server will.
 BY_UUID = "CUDA_VISIBLE_DEVICES names cards by UUID: the server is not pinned, and runs on the card CUDA puts first"
 BY_CUDA_ORDER = ("CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUDA_DEVICE_ORDER is not PCI_BUS_ID: the "
@@ -114,13 +114,13 @@ class PytorchSet:
     release: str = ""
     #: A Linux set's: the oldest glibc every wheel in it runs on (its manylinux level), the least
     #: NVIDIA driver its CUDA needs, as `nvidia-smi` prints a version, and the CUDA runtime it
-    #: holds (D2xx). None on a Mac set, and in a set written before they were.
+    #: holds (D294). None on a Mac set, and in a set written before they were.
     glibc: Optional[str] = None
     driver_floor: Optional[str] = None
     cuda_runtime: Optional[str] = None
     #: A CUDA set's least compute capability, as `nvidia-smi` prints one ("7.5"): the oldest card its
     #: PyTorch has kernels for, by PyTorch's own build table for its processor, which the lock tool
-    #: writes in (D2xx). None on a Mac set.
+    #: writes in (D294). None on a Mac set.
     min_capability: Optional[str] = None
 
     @property
@@ -133,7 +133,7 @@ class PytorchSet:
 
     def missing(self) -> list[str]:
         """What a set must say for its machine to be checked before it is installed, and does not: a
-        Linux set's glibc, a CUDA set's least driver and least compute capability (D2xx). A set
+        Linux set's glibc, a CUDA set's least driver and least compute capability (D294). A set
         missing one is refused, never installed with that check skipped."""
         missing = []
         if self.system == "linux" and driver_key(self.glibc) is None:
@@ -212,7 +212,7 @@ def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:
     return [str(python), "-I", str(server), "--port", str(int(port)), "--plan", str(plan)]
 
 
-#: What a CUDA set's check runs beside the imports (D2xx): the CUDA its PyTorch was built for and
+#: What a CUDA set's check runs beside the imports (D294): the CUDA its PyTorch was built for and
 #: whether it sees a card; then, on the card the server will run on — the one the check is pinned to,
 #: CUDA's 0 — its compute capability, the cards PyTorch has kernels for, and one small kernel, run and
 #: waited for. Fixed text: nothing in it comes from the pool.
@@ -277,7 +277,7 @@ def runs_on(arches: Sequence[str], found: tuple[int, int]) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class CardChoice:
-    """The card a CUDA set's server runs on (D2xx, D2yy) — by its number in PCI order (`nvidia-smi`'s)
+    """The card a CUDA set's server runs on (D294, D295) — by its number in PCI order (`nvidia-smi`'s)
     and as `nvidia-smi` lists it, None where no card here will do — whether the agent pins the
     server to it by that number, and why each other card the machine lists is not used."""
 
@@ -312,7 +312,7 @@ class CardChoice:
 
 @dataclasses.dataclass(frozen=True)
 class VisibleCards:
-    """The cards the owner leaves CUDA, read from the agent's environment as CUDA reads it (D2yy):
+    """The cards the owner leaves CUDA, read from the agent's environment as CUDA reads it (D295):
     `numbers`, by `nvidia-smi`'s numbering — or None where the owner names cards otherwise (a UUID,
     or numbers in CUDA's own order), so that every card is looked at and nothing is pinned, `unpinned`
     saying why — and what a card left out is said to be."""
@@ -509,7 +509,7 @@ class PytorchSource:
         return self._release(version)
 
     async def card_choice(self, locked: PytorchSet) -> CardChoice:
-        """The card a CUDA set's server would run on here, by the set's floors (D2xx)."""
+        """The card a CUDA set's server would run on here, by the set's floors (D294)."""
         cards = await asyncio.to_thread(self.cards)
         environ = os.environ if self.environ is None else self.environ
         return choose_card(cards, environ, floor=locked.floor() or MIN_CAPABILITY, driver_floor=locked.driver_floor)
@@ -607,7 +607,7 @@ class PytorchSource:
         await asyncio.to_thread(server_in(into).write_bytes, server_source())
         await asyncio.to_thread(move_environment, venv, final / VENV)
         cuda = locked.accelerator == "cuda"
-        # A CUDA set is checked on the card its server will run on, pinned as the server is (D2yy).
+        # A CUDA set is checked on the card its server will run on, pinned as the server is (D295).
         choice = await self.card_choice(locked) if cuda else CardChoice()
         unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
         checked = await self.run(check_argv(venv, cuda=cuda), env=host_platform.program_environment(choice.pin()),

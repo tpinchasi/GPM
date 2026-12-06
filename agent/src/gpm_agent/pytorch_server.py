@@ -43,7 +43,7 @@ it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to 
 shared memory an offload keeps a second copy. PyTorch itself is held to the same working set, so a
 load past it fails rather than swaps.
 
-**On an NVIDIA card** (Linux, D2yy) the builds run on the one card the agent leaves this process
+**On an NVIDIA card** (Linux, D295) the builds run on the one card the agent leaves this process
 (`CUDA_VISIBLE_DEVICES`), CUDA's `cuda:0`: the budget is the card's whole memory, what is available
 its free memory — which leaves out what this process holds there, so nothing is taken off it — and
 PyTorch is held to the card less the reserve. A clip's frames, which are the machine's own memory
@@ -201,13 +201,13 @@ MOST_CLIP_BYTES = 1024 * 1024 * 1024
 #: The share of the machine's memory taken as the budget until Metal's figure is read (D215 (1)).
 UNREAD_BUDGET_SHARE = 0.75
 #: The least compute capability the server runs builds on a card at: CUDA 13's own floor, Turing
-#: onward — the agent's (`pytorch_install.MIN_CAPABILITY`), held equal by a test (D2xx).
+#: onward — the agent's (`pytorch_install.MIN_CAPABILITY`), held equal by a test (D294).
 MIN_CAPABILITY = (7, 5)
 #: The least compute capability with bfloat16 of its own (Ampere): a bfloat16 build is refused on a
-#: card below it (D2yy) — the agent's (`pytorch_engine.BFLOAT16_CAPABILITY`), held equal by a test.
+#: card below it (D295) — the agent's (`pytorch_engine.BFLOAT16_CAPABILITY`), held equal by a test.
 BFLOAT16_CAPABILITY = (8, 0)
 #: On a card, what of the machine's own memory is kept for the system when a clip's frames are
-#: counted against it (D2yy): a fifth of it, and at least 4 GB — the agent's default reserve where
+#: counted against it (D295): a fifth of it, and at least 4 GB — the agent's default reserve where
 #: memory is shared (`pytorch_engine.RESERVE_SHARE`, `LEAST_RESERVE`), held equal by a test.
 HOST_MARGIN_SHARE = 0.2
 LEAST_HOST_MARGIN = 4 * 10**9
@@ -806,7 +806,7 @@ def fit_problem(need: int, budget: Optional[int], counted: int, available: Optio
     loaded builds are counted at (`counted`) — and what is available beyond the reserve and what
     the loaded builds' requests may still take (`working`) (D215 (1), D220). Against what is
     available it may need less now (`need_now`): a load for a picture of a known size (D234).
-    `where` is what has it available: the machine, or a card with memory of its own (D2yy)."""
+    `where` is what has it available: the machine, or a card with memory of its own (D295)."""
     problems = []
     now = need if need_now is None else min(need, need_now)
     needs = f"needs {gb(need)}"
@@ -833,7 +833,7 @@ class _Runtime:
     device = ""
     #: Where the budget is read from, as the server's facts say it (D215 (5)).
     budget_from = ""
-    #: Whether the device's memory is its own, apart from the machine's — a card's (D2yy): what is
+    #: Whether the device's memory is its own, apart from the machine's — a card's (D295): what is
     #: available is then the device's, and what the server holds on the processor's side (a clip's
     #: frames) is counted against the machine's memory apart. False on shared memory (a Mac's).
     own_memory = False
@@ -902,7 +902,7 @@ class MpsRuntime(_Runtime):
 
 
 class CudaRuntime(_Runtime):
-    """PyTorch on one NVIDIA card (CUDA, D2yy), its memory its own: `card` is the card's number as
+    """PyTorch on one NVIDIA card (CUDA, D295), its memory its own: `card` is the card's number as
     this process sees it — the agent leaves it one card (`CUDA_VISIBLE_DEVICES`), which CUDA
     numbers 0. The budget is the card's whole memory and what is available its free memory, which
     leaves out what this process holds there already; PyTorch is held to the card less the reserve."""
@@ -999,12 +999,17 @@ class CudaRuntime(_Runtime):
 
     def reset_peak(self) -> None:
         """A load or a request begins alone on the card: PyTorch's peak starts again from what it
-        holds now, so `peak` at the run's end is that run's (D2yy (2))."""
+        holds now, so `peak` at the run's end is that run's (D295 (2))."""
         try:
             self.torch.cuda.reset_peak_memory_stats(self.card)
             self._peak_from_reset = True
         except Exception:  # noqa: BLE001 — then `peak` is what is held at the end, as before
             self._peak_from_reset = False
+
+    def forget_peak(self) -> None:
+        """A load or a request begins beside another: no run's peak is kept from here until one begins
+        alone again, so `peak` is what is held now — never a peak since an older run's reset."""
+        self._peak_from_reset = False
 
     def peak(self) -> Optional[int]:
         """The most PyTorch reserved on the card since `reset_peak`, after a synchronize — never below
@@ -1064,7 +1069,7 @@ def runs_on(arches: Iterable[str], found: tuple[int, int]) -> bool:
 
 def TorchRuntime(card: int = 0) -> Any:  # noqa: N802 — what the server runs builds with, as it was named
     """PyTorch's runtime here: MPS where an Apple-silicon Mac's Metal backend is available, else CUDA
-    on one card, `card` (D2yy) — where neither runs, the one whose `unavailable` says why: CUDA's on
+    on one card, `card` (D295) — where neither runs, the one whose `unavailable` says why: CUDA's on
     Linux, Metal's elsewhere."""
     import torch
 
@@ -3275,7 +3280,7 @@ class Server:
         self.loader = loader
         #: What the build loading now was let in at: in memory before it counts as loaded (D251).
         self._loading_need = 0
-        #: Whether the device's memory is its own, apart from the machine's — a card's (D2yy).
+        #: Whether the device's memory is its own, apart from the machine's — a card's (D295).
         self.own_memory = bool(getattr(runtime, "own_memory", False))
         #: What the device has available: on a card its free memory, which leaves out what this
         #: process holds there already; on shared memory what the machine has beyond what this
@@ -3284,7 +3289,7 @@ class Server:
                                         else (lambda: available_memory(self._in_memory)))
         self.total = total or (runtime.total if self.own_memory else total_memory)
         #: On a card, the machine's own memory, which what the server holds on the processor's side
-        #: — a clip's frames (D263) — is counted against apart from the card (D2yy): `MemAvailable`
+        #: — a clip's frames (D263) — is counted against apart from the card (D295): `MemAvailable`
         #: on Linux, and its total, of which a margin is kept for the system.
         self.host_available = host_available or available_memory
         self.host_total = host_total
@@ -3353,7 +3358,7 @@ class Server:
         reserve, before = plan.get("reserve_bytes"), self.reserve
         self.reserve = int(reserve) if isinstance(reserve, int) and reserve >= 0 else 0
         if self.own_memory and self.reserve != before and self.why_not is None:
-            # PyTorch's own limit on a card is the card less the reserve (D2yy): set again as it moves.
+            # PyTorch's own limit on a card is the card less the reserve (D295): set again as it moves.
             self.runtime.hold_to_budget(self.reserve)
         asked_again = plan.get("attempt") != self.attempt
         self.attempt = plan.get("attempt")
@@ -3369,7 +3374,7 @@ class Server:
                 except ModelFault as no:
                     entry, fault = {}, str(no)
                 if fault is None and self.why_not is None and self.runtime is not None:
-                    # What the device itself cannot run — bfloat16 on a card below 8.0 (D2yy) — is the
+                    # What the device itself cannot run — bfloat16 on a card below 8.0 (D295) — is the
                     # build's fault, said before anything of it loads.
                     refusal = getattr(self.runtime, "refusal", None)
                     said = refusal(entry) if refusal is not None else None
@@ -3539,7 +3544,7 @@ class Server:
     def _kept(self, build: Build) -> int:
         """What a loaded build's request may take of the device beyond what it holds idle: its working
         memory, and a running clip's frames where the device's memory is the machine's (D263) — on a
-        card they are the machine's memory, not the card's, counted apart (D2yy)."""
+        card they are the machine's memory, not the card's, counted apart (D295)."""
         return build.working + (0 if self.own_memory else build.extra)
 
     def _where(self) -> str:
@@ -3547,7 +3552,7 @@ class Server:
         return "the card" if self.own_memory else "the machine"
 
     def host_margin(self) -> int:
-        """What of the machine's own memory is kept for the system on a card (D2yy): a fifth of it,
+        """What of the machine's own memory is kept for the system on a card (D295): a fifth of it,
         and at least 4 GB."""
         total = self.host_total()
         return max(int((total or 0) * HOST_MARGIN_SHARE), LEAST_HOST_MARGIN)
@@ -3576,10 +3581,12 @@ class Server:
 
     def _from_here(self, began: tuple[bool, int]) -> None:
         """A load or a request begins: where it began alone — the only runs whose figures are kept —
-        and the runtime keeps a peak of its own (a card's), that peak starts again now (D2yy (2))."""
-        reset = getattr(self.runtime, "reset_peak", None)
+        and the runtime keeps a peak of its own (a card's), that peak starts again now (D295 (2))."""
+        reset, forget = getattr(self.runtime, "reset_peak", None), getattr(self.runtime, "forget_peak", None)
         if began[0] and reset is not None:
             reset()
+        elif not began[0] and forget is not None:
+            forget()
 
     def _peak(self) -> Optional[int]:
         """The most the run held: the runtime's own peak since the run began, where it keeps one (a
@@ -4050,7 +4057,7 @@ class Server:
                         need = (whole if alone else gpu) + (0 if self.own_memory else cpu)
                         others = 0 if alone else sum(self._kept(b) for b in self._loaded()
                                                      if b is not build and b.running)
-                        # On a card the frames are the machine's memory, counted apart (D2yy): what
+                        # On a card the frames are the machine's memory, counted apart (D295): what
                         # the machine has beyond its margin and other clips' frames running now.
                         framed = 0 if alone else sum(b.extra for b in self._loaded() if b is not build and b.running)
                         on_device = available is None or need <= available - self.reserve - others

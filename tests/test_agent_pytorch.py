@@ -704,7 +704,7 @@ MAC, LINUX_X86, LINUX_ARM = ("macos", "aarch64", "mps"), ("linux", "x86_64", "cu
 
 
 def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_nvidia_card():
-    """D218, and D2xx: Linux's sets begin with the release that was newest when they were made."""
+    """D218, and D294: Linux's sets begin with the release that was newest when they were made."""
     carried = sets()
     assert {(s.system, s.platform, s.accelerator) for s in carried} == {MAC, LINUX_X86, LINUX_ARM}
     assert {s.python for s in carried if (s.system, s.platform, s.accelerator) == MAC} == PYTHONS
@@ -716,7 +716,7 @@ def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_
     for locked in carried:
         if locked.system == "linux":
             assert locked.glibc and locked.driver_floor == "580.65.06" and locked.macos is None
-            assert locked.cuda_runtime.split(".")[0] == "13", "CUDA 13 only (D2xx)"
+            assert locked.cuda_runtime.split(".")[0] == "13", "CUDA 13 only (D294)"
             assert locked.floor() == TOOL.TARGETS[f"linux-{locked.platform}-cuda"][4], \
                 "each set's floor is its processor's, by PyTorch's build table (from review)"
         else:
@@ -725,7 +725,7 @@ def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_
 
 
 def test_a_linux_set_holds_every_version_the_mac_set_of_its_release_and_python_holds():
-    """One release is one stack on every system (D2xx): the class list read from the Mac's
+    """One release is one stack on every system (D294): the class list read from the Mac's
     libraries (D236) holds on Linux, and what only Linux holds is CUDA's and PyTorch's compiler."""
     folder = ROOT / "agent/src/gpm_agent/pytorch_sets"
     linux = sorted(folder.glob("pytorch-*-linux-*-cuda.json"))
@@ -788,7 +788,7 @@ async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_i
         "a Mac's version is checked as before: no CUDA asked of it"
 
 
-# --- Linux with an NVIDIA card (D2xx) ---
+# --- Linux with an NVIDIA card (D294) ---
 
 ADA = {"kind": "cuda", "name": "NVIDIA GeForce RTX 4090", "compute_capability": "8.9", "driver": "580.95.05"}
 TURING = {"kind": "cuda", "name": "Tesla T4", "compute_capability": "7.5", "driver": "580.95.05"}
@@ -931,7 +931,7 @@ async def test_a_linux_version_is_kept_only_where_its_pytorch_is_a_cuda_build_th
 
 
 async def test_a_linux_version_is_checked_on_the_card_its_server_will_run_on(tmp_path):
-    """Pinned as the server is: the first card that runs the set, not CUDA's first (D2yy)."""
+    """Pinned as the server is: the first card that runs the set, not CUDA's first (D295)."""
     commands = Commands()
     await stage_on_linux(commands, tmp_path, cards=(PASCAL, ADA))
     assert commands.environments[-1]["CUDA_VISIBLE_DEVICES"] == "1"
@@ -1133,7 +1133,7 @@ LINUX_WHEELS = {
                           "scipy-1.18.1-cp312-cp312-macosx_14_0_arm64.whl"],
     ("av", "19.0.2"): ["av-19.0.2-cp312-abi3-manylinux_2_28_x86_64.whl"],
 }
-#: The Mac set a Linux set is held to (D2xx): its libraries, and a dependency both hold.
+#: The Mac set a Linux set is held to (D294): its libraries, and a dependency both hold.
 MAC_PINS = {"torch": "2.15.0", "diffusers": "0.43.0", "transformers": "5.24.1", "safetensors": "0.8.0",
             "accelerate": "1.16.0", "scipy": "1.18.1", "sentencepiece": "0.2.3", "protobuf": "7.36.2", "pillow": "13.0.0",
             "torchvision": "0.29.2", "av": "19.0.2", "voxcpm": "2.0.3", "audioseal": "0.2.1", "regex": "2026.11.25"}
@@ -1249,7 +1249,7 @@ def test_a_linux_revision_whose_own_set_and_the_macs_disagree_or_that_moves_a_pi
 
 
 def test_a_linux_set_is_held_to_every_version_of_the_mac_set_of_its_release():
-    """D2xx: the libraries are asked for pinned, and every package the Mac set holds is a
+    """D294: the libraries are asked for pinned, and every package the Mac set holds is a
     constraint — a version where the resolution holds the package, never one it adds."""
     compile, files, asked = linux_stand_ins()
     locked = TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.3",
@@ -1289,7 +1289,7 @@ def test_a_version_the_mac_set_pins_with_no_wheel_for_linux_refuses_the_set():
 
 @pytest.mark.parametrize("runtime", [("nvidia-cuda-runtime-cu12", "12.9.79"), ("nvidia-cuda-runtime", "14.0.20")])
 def test_a_linux_set_of_another_cuda_than_13_is_refused(runtime):
-    """The owner's CUDA 13 only (D2xx): the agent's floor of compute capability 7.5 is CUDA 13's."""
+    """The owner's CUDA 13 only (D294): the agent's floor of compute capability 7.5 is CUDA 13's."""
     compile, files, _ = linux_stand_ins(runtime)
     with pytest.raises(TOOL.LockFailed, match="the sets are for CUDA 13"):
         TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=MAC_PINS)

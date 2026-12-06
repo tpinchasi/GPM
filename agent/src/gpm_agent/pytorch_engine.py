@@ -14,7 +14,7 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
   beside the files chosen, and every weights file's header held to its `quantized` (D292);
 - **runs the pool's own server** (`pytorch_server.py`) on loopback — on Linux pinned to one NVIDIA
-  card, the first by PCI order of those the owner leaves visible that its set runs on (D2yy) — with a
+  card, the first by PCI order of those the owner leaves visible that its set runs on (D295) — with a
   plan of the builds to
   serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
   models* body, else D207's estimate — for a build loaded in turns, the figure its catalog entry
@@ -22,7 +22,7 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   build to need where that is more) and whether the pool holds it pinned — rewriting the plan as
   the set changes, which the server reads again without a restart;
 - **refuses a build that could never load here**, not even on an empty machine, before its weights
-  move (D220) — nor a bfloat16 build on a card below compute capability 8.0 (D2yy);
+  move (D220) — nor a bfloat16 build on a card below compute capability 8.0 (D295);
 - **removes a weights directory no build names any more** — only one it made itself, by its
   marker, and never where the machine's owner set `allow_delete: false`.
 
@@ -118,10 +118,10 @@ LEAST_RESERVE = 4 * 10**9
 #: server's own (`pytorch_server.UNREAD_BUDGET_SHARE`), held equal by a test.
 UNREAD_BUDGET_SHARE = 0.75
 #: The owner's reserve where `reserve_memory_gb` is unset, on a card with memory of its own: 1 GB a
-#: card (D215 (1)) — the server runs on one (D2yy).
+#: card (D215 (1)) — the server runs on one (D295).
 CARD_RESERVE = 10**9
 #: The least compute capability with bfloat16 of its own (Ampere): a bfloat16 build is refused on a
-#: card below it, before its weights move (D2yy) — the server's own
+#: card below it, before its weights move (D295) — the server's own
 #: (`pytorch_server.BFLOAT16_CAPABILITY`), held equal by a test.
 BFLOAT16_CAPABILITY = (8, 0)
 #: How long `nvidia-smi` not answering is taken as no card before it is asked again.
@@ -371,7 +371,7 @@ class PytorchFacts:
         #: The working set Metal recommends, as the server last said it; until it has, the budget is
         #: three quarters of the machine's memory, as the server's own is (D215 (1)).
         self._metal_budget: Optional[int] = None
-        #: The card's memory as the server last said it (D2yy); until it has, `nvidia-smi`'s.
+        #: The card's memory as the server last said it (D295); until it has, `nvidia-smi`'s.
         self._card_budget: Optional[int] = None
         self._total_bytes: Optional[int] = None
         #: The NVIDIA cards `nvidia-smi` lists, read once it answers — and when it did not, when it
@@ -484,7 +484,7 @@ class PytorchFacts:
     def _floors(self) -> tuple[tuple[int, int], Optional[str]]:
         """What the card the server runs on must have — the least compute capability and driver — by
         the set of the version it runs: the installed version's, else the newest the agent carries for
-        this machine's processor; CUDA 13's floor where it carries none (D2xx). The sets are read once
+        this machine's processor; CUDA 13's floor where it carries none (D294). The sets are read once
         for each version run: they ship with the agent and do not change while it runs."""
         running = self.installer.record.running if self.installer is not None else None
         if self._floors_of is None or self._floors_of[0] != running:
@@ -496,12 +496,12 @@ class PytorchFacts:
 
     def _choice(self) -> pytorch_install.CardChoice:
         """The card the server runs on — the first by PCI order, of those the owner leaves visible,
-        that its set runs on — and why each other card is not used (D2yy)."""
+        that its set runs on — and why each other card is not used (D295)."""
         floor, driver = self._floors()
         return pytorch_install.choose_card(self._cards(), self.environ, floor=floor, driver_floor=driver)
 
     def _card(self) -> Optional[tuple[int, dict[str, Any]]]:
-        """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D2yy) — None
+        """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D295) — None
         where it is pinned to none: no NVIDIA card here (a Mac, which reads no set for it), none that
         will do, or the owner names cards otherwise."""
         if not self._cards():
@@ -520,7 +520,7 @@ class PytorchFacts:
     def _budget(self) -> tuple[Optional[int], str]:
         """What the GPU may use: on a machine with NVIDIA cards, the memory of the card the server
         runs on — as the server said it, else as `nvidia-smi` lists it, before the server runs
-        (D2yy); else Metal's working set where the server has said it, else three quarters of the
+        (D295); else Metal's working set where the server has said it, else three quarters of the
         machine's memory, as the server's own fit check counts it until it reads one."""
         if self._cards():
             card = self._card()
@@ -532,7 +532,7 @@ class PytorchFacts:
         return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
 
     def _card_refusal(self, spec: dict[str, Any]) -> Optional[str]:
-        """Why a build cannot run on the card its server runs on, in fixed words (D2yy): a bfloat16
+        """Why a build cannot run on the card its server runs on, in fixed words (D295): a bfloat16
         build on a card below compute capability 8.0, which has no bfloat16 of its own. None where it
         can, or where the card's capability is not known here — the server checks it then."""
         if spec.get("dtype") != "bfloat16" or not self._cards():
@@ -768,7 +768,7 @@ class PytorchFacts:
             if memory.get("budget_from") == "metal" and isinstance(budget, int) and budget > 0:
                 self._metal_budget = budget
             elif memory.get("budget_from") == "card" and type(budget) is int and 0 < budget <= MOST_MEMORY:
-                self._card_budget = budget  # the card's memory, as the server reads it (D2yy)
+                self._card_budget = budget  # the card's memory, as the server reads it (D295)
         elif record is not None and not alive and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
@@ -797,14 +797,14 @@ class PytorchFacts:
             # No server to ask: the budget and reserve as this agent counts them, so the pool's plan
             # can say a build will never load here before it is downloaded (D220).
             budget, source = self._budget()
-            # On a card, the card's total, as the server says it (D2yy).
+            # On a card, the card's total, as the server says it (D295).
             described["memory"] = {"budget_bytes": budget, "budget_from": source, "reserve_bytes": self._reserve(),
                                    "total_bytes": budget if source == "card" else self._total()}
         if said is not None and said.get("unavailable"):
             described["detail"] = str(said["unavailable"])[:300]
         if self._cards():
             # The card the server runs on, and each other card the machine lists with why it is not
-            # used — one below the set's floor beside the one used, say (D2yy).
+            # used — one below the set's floor beside the one used, say (D295).
             choice = self._choice()
             described["card"] = choice.card if choice.pinned else None
             described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}
@@ -854,7 +854,7 @@ class PytorchFacts:
         spec = self.specs.get(tag)
         if spec is None:
             raise _refused(f"the pool has not said what {tag} is")
-        # A build the card cannot run is refused before anything is fetched (D2yy).
+        # A build the card cannot run is refused before anything is fetched (D295).
         refused = await asyncio.to_thread(self._card_refusal, spec)
         if refused is not None:
             raise _refused(f"{refused}; none of its weights were downloaded")
@@ -944,7 +944,7 @@ class PytorchFacts:
         the last run; a refusal is the build's error."""
         refused = self._card_refusal(spec)
         if refused is not None:
-            return self._refuse(tag, refused)  # one fetched before, or for another card (D2yy)
+            return self._refuse(tag, refused)  # one fetched before, or for another card (D295)
         try:
             listing = sorted((p.relative_to(directory).as_posix(), p.lstat().st_size, p.lstat().st_mtime_ns)
                              for p in directory.rglob("*"))
@@ -1346,7 +1346,7 @@ def server_environment(state: Path, card: Optional[int] = None) -> dict[str, str
     """What the server is given: the names `platform.program_environment` keeps — never a token
     the agent holds, nor `TRUST_REMOTE_CODE` — and the hub offline, remote code off, the libraries'
     caches in the agent's own state directory (D216 (3)); and where it runs on an NVIDIA card, that
-    card alone, by its number in PCI order (D2yy) — a number the agent read from the machine, never
+    card alone, by its number in PCI order (D295) — a number the agent read from the machine, never
     text from the pool — which the server then sees as CUDA's 0."""
     own = {
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DIFFUSERS_DISABLE_REMOTE_CODE": "1",
