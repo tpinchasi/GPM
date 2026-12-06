@@ -174,20 +174,24 @@ CREATE TABLE IF NOT EXISTS directory_refresh (
     last_success  REAL
 );
 
--- What a build was measured to take on a machine that held it (D207), one row per build and
--- digest: the same tag pushed again is a new digest, measured again. `disk_gb` is its files;
+-- What a build was measured to take on a machine that held it (D207), one row per build, digest
+-- and platform: the same tag pushed again is a new digest, measured again. `disk_gb` is its files;
 -- `memory_gb` what the engine said it took loaded — weights, cache and working space — at
--- `context` tokens. The supervisor writes it from what host agents report; both processes read.
+-- `context` tokens. `platform` is where a `pytorch` build's figure was measured (D2aa):
+-- `macos-aarch64-mps`, `linux-x86_64-cuda`, … — a Mac's unified memory never sizes an NVIDIA card,
+-- nor the reverse; empty for every other engine, whose figures are not kept apart. The supervisor
+-- writes it from what host agents report; both processes read.
 CREATE TABLE IF NOT EXISTS build_measurements (
     engine       TEXT NOT NULL,
     tag          TEXT NOT NULL,
     digest       TEXT NOT NULL,
+    platform     TEXT NOT NULL DEFAULT '',
     disk_gb      REAL,
     memory_gb    REAL,
     context      INTEGER,
     host_id      TEXT,
     measured_at  REAL NOT NULL,
-    PRIMARY KEY (engine, tag, digest)
+    PRIMARY KEY (engine, tag, digest, platform)
 );
 
 -- The SSH forwards the supervisor wants kept up, and how the forwarder is keeping them (D110).
@@ -527,7 +531,41 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.executescript(_SCHEMA)
     _add_missing_columns(conn)
     conn.commit()
+    _measurements_by_platform(conn)
     return conn
+
+
+#: Where every `pytorch` figure kept before measurements had a platform was measured (D2aa): the
+#: engine ran on an Apple-silicon Mac alone until gpm-agent 0.55.0, and no release carries a Linux one.
+MEASURED_ON_A_MAC = "macos-aarch64-mps"
+
+
+def _measurements_by_platform(conn: sqlite3.Connection) -> None:
+    """`build_measurements` keyed by platform too (D2aa). A file from before has the old key, which a
+    column added in place cannot widen, so the table is made again once: in one transaction taken
+    before anything is read, so a router and a supervisor opening the file together make it once and
+    either finds it done. A `pytorch` row is a Mac's; every other engine's row has no platform."""
+    if "platform" in {row[1] for row in conn.execute("PRAGMA table_info(build_measurements)")}:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "platform" not in {row[1] for row in conn.execute("PRAGMA table_info(build_measurements)")}:
+            conn.execute(
+                "CREATE TABLE build_measurements_by_platform (engine TEXT NOT NULL, tag TEXT NOT NULL, "
+                "digest TEXT NOT NULL, platform TEXT NOT NULL DEFAULT '', disk_gb REAL, memory_gb REAL, "
+                "context INTEGER, host_id TEXT, measured_at REAL NOT NULL, "
+                "PRIMARY KEY (engine, tag, digest, platform))")
+            conn.execute(
+                "INSERT INTO build_measurements_by_platform (engine, tag, digest, platform, disk_gb, memory_gb, "
+                "context, host_id, measured_at) SELECT engine, tag, digest, "
+                "CASE WHEN engine = 'pytorch' THEN ? ELSE '' END, disk_gb, memory_gb, context, host_id, measured_at "
+                "FROM build_measurements", (MEASURED_ON_A_MAC,))
+            conn.execute("DROP TABLE build_measurements")
+            conn.execute("ALTER TABLE build_measurements_by_platform RENAME TO build_measurements")
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
 
 
 # Columns added after a table first shipped. `CREATE TABLE IF NOT EXISTS` leaves an existing

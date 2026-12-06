@@ -27,7 +27,7 @@ from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..config import BiddingConfig, OfferPolicy, PoolConfig, RentedConfig, TransportConfig
 from ..deadman import heartbeat_command, onstart_script
-from ..directory import build_memory_gb, record_measurements
+from ..directory import RENTED_PLATFORM, build_memory_gb, machine_platform, record_measurements
 from ..engines import get_engine
 from ..engines.base import PullResult
 from ..engines.trained import container_start_line, weights_directory
@@ -1619,9 +1619,10 @@ class Fleet:
 
     def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
         """What each model's build was seen to take loaded on a machine that held it (D207), or
-        None where none has — the estimate from its size is used for those."""
+        None where none has — the estimate from its size is used for those. A `pytorch` build's
+        only as measured on a machine like the ones rented (D2aa): never a Mac's."""
         chosen = self.builds_of(models, builds)
-        return build_memory_gb(self.leases.db, chosen) if chosen else {}
+        return build_memory_gb(self.leases.db, chosen, RENTED_PLATFORM) if chosen else {}
 
     def policy_for(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
@@ -2351,7 +2352,8 @@ class Fleet:
             host.agent_facts = view.facts
             host.agent_detail = None
             try:
-                record_measurements(self.leases.db, (view.facts or {}).get("engine"), host.host_id)
+                record_measurements(self.leases.db, (view.facts or {}).get("engine"), host.host_id,
+                                    machine_platform(view.facts))
             except Exception:  # noqa: BLE001 — what a host says must never stop a pass
                 log.exception("%s: what its engine said about its builds' sizes could not be kept", host.host_id)
             try:

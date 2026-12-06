@@ -386,7 +386,7 @@ def test_the_line_is_ollamas_alone_and_the_pools_copy_of_it_is_the_agents(tmp_pa
     db = Database(tmp_path / "gpm.sqlite3")
     pytorch = engine_report(disk=30_000_000_000, memory=12_000_000_000)  # a float32 file loaded in bfloat16
     pytorch["name"] = "pytorch"
-    record_measurements(db, pytorch, "mac")
+    record_measurements(db, pytorch, "mac", "macos-aarch64-mps")
     assert db.query("SELECT memory_gb FROM build_measurements")[0]["memory_gb"] == 12.0
 
 
@@ -435,3 +435,87 @@ def test_any_failure_waits_its_hours(sites, monkeypatch):
 def test_nothing_is_started_once_closed(sites):
     sites.loop.run(sites.directory.aclose())
     assert sites.directory.maybe_look_up_sizes() is False
+
+
+# --- figures kept per platform (D2aa) ---
+
+#: `build_measurements` as every release before D2aa made it: no platform, keyed by build and digest.
+OLD_TABLE = """CREATE TABLE build_measurements (engine TEXT NOT NULL, tag TEXT NOT NULL, digest TEXT NOT NULL,
+    disk_gb REAL, memory_gb REAL, context INTEGER, host_id TEXT, measured_at REAL NOT NULL,
+    PRIMARY KEY (engine, tag, digest))"""
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def pytorch_report(memory: int, digest: str = COMMIT) -> dict:
+    return {"name": "pytorch", "answers": True,
+            "models_on_disk": [{"tag": "drawer", "size_bytes": 6_500_000_000, "digest": digest}],
+            "models_loaded_sizes": [{"tag": "drawer", "digest": digest, "size_bytes": memory}]}
+
+
+def a_file_from_before(path, *rows):
+    """A pool's file as the release before made it: every other table as now, this one keyed without
+    a platform."""
+    import sqlite3
+
+    Database(path)
+    old = sqlite3.connect(path)
+    old.execute("DROP TABLE build_measurements")
+    old.execute(OLD_TABLE)
+    for row in rows:
+        old.execute("INSERT INTO build_measurements VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+    old.commit()
+    old.close()
+    path.chmod(0o600)
+
+
+def test_a_file_from_before_is_made_again_with_its_pytorch_rows_a_macs(tmp_path):
+    path = tmp_path / "gpm.sqlite3"
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0),
+                       ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
+
+    db = Database(path)
+    rows = {row["engine"]: dict(row) for row in db.query("SELECT * FROM build_measurements")}
+    assert rows["pytorch"]["platform"] == "macos-aarch64-mps"
+    assert (rows["pytorch"]["memory_gb"], rows["pytorch"]["disk_gb"], rows["pytorch"]["host_id"]) == (8.2, 6.5, "mac")
+    assert rows["ollama"]["platform"] == "", "an engine whose figures are not kept apart has no platform"
+    assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}, "read as before, wherever sized"
+    assert build_memory_gb(db, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": None}, "a Mac's figure"
+    assert build_memory_gb(db, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
+    assert build_sizes_gb(db, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files are the same everywhere"
+    # Opened again — by the other process, or after a restart — nothing changes.
+    again = Database(path)
+    assert len(again.query("SELECT * FROM build_measurements")) == 2
+    # The key holds the platform: a card's figure for the same commit is a row of its own.
+    assert record_measurements(again, pytorch_report(7_100_000_000), "rented-2", "linux-x86_64-cuda") == 1
+    assert build_memory_gb(again, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": 7.1}
+    assert build_memory_gb(again, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
+
+
+def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
+    import threading
+
+    path = tmp_path / "gpm.sqlite3"
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0))
+    opened, failed = [], []
+
+    def open_it():
+        try:
+            opened.append(Database(path))
+        except Exception as exc:  # noqa: BLE001 — what the test reports
+            failed.append(exc)
+
+    threads = [threading.Thread(target=open_it) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not failed and len(opened) == 4
+    rows = opened[0].query("SELECT engine, platform FROM build_measurements")
+    assert [tuple(r) for r in rows] == [("pytorch", "macos-aarch64-mps")]
+
+
+def test_ollamas_figures_are_not_kept_per_platform(tmp_path):
+    db = Database(tmp_path / "gpm.sqlite3")
+    record_measurements(db, engine_report(), "laptop", "macos-aarch64-mps")
+    assert db.query("SELECT platform FROM build_measurements")[0]["platform"] == ""
+    assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}

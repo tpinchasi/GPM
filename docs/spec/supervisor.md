@@ -504,6 +504,18 @@ model set. **Parked hosts are tried first** (§8).
    a raised one. A
    measured memory figure replaces the estimate for that model in the card memory below. Where the library shows another digest
    for the tag (pushed again), the measurement is set aside until a host holds the new build.
+   **A `pytorch` build's figure is kept per platform (D2aa)**: the row is keyed by the platform the
+   host's agent says in its facts (`os`, `arch`) — `macos-aarch64-mps` for an Apple-silicon Mac,
+   `linux-x86_64-cuda` or `linux-aarch64-cuda` for Linux with an NVIDIA card, the targets of the
+   agent's locked sets — and read only for a machine of that platform: a rented machine is sized
+   from `linux-x86_64-cuda` figures, an owned machine from its own platform's, and a Mac's figure
+   never sizes a card nor the reverse. A figure from a host whose platform is not one of those is
+   not kept. Where its platform has none, the build is sized as one nobody has measured (D207's
+   estimate, or its stated `memory_in_turns_gb` for a build loaded in turns, D290). Its files' size
+   is the same everywhere and is read from any platform's row. Every other engine's row has no
+   platform and is read as before. A file from before is made again once, as it is opened, in one
+   transaction: its `pytorch` rows become `macos-aarch64-mps` rows (the engine ran on a Mac alone
+   before gpm-agent 0.55.0), every other row has none.
 
    **What the next host holds sets the least card and disk searched for (D111).** The pool
    decides what the next machine is bought as — which model profile, holding which builds —

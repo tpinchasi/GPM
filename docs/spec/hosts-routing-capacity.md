@@ -901,8 +901,10 @@ catalog:
   rented machines carry it (S20 stage 8). The console's **Add model** takes ONNX and container
   builds; a `pytorch` build is written in the file.
 - **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
-  number of bytes (`memory_bytes` in the *set models* body): what a host measured that very build —
-  its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
+  number of bytes (`memory_bytes` in the *set models* body): what a host of the same platform as
+  the machine told — a Mac's (`macos-aarch64-mps`) or Linux with an NVIDIA card's
+  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D2aa) — measured that
+  very build — its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
   from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held
   equal to the agent's by a test). The agent's own measurement of the build counts where it is

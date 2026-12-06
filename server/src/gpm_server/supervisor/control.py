@@ -61,7 +61,14 @@ from ..configplan import (
     set_values,
 )
 from ..contract import CONTRACT_VERSION
-from ..directory import HUB, DirectoryStore, build_memory_bytes, build_sizes_gb, read_directory
+from ..directory import (
+    HUB,
+    DirectoryStore,
+    build_memory_bytes,
+    build_sizes_gb,
+    machine_platform,
+    read_directory,
+)
 from ..engines import (
     DECLARED_INPUTS,
     KINDS,
@@ -797,6 +804,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 models=view.models if isinstance(view.models, dict) else None,
                 allows_delete=allows.get("delete") if isinstance(allows.get("delete"), bool) else None,
                 held_for_cards=supervisor._held_for_cards(host) is not None,
+                # Which platform's figures size its builds (D2aa): a Mac's never an NVIDIA card's.
+                platform=machine_platform(view.facts),
             )
         return found
 

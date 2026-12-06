@@ -42,19 +42,23 @@ def database(tmp_path):
     return Database(tmp_path / "gpm.sqlite3")
 
 
-def figures(database, loaded):
+MAC = "macos-aarch64-mps"
+CUDA = "linux-x86_64-cuda"
+
+
+def figures(database, loaded, platform=MAC):
     """What the supervisor sends for the host's builds: its own method, on a stand-in for itself."""
     supervisor = types.SimpleNamespace(config=loaded, db=database)
     specs = loaded.trained_build_specs(["drawer", "owner/pets/model.onnx"])
-    return Supervisor.with_memory_figures(supervisor, specs)
+    return Supervisor.with_memory_figures(supervisor, specs, platform)
 
 
-def measured(database, digest, *, memory_bytes=None, disk_bytes=6_500_000_000):
+def measured(database, digest, *, memory_bytes=None, disk_bytes=6_500_000_000, platform=MAC):
     engine = {"name": "pytorch", "answers": True,
               "models_on_disk": [{"tag": "drawer", "size_bytes": disk_bytes, "digest": digest}],
               "models_loaded_sizes": ([{"tag": "drawer", "digest": digest, "size_bytes": memory_bytes}]
                                       if memory_bytes else [])}
-    record_measurements(database, engine, "mac")
+    record_measurements(database, engine, "mac", platform)
 
 
 def test_a_build_nothing_has_sized_is_sent_with_no_figure_and_the_agent_estimates(database):
@@ -108,9 +112,9 @@ def test_a_build_that_does_not_fit_is_the_hosts_reason_and_an_event_of_its_own()
 # --- the plan says a build can never load on a machine before it is downloaded (D220) ---
 
 
-def mac_now(budget=40_200_000_000, reserve=10_300_000_000):
+def mac_now(budget=40_200_000_000, reserve=10_300_000_000, platform=MAC):
     return MachineNow(capabilities=frozenset({"apple-silicon"}), on_disk=frozenset(), free_disk_bytes=63 * GB,
-                      memory_budget_bytes=budget, memory_reserve_bytes=reserve)
+                      memory_budget_bytes=budget, memory_reserve_bytes=reserve, platform=platform)
 
 
 def download_line(candidate, machine, **more):
@@ -140,6 +144,64 @@ def test_the_plan_uses_the_pools_own_figure_where_a_host_measured_that_commit(da
     line = download_line(config({**DRAWER, "size_gb": 6.9}), mac_now(),
                          memory_figure=lambda *build: build_memory_bytes(database, *build))
     assert "drawer can never load there: it needs 31.0 GB" in line, "measured by its commit, not estimated"
+
+
+# --- a figure is kept and read by the platform it was measured on (D2aa) ---
+
+
+def test_a_macs_figure_is_never_sent_to_an_nvidia_machine_nor_the_reverse(database):
+    measured(database, COMMIT, memory_bytes=8_200_000_000)
+    sized = config({**DRAWER, "size_gb": 6.5})
+    assert figures(database, sized, MAC)["drawer"]["memory_bytes"] == 8_200_000_000
+    assert figures(database, sized, CUDA)["drawer"]["memory_bytes"] == memory_estimate_bytes(6.5e9), \
+        "no figure measured on a card: D207's estimate"
+    assert figures(database, sized, None)["drawer"]["memory_bytes"] == memory_estimate_bytes(6.5e9), \
+        "a machine whose platform is not known reads no measured figure"
+    measured(database, COMMIT, memory_bytes=7_100_000_000, platform=CUDA)
+    assert figures(database, sized, CUDA)["drawer"]["memory_bytes"] == 7_100_000_000
+    assert figures(database, sized, MAC)["drawer"]["memory_bytes"] == 8_200_000_000, "each platform its own"
+
+
+def test_a_figure_from_a_machine_whose_platform_is_not_known_is_not_kept(database):
+    engine = {"name": "pytorch", "answers": True,
+              "models_on_disk": [{"tag": "drawer", "size_bytes": 6_500_000_000, "digest": COMMIT}],
+              "models_loaded_sizes": [{"tag": "drawer", "digest": COMMIT, "size_bytes": 8_200_000_000}]}
+    assert record_measurements(database, engine, "box", None) == 0
+    assert database.query("SELECT * FROM build_measurements") == []
+
+
+def test_the_plan_reads_the_figure_of_the_machines_own_platform(database):
+    measured(database, COMMIT, memory_bytes=31_000_000_000)
+    figure = {"memory_figure": lambda *build: build_memory_bytes(database, *build)}
+    on_a_card = download_line(config({**DRAWER, "size_gb": 6.9}), mac_now(platform=CUDA), **figure)
+    assert "never load" not in on_a_card, "the Mac's 31 GB is not the card's: D207's estimate fits"
+    assert "never load" in download_line(config({**DRAWER, "size_gb": 6.9}), mac_now(), **figure)
+
+
+def test_the_platform_is_read_from_the_agents_facts():
+    from gpm_server.directory import RENTED_PLATFORM, machine_platform
+
+    assert machine_platform({"os": "Darwin", "arch": "arm64"}) == MAC
+    assert machine_platform({"os": "Linux", "arch": "x86_64"}) == CUDA == RENTED_PLATFORM
+    assert machine_platform({"os": "Linux", "arch": "aarch64"}) == "linux-aarch64-cuda"
+    for unknown in ({"os": "Darwin", "arch": "x86_64"}, {"os": "Windows", "arch": "AMD64"}, {"os": "Linux"}, {}, None,
+                    {"os": 3, "arch": "x86_64"}):
+        assert machine_platform(unknown) is None, unknown
+
+
+def test_the_platforms_are_the_agents_set_targets():
+    """A figure's platform names the set the machine's agent runs the engine from (D294): system,
+    processor and accelerator, as the set files say them."""
+    import json
+    from pathlib import Path
+
+    import gpm_agent
+    from gpm_server.directory import _PLATFORMS
+
+    sets = Path(gpm_agent.__file__).parent / "pytorch_sets"
+    targets = {f"{s['system']}-{s['platform']}-{s['accelerator']}"
+               for s in (json.loads(p.read_text()) for p in sets.glob("*.json"))}
+    assert set(_PLATFORMS.values()) == targets
 
 
 # --- the memory a build needs loaded in turns, as its entry states it (D290) ---

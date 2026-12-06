@@ -75,15 +75,20 @@ class MachineNow:
     #: Whether its set is held back while its agent cannot read its cards (D289): sent no set, its
     #: agent deletes nothing.
     held_for_cards: bool = False
+    #: Where a `pytorch` figure for this machine was measured, from its agent's facts
+    #: (`directory.machine_platform`, D2aa); None where they do not say: no measured figure is read then.
+    platform: Optional[str] = None
 
 
-#: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB) — or None where
-#: nothing says. The supervisor passes the pool's own figure (`directory.build_memory_bytes`); the
+#: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB, the machine's
+#: platform) — or None where nothing says. The supervisor passes the pool's own figure
+#: (`directory.build_memory_bytes`, a `pytorch` build's as measured on that platform, D2aa); the
 #: default is D207's estimate from the catalog's size alone.
-MemoryFigure = Callable[[str, str, Optional[str], Optional[float]], Optional[int]]
+MemoryFigure = Callable[[str, str, Optional[str], Optional[float], Optional[str]], Optional[int]]
 
 
-def _estimated_memory(engine: str, tag: str, revision: Optional[str], size_gb: Optional[float]) -> Optional[int]:
+def _estimated_memory(engine: str, tag: str, revision: Optional[str], size_gb: Optional[float],
+                      platform: Optional[str] = None) -> Optional[int]:
     from .sizing import memory_estimate_bytes
 
     return memory_estimate_bytes(size_gb * 1e9) if size_gb else None
@@ -559,7 +564,7 @@ def _never_loads(missing: Sequence[Any], machine: MachineNow, memory_figure: Mem
         repositories = variant.repositories()
         revision = getattr(repositories[0], "revision", None) if repositories else None
         try:
-            need = memory_figure(PYTORCH_ENGINE, variant.tag, revision, variant.size_gb)
+            need = memory_figure(PYTORCH_ENGINE, variant.tag, revision, variant.size_gb, machine.platform)
         except Exception:  # noqa: BLE001 — a figure not read is a line not said; the agent still refuses
             need = None
         in_turns, how = variant.memory_in_turns_bytes(), ""
