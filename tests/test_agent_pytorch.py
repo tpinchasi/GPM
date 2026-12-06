@@ -16,16 +16,17 @@ import importlib.util
 import json
 import logging
 import pathlib
+import re
 import socket
 import sys
 
 import httpx
 import pytest
-from gpm_agent import modelhub, pytorch_builds, pytorch_engine, pytorch_install
+from gpm_agent import modelhub, pytorch_builds, pytorch_engine, pytorch_install, pytorch_server
 from gpm_agent.facts import Probes
-from gpm_agent.installs import InstallRefused, Target
+from gpm_agent.installs import InstallRefused, Release, Target, source_for
 from gpm_agent.models import ModelWork, Refused
-from gpm_agent.platform import LINUX, MACOS
+from gpm_agent.platform import LINUX, MACOS, WINDOWS, Ran
 from gpm_agent.pytorch_engine import PytorchFacts, checked_spec, directory_name
 from gpm_agent.settings import Settings, SettingsError
 
@@ -698,11 +699,44 @@ def sets():
     return pytorch_install.load_sets()
 
 
-def test_the_agent_carries_a_set_for_every_python_on_an_apple_silicon_mac_and_only_there():
+PYTHONS = {"3.11", "3.12", "3.13", "3.14"}
+MAC, LINUX_X86, LINUX_ARM = ("macos", "aarch64", "mps"), ("linux", "x86_64", "cuda"), ("linux", "aarch64", "cuda")
+
+
+def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_nvidia_card():
+    """D218, and D294: Linux's sets begin with the release that was newest when they were made."""
     carried = sets()
-    assert {(s.system, s.platform, s.accelerator) for s in carried} == {("macos", "aarch64", "mps")}
-    assert {s.python for s in carried} == {"3.11", "3.12", "3.13", "3.14"}
+    assert {(s.system, s.platform, s.accelerator) for s in carried} == {MAC, LINUX_X86, LINUX_ARM}
+    assert {s.python for s in carried if (s.system, s.platform, s.accelerator) == MAC} == PYTHONS
     assert len({s.torch for s in carried}) == 1
+    newest = max((s.version for s in carried), key=lambda v: tuple(map(int, v.split("."))))
+    linux = [s for s in carried if s.system == "linux"]
+    assert {(s.python, s.platform) for s in linux if s.version == newest} == {(p, a) for p in PYTHONS
+                                                                             for a in ("x86_64", "aarch64")}
+    for locked in carried:
+        if locked.system == "linux":
+            assert locked.glibc and locked.driver_floor == "580.65.06" and locked.macos is None
+            assert locked.cuda_runtime.split(".")[0] == "13", "CUDA 13 only (D294)"
+            assert locked.floor() == TOOL.TARGETS[f"linux-{locked.platform}-cuda"][4], \
+                "each set's floor is its processor's, by PyTorch's build table (from review)"
+        else:
+            assert (locked.glibc, locked.driver_floor, locked.cuda_runtime, locked.min_capability) == (None,) * 4
+    assert {s.platform: s.min_capability for s in linux} == {"x86_64": "7.5", "aarch64": "8.0"}
+
+
+def test_a_linux_set_holds_every_version_the_mac_set_of_its_release_and_python_holds():
+    """One release is one stack on every system (D294): the class list read from the Mac's
+    libraries (D236) holds on Linux, and what only Linux holds is CUDA's and PyTorch's compiler."""
+    folder = ROOT / "agent/src/gpm_agent/pytorch_sets"
+    linux = sorted(folder.glob("pytorch-*-linux-*-cuda.json"))
+    assert linux
+    for path in linux:
+        locked = json.loads(path.read_text())
+        mac = json.loads((folder / f"pytorch-{locked['release']}-py{locked['python']}-macos-aarch64-mps.json").read_text())
+        assert locked["versions"] == mac["versions"], path.name
+        on_linux, on_mac = (TOOL.V.parse_compiled(s["requirements"]) for s in (locked, mac))
+        assert {name: on_linux[name][0] for name in on_mac} == {name: pinned for name, (pinned, _) in on_mac.items()}
+        assert all(name.startswith(("nvidia-", "cuda-")) or name == "triton" for name in set(on_linux) - set(on_mac))
 
 
 FORBIDDEN = {"kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "torchao", "auto-gptq", "gptqmodel",
@@ -712,8 +746,17 @@ FORBIDDEN = {"kernels", "bitsandbytes", "peft", "optimum", "optimum-quanto", "to
 def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_and_no_quantiser():
     for path in sorted((ROOT / "agent/src/gpm_agent/pytorch_sets").glob("*.json")):
         locked = json.loads(path.read_text())
-        assert path.name == f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-macos-aarch64-mps.json"
-        assert locked["index"] == "https://pypi.org/simple" and locked["macos"] == "14.0"
+        target = f"{locked['system']}-{locked['platform']}-{locked['accelerator']}"
+        assert path.name == f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-{target}.json"
+        assert target in ("macos-aarch64-mps", "linux-x86_64-cuda", "linux-aarch64-cuda")
+        assert locked["index"] == "https://pypi.org/simple"
+        if locked["system"] == "macos":
+            assert locked["macos"] == "14.0" and "glibc" not in locked and "driver_floor" not in locked
+            assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
+        else:
+            assert "macos" not in locked and locked["glibc"] in TOOL.V.LEVELS
+            assert locked["driver_floor"] == TOOL.V.DRIVER_FLOORS[13] and locked["cuda_runtime"].startswith("13.")
+            assert 10**9 < locked["size_bytes"] < 6 * 10**9, "CUDA's libraries come as wheels: a few GB"
         lines = [line for line in locked["requirements"].splitlines() if line.strip()]
         pins = [line.split("==")[0] for line in lines if "==" in line]
         assert len(pins) == locked["wheels"] and len(lines) == 2 * len(pins)
@@ -725,7 +768,6 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
             assert "torchvision" in pins, "D240: a revised set holds torchvision"
         assert not set(pins) & FORBIDDEN, path.name
         assert not [p for p in pins if "--index-url" in p or "--extra-index-url" in locked["requirements"]]
-        assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
 
 
 async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_in_words():
@@ -735,12 +777,257 @@ async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_i
     old = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "13.6")
     with pytest.raises(InstallRefused, match="need macOS 14.0 or later"):
         await old.choose(release.version)
-    linux = pytorch_install.PytorchSource(Target(LINUX, "x86_64"), python="3.12")
-    with pytest.raises(InstallRefused, match="on macos aarch64 in this release, not on linux x86_64"):
-        await linux.latest(None)
+    windows = pytorch_install.PytorchSource(Target(WINDOWS, "amd64"), python="3.12")
+    with pytest.raises(InstallRefused, match="on linux aarch64, linux x86_64, macos aarch64 in this release, not on "
+                                             "windows x86_64: Windows with an NVIDIA card comes later"):
+        await windows.latest(None)
     intel = pytorch_install.PytorchSource(Target(MACOS, "x86_64"), python="3.12")
-    with pytest.raises(InstallRefused, match="not on macos x86_64"):
+    with pytest.raises(InstallRefused, match="not on macos x86_64$"):
         await intel.latest(None)
+    assert pytorch_install.check_argv(pathlib.Path("/v"))[-1].endswith("print('torch', torch.__version__)"), \
+        "a Mac's version is checked as before: no CUDA asked of it"
+
+
+# --- Linux with an NVIDIA card (D294) ---
+
+ADA = {"kind": "cuda", "name": "NVIDIA GeForce RTX 4090", "compute_capability": "8.9", "driver": "580.95.05"}
+TURING = {"kind": "cuda", "name": "Tesla T4", "compute_capability": "7.5", "driver": "580.95.05"}
+PASCAL = {"kind": "cuda", "name": "Tesla P100", "compute_capability": "6.0", "driver": "580.95.05"}
+LINUX_SET = pytorch_install.PytorchSet(
+    torch="2.15.0", python="3.12", system="linux", platform="x86_64", accelerator="cuda",
+    requirements="torch==2.15.0 \\\n    --hash=sha256:" + "a" * 64 + "\n", size_bytes=3 * 10**9, release="2.15.0.3",
+    glibc="2.28", driver_floor="580.65.06", cuda_runtime="13.2.86", min_capability="7.5")
+
+
+async def never_run(argv, **_):
+    raise AssertionError(f"nothing is run before the machine is found able to run the set: {argv}")
+
+
+def on_linux(*, cards=(ADA,), glibc="2.35", run=None, sets=(LINUX_SET,), arch="x86_64", environ=None):
+    return pytorch_install.PytorchSource(
+        Target(LINUX, arch), python="3.12", sets=None if sets is None else list(sets),
+        cards=lambda: None if cards is None else [dict(c) for c in cards], glibc=lambda: glibc, run=run or never_run,
+        environ=environ or {})
+
+
+async def test_a_linux_machine_takes_the_carried_cuda_set_where_its_glibc_card_and_driver_run_it():
+    linux = on_linux(sets=None)
+    release = await linux.latest(None)
+    locked = await linux.choose(release.version)
+    assert (release.version, locked.system, locked.accelerator) == ("2.15.0.3", "linux", "cuda")
+    assert (locked.glibc, locked.driver_floor) == ("2.28", "580.65.06")
+    assert (await on_linux(sets=None, arch="aarch64").choose("2.15.0.3")).platform == "aarch64"
+    assert await on_linux(cards=(TURING,)).reasons_against(LINUX_SET) == [], "Turing, x86_64's floor, is taken"
+    assert isinstance(source_for("pytorch", Target(LINUX, "x86_64")), pytorch_install.PytorchSource)
+
+
+async def test_an_aarch64_machine_with_a_turing_card_is_refused_its_pytorch_has_no_kernels_for_it():
+    """From review: PyTorch builds its aarch64 wheels for 8.0 onward, with no PTX — a T4G's 7.5
+    runs none of its kernels, so the carried aarch64 set's floor is 8.0, not CUDA 13's 7.5."""
+    locked = await on_linux(sets=None, arch="aarch64").choose("2.15.0.3")
+    assert (locked.platform, locked.min_capability) == ("aarch64", "8.0"), "an 8.9 card is taken"
+    arm = on_linux(sets=None, arch="aarch64", cards=(TURING,))
+    said = ("no NVIDIA card here that this PyTorch runs on — Tesla T4 (card 0): compute capability 7.5, below 8.0: this "
+            "PyTorch has no kernels for it")
+    assert await arm.reasons_against(locked) == [said]
+    with pytest.raises(InstallRefused, match=re.escape(said)):
+        await arm.choose("2.15.0.3")
+
+
+async def test_one_card_that_runs_the_set_is_enough_and_an_old_card_beside_it_is_not_used():
+    """From review: a good card beside an old display card is not refused; the server is pinned to
+    the first card by PCI order that runs the set, and the old one said as not used."""
+    linux = on_linux(cards=(PASCAL, ADA, TURING))
+    assert await linux.reasons_against(LINUX_SET) == []
+    choice = await linux.card_choice(LINUX_SET)
+    assert (choice.card, choice.listed["name"], choice.pinned) == (1, "NVIDIA GeForce RTX 4090", True)
+    assert choice.not_used == ((0, "Tesla P100", "compute capability 6.0, below 7.5: this PyTorch has no kernels for it"),
+                               (2, "Tesla T4", "card 1 is used: one card a machine for now"))
+    assert choice.pin() == {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "1"}
+
+
+@pytest.mark.parametrize("environ", [{"CUDA_VISIBLE_DEVICES": ""}, {"CUDA_VISIBLE_DEVICES": "-1"},
+                                     {"CUDA_VISIBLE_DEVICES": "3", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}])
+async def test_a_machine_whose_owner_leaves_cuda_no_card_is_refused_before_anything_is_fetched(environ, tmp_path):
+    """From review: set and empty, or naming no card before an entry CUDA stops at, the list hides
+    every card from CUDA — refused, not pinned to card 0."""
+    asked = []
+    with pytest.raises(InstallRefused) as refused:
+        await on_linux(environ=environ).stage(None, Release("2.15.0.3", "v2.15.0.3", ()), tmp_path / "2.15.0.3.partial",
+                                              lambda *a: None, lambda needed, what: asked.append(needed))
+    assert "NVIDIA GeForce RTX 4090 (card 0): hidden by CUDA_VISIBLE_DEVICES" in str(refused.value) and asked == []
+
+
+@pytest.mark.parametrize(("cards", "glibc", "says"), [
+    ((ADA,), "2.27", "its wheels need glibc 2.28 or later, and this machine has 2.27"),
+    ((ADA,), None, "its wheels need glibc 2.28 or later, and this machine's C library is not glibc"),
+    (None, "2.35", "nvidia-smi does not answer here: no NVIDIA card, or no driver for one"),
+    ((), "2.35", "no NVIDIA card"),
+    ((PASCAL,), "2.35", "no NVIDIA card here that this PyTorch runs on — Tesla P100 (card 0): compute capability 6.0, "
+                        "below 7.5: this PyTorch has no kernels for it"),
+    ((PASCAL, {**ADA, "driver": "575.51.03"}), "2.35",
+     "Tesla P100 (card 0): compute capability 6.0, below 7.5: this PyTorch has no kernels for it; NVIDIA GeForce RTX "
+     "4090 (card 1): driver 575.51.03, older than 580.65.06, which this PyTorch's CUDA needs"),
+    (({"kind": "cuda", "name": "NVIDIA GeForce RTX 4090", "driver": "580.95.05"},), "2.35",
+     "NVIDIA GeForce RTX 4090 (card 0): its compute capability could not be read"),
+])
+async def test_a_linux_machine_that_cannot_run_the_set_is_refused_in_words_before_anything_is_fetched(
+        cards, glibc, says, tmp_path):
+    asked = []
+    with pytest.raises(InstallRefused) as refused:
+        await on_linux(cards=cards, glibc=glibc).stage(
+            None, Release("2.15.0.3", "v2.15.0.3", ()), tmp_path / "2.15.0.3.partial", lambda *a: None,
+            lambda needed, what: asked.append(needed))
+    assert str(refused.value).startswith("PyTorch 2.15.0.3 is not installed here: ") and says in str(refused.value)
+    assert str(refused.value).endswith("`gpm-agent prerequisites` at a terminal here says what the machine needs")
+    assert asked == [] and list(tmp_path.iterdir()) == [], "not even the room asked for"
+
+
+#: What PyTorch 2.15.0's x86_64 wheels say they are built for (`torch.cuda.get_arch_list()`).
+X86_ARCHES = "sm_75,sm_80,sm_86,sm_90,sm_100,sm_120"
+
+
+class Commands:
+    """venv, pip and the check as the source runs them on Linux: each recorded; the check says
+    `says`, as a version's interpreter would print it."""
+
+    def __init__(self, says=f"torch 2.15.0+cu132\ncuda 13.2 True\ncard 8.9 {X86_ARCHES}\nkernel ran\n", check_code=0):
+        self.says, self.check_code, self.calls, self.environments = says, check_code, [], []
+
+    async def __call__(self, argv, **options):
+        self.calls.append(list(argv))
+        self.environments.append(options.get("env"))
+        if argv[1:4] == ["-I", "-m", "venv"]:
+            (pathlib.Path(argv[4]) / "bin").mkdir(parents=True)
+            (pathlib.Path(argv[4]) / "bin" / "python").write_text("")
+            return Ran(0, "")
+        if argv[1:5] == ["-I", "-m", "pip", "install"]:
+            return Ran(0, "")
+        if argv[1:3] == ["-I", "-c"]:
+            return Ran(self.check_code, self.says)
+        raise AssertionError(argv)
+
+
+async def stage_on_linux(commands, tmp_path, cards=(ADA,), environ=None):
+    into = tmp_path / "pytorch" / "8192" / "2.15.0.3.partial"
+    into.mkdir(parents=True)
+    await on_linux(run=commands, cards=cards, environ=environ).stage(
+        None, Release("2.15.0.3", "v2.15.0.3", ()), into, lambda *a: None, lambda *a: None)
+    return into
+
+
+async def test_a_linux_version_is_kept_only_where_its_pytorch_is_a_cuda_build_that_sees_the_card(tmp_path):
+    commands = Commands()
+    into = await stage_on_linux(commands, tmp_path)
+    assert (into / "requirements.txt").read_text() == LINUX_SET.requirements
+    check = commands.calls[-1][-1]
+    assert "print('torch', torch.__version__)" in check and "print('cuda', torch.version.cuda, seen)" in check
+    assert "c.get_arch_list()" in check and "c.get_device_capability(0)" in check and "c.synchronize(0)" in check, \
+        "and a kernel run on the card the server will run on (from review)"
+    assert pytorch_install.IMPORTS_TORCHVISION in check, "and everything the server imports, as on a Mac"
+    assert (into / pytorch_install.SERVER).read_bytes() == pytorch_install.server_source()
+    assert commands.environments[-1]["CUDA_VISIBLE_DEVICES"] == "0"
+    assert commands.environments[-1]["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+
+async def test_a_linux_version_is_checked_on_the_card_its_server_will_run_on(tmp_path):
+    """Pinned as the server is: the first card that runs the set, not CUDA's first (D295)."""
+    commands = Commands()
+    await stage_on_linux(commands, tmp_path, cards=(PASCAL, ADA))
+    assert commands.environments[-1]["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+async def test_an_unpinned_check_that_fails_on_cudas_first_card_says_the_server_is_not_pinned(tmp_path, monkeypatch):
+    """From review: numbers in CUDA's own order are not pinned — the check runs on the card CUDA puts
+    first, as the server will, and a refusal there says so."""
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
+    commands = Commands("torch 2.15.0+cu132\ncuda 13.2 True\ncard 6.0 sm_75,sm_80\nkernel ran\n")
+    with pytest.raises(InstallRefused) as refused:
+        await stage_on_linux(commands, tmp_path, cards=(ADA, PASCAL), environ={"CUDA_VISIBLE_DEVICES": "0,1"})
+    assert "has no kernels for the card it would run on (compute capability 6.0" in str(refused.value)
+    assert pytorch_install.BY_CUDA_ORDER in str(refused.value)
+    assert commands.environments[-1].get("CUDA_DEVICE_ORDER") is None, "nothing pinned: the owner's setting stands"
+
+
+@pytest.mark.parametrize(("says", "refused"), [
+    ("torch 2.15.0\ncuda None False\n", "PyTorch 2.15.0.3, installed, is not a CUDA build (torch.version.cuda is not set)"),
+    ("torch 2.15.0\n", "is not a CUDA build"),
+    ("UserWarning: CUDA initialization: The NVIDIA driver on your system is too old\ntorch 2.15.0+cu132\n"
+     "cuda 13.2 False\n", "PyTorch 2.15.0.3, installed, sees no NVIDIA card (torch.cuda.is_available() is false; its "
+     "CUDA is 13.2)"),
+    ("torch 2.15.0+cu132\ncuda 13.2 False\n", "or the driver's library is found only through LD_LIBRARY_PATH, which the "
+     "agent does not pass on"),
+    ("torch 2.14.1+cu132\ncuda 13.2 True\n", "says it is another version"),
+    ("torch 2.15.0+cu132\ncuda 13.2 True\ncard 7.5 sm_80,sm_90,sm_100,sm_110,sm_120\nkernel failed: AcceleratorError "
+     "CUDA error: no kernel image is available for execution on the device\n",
+     "PyTorch 2.15.0.3, installed, has no kernels for the card it would run on (compute capability 7.5; it is built for "
+     "sm_80, sm_90, sm_100, sm_110, sm_120)"),
+    ("torch 2.15.0+cu132\ncuda 13.2 True\n", "has no kernels for the card it would run on (its compute capability not "
+     "said; it is built for no card it names)"),
+    (f"torch 2.15.0+cu132\ncuda 13.2 True\ncard 8.9 {X86_ARCHES}\nkernel failed: AcceleratorError CUDA error: out of "
+     "memory\n", "PyTorch 2.15.0.3, installed, could not run a kernel on the card it would run on (failed: "
+     "AcceleratorError CUDA error: out of memory)"),
+    (f"torch 2.15.0+cu132\ncuda 13.2 True\ncard 8.9 {X86_ARCHES}\n", "could not run a kernel on the card it would "
+     "run on (nothing said)"),
+])
+async def test_a_linux_version_that_is_not_a_cuda_build_or_sees_no_card_is_refused(says, refused, tmp_path):
+    with pytest.raises(InstallRefused) as said:
+        await stage_on_linux(Commands(says), tmp_path)
+    assert refused in str(said.value)
+
+
+def test_a_cuda_check_is_read_from_its_own_line():
+    assert pytorch_install.cuda_seen("torch 2.15.0+cu132\ncuda 13.2 True\n") == ("13.2", True)
+    assert pytorch_install.cuda_seen("cuda 13.2 False") == ("13.2", False)
+    assert pytorch_install.cuda_seen("cuda None False\n") == (None, False)
+    assert pytorch_install.cuda_seen("a line saying cuda 13.2 True in passing\n") == (None, False)
+    assert pytorch_install.card_seen(f"cuda 13.2 True\ncard 8.9 {X86_ARCHES}\nkernel ran\n") == (
+        (8, 9), X86_ARCHES.split(","), "ran")
+    assert pytorch_install.card_seen("card 12.0 -\nkernel failed: RuntimeError boom\n") == (
+        (12, 0), [], "failed: RuntimeError boom")
+    assert pytorch_install.card_seen("said in passing: card 8.9 sm_89 and kernel ran\n") == (None, [], None)
+
+
+#: (what PyTorch is built for, the card's compute capability, whether it has kernels for it).
+ARCH_CASES = [
+    (X86_ARCHES.split(","), (7, 5), True), (X86_ARCHES.split(","), (8, 9), True), (X86_ARCHES.split(","), (12, 1), True),
+    (["sm_80", "sm_90", "sm_100", "sm_110", "sm_120"], (7, 5), False),
+    (["sm_80", "sm_90", "sm_100", "sm_110", "sm_120"], (8, 7), True),
+    (["sm_90"], (8, 9), False), (["sm_86"], (8, 0), False), (["sm_100"], (12, 0), False),
+    (["sm_80", "compute_80"], (12, 0), True), (["compute_90"], (8, 9), False), ([], (8, 9), False),
+    (["sm_8x", "gfx90a"], (8, 9), False),
+    (["sm_90a"], (9, 0), True), (["sm_100a"], (10, 3), False), (["sm_100f"], (10, 3), True),
+    (["sm_120f"], (10, 0), False), (["sm_100a", "sm_100"], (10, 3), True),
+]
+
+
+@pytest.mark.parametrize(("arches", "found", "runs"), ARCH_CASES)
+def test_a_pytorch_has_kernels_for_a_card_of_its_major_at_or_above_a_binarys_minor_or_above_its_ptx(arches, found, runs):
+    """The agent's check and the server's, held equal."""
+    assert pytorch_install.runs_on(arches, found) is runs
+    assert pytorch_server.runs_on(arches, found) is runs
+
+
+def test_a_set_that_does_not_say_what_its_machine_needs_is_refused():
+    """From review: a CUDA set without its least driver or compute capability, or a Linux set
+    without its glibc, is no set — never installed with that check skipped."""
+    whole = {"torch": "2.15.0", "python": "3.12", "system": "linux", "platform": "x86_64", "accelerator": "cuda",
+             "requirements": "", "size_bytes": 1, "glibc": "2.28", "driver_floor": "580.65.06", "min_capability": "7.5"}
+    assert pytorch_install.PytorchSet.from_json(whole).floor() == (7, 5)
+    for left_out in ("glibc", "driver_floor", "min_capability"):
+        with pytest.raises(ValueError, match=f"says no {left_out}"):
+            pytorch_install.PytorchSet.from_json({k: v for k, v in whole.items() if k != left_out})
+    with pytest.raises(ValueError, match="says no min_capability"):
+        pytorch_install.PytorchSet.from_json({**whole, "min_capability": "seven"})
+    mac = {**{k: whole[k] for k in ("torch", "python", "requirements", "size_bytes")}, "system": "macos",
+           "platform": "aarch64", "accelerator": "mps"}
+    assert pytorch_install.PytorchSet.from_json(mac).missing() == []
+
+
+async def test_a_set_made_in_code_without_its_floor_is_refused_before_anything_is_fetched():
+    unchecked = dataclasses.replace(LINUX_SET, min_capability=None)
+    assert await on_linux(sets=(unchecked,)).reasons_against(unchecked) == [
+        "its set says no min_capability, so the machine cannot be checked before it is installed"]
 
 
 async def test_a_revised_set_is_a_newer_version_and_the_one_before_it_stays_for_a_rollback():
@@ -814,8 +1101,8 @@ def stand_ins(extra=()):
     }
     asked = []
 
-    def compile(requirements, python, system, processor, level, index, exclude_newer, overrides=()):
-        asked.append((requirements, system, processor, level, index, overrides))
+    def compile(requirements, python, system, processor, level, index, exclude_newer, overrides=(), constraints=()):
+        asked.append((requirements, system, processor, level, index, overrides, constraints))
         return "".join(f"{n}=={v} \\\n    --hash=sha256:{digest(f)}\n" for (n, v), f in wheels.items())
 
     def files(name, version):
@@ -834,6 +1121,200 @@ def test_the_tool_locks_one_set_from_one_index_and_writes_what_it_resolved():
     assert locked["versions"]["av"] == "19.0.2", "D264: PyAV, a clip's encoder, is asked for with the rest"
     assert "av" in asked[0][0]
     assert TOOL.file_name(locked) == "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
+
+
+LINUX_WHEELS = {
+    ("torch", "2.15.0"): ["torch-2.15.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+                          "torch-2.15.0-cp312-cp312-manylinux_2_28_aarch64.whl",
+                          "torch-2.15.0-cp312-none-macosx_11_0_arm64.whl"],
+    ("nvidia-cuda-runtime", "13.2.86"): ["nvidia_cuda_runtime-13.2.86-py3-none-manylinux_2_27_x86_64.whl"],
+    ("triton", "3.9.0"): ["triton-3.9.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"],
+    ("scipy", "1.18.1"): ["scipy-1.18.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+                          "scipy-1.18.1-cp312-cp312-macosx_14_0_arm64.whl"],
+    ("av", "19.0.2"): ["av-19.0.2-cp312-abi3-manylinux_2_28_x86_64.whl"],
+}
+#: The Mac set a Linux set is held to (D294): its libraries, and a dependency both hold.
+MAC_PINS = {"torch": "2.15.0", "diffusers": "0.43.0", "transformers": "5.24.1", "safetensors": "0.8.0",
+            "accelerate": "1.16.0", "scipy": "1.18.1", "sentencepiece": "0.2.3", "protobuf": "7.36.2", "pillow": "13.0.0",
+            "torchvision": "0.29.2", "av": "19.0.2", "voxcpm": "2.0.3", "audioseal": "0.2.1", "regex": "2026.11.25"}
+
+
+def linux_stand_ins(runtime=("nvidia-cuda-runtime", "13.2.86"), *, resolves_from="2.31", moved=None, mac_only=()):
+    """uv and PyPI for a Linux set: uv refuses every glibc below `resolves_from` and pins what the
+    Mac set holds (or `moved`, where it would not), with CUDA's runtime and PyTorch's compiler beside."""
+    wheels = {**{(name, pinned): [f"{name.replace('-', '_')}-{pinned}-py3-none-any.whl"] for name, pinned in MAC_PINS.items()},
+              **LINUX_WHEELS}
+    wheels.pop(("nvidia-cuda-runtime", "13.2.86"))
+    wheels[runtime] = [f"{runtime[0].replace('-', '_')}-{runtime[1]}-py3-none-manylinux_2_27_x86_64.whl"]
+    for name in mac_only:
+        wheels[(name, MAC_PINS[name])] = [f"{name}-{MAC_PINS[name]}-cp312-cp312-macosx_14_0_arm64.whl"]
+    pins = {**MAC_PINS, **(moved or {}), runtime[0]: runtime[1], "triton": "3.9.0"}
+    asked = []
+
+    def compile(requirements, python, system, processor, level, index, exclude_newer, overrides=(), constraints=()):
+        asked.append((requirements, system, processor, level, constraints))
+        if tuple(map(int, level.split("."))) < tuple(map(int, resolves_from.split("."))):
+            raise TOOL.LockFailed(f"Because llguidance has no wheels with a matching platform tag (glibc {level})")
+        return "".join(f"{n}=={v}" + "".join(f" \\\n    --hash=sha256:{digest(f)}" for f in wheels.get((n, v), [n]))
+                       + "\n" for n, v in pins.items())
+
+    def files(name, version):
+        return [{"filename": f, "size": 10**8, "sha256": digest(f), "packagetype": "bdist_wheel"} for f in wheels[(name, version)]]
+
+    return compile, files, asked
+
+
+def test_the_tool_locks_a_linux_cuda_set_at_the_oldest_glibc_its_wheels_are_for_with_the_least_driver():
+    compile, files, asked = linux_stand_ins()
+    locked = TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.3",
+                       matching=MAC_PINS, matching_target="macos-aarch64-mps")
+    assert [level for _, _, _, level, _ in asked] == ["2.28", "2.31"], "tried from the oldest glibc up"
+    assert (locked["system"], locked["platform"], locked["accelerator"], locked["glibc"]) == ("linux", "x86_64", "cuda", "2.31")
+    assert (locked["driver_floor"], locked["cuda_runtime"]) == ("580.65.06", "13.2.86") and "macos" not in locked
+    assert digest("torch-2.15.0-cp312-cp312-manylinux_2_28_x86_64.whl") in locked["requirements"]
+    assert digest("torch-2.15.0-cp312-none-macosx_11_0_arm64.whl") not in locked["requirements"]
+    assert digest("scipy-1.18.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl") in locked["requirements"]
+    assert TOOL.file_name(locked) == "pytorch-2.15.0.3-py3.12-linux-x86_64-cuda.json"
+    assert locked["min_capability"] == "7.5", "x86_64's floor, by PyTorch's build table (from review)"
+    assert pytorch_install.PytorchSet.from_json(json.loads(json.dumps(locked))) == pytorch_install.PytorchSet(
+        torch="2.15.0", python="3.12", system="linux", platform="x86_64", accelerator="cuda",
+        requirements=locked["requirements"], size_bytes=locked["size_bytes"], release="2.15.0.3", glibc="2.31",
+        driver_floor="580.65.06", cuda_runtime="13.2.86", min_capability="7.5")
+    assert TOOL.TARGETS["linux-aarch64-cuda"][4] == (8, 0) and TOOL.TARGETS["macos-aarch64-mps"][4] is None
+
+
+def test_a_linux_target_is_never_resolved_on_its_own():
+    """From review: a Linux set is always held to the Mac set of its release — never resolved
+    free, which would give it versions the class list (D236) was not read from."""
+    compile, files, asked = linux_stand_ins()
+    with pytest.raises(TOOL.LockFailed, match="never resolved on its own"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files)
+    with pytest.raises(TOOL.LockFailed, match="never resolved on its own"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.3", keep=MAC_PINS)
+    assert asked == []
+
+
+def test_the_tool_makes_the_macs_sets_alone_unless_told_what_to_hold_linux_to(tmp_path, capsys):
+    compile, files, asked = stand_ins()
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-12-06T00:00:00Z") == 0
+    assert {system for _, system, *_ in asked} == {"macos"}
+    assert [p.name for p in tmp_path.iterdir()] == ["pytorch-2.15.0-py3.12-macos-aarch64-mps.json"]
+    for named in (["--target", "linux-x86_64-cuda"], ["--target", "macos-aarch64-mps", "linux-aarch64-cuda"]):
+        with pytest.raises(SystemExit):
+            TOOL.main(["2.15.0", "--python", "3.12", *named, "--out", str(tmp_path)], compile=compile, files=files)
+        assert "never resolved on its own" in capsys.readouterr().err
+
+
+def write_set(folder, release, target, pins):
+    system, platform, accelerator = TOOL.TARGETS[target][:3]
+    requirements = "".join(f"{name}=={pinned} \\\n    --hash=sha256:{digest(name)}\n" for name, pinned in pins.items())
+    (folder / f"pytorch-{release}-py3.12-{system}-{platform}-{accelerator}.json").write_text(json.dumps(
+        {"torch": "2.15.0", "release": release, "python": "3.12", "system": system, "platform": platform,
+         "accelerator": accelerator, "requirements": requirements}))
+
+
+def test_a_linux_sets_revision_keeps_its_own_linux_only_pins_and_the_macs(tmp_path):
+    """From review, D240: a revision of a Linux set is held to the release's Mac set and to the
+    Linux set it revises — CUDA's packages and triton, which the Mac's does not hold, stay where
+    they were."""
+    compile, files, asked = linux_stand_ins()
+    write_set(tmp_path, "2.15.0.3", "linux-x86_64-cuda", {**MAC_PINS, "nvidia-cuda-runtime": "13.2.86", "triton": "3.9.0"})
+    write_set(tmp_path, "2.15.0.4", "macos-aarch64-mps", MAC_PINS)
+    assert TOOL.main(["2.15.0", "--release", "2.15.0.4", "--python", "3.12", "--keep-versions-from", "macos-aarch64-mps",
+                      "--target", "linux-x86_64-cuda", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-12-06T00:00:00Z") == 0
+    requirements, _, _, _, constraints = asked[-1]
+    assert {"nvidia-cuda-runtime==13.2.86", "triton==3.9.0"} <= set(constraints), "the Linux set's own, held"
+    assert {f"{name}=={pinned}" for name, pinned in MAC_PINS.items()} <= set(constraints), "and the Mac's"
+    assert not [r for r in requirements if r.startswith(("triton", "nvidia-", "regex"))], "held, never asked for"
+    assert json.loads((tmp_path / "pytorch-2.15.0.4-py3.12-linux-x86_64-cuda.json").read_text())["release"] == "2.15.0.4"
+
+
+def test_a_linux_revision_whose_own_set_and_the_macs_disagree_or_that_moves_a_pin_is_refused():
+    compile, files, _ = linux_stand_ins()
+    linux_only = {"nvidia-cuda-runtime": "13.2.86", "triton": "3.9.0"}
+    with pytest.raises(TOOL.LockFailed, match=r"hold regex 2026.12.1 \(the other 2026.11.25\): a revision keeps both, "
+                                              "and they disagree"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.4",
+                  matching=MAC_PINS, matching_target="macos-aarch64-mps",
+                  keep={**MAC_PINS, "regex": "2026.12.1", **linux_only})
+    with pytest.raises(TOOL.LockFailed, match=r"moves triton 3.9.0 \(not 3.8.0\) from the macos-aarch64-mps set it is "
+                                              "held to or the set being revised"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.4",
+                  matching=MAC_PINS, matching_target="macos-aarch64-mps", keep={**MAC_PINS, "triton": "3.8.0"})
+    locked = TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.4",
+                       matching=MAC_PINS, matching_target="macos-aarch64-mps", keep={**MAC_PINS, **linux_only})
+    assert locked["release"] == "2.15.0.4"
+
+
+def test_a_linux_set_is_held_to_every_version_of_the_mac_set_of_its_release():
+    """D294: the libraries are asked for pinned, and every package the Mac set holds is a
+    constraint — a version where the resolution holds the package, never one it adds."""
+    compile, files, asked = linux_stand_ins()
+    locked = TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, release="2.15.0.3",
+                       matching=MAC_PINS, matching_target="macos-aarch64-mps")
+    requirements, _, _, _, constraints = asked[-1]
+    assert {"diffusers==0.43.0", "transformers==5.24.1", "torchvision==0.29.2", "av==19.0.2"} <= set(requirements)
+    assert "regex==2026.11.25" not in requirements, "a dependency is held, not asked for"
+    assert set(constraints) == {f"{name}=={pinned}" for name, pinned in MAC_PINS.items()}
+    assert locked["versions"] == {name: MAC_PINS[name] for name in locked["versions"]}
+
+    strays, _, _ = linux_stand_ins(moved={"regex": "2026.12.1"})
+    with pytest.raises(TOOL.LockFailed, match=r"moves regex 2026.12.1 \(not 2026.11.25\) from the macos-aarch64-mps set"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=strays, files=files, matching=MAC_PINS,
+                  matching_target="macos-aarch64-mps")
+    without = {k: v for k, v in MAC_PINS.items() if k != "torchvision"}
+    with pytest.raises(TOOL.LockFailed, match="the macos-aarch64-mps set it is held to holds no torchvision"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=without,
+                  matching_target="macos-aarch64-mps")
+    with pytest.raises(TOOL.LockFailed, match="not both"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=MAC_PINS, keep=MAC_PINS)
+    with pytest.raises(TOOL.LockFailed, match="holds voxcpm at another version"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files,
+                  matching={**MAC_PINS, "voxcpm": "2.0.2"})
+
+
+def test_a_version_the_mac_set_pins_with_no_wheel_for_linux_refuses_the_set():
+    compile, files, _ = linux_stand_ins(resolves_from="9.99")
+    with pytest.raises(TOOL.LockFailed, match="(?s)do not resolve for Python 3.12 on linux-x86_64-cuda, every version of "
+                                              "the macos-aarch64-mps set it is held to held:.*glibc 2.28: Because"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=MAC_PINS,
+                  matching_target="macos-aarch64-mps")
+    compile, files, _ = linux_stand_ins(mac_only=("sentencepiece",))
+    with pytest.raises(TOOL.LockFailed, match="sentencepiece 0.2.3 has no wheel for Python 3.12 on linux-x86_64-cuda "
+                                              "with glibc 2.31"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=MAC_PINS)
+
+
+@pytest.mark.parametrize("runtime", [("nvidia-cuda-runtime-cu12", "12.9.79"), ("nvidia-cuda-runtime", "14.0.20")])
+def test_a_linux_set_of_another_cuda_than_13_is_refused(runtime):
+    """The owner's CUDA 13 only (D294): the agent's floor of compute capability 7.5 is CUDA 13's."""
+    compile, files, _ = linux_stand_ins(runtime)
+    with pytest.raises(TOOL.LockFailed, match="the sets are for CUDA 13"):
+        TOOL.lock("2.15.0", "3.12", "linux-x86_64-cuda", compile=compile, files=files, matching=MAC_PINS)
+
+
+def test_the_tool_holds_a_releases_linux_sets_to_its_mac_sets_and_writes_them(tmp_path, capsys):
+    compile, files, asked = linux_stand_ins()
+    mac_requirements = "".join(f"{name}=={pinned} \\\n    --hash=sha256:{'0' * 64}\n" for name, pinned in MAC_PINS.items())
+    (tmp_path / "pytorch-2.15.0.3-py3.12-macos-aarch64-mps.json").write_text(json.dumps(
+        {"torch": "2.15.0", "release": "2.15.0.3", "requirements": mac_requirements}))
+    assert TOOL.main(["2.15.0", "--release", "2.15.0.3", "--python", "3.12", "--keep-versions-from", "macos-aarch64-mps",
+                      "--target", "linux-x86_64-cuda", "--out", str(tmp_path)], compile=compile, files=files,
+                     clock=lambda: "2026-12-06T00:00:00Z") == 0
+    written = json.loads((tmp_path / "pytorch-2.15.0.3-py3.12-linux-x86_64-cuda.json").read_text())
+    assert written["release"] == "2.15.0.3" and written["glibc"] == "2.31"
+    assert "glibc 2.31, CUDA 13.2.86, driver 580.65.06 or later" in capsys.readouterr().out
+    assert set(asked[-1][4]) == {f"{name}=={pinned}" for name, pinned in MAC_PINS.items()}
+    # No Mac set of the release for that Python: nothing to hold to, nothing written.
+    assert TOOL.main(["2.15.0", "--release", "2.15.0.3", "--python", "3.13", "--keep-versions-from", "macos-aarch64-mps",
+                      "--out", str(tmp_path)], compile=compile, files=files) == 1
+    assert "no set of PyTorch 2.15.0.3 for Python 3.13 on macos-aarch64-mps" in capsys.readouterr().err
+    for refused in (["--keep-versions-from", "macos-aarch64-mps", "--target", "macos-aarch64-mps"],
+                    ["--release", "2.15.0.3", "--keep-versions", "--keep-versions-from", "macos-aarch64-mps"]):
+        with pytest.raises(SystemExit):
+            TOOL.main(["2.15.0", *refused, "--out", str(tmp_path)], compile=compile, files=files)
 
 
 def test_a_revised_set_is_named_by_its_release_and_keeps_the_versions_asked(tmp_path):
@@ -861,8 +1342,8 @@ def test_the_tool_never_writes_over_a_carried_set_with_other_pins(tmp_path, caps
     compile, files, _ = stand_ins()
     path = tmp_path / "pytorch-2.15.0-py3.12-macos-aarch64-mps.json"
     path.write_text(json.dumps({"torch": "2.15.0", "requirements": "torch==2.15.0 \\\n    --hash=sha256:00\n"}))
-    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
-                     clock=lambda: "2026-12-02T00:00:00Z") == 1
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--target", "macos-aarch64-mps", "--out", str(tmp_path)],
+                     compile=compile, files=files, clock=lambda: "2026-12-02T00:00:00Z") == 1
     assert "a change to it is a revision" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         TOOL.main(["2.15.0", "--keep-versions", "--out", str(tmp_path)], compile=compile, files=files)
@@ -988,8 +1469,8 @@ async def test_a_speech_build_without_its_hebrew_step_plans_its_watermark_alone(
 
 def test_the_tool_writes_nothing_unless_every_set_is_made(tmp_path):
     compile, files, _ = stand_ins(["kernels"])
-    assert TOOL.main(["2.15.0", "--python", "3.12", "--out", str(tmp_path)], compile=compile, files=files,
-                     clock=lambda: "2026-11-30T00:00:00Z") == 1
+    assert TOOL.main(["2.15.0", "--python", "3.12", "--target", "macos-aarch64-mps", "--out", str(tmp_path)],
+                     compile=compile, files=files, clock=lambda: "2026-11-30T00:00:00Z") == 1
     assert list(tmp_path.iterdir()) == []
 
 

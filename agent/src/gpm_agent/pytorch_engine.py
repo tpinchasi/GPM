@@ -13,14 +13,16 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
 - **checks the fetched tree again** on the machine before anything loads
   (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
   beside the files chosen, and every weights file's header held to its `quantized` (D292);
-- **runs the pool's own server** (`pytorch_server.py`) on loopback with a plan of the builds to
+- **runs the pool's own server** (`pytorch_server.py`) on loopback — on Linux pinned to one NVIDIA
+  card, the first by PCI order of those the owner leaves visible that its set runs on (D295) — with a
+  plan of the builds to
   serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
   models* body, else D207's estimate — for a build loaded in turns, the figure its catalog entry
   states for that, else the estimate of the half it holds (D290) — or the most it measured the
   build to need where that is more) and whether the pool holds it pinned — rewriting the plan as
   the set changes, which the server reads again without a restart;
 - **refuses a build that could never load here**, not even on an empty machine, before its weights
-  move (D220);
+  move (D220) — nor a bfloat16 build on a card below compute capability 8.0 (D295);
 - **removes a weights directory no build names any more** — only one it made itself, by its
   marker, and never where the machine's owner set `allow_delete: false`.
 
@@ -40,13 +42,13 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Collection, Optional
+from typing import Any, AsyncIterator, Collection, Mapping, Optional
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import facts as machine_facts
-from . import modelhub, pytorch_builds
+from . import modelhub, pytorch_builds, pytorch_install
 from . import platform as host_platform
 from .onnx_install import made_current
 from .pytorch_install import (
@@ -57,6 +59,7 @@ from .pytorch_install import (
     server_source,
 )
 from .settings import loopback_engine_url_problem
+from .vllm_install import capability, this_python
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
     _is_our_server,
@@ -114,6 +117,15 @@ LEAST_RESERVE = 4 * 10**9
 #: The share of the machine's memory taken as the budget until Metal's figure is read: the
 #: server's own (`pytorch_server.UNREAD_BUDGET_SHARE`), held equal by a test.
 UNREAD_BUDGET_SHARE = 0.75
+#: The owner's reserve where `reserve_memory_gb` is unset, on a card with memory of its own: 1 GB a
+#: card (D215 (1)) — the server runs on one (D295).
+CARD_RESERVE = 10**9
+#: The least compute capability with bfloat16 of its own (Ampere): a bfloat16 build is refused on a
+#: card below it, before its weights move (D295) — the server's own
+#: (`pytorch_server.BFLOAT16_CAPABILITY`), held equal by a test.
+BFLOAT16_CAPABILITY = (8, 0)
+#: How long `nvidia-smi` not answering is taken as no card before it is asked again.
+NO_CARDS_KEPT_S = 60.0
 
 
 def _server_digest(server: Optional[str]) -> Optional[str]:
@@ -315,10 +327,12 @@ class PytorchFacts:
     removes_its_own = True
 
     def __init__(self, settings: Any = None, *, hub_transport: Optional[httpx.AsyncBaseTransport] = None,
-                 probes: Optional[machine_facts.Probes] = None) -> None:
+                 probes: Optional[machine_facts.Probes] = None, environ: Optional[Mapping[str, str]] = None) -> None:
         self.settings = settings
         self.hub_transport = hub_transport
         self.probes = probes or machine_facts.Probes()
+        #: The agent's own environment, where the owner may limit the cards (`CUDA_VISIBLE_DEVICES`).
+        self.environ = os.environ if environ is None else environ
         #: The pool's declarations for each build it named, as last checked (`PUT /models`).
         self.specs: dict[str, dict[str, Any]] = {}
         self.residency = "pinned"
@@ -357,7 +371,15 @@ class PytorchFacts:
         #: The working set Metal recommends, as the server last said it; until it has, the budget is
         #: three quarters of the machine's memory, as the server's own is (D215 (1)).
         self._metal_budget: Optional[int] = None
+        #: The card's memory as the server last said it (D295); until it has, `nvidia-smi`'s.
+        self._card_budget: Optional[int] = None
         self._total_bytes: Optional[int] = None
+        #: The NVIDIA cards `nvidia-smi` lists, read once it answers — and when it did not, when it
+        #: was asked: it is asked again after `NO_CARDS_KEPT_S`.
+        self._nvidia: Optional[list[dict[str, Any]]] = None
+        self._nvidia_asked = -NO_CARDS_KEPT_S
+        #: The floors a card is held to, and the version run they were read for (`_floors`).
+        self._floors_of: Optional[tuple[Optional[str], tuple[tuple[int, int], Optional[str]]]] = None
 
     def use_installer(self, installer: Any) -> None:
         self.installer = installer
@@ -446,19 +468,82 @@ class PytorchFacts:
             self._total_bytes = machine_facts.memory(self.probes).get("total_bytes")
         return self._total_bytes
 
+    def _cards(self) -> list[dict[str, Any]]:
+        """The NVIDIA cards `nvidia-smi` lists here, in its order — none on a Mac, which is never
+        asked. Read once it answers: a machine does not change its cards while the agent runs."""
+        if self._nvidia is not None:
+            return self._nvidia
+        if self.probes.system() == "Darwin" or time.monotonic() - self._nvidia_asked < NO_CARDS_KEPT_S:
+            return []
+        self._nvidia_asked = time.monotonic()
+        found = machine_facts.nvidia_cards(self.probes)
+        if found is not None:
+            self._nvidia = found
+        return found or []
+
+    def _floors(self) -> tuple[tuple[int, int], Optional[str]]:
+        """What the card the server runs on must have — the least compute capability and driver — by
+        the set of the version it runs: the installed version's, else the newest the agent carries for
+        this machine's processor; CUDA 13's floor where it carries none (D294). The sets are read once
+        for each version run: they ship with the agent and do not change while it runs."""
+        running = self.installer.record.running if self.installer is not None else None
+        if self._floors_of is None or self._floors_of[0] != running:
+            sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine())
+            locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
+            self._floors_of = (running, ((locked.floor() if locked else None) or pytorch_install.MIN_CAPABILITY,
+                                         locked.driver_floor if locked else None))
+        return self._floors_of[1]
+
+    def _choice(self) -> pytorch_install.CardChoice:
+        """The card the server runs on — the first by PCI order, of those the owner leaves visible,
+        that its set runs on — and why each other card is not used (D295)."""
+        floor, driver = self._floors()
+        return pytorch_install.choose_card(self._cards(), self.environ, floor=floor, driver_floor=driver)
+
+    def _card(self) -> Optional[tuple[int, dict[str, Any]]]:
+        """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D295) — None
+        where it is pinned to none: no NVIDIA card here (a Mac, which reads no set for it), none that
+        will do, or the owner names cards otherwise."""
+        if not self._cards():
+            return None
+        choice = self._choice()
+        return (choice.card, choice.listed or {}) if choice.pinned and choice.card is not None else None
+
     def _reserve(self) -> int:
         said = getattr(self.settings, "reserve_memory_gb", None)
         if said is not None:
             return int(float(said) * 1e9)
+        if self._cards():
+            return CARD_RESERVE  # a card's own memory: 1 GB a card, and the server runs on one (D215 (1))
         return default_reserve(self._total())
 
     def _budget(self) -> tuple[Optional[int], str]:
-        """What the GPU may use: Metal's working set where the server has said it, else three
-        quarters of the machine's memory, as the server's own fit check counts it until it reads one."""
+        """What the GPU may use: on a machine with NVIDIA cards, the memory of the card the server
+        runs on — as the server said it, else as `nvidia-smi` lists it, before the server runs
+        (D295); else Metal's working set where the server has said it, else three quarters of the
+        machine's memory, as the server's own fit check counts it until it reads one."""
+        if self._cards():
+            card = self._card()
+            size = self._card_budget or (card[1].get("memory_bytes") if card is not None else None)
+            return (int(size), "card") if size else (None, "unknown")
         if self._metal_budget:
             return self._metal_budget, "metal"
         total = self._total()
         return (int(total * UNREAD_BUDGET_SHARE), "three quarters of memory") if total else (None, "unknown")
+
+    def _card_refusal(self, spec: dict[str, Any]) -> Optional[str]:
+        """Why a build cannot run on the card its server runs on, in fixed words (D295): a bfloat16
+        build on a card below compute capability 8.0, which has no bfloat16 of its own. None where it
+        can, or where the card's capability is not known here — the server checks it then."""
+        if spec.get("dtype") != "bfloat16" or not self._cards():
+            return None
+        card = self._card()
+        found = capability(card[1].get("compute_capability")) if card is not None else None
+        if found is None or found >= BFLOAT16_CAPABILITY:
+            return None
+        return (f"bfloat16 is not run on this machine's card (compute capability {found[0]}.{found[1]}): a card "
+                f"below {BFLOAT16_CAPABILITY[0]}.{BFLOAT16_CAPABILITY[1]} has no bfloat16 of its own — catalogue the "
+                "build in float16 or float32 for it")
 
     def _never_fits(self, need: int, also: str = "") -> Optional[str]:
         """Why a build needing `need` bytes can never load here, not even with nothing else loaded —
@@ -471,7 +556,7 @@ class PytorchFacts:
         reserve = self._reserve()
         if need <= budget - reserve:
             return None
-        said = "the working set Metal recommends" if source == "metal" else source
+        said = {"metal": "the working set Metal recommends", "card": "the card's memory"}.get(source, source)
         return (f"does_not_fit: needs {need / 1e9:.1f} GB, more than this machine can ever give it: its budget less "
                 f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB ({said}, {budget / 1e9:.1f} GB, less the "
                 f"{reserve / 1e9:.1f} GB reserve){also}; none of its weights were downloaded")
@@ -682,6 +767,8 @@ class PytorchFacts:
             budget = memory.get("budget_bytes")
             if memory.get("budget_from") == "metal" and isinstance(budget, int) and budget > 0:
                 self._metal_budget = budget
+            elif memory.get("budget_from") == "card" and type(budget) is int and 0 < budget <= MOST_MEMORY:
+                self._card_budget = budget  # the card's memory, as the server reads it (D295)
         elif record is not None and not alive and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
@@ -710,10 +797,20 @@ class PytorchFacts:
             # No server to ask: the budget and reserve as this agent counts them, so the pool's plan
             # can say a build will never load here before it is downloaded (D220).
             budget, source = self._budget()
+            # On a card, the card's total, as the server says it (D295).
             described["memory"] = {"budget_bytes": budget, "budget_from": source, "reserve_bytes": self._reserve(),
-                                   "total_bytes": self._total()}
+                                   "total_bytes": budget if source == "card" else self._total()}
         if said is not None and said.get("unavailable"):
             described["detail"] = str(said["unavailable"])[:300]
+        if self._cards():
+            # The card the server runs on, and each other card the machine lists with why it is not
+            # used — one below the set's floor beside the one used, say (D295).
+            choice = self._choice()
+            described["card"] = choice.card if choice.pinned else None
+            described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}
+                                           for number, name, why in choice.not_used]
+            if choice.unpinned and not choice.pinned:
+                described["card_not_pinned"] = choice.unpinned
         return described
 
     def _on_disk(self) -> list[dict[str, Any]]:
@@ -757,6 +854,10 @@ class PytorchFacts:
         spec = self.specs.get(tag)
         if spec is None:
             raise _refused(f"the pool has not said what {tag} is")
+        # A build the card cannot run is refused before anything is fetched (D295).
+        refused = await asyncio.to_thread(self._card_refusal, spec)
+        if refused is not None:
+            raise _refused(f"{refused}; none of its weights were downloaded")
         directory = self._models_dir / directory_name(spec)
         self._fetching.add(directory.name)
         try:
@@ -841,6 +942,9 @@ class PytorchFacts:
         """The fetched files held to the task's rules again before they are loaded (D216 (3)) — run
         again whenever anything in the tree changes (a file's name, size or time), else taken from
         the last run; a refusal is the build's error."""
+        refused = self._card_refusal(spec)
+        if refused is not None:
+            return self._refuse(tag, refused)  # one fetched before, or for another card (D295)
         try:
             listing = sorted((p.relative_to(directory).as_posix(), p.lstat().st_size, p.lstat().st_mtime_ns)
                              for p in directory.rglob("*"))
@@ -1120,8 +1224,10 @@ class PytorchFacts:
             logs = state / "logs"
             host_platform.private_dir(logs, exist_ok=True)
         argv = server_argv(python, server, self._port(), state / PLAN_FILE)
+        card = self._card()
         try:
-            process, offset = host_platform.start(argv, env=server_environment(state), log=logs / LOG_FILE, cwd=state,
+            process, offset = host_platform.start(argv, env=server_environment(state, card[0] if card else None),
+                                                  log=logs / LOG_FILE, cwd=state,
                                                   note=f"starting {PROGRAM} with {len(tags)} build(s)")
         except OSError as exc:
             raise _refused(f"could not start {python}: {exc}") from exc
@@ -1236,14 +1342,19 @@ class PytorchFacts:
         return None
 
 
-def server_environment(state: Path) -> dict[str, str]:
+def server_environment(state: Path, card: Optional[int] = None) -> dict[str, str]:
     """What the server is given: the names `platform.program_environment` keeps — never a token
     the agent holds, nor `TRUST_REMOTE_CODE` — and the hub offline, remote code off, the libraries'
-    caches in the agent's own state directory (D216 (3))."""
-    return host_platform.program_environment({
+    caches in the agent's own state directory (D216 (3)); and where it runs on an NVIDIA card, that
+    card alone, by its number in PCI order (D295) — a number the agent read from the machine, never
+    text from the pool — which the server then sees as CUDA's 0."""
+    own = {
         "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DIFFUSERS_DISABLE_REMOTE_CODE": "1",
         "HF_HUB_DISABLE_TELEMETRY": "1", "HF_HOME": str(state / "hf-home"),
-    })
+    }
+    if card is not None:
+        own.update({"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(int(card))})
+    return host_platform.program_environment(own)
 
 
 class InstalledServer:

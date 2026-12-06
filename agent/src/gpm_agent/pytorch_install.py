@@ -5,13 +5,17 @@ A version is a private Python environment with exactly the wheels of one set —
 libraries the tasks load with (diffusers, transformers, safetensors, accelerate) and what their
 classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kernels`, `bitsandbytes`, a quantiser
 or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
-GPM's release by `tools/pytorch-lock`; this release carries them for Apple-silicon Macs (PyTorch's
-Metal backend, MPS) only. An owner may instead give the agent a Python of their own
-(`engine_binary`) with those libraries in it.
+GPM's release by `tools/pytorch-lock`: for Apple-silicon Macs (PyTorch's Metal backend, MPS), and
+for Linux on x86_64 and aarch64 with an NVIDIA card (CUDA 13, its libraries as wheels too), the
+same libraries at the same versions as the Mac's (D294). An owner may instead give the agent a
+Python of their own (`engine_binary`) with those libraries in it.
 
 A version is named by its PyTorch version, or that and a fourth number where its set was revised after
-a release carried it (D240). Nothing is fetched before the machine is found able to
-run it, from one index only (`--index-url`), every wheel checked against its digest.
+a release carried it (D240). Nothing is fetched before the machine is found able to run it — on a
+Mac its macOS; on Linux its glibc, and one NVIDIA card at the set's compute capability (7.5 on
+x86_64, 8.0 on aarch64) with a driver at the set's — from one index only (`--index-url`), every
+wheel checked against its digest. On Linux an installed version is kept only if its PyTorch is a
+CUDA build that sees the card its server will run on, has kernels for it, and runs one there.
 """
 
 from __future__ import annotations
@@ -43,9 +47,12 @@ from .vllm_install import (
     VENV_TIMEOUT_S,
     WORK,
     _last_words,
+    capability,
     driver_key,
     index_arguments,
+    machine_glibc,
     move_environment,
+    nvidia_cards,
     pip_argv,
     this_python,
     venv_argv,
@@ -53,6 +60,25 @@ from .vllm_install import (
 )
 
 SETS_DIR = Path(__file__).parent / "pytorch_sets"
+#: The systems the agent installs PyTorch on: a set for any other is never taken.
+INSTALLED_ON = frozenset({"macos", "linux"})
+#: The least compute capability any Linux set runs on: CUDA 13's own floor, Turing onward (D294) —
+#: each set says its own (`min_capability`, by PyTorch's build table for its processor: 7.5 on x86_64,
+#: 8.0 on aarch64), and one card at it is enough (one card a machine for now). A card below 8.0 has no
+#: bfloat16 of its own: a bfloat16 build is refused there build by build, against the card it runs on
+#: (`pytorch_engine.BFLOAT16_CAPABILITY`, D295). The server's own (`pytorch_server.MIN_CAPABILITY`),
+#: held equal by a test.
+MIN_CAPABILITY = (7, 5)
+#: A card's number as `CUDA_VISIBLE_DEVICES` may give it: decimal digits only.
+CARD_NUMBER = re.compile(r"[0-9]{1,4}")
+#: A card as `CUDA_VISIBLE_DEVICES` may name it by its UUID: a whole card's, or a MIG instance's.
+CARD_UUID = re.compile(r"(GPU|MIG)-\S+")
+#: Why the agent leaves the server unpinned where the owner names cards otherwise than by
+#: `nvidia-smi`'s numbers (D295): the owner's setting stands, and the install's check runs on the
+#: card CUDA puts first, as the server will.
+BY_UUID = "CUDA_VISIBLE_DEVICES names cards by UUID: the server is not pinned, and runs on the card CUDA puts first"
+BY_CUDA_ORDER = ("CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUDA_DEVICE_ORDER is not PCI_BUS_ID: the "
+                 "server is not pinned, and runs on the card CUDA puts first")
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
@@ -73,32 +99,70 @@ IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('vo
 class PytorchSet:
     torch: str
     python: str
-    #: "macos" so far.
+    #: "macos" or "linux".
     system: str
-    #: "aarch64" so far.
+    #: "aarch64" on a Mac; "x86_64" or "aarch64" on Linux.
     platform: str
-    #: "mps" so far.
+    #: "mps" on a Mac, "cuda" on Linux.
     accelerator: str
     requirements: str
     size_bytes: int
+    #: The oldest macOS a Mac set's wheels run on.
     macos: Optional[str] = None
     #: The engine version it installs as: its PyTorch version, or that and a fourth number where
     #: the set was revised after a release carried it (D240) — so a machine upgrades to it.
     release: str = ""
+    #: A Linux set's: the oldest glibc every wheel in it runs on (its manylinux level), the least
+    #: NVIDIA driver its CUDA needs, as `nvidia-smi` prints a version, and the CUDA runtime it
+    #: holds (D294). None on a Mac set, and in a set written before they were.
+    glibc: Optional[str] = None
+    driver_floor: Optional[str] = None
+    cuda_runtime: Optional[str] = None
+    #: A CUDA set's least compute capability, as `nvidia-smi` prints one ("7.5"): the oldest card its
+    #: PyTorch has kernels for, by PyTorch's own build table for its processor, which the lock tool
+    #: writes in (D294). None on a Mac set.
+    min_capability: Optional[str] = None
 
     @property
     def version(self) -> str:
         return self.release or self.torch
 
+    def floor(self) -> Optional[tuple[int, int]]:
+        """The least compute capability a card must have to run this set, or None (a Mac set's)."""
+        return capability(self.min_capability)
+
+    def missing(self) -> list[str]:
+        """What a set must say for its machine to be checked before it is installed, and does not: a
+        Linux set's glibc, a CUDA set's least driver and least compute capability (D294). A set
+        missing one is refused, never installed with that check skipped."""
+        missing = []
+        if self.system == "linux" and driver_key(self.glibc) is None:
+            missing.append("glibc")
+        if self.accelerator == "cuda":
+            if driver_key(self.driver_floor) is None:
+                missing.append("driver_floor")
+            if self.floor() is None:
+                missing.append("min_capability")
+        return missing
+
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "PytorchSet":
-        return cls(
+        def said(key: str) -> Optional[str]:
+            value = data.get(key)
+            return str(value) if value is not None else None
+
+        made = cls(
             torch=str(data["torch"]), python=str(data["python"]), system=str(data["system"]),
             platform=str(data["platform"]), accelerator=str(data["accelerator"]),
             requirements=str(data["requirements"]), size_bytes=int(data["size_bytes"]),
-            macos=str(data["macos"]) if data.get("macos") is not None else None,
-            release=_release_of(data),
+            macos=said("macos"), release=_release_of(data),
+            glibc=said("glibc"), driver_floor=said("driver_floor"), cuda_runtime=said("cuda_runtime"),
+            min_capability=said("min_capability"),
         )
+        if made.missing():
+            raise ValueError(f"a {made.system} {made.accelerator} set that says no {', '.join(made.missing())} is no set: "
+                             "its machine could not be checked before it is installed")
+        return made
 
 
 def _release_of(data: Mapping[str, Any]) -> str:
@@ -148,8 +212,198 @@ def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:
     return [str(python), "-I", str(server), "--port", str(int(port)), "--plan", str(plan)]
 
 
-def check_argv(venv: Path) -> list[str]:
-    return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS_TORCHVISION}; print('torch', torch.__version__)"]
+#: What a CUDA set's check runs beside the imports (D294): the CUDA its PyTorch was built for and
+#: whether it sees a card; then, on the card the server will run on — the one the check is pinned to,
+#: CUDA's 0 — its compute capability, the cards PyTorch has kernels for, and one small kernel, run and
+#: waited for. Fixed text: nothing in it comes from the pool.
+CUDA_CHECK = (
+    "\nc = torch.cuda"
+    "\nseen = bool(torch.version.cuda) and c.is_available()"
+    "\nprint('cuda', torch.version.cuda, seen)"
+    "\nif seen:"
+    "\n    major, minor = c.get_device_capability(0)"
+    "\n    print('card', f'{major}.{minor}', ','.join(c.get_arch_list()) or '-')"
+    "\n    try:"
+    "\n        torch.ones(8, device='cuda:0').add(1).sum().item(); c.synchronize(0)"
+    "\n        print('kernel ran')"
+    "\n    except Exception as exc:"
+    "\n        print('kernel failed:', type(exc).__name__, ' '.join(str(exc).split())[:200])"
+)
+
+
+def check_argv(venv: Path, *, cuda: bool = False) -> list[str]:
+    """The check of an installed version: it imports what the server imports and says its version —
+    and for a CUDA set, whether it is a CUDA build that sees a card and runs a kernel on it."""
+    return [str(venv_python(venv)), "-I", "-c",
+            f"{IMPORTS_TORCHVISION}; print('torch', torch.__version__)" + (CUDA_CHECK if cuda else "")]
+
+
+def cuda_seen(output: str) -> tuple[Optional[str], bool]:
+    """What a CUDA set's check said: the CUDA its PyTorch was built for (None: not a CUDA build, or
+    not said) and whether `torch.cuda.is_available()` was true."""
+    found = re.search(r"^cuda (\S+) (True|False)\s*$", output, re.MULTILINE)
+    if found is None:
+        return None, False
+    return (None if found.group(1) == "None" else found.group(1)), found.group(2) == "True"
+
+
+def card_seen(output: str) -> tuple[Optional[tuple[int, int]], list[str], Optional[str]]:
+    """What a CUDA set's check said of the card it ran on: its compute capability, the cards its
+    PyTorch has kernels for (`sm_75`, …), and the small kernel's outcome — "ran", the failure's
+    words, or None where nothing was said."""
+    found = re.search(r"^card (\d+\.\d+) (\S+)\s*$", output, re.MULTILINE)
+    ran = re.search(r"^kernel (ran|failed: .*?)\s*$", output, re.MULTILINE)
+    arches = [] if found is None or found.group(2) == "-" else found.group(2).split(",")
+    return (capability(found.group(1)) if found else None), arches, (ran.group(1) if ran else None)
+
+
+def runs_on(arches: Sequence[str], found: tuple[int, int]) -> bool:
+    """Whether a PyTorch built for `arches` (`torch.cuda.get_arch_list()`) has kernels for a card of
+    compute capability `found`: a binary for the same major at or below its minor (`sm_80` runs on
+    8.6; one for a family, `sm_100f`, likewise; one for an architecture alone, `sm_90a`, on that
+    one only), or code it compiles as it loads (`compute_80`) at or below it. The server's own
+    (`pytorch_server.runs_on`), held equal by a test."""
+    for arch in arches:
+        binary = re.fullmatch(r"sm_(\d+)(\d)([af]?)", arch)
+        if binary and int(binary.group(1)) == found[0]:
+            minor = int(binary.group(2))
+            if minor == found[1] or (minor < found[1] and binary.group(3) != "a"):
+                return True
+        code = re.fullmatch(r"compute_(\d+)(\d)", arch)
+        if code and (int(code.group(1)), int(code.group(2))) <= found:
+            return True
+    return False
+
+
+@dataclasses.dataclass(frozen=True)
+class CardChoice:
+    """The card a CUDA set's server runs on (D294, D295) — by its number in PCI order (`nvidia-smi`'s)
+    and as `nvidia-smi` lists it, None where no card here will do — whether the agent pins the
+    server to it by that number, and why each other card the machine lists is not used."""
+
+    card: Optional[int] = None
+    listed: Optional[dict[str, Any]] = None
+    pinned: bool = False
+    not_used: tuple[tuple[int, str, str], ...] = ()
+    #: False where `nvidia-smi` did not answer at all.
+    answered: bool = True
+    #: Why the server is not pinned, where the owner names cards otherwise than by `nvidia-smi`'s
+    #: numbers — a UUID, or numbers in CUDA's own order.
+    unpinned: Optional[str] = None
+
+    def reasons(self) -> list[str]:
+        """Why no card here will do, in words — none where one will."""
+        if self.card is not None:
+            return []
+        if not self.answered:
+            return ["nvidia-smi does not answer here: no NVIDIA card, or no driver for one"]
+        if not self.not_used:
+            return ["no NVIDIA card"]
+        return ["no NVIDIA card here that this PyTorch runs on — "
+                + "; ".join(f"{name} (card {number}): {why}" for number, name, why in self.not_used)]
+
+    def pin(self) -> dict[str, str]:
+        """What a program the agent starts on the card is given: that card alone, by its number in PCI
+        order — a number read from the machine, never text from the pool — which it sees as CUDA's 0."""
+        if not self.pinned or self.card is None:
+            return {}
+        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(int(self.card))}
+
+
+@dataclasses.dataclass(frozen=True)
+class VisibleCards:
+    """The cards the owner leaves CUDA, read from the agent's environment as CUDA reads it (D295):
+    `numbers`, by `nvidia-smi`'s numbering — or None where the owner names cards otherwise (a UUID,
+    or numbers in CUDA's own order), so that every card is looked at and nothing is pinned, `unpinned`
+    saying why — and what a card left out is said to be."""
+
+    numbers: Optional[frozenset[int]]
+    unpinned: Optional[str] = None
+    hidden: str = "hidden by CUDA_VISIBLE_DEVICES"
+
+
+def visible_cards(count: int, environ: Mapping[str, str]) -> VisibleCards:
+    """The cards of the `count` `nvidia-smi` lists that CUDA sees, by `CUDA_VISIBLE_DEVICES` as CUDA
+    reads it — the one reading the engine, the installer and `gpm-agent prerequisites` share. Unset,
+    every card. Set and empty or blank, none. Else each entry in turn: a number within the cards
+    listed is kept; a UUID (`GPU-…`, `MIG-…`) means the owner names cards otherwise; anything else —
+    a number past the cards, `-1`, a word — is where CUDA stops reading, and the cards before it are
+    the ones it sees, none if there are none. The numbers are `nvidia-smi`'s (PCI order) only where
+    `CUDA_DEVICE_ORDER=PCI_BUS_ID` or the machine lists one card: CUDA's own order is fastest first,
+    so otherwise they are read as naming cards otherwise too."""
+    said = environ.get("CUDA_VISIBLE_DEVICES")
+    if said is None:
+        return VisibleCards(frozenset(range(count)))
+    if not said.strip():
+        return VisibleCards(frozenset(), hidden="hidden by CUDA_VISIBLE_DEVICES, which is set and empty: CUDA sees no card")
+    numbers: list[int] = []
+    stopped = False
+    for item in (part.strip() for part in said.split(",")):
+        if CARD_UUID.fullmatch(item):
+            return VisibleCards(None, unpinned=BY_UUID)
+        if CARD_NUMBER.fullmatch(item) and int(item) < count:
+            numbers.append(int(item))
+            continue
+        stopped = True
+        break
+    if not numbers:
+        return VisibleCards(frozenset(), hidden="hidden by CUDA_VISIBLE_DEVICES, which names no card here before an "
+                                                "entry CUDA stops reading it at")
+    if count > 1 and environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        return VisibleCards(None, unpinned=BY_CUDA_ORDER)
+    return VisibleCards(frozenset(numbers), hidden="hidden by CUDA_VISIBLE_DEVICES" + (
+        " (CUDA stops reading it at an entry that names no card here)" if stopped else ""))
+
+
+def choose_card(cards: Optional[Sequence[dict[str, Any]]], environ: Mapping[str, str], *, floor: tuple[int, int],
+                driver_floor: Optional[str] = None) -> CardChoice:
+    """The card the server runs on: the first by PCI order — `nvidia-smi`'s numbering, which
+    `CUDA_DEVICE_ORDER=PCI_BUS_ID` makes CUDA's — of those the owner leaves visible in the agent's
+    own environment (`environ`'s `CUDA_VISIBLE_DEVICES`, read as `visible_cards` reads it), that the
+    set runs on: compute capability at `floor` and, where given, a driver at `driver_floor`. One such
+    card is enough — one card a machine for now — and a card below them beside it (an old display
+    card) is said as not used. Where the owner names cards otherwise than by `nvidia-smi`'s numbers
+    (a UUID, or numbers in CUDA's own order), every card is looked at and the server is not pinned:
+    the owner's own setting stands, and the server runs on the card CUDA puts first."""
+    if cards is None:
+        return CardChoice(answered=False)
+    visible = visible_cards(len(cards), environ)
+    by_number = visible.numbers is not None
+    looked_at = visible.numbers if visible.numbers is not None else frozenset(range(len(cards)))
+    chosen, listed, not_used = None, None, []
+    for number, card in enumerate(cards):
+        name = str(card.get("name") or "an NVIDIA card")
+        found, driver = capability(card.get("compute_capability")), driver_key(card.get("driver"))
+        if number not in looked_at:
+            why = visible.hidden
+        elif found is None:
+            why = "its compute capability could not be read"
+        elif found < floor:
+            why = f"compute capability {found[0]}.{found[1]}, below {floor[0]}.{floor[1]}: this PyTorch has no kernels for it"
+        elif driver_floor is not None and driver is None:
+            why = "its driver's version could not be read"
+        elif driver_floor is not None and driver < (driver_key(driver_floor) or ()):
+            why = f"driver {card.get('driver')}, older than {driver_floor}, which this PyTorch's CUDA needs"
+        elif chosen is None:
+            chosen, listed = number, dict(card)
+            continue
+        elif by_number:
+            why = f"card {chosen} is used: one card a machine for now"
+        else:
+            continue  # unpinned: which of the cards that run it CUDA puts first is CUDA's to say
+        not_used.append((number, name, why))
+    return CardChoice(card=chosen, listed=listed, pinned=chosen is not None and by_number, not_used=tuple(not_used),
+                      unpinned=visible.unpinned)
+
+
+def sets_for(python: str, system: str, processor: str, sets: Optional[Sequence[PytorchSet]] = None) -> list[PytorchSet]:
+    """The sets for this Python minor version, system and processor, newest version first — of the
+    systems the agent installs on only."""
+    from .installs import version_key  # the one ordering of versions every engine uses
+
+    chosen = [s for s in (load_sets() if sets is None else sets)
+              if s.system in INSTALLED_ON and s.python == python and s.system == system and s.platform == processor]
+    return sorted(chosen, key=lambda s: version_key(s.version), reverse=True)
 
 
 def _installs() -> Any:
@@ -172,6 +426,8 @@ class PytorchSource:
         python: Optional[str] = None,
         sets: Optional[Sequence[PytorchSet]] = None,
         macos: Optional[Callable[[], Optional[str]]] = None,
+        cards: Optional[Callable[[], Optional[list[dict[str, Any]]]]] = None,
+        glibc: Optional[Callable[[], Optional[str]]] = None,
         run: Optional[Any] = None,
         interpreter: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
@@ -184,6 +440,8 @@ class PytorchSource:
         self.processor = PROCESSORS.get(arch, arch if arch in ("x86_64", "aarch64") else None)
         self.sets = sets
         self.macos = macos or macos_version
+        self.cards = cards or nvidia_cards
+        self.glibc = glibc or machine_glibc
         self.run = run or host_platform.run_command
         self.interpreter = interpreter or sys.executable
         self.environ = environ
@@ -194,23 +452,21 @@ class PytorchSource:
     # --- versions ---
 
     def _carried(self) -> list[PytorchSet]:
-        return list(load_sets() if self.sets is None else self.sets)
+        return [s for s in (load_sets() if self.sets is None else self.sets) if s.system in INSTALLED_ON]
 
     def _mine(self) -> list[PytorchSet]:
-        version_key = _installs().version_key
-        chosen = [s for s in self._carried()
-                  if s.python == self.python and s.system == self.system and s.platform == self.processor]
-        return sorted(chosen, key=lambda s: version_key(s.version), reverse=True)
+        return sets_for(self.python, self.system or "", self.processor or "", self._carried())
 
     def _refuse_the_machine(self) -> None:
-        """This release's sets are for Apple-silicon Macs: anywhere else, said so — never a set of
-        another system's tried."""
+        """This release's sets are for Apple-silicon Macs and Linux on x86_64 and aarch64: anywhere
+        else, said so — never a set of another system's tried."""
         carried = sorted({f"{s.system} {s.platform}" for s in self._carried()})
         here = f"{self.system or self.target.os} {self.processor or self.target.arch or 'this processor'}"
         if here not in carried:
+            later = ": Windows with an NVIDIA card comes later" if self.system == "windows" else ""
             raise _installs().InstallRefused(
                 f"the agent installs the pytorch engine on {', '.join(carried) or 'no machine'} in this release, "
-                f"not on {here}: Linux and Windows with an NVIDIA card come later"
+                f"not on {here}{later}"
             )
 
     def _no_set(self, version: Optional[str]) -> str:
@@ -252,8 +508,33 @@ class PytorchSource:
             raise installs.InstallRefused(self._no_set(version))
         return self._release(version)
 
+    async def card_choice(self, locked: PytorchSet) -> CardChoice:
+        """The card a CUDA set's server would run on here, by the set's floors (D294)."""
+        cards = await asyncio.to_thread(self.cards)
+        environ = os.environ if self.environ is None else self.environ
+        return choose_card(cards, environ, floor=locked.floor() or MIN_CAPABILITY, driver_floor=locked.driver_floor)
+
+    async def reasons_against(self, locked: PytorchSet) -> list[str]:
+        """Every reason this machine cannot run a Linux set, in words — none where it can: its C
+        library, and an NVIDIA card at the set's compute capability with a driver at its floor — one
+        is enough. A Mac set has none of these to check; a set that does not say what to check is
+        refused."""
+        missing = locked.missing()
+        if missing:
+            return [f"its set says no {', '.join(missing)}, so the machine cannot be checked before it is installed"]
+        reasons: list[str] = []
+        if locked.system == "linux":
+            have = self.glibc()
+            if have is None:
+                reasons.append(f"its wheels need glibc {locked.glibc} or later, and this machine's C library is not glibc")
+            elif (driver_key(have) or ()) < (driver_key(locked.glibc) or ()):
+                reasons.append(f"its wheels need glibc {locked.glibc} or later, and this machine has {have}")
+        if locked.accelerator == "cuda":
+            reasons += (await self.card_choice(locked)).reasons()
+        return reasons
+
     async def choose(self, version: str) -> PytorchSet:
-        """The set this machine takes for `version`, or why none."""
+        """The set this machine takes for `version`, or why none — said before anything is fetched."""
         candidates = [s for s in self._mine() if s.version == version]
         if not candidates:
             raise _installs().InstallRefused(self._no_set(version))
@@ -263,6 +544,12 @@ class PytorchSource:
             if have is not None and (driver_key(have) or ()) < (driver_key(locked.macos) or ()):
                 raise _installs().InstallRefused(
                     f"PyTorch {version}'s wheels need macOS {locked.macos} or later, and this Mac runs {have}")
+        reasons = await self.reasons_against(locked)
+        if reasons:
+            raise _installs().InstallRefused(
+                f"PyTorch {version} is not installed here: {'; '.join(reasons)} — `gpm-agent prerequisites` at a "
+                "terminal here says what the machine needs"
+            )
         return locked
 
     # --- staging a version ---
@@ -295,9 +582,10 @@ class PytorchSource:
             made = await self.run(venv_argv(self.interpreter, venv), env=host_platform.program_environment({}),
                                   timeout_s=VENV_TIMEOUT_S, log=log)
             if made.code != 0:
+                debian = " (python3-venv on Debian and Ubuntu)" if self.system == "linux" else ""
                 raise refused(
                     f"a private Python environment for PyTorch {version} could not be made with this agent's "
-                    f"Python ({_last_words(made)}): it needs Python's venv module"
+                    f"Python ({_last_words(made)}): it needs Python's venv module{debian}"
                 )
             requirements = into / REQUIREMENTS
             requirements.write_text(locked.requirements)
@@ -318,9 +606,35 @@ class PytorchSource:
         progress("verifying", 0, None)
         await asyncio.to_thread(server_in(into).write_bytes, server_source())
         await asyncio.to_thread(move_environment, venv, final / VENV)
-        checked = await self.run(check_argv(venv), env=host_platform.program_environment({}),
+        cuda = locked.accelerator == "cuda"
+        # A CUDA set is checked on the card its server will run on, pinned as the server is (D295).
+        choice = await self.card_choice(locked) if cuda else CardChoice()
+        unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
+        checked = await self.run(check_argv(venv, cuda=cuda), env=host_platform.program_environment(choice.pin()),
                                  timeout_s=CHECK_TIMEOUT_S, log=log)
         if checked.code != 0:
             raise refused(f"PyTorch {version}, installed, does not import: {_last_words(checked)}; nothing of it is kept")
         if f"torch {locked.torch}" not in checked.output:
             raise refused(f"PyTorch {version}, installed, says it is another version ({_last_words(checked)})")
+        if cuda:
+            built_for, sees_a_card = cuda_seen(checked.output)
+            if built_for is None:
+                raise refused(f"PyTorch {version}, installed, is not a CUDA build (torch.version.cuda is not set); "
+                              "nothing of it is kept")
+            if not sees_a_card:
+                raise refused(
+                    f"PyTorch {version}, installed, sees no NVIDIA card (torch.cuda.is_available() is false; its CUDA "
+                    f"is {built_for}): the driver does not run it, the agent's environment hides the card "
+                    "(CUDA_VISIBLE_DEVICES), or the driver's library is found only through LD_LIBRARY_PATH, which "
+                    "the agent does not pass on; nothing of it is kept"
+                )
+            found, arches, kernel = card_seen(checked.output)
+            if found is None or not runs_on(arches, found):
+                card = f"compute capability {found[0]}.{found[1]}" if found else "its compute capability not said"
+                raise refused(
+                    f"PyTorch {version}, installed, has no kernels for the card it would run on ({card}; it is built "
+                    f"for {', '.join(arches) or 'no card it names'}){unpinned}; nothing of it is kept"
+                )
+            if kernel != "ran":
+                raise refused(f"PyTorch {version}, installed, could not run a kernel on the card it would run on "
+                              f"({kernel or 'nothing said'}){unpinned}; nothing of it is kept")

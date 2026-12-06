@@ -19,6 +19,11 @@ they are installed once, here, at a terminal, by the person who owns the machine
   distribution, a card is hardware, and a driver is the owner's to choose and install, with a
   restart — only said, with what is needed: the same reasons the installer refuses a version
   for, so the command it names says why.
+- **For PyTorch on Linux**, where this agent installs it (D294): the same five — Python's `venv`, a
+  locked set for the agent's Python and the processor, the glibc and the NVIDIA driver the newest
+  set needs, and an NVIDIA card at the compute capability its PyTorch has kernels for (the set's:
+  7.5 on x86_64, 8.0 on aarch64) — one such card is enough — the first installed, the rest said. A
+  Mac needs none of them.
 
 What is already there is found first and left alone. `sudo` runs only when the owner said
 `--admin` at a terminal, where it asks for the password itself; otherwise the exact command is
@@ -29,22 +34,25 @@ printed for the owner to run. Every command is an argument list written here, ru
 from __future__ import annotations
 
 import dataclasses
+import os
 import platform
 import tempfile
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, ClassVar, Optional, Sequence
 
-from . import vllm_install
+from . import pytorch_install, vllm_install
+from .pytorch_install import PytorchSet
 from .startup import Machine, shown
 from .vllm_install import LockedSet
 
 #: The engine that needs ffmpeg and, when this agent installs it, a compiler.
 NEEDS_FFMPEG = frozenset({"whisper-cpp"})
 BUILT_FROM_SOURCE = frozenset({"whisper-cpp"})
-#: The engine installed into a Python environment of its own, from a locked set (D157, D158).
-IN_AN_ENVIRONMENT = frozenset({"vllm"})
+#: The engines installed into a Python environment of their own, from a locked set with CUDA's
+#: wheels on Linux (D157, D158, D294) — each with the need that names its set.
+IN_AN_ENVIRONMENT = {"vllm": "vllm set", "pytorch": "pytorch set"}
 #: What only a release of the agent, or the machine's owner, can change: said, never installed.
-NEVER_INSTALLED = frozenset({"linux", "vllm set", "glibc", "nvidia card", "nvidia driver"})
+NEVER_INSTALLED = frozenset({"linux", "vllm set", "pytorch set", "glibc", "nvidia card", "nvidia driver"})
 
 #: winget's name for the ffmpeg build it carries — Gyan Doshi's, the one ffmpeg's own download
 #: page points Windows users to — installed for this user, without administrator rights.
@@ -79,31 +87,143 @@ TITLES = {
     "compiler": "a C++ compiler (c++), make and cmake",
     "venv": "Python's venv module, for the agent's own Python",
     "vllm set": "a vLLM set for the agent's Python and this processor",
+    "pytorch set": "a PyTorch set for the agent's Python and this processor",
     "glibc": "a C library (glibc) as new as vLLM's wheels need",
     "nvidia card": f"NVIDIA cards vLLM runs on (compute capability {'.'.join(map(str, vllm_install.MIN_CAPABILITY))} or higher)",
     "nvidia driver": "an NVIDIA driver new enough for vLLM's CUDA",
     "linux": "Linux, for vLLM",
 }
+#: What a need is called for an engine whose words differ from vLLM's.
+ENGINE_TITLES = {
+    "pytorch": {
+        "glibc": "a C library (glibc) as new as PyTorch's wheels need",
+        "nvidia card": "an NVIDIA card PyTorch's CUDA runs on (compute capability 7.5 or higher on x86_64, 8.0 on aarch64)",
+        "nvidia driver": "an NVIDIA driver new enough for PyTorch's CUDA",
+    },
+}
+
+
+def title(need: str, engine: str) -> str:
+    """What `need` is called for the owner, in `engine`'s words."""
+    return ENGINE_TITLES.get(engine, {}).get(need) or TITLES[need]
 
 
 @dataclasses.dataclass(frozen=True)
-class ForVllm:
-    """What a vLLM set must be for: the agent's own Python minor version and the machine's
-    processor — and the sets to choose from, None for the ones the agent carries; and this
-    machine's glibc, which the newest set's wheels must run on (None: its C library is another)."""
+class ForLockedSets:
+    """What an engine's locked set must be for: the agent's own Python minor version and the
+    machine's processor — and the sets to choose from, None for the ones the agent carries; and
+    this machine's glibc, which the newest set's wheels must run on (None: its C library is another)."""
 
     python: str
     processor: str
-    sets: Optional[Sequence[LockedSet]] = None
+    sets: Optional[Sequence[Any]] = None
     glibc: Optional[str] = dataclasses.field(default_factory=vllm_install.machine_glibc)
 
+    #: The engine as the owner is told it, the least compute capability its CUDA runs on, what is
+    #: said where the machine has no processor it is built for, what follows a reason it cannot run
+    #: here, and which of the machine's cards count.
+    named: ClassVar[str] = ""
+    minimum: ClassVar[tuple[int, int]] = vllm_install.MIN_CAPABILITY
+    no_processor: ClassVar[str] = ""
+    otherwise: ClassVar[str] = ""
+    cards_rule: ClassVar[str] = " — every card the machine has counts, even one kept from {named} (CUDA_VISIBLE_DEVICES)"
+
+    def card_problems(self, cards: list[dict[str, Any]]) -> list[str]:
+        """Why the machine's cards cannot run the engine, in words — none where they can: every card
+        at the least compute capability."""
+        return vllm_install.card_reasons(cards, minimum=self.minimum)
+
+    def cards_present(self, cards: list[dict[str, Any]]) -> str:
+        return ", ".join(f"{card.get('name')} ({card.get('compute_capability')})" for card in cards)
+
     @classmethod
-    def this(cls) -> "ForVllm":
+    def this(cls) -> Any:
         return cls(vllm_install.this_python(), platform.machine())
 
-    def newest(self) -> Optional[LockedSet]:
-        found = vllm_install.sets_for(self.python, self.processor, self.sets)
+    def newest(self) -> Optional[Any]:
+        found = self.sets_here()
         return found[0] if found else None
+
+    def sets_here(self) -> list[Any]:
+        raise NotImplementedError
+
+    def carried(self) -> list[Any]:
+        raise NotImplementedError
+
+    @staticmethod
+    def version_of(locked: Any) -> str:
+        raise NotImplementedError
+
+
+@dataclasses.dataclass(frozen=True)
+class ForVllm(ForLockedSets):
+    """What a vLLM set must be for (D157, D158)."""
+
+    sets: Optional[Sequence[LockedSet]] = None
+    named: ClassVar[str] = "vLLM"
+    minimum: ClassVar[tuple[int, int]] = vllm_install.MIN_CAPABILITY
+    no_processor: ClassVar[str] = "vLLM publishes no build for the {processor} processor"
+    otherwise: ClassVar[str] = "; on this machine `engine: auto` serves on Ollama"
+
+    def sets_here(self) -> list[LockedSet]:
+        return vllm_install.sets_for(self.python, self.processor, self.sets)
+
+    def carried(self) -> list[LockedSet]:
+        return list(vllm_install.load_sets() if self.sets is None else self.sets)
+
+    @staticmethod
+    def version_of(locked: LockedSet) -> str:
+        return locked.vllm
+
+
+@dataclasses.dataclass(frozen=True)
+class ForPytorch(ForLockedSets):
+    """What a PyTorch set for Linux must be for (D294) — and the cards the owner leaves visible
+    (`CUDA_VISIBLE_DEVICES` and `CUDA_DEVICE_ORDER` where this command runs, None where unset, read
+    as the agent reads them), of which one at the newest set's compute capability is enough (one
+    card a machine for now)."""
+
+    sets: Optional[Sequence[PytorchSet]] = None
+    visible: Optional[str] = dataclasses.field(default_factory=lambda: os.environ.get("CUDA_VISIBLE_DEVICES"))
+    device_order: Optional[str] = dataclasses.field(default_factory=lambda: os.environ.get("CUDA_DEVICE_ORDER"))
+    named: ClassVar[str] = "PyTorch"
+    no_processor: ClassVar[str] = "this agent carries PyTorch's sets for Linux on x86_64 and aarch64, not {processor}"
+    cards_rule: ClassVar[str] = (" — one is enough: the server runs on the first that is, of those "
+                                 "CUDA_VISIBLE_DEVICES leaves visible")
+
+    def environment(self) -> dict[str, str]:
+        """The two names the cards are read by, as set where this command runs — none unset."""
+        said = {"CUDA_VISIBLE_DEVICES": self.visible, "CUDA_DEVICE_ORDER": self.device_order}
+        return {name: value for name, value in said.items() if value is not None}
+
+    def _choice(self, cards: list[dict[str, Any]]) -> pytorch_install.CardChoice:
+        newest = self.newest()
+        return pytorch_install.choose_card(cards, self.environment(),
+                                           floor=(newest.floor() if newest else None) or pytorch_install.MIN_CAPABILITY)
+
+    def card_problems(self, cards: list[dict[str, Any]]) -> list[str]:
+        """Why no card here runs the newest set — none where one does: one is enough."""
+        return self._choice(cards).reasons()
+
+    def cards_present(self, cards: list[dict[str, Any]]) -> str:
+        choice = self._choice(cards)
+        listed = choice.listed or {}
+        others = "".join(f"; {name} (card {number}) not used: {why}" for number, name, why in choice.not_used)
+        if choice.unpinned and not choice.pinned:
+            # Which card CUDA puts first is not known here: this one runs the set, and is not said as used.
+            return (f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}, runs it{others}"
+                    f" — {choice.unpinned}")
+        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}"
+
+    def sets_here(self) -> list[PytorchSet]:
+        return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets)
+
+    def carried(self) -> list[PytorchSet]:
+        return [s for s in (pytorch_install.load_sets() if self.sets is None else self.sets) if s.system == "linux"]
+
+    @staticmethod
+    def version_of(locked: PytorchSet) -> str:
+        return locked.version
 
 
 @dataclasses.dataclass
@@ -127,11 +247,14 @@ def needs(engine: str, install_engines: bool, system: str) -> list[str]:
         elif system == "Linux":
             wanted.append("compiler")
     if engine in IN_AN_ENVIRONMENT and install_engines:
-        wanted += ["venv", "vllm set", "glibc", "nvidia card", "nvidia driver"] if system == "Linux" else ["linux"]
+        if system == "Linux":
+            wanted += ["venv", IN_AN_ENVIRONMENT[engine], "glibc", "nvidia card", "nvidia driver"]
+        elif engine == "vllm":
+            wanted.append("linux")
     return wanted
 
 
-def found(machine: Machine, need: str, vllm: Optional[ForVllm] = None) -> Optional[str]:
+def found(machine: Machine, need: str, locked: Optional[ForLockedSets] = None) -> Optional[str]:
     """Where `need` is on this machine, or None."""
     if need == "ffmpeg":
         return machine.which("ffmpeg")
@@ -146,30 +269,31 @@ def found(machine: Machine, need: str, vllm: Optional[ForVllm] = None) -> Option
         return _venv_works(machine)
     if need == "linux":
         return machine.system if machine.system == "Linux" else None
-    vllm = vllm or ForVllm.this()
-    if need == "vllm set":
-        newest = vllm.newest()
-        return f"vLLM {newest.vllm}'s, for Python {vllm.python} on {vllm.processor}" if newest else None
+    locked = locked or ForVllm.this()
+    named = locked.named
+    if need in ("vllm set", "pytorch set"):
+        newest = locked.newest()
+        return f"{named} {locked.version_of(newest)}'s, for Python {locked.python} on {locked.processor}" if newest else None
     if need == "glibc":
         # A C library other than glibc runs no manylinux wheel, whatever the set.
-        newest = vllm.newest()
+        newest = locked.newest()
         floor = newest.glibc if newest else None
-        have = vllm_install.driver_key(vllm.glibc)
+        have = vllm_install.driver_key(locked.glibc)
         if have is None or (floor is not None and have < (vllm_install.driver_key(floor) or ())):
             return None
-        return f"glibc {vllm.glibc}" + (f", at or above vLLM {newest.vllm}'s {floor}" if newest and floor else "")
+        return f"glibc {locked.glibc}" + (f", at or above {named} {locked.version_of(newest)}'s {floor}" if newest and floor else "")
     if need == "nvidia card":
         cards = nvidia_cards(machine)
-        if cards is None or vllm_install.card_reasons(cards, minimum=vllm_install.MIN_CAPABILITY):
+        if cards is None or locked.card_problems(cards):
             return None
-        return ", ".join(f"{card.get('name')} ({card.get('compute_capability')})" for card in cards)
+        return locked.cards_present(cards)
     if need == "nvidia driver":
-        have, newest = nvidia_driver(machine), vllm.newest()
+        have, newest = nvidia_driver(machine), locked.newest()
         key = vllm_install.driver_key(have)
         floor = vllm_install.driver_key(newest.driver_floor) if newest else None
         if key is None or (floor is not None and key < floor):
             return None
-        return f"{have}" + (f", at or above vLLM {newest.vllm}'s {newest.driver_floor}" if newest else "")
+        return f"{have}" + (f", at or above {named} {locked.version_of(newest)}'s {newest.driver_floor}" if newest else "")
     raise ValueError(need)
 
 
@@ -204,46 +328,46 @@ def nvidia_cards(machine: Machine) -> Optional[list[dict[str, Any]]]:
     return read(Probes(run=answer))
 
 
-def never_installed(machine: Machine, need: str, vllm: ForVllm) -> str:
+def never_installed(machine: Machine, need: str, locked: ForLockedSets) -> str:
     """What to do about something this command never installs, in words for the owner."""
+    named = locked.named
     if need == "linux":
         return "vLLM publishes its builds for Linux only: on this machine the agent serves on Ollama"
-    if need == "vllm set":
-        if vllm.processor not in vllm_install.PLATFORMS:
-            return f"vLLM publishes no build for the {vllm.processor} processor"
-        carried = list(vllm_install.load_sets() if vllm.sets is None else vllm.sets)
+    if need in ("vllm set", "pytorch set"):
+        if locked.processor not in vllm_install.PLATFORMS:
+            return locked.no_processor.format(processor=locked.processor)
+        carried = locked.carried()
         pythons = sorted(
-            {s.python for s in carried if s.platform == vllm.processor}, key=lambda p: tuple(map(int, p.split(".")))
+            {s.python for s in carried if s.platform == locked.processor}, key=lambda p: tuple(map(int, p.split(".")))
         )
         if not pythons:
-            return f"this agent carries no vLLM set for {vllm.processor}: a release of the agent brings them"
+            return f"this agent carries no {named} set for {locked.processor}: a release of the agent brings them"
+        python = (f"Python {locked.python} (free-threaded, which {named}'s wheels are not built for)"
+                  if locked.python.endswith("t") else f"Python {locked.python}")
         return (
-            f"this agent runs on {vllm_install.python_named(vllm.python)}, and carries vLLM's sets for Python "
-            f"{', '.join(pythons)} on {vllm.processor}: install it on one of those "
+            f"this agent runs on {python}, and carries {named}'s sets for Python "
+            f"{', '.join(pythons)} on {locked.processor}: install it on one of those "
             f"(`uv tool install --python {pythons[-1]} gpm-agent`)"
         )
-    newest = vllm.newest()
+    newest = locked.newest()
+    version = locked.version_of(newest) if newest else None
     if need == "glibc":
         floor = newest.glibc if newest else None
-        wanted = f"vLLM {newest.vllm}'s wheels need glibc {floor} or later" if newest and floor else "vLLM's wheels need glibc"
+        wanted = f"{named} {version}'s wheels need glibc {floor} or later" if newest and floor else f"{named}'s wheels need glibc"
         where = (
-            "this machine's C library is not glibc" if vllm.glibc is None
-            else f"this machine has glibc {vllm.glibc}"
+            "this machine's C library is not glibc" if locked.glibc is None
+            else f"this machine has glibc {locked.glibc}"
         )
         return (
             f"{where}, and {wanted}: it comes only with a newer release of the distribution — the agent never "
-            "changes the C library; on this machine `engine: auto` serves on Ollama"
+            f"changes the C library{locked.otherwise}"
         )
     if need == "nvidia card":
         cards = nvidia_cards(machine)
         if cards is None:
             return "nvidia-smi does not answer here, so no NVIDIA card can be seen: the driver below comes first"
-        return (
-            f"{'; '.join(vllm_install.card_reasons(cards, minimum=vllm_install.MIN_CAPABILITY))} — every card the "
-            "machine has counts, even one kept from vLLM (CUDA_VISIBLE_DEVICES); on this machine `engine: auto` "
-            "serves on Ollama"
-        )
-    wanted = f"{newest.driver_floor} or later, which vLLM {newest.vllm}'s CUDA needs" if newest else "a recent one"
+        return f"{'; '.join(locked.card_problems(cards))}{locked.cards_rule.format(named=named)}{locked.otherwise}"
+    wanted = f"{newest.driver_floor} or later, which {named} {version}'s CUDA needs" if newest else "a recent one"
     have = nvidia_driver(machine)
     where = "no NVIDIA driver answers here (nvidia-smi does not run)" if have is None else f"the NVIDIA driver here is {have}"
     return (
@@ -271,20 +395,23 @@ def linux_commands(manager: str, missing: list[str], python: Optional[str] = Non
 
 def ensure(
     machine: Machine, *, engine: str, install_engines: bool, admin: bool, vllm: Optional[ForVllm] = None,
+    pytorch: Optional[ForPytorch] = None,
 ) -> Report:
-    """Find what `engine` needs here, install what can be, and say what is left. `vllm` is what a
-    vLLM set must be for: the agent's own Python and this processor, unless a test says."""
+    """Find what `engine` needs here, install what can be, and say what is left. `vllm` and
+    `pytorch` are what that engine's set must be for: the agent's own Python and this processor,
+    unless a test says."""
     report = Report()
     missing = []
     wanted = needs(engine, install_engines, machine.system)
-    if vllm is None and any(need in NEVER_INSTALLED for need in wanted):
-        vllm = ForVllm.this()
+    locked: Optional[ForLockedSets] = pytorch if engine == "pytorch" else vllm
+    if locked is None and any(need in NEVER_INSTALLED for need in wanted):
+        locked = ForPytorch.this() if engine == "pytorch" else ForVllm.this()
     for need in wanted:
-        where = found(machine, need, vllm)
+        where = found(machine, need, locked)
         if where:
             report.present.append((need, where))
-        elif need in NEVER_INSTALLED and vllm is not None:
-            report.still_needed.append((need, never_installed(machine, need, vllm)))
+        elif need in NEVER_INSTALLED and locked is not None:
+            report.still_needed.append((need, never_installed(machine, need, locked)))
         else:
             missing.append(need)
     if not missing:
@@ -292,7 +419,7 @@ def ensure(
     if machine.system == "Darwin":
         _darwin(machine, missing, report)
     elif machine.system == "Linux":
-        _linux(machine, missing, report, admin, python=vllm.python if vllm is not None else None)
+        _linux(machine, missing, report, admin, python=locked.python if locked is not None else None)
     elif machine.system == "Windows":
         _windows(machine, missing, report)
     else:
@@ -388,16 +515,16 @@ def say(report: Report, *, engine: str, system: str) -> None:
         return
     print(f"What {engine} needs on this machine:")
     for need, where in report.present:
-        print(f"  {TITLES[need]}: already here ({where})")
+        print(f"  {title(need, engine)}: already here ({where})")
     for need, command in report.installed:
-        print(f"  {TITLES[need]}: installed now ({command})")
+        print(f"  {title(need, engine)}: installed now ({command})")
         if system == "Windows":
             print("    — on the PATH of terminals opened from now on, and of the agent started at logon")
     if report.still_needed:
         print("Still needed:")
         shown_already = set()
         for need, how in report.still_needed:
-            print(f"  {TITLES[need]}:")
+            print(f"  {title(need, engine)}:")
             if how not in shown_already:  # one command often covers several needs
                 print(f"      {how}")
                 shown_already.add(how)
@@ -407,9 +534,10 @@ def say(report: Report, *, engine: str, system: str) -> None:
 
 def run(
     machine: Machine, *, engine: str, install_engines: bool, admin: bool, vllm: Optional[ForVllm] = None,
+    pytorch: Optional[ForPytorch] = None,
 ) -> int:
     """Install what is missing and say how it went: 0 when nothing is still needed."""
-    report = ensure(machine, engine=engine, install_engines=install_engines, admin=admin, vllm=vllm)
+    report = ensure(machine, engine=engine, install_engines=install_engines, admin=admin, vllm=vllm, pytorch=pytorch)
     say(report, engine=engine, system=machine.system)
     return 1 if report.still_needed else 0
 
@@ -429,7 +557,8 @@ def auto_choice(models_path: str, probes: Any = None, vllm: Optional[ForVllm] = 
     return choice["engine"], list(choice["reasons"])
 
 
-def run_for(machine: Machine, settings: Any, *, admin: bool, probes: Any = None, vllm: Optional[ForVllm] = None) -> int:
+def run_for(machine: Machine, settings: Any, *, admin: bool, probes: Any = None, vllm: Optional[ForVllm] = None,
+            pytorch: Optional[ForPytorch] = None) -> int:
     """`run` for the agent's settings: under `auto`, for the engine it would choose here, said
     first with why not vLLM — a driver to upgrade, a Python the agent carries no set for."""
     engine = settings.engine
@@ -438,7 +567,7 @@ def run_for(machine: Machine, settings: Any, *, admin: bool, probes: Any = None,
         print(f"engine: auto — on this machine the agent runs {engine}"
               + (f"; not vLLM: {'; '.join(reasons)}" if reasons else ""))
     return run(machine, engine=engine, install_engines=bool(getattr(settings, "install_engines", False)),
-               admin=admin, vllm=vllm)
+               admin=admin, vllm=vllm, pytorch=pytorch)
 
 
 # --- the command line ---

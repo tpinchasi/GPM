@@ -108,10 +108,14 @@ def cpython_tags(python: str, platforms: list[str]) -> list[tuple[str, str, str]
 
 
 def uv_compile_for(requirements: list[str], python: str, system: str, processor: str, level: str,
-                   index: str, exclude_newer: Optional[str], overrides: tuple[str, ...] = ()) -> str:
+                   index: str, exclude_newer: Optional[str], overrides: tuple[str, ...] = (),
+                   constraints: tuple[str, ...] = ()) -> str:
     """uv's resolution of `requirements` for one target. `overrides` are uv's override lines — a
     package's declared dependency named with a marker no platform matches is left out of the
-    resolution (pytorch-lock's model packages: dependencies they declare and never import)."""
+    resolution (pytorch-lock's model packages: dependencies they declare and never import).
+    `constraints` are uv's constraint lines: a version each package must be at if the resolution
+    holds it, adding none it does not (pytorch-lock's set for another system held to one already
+    made)."""
     uv = shutil.which("uv")
     if uv is None:
         raise LockFailed("uv is not on PATH: https://docs.astral.sh/uv/")
@@ -130,6 +134,9 @@ def uv_compile_for(requirements: list[str], python: str, system: str, processor:
         if overrides:
             (Path(work) / "overrides.txt").write_text("\n".join(overrides) + "\n")
             overriding = ["--overrides", str(Path(work) / "overrides.txt")]
+        if constraints:
+            (Path(work) / "constraints.txt").write_text("\n".join(constraints) + "\n")
+            overriding += ["--constraints", str(Path(work) / "constraints.txt")]
         done = subprocess.run(
             [uv, "pip", "compile", "--no-config", "--quiet", str(source), *overriding, "--python-platform", target,
              "--python-version", python, "--generate-hashes", "--only-binary", ":all:", "--no-header",
