@@ -127,7 +127,7 @@ An engine `pytorch`, built the way D179 built `onnx`. It amends D178, since toda
 - **Installed from a hash-locked set per platform**, as vLLM's (D158) and ONNX Runtime's (D179) are,
   on a machine whose owner allows installs (`install_engines: true`, D151):
   - macOS arm64: PyTorch with MPS;
-  - Linux x86_64 and aarch64: the CUDA set where the card's driver meets its floor;
+  - Linux x86_64 and aarch64: the CUDA set where a card has its compute capability and driver;
   - Windows x86_64, later: the CUDA set from PyTorch's own index.
 
   Sizes to be measured when the sets are made: small on macOS, a few GB with CUDA's libraries.
@@ -355,8 +355,9 @@ protection the Mac check called for first, and needs nothing of one agent per ma
 7. **The card** (D217).
 8. **Linux with an NVIDIA card; rented machines** from each provider's image line (D216 (6)):
    1. the locked sets for Linux, CUDA 13 from PyPI alone, held to the Mac's (D2xx);
-   2. installing them, refused before anything is fetched where the machine's glibc, card or driver
-      cannot run them (D2xx);
+   2. installing them, refused before anything is fetched where the machine's glibc, or no card
+      at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) with the set's driver, can
+      run them — one card is enough — and kept only where a kernel runs on that card (D2xx);
    3. the server and the agent on one card a machine: the card's memory as the budget, a clip's
       frames against the machine's, bfloat16 refused below compute capability 8.0 (D2yy);
    4. one engine server per card;

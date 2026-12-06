@@ -14,7 +14,8 @@ A build is a hub repository pinned to a commit, a task from the engine's closed 
   (`pytorch_builds.check_tree`): every JSON file read, any `.py`, pickle or link refused, nothing
   beside the files chosen, and every weights file's header held to its `quantized` (D292);
 - **runs the pool's own server** (`pytorch_server.py`) on loopback — on Linux pinned to one NVIDIA
-  card, the first by PCI order of those the owner leaves visible (D2yy) — with a plan of the builds to
+  card, the first by PCI order of those the owner leaves visible that its set runs on (D2yy) — with a
+  plan of the builds to
   serve — each build's directory, its classes, the memory it needs (the pool's figure from the *set
   models* body, else D207's estimate — for a build loaded in turns, the figure its catalog entry
   states for that, else the estimate of the half it holds (D290) — or the most it measured the
@@ -41,13 +42,13 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Collection, Mapping, Optional, Sequence
+from typing import Any, AsyncIterator, Collection, Mapping, Optional
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import facts as machine_facts
-from . import modelhub, pytorch_builds
+from . import modelhub, pytorch_builds, pytorch_install
 from . import platform as host_platform
 from .onnx_install import made_current
 from .pytorch_install import (
@@ -58,7 +59,7 @@ from .pytorch_install import (
     server_source,
 )
 from .settings import loopback_engine_url_problem
-from .vllm_install import capability
+from .vllm_install import capability, this_python
 from .vllm_state import state_dir_for
 from .whisper_cpp import (
     _is_our_server,
@@ -125,8 +126,6 @@ CARD_RESERVE = 10**9
 BFLOAT16_CAPABILITY = (8, 0)
 #: How long `nvidia-smi` not answering is taken as no card before it is asked again.
 NO_CARDS_KEPT_S = 60.0
-#: A card's number as `CUDA_VISIBLE_DEVICES` may give it: digits only.
-CARD_NUMBER = re.compile(r"[0-9]{1,4}")
 
 
 def _server_digest(server: Optional[str]) -> Optional[str]:
@@ -140,28 +139,6 @@ def _server_digest(server: Optional[str]) -> Optional[str]:
         return hashlib.sha256(server_source() if path.name == SERVER else path.read_bytes()).hexdigest()
     except OSError:
         return None
-
-
-def chosen_card(cards: Sequence[dict[str, Any]], visible: Optional[str]) -> Optional[tuple[int, dict[str, Any]]]:
-    """The card the server is pinned to (D2yy), by its number and as `nvidia-smi` lists it: the
-    first by PCI order — `nvidia-smi`'s numbering, which `CUDA_DEVICE_ORDER=PCI_BUS_ID` makes CUDA's
-    — among those the owner leaves visible in the agent's own environment (`CUDA_VISIBLE_DEVICES`,
-    its numbers read as `nvidia-smi`'s; read as CUDA reads it, up to its first entry that is not a
-    card's number). None where the machine lists no card, or the owner names none by its number
-    (a card's UUID, say): the server is then not pinned, and the owner's own setting stands. One
-    card a machine for now; several cards are a later stage's."""
-    if not cards:
-        return None
-    said = (visible or "").strip()
-    if not said:
-        return 0, cards[0]
-    numbers = []
-    for item in said.split(","):
-        if not CARD_NUMBER.fullmatch(item.strip()):
-            break
-        numbers.append(int(item.strip()))
-    listed = sorted(n for n in numbers if n < len(cards))
-    return (listed[0], cards[listed[0]]) if listed else None
 
 
 def memory_estimate_bytes(weights_bytes: int) -> int:
@@ -502,9 +479,28 @@ class PytorchFacts:
             self._nvidia = found
         return found or []
 
+    def _floors(self) -> tuple[tuple[int, int], Optional[str]]:
+        """What the card the server runs on must have — the least compute capability and driver — by
+        the set of the version it runs: the installed version's, else the newest the agent carries for
+        this machine's processor; CUDA 13's floor where it carries none (D2xx)."""
+        sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine())
+        running = self.installer.record.running if self.installer is not None else None
+        locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
+        return (locked.floor() if locked else None) or pytorch_install.MIN_CAPABILITY, \
+            (locked.driver_floor if locked else None)
+
+    def _choice(self) -> pytorch_install.CardChoice:
+        """The card the server runs on — the first by PCI order, of those the owner leaves visible,
+        that its set runs on — and why each other card is not used (D2yy)."""
+        floor, driver = self._floors()
+        return pytorch_install.choose_card(self._cards(), self.environ.get("CUDA_VISIBLE_DEVICES"), floor=floor,
+                                           driver_floor=driver)
+
     def _card(self) -> Optional[tuple[int, dict[str, Any]]]:
-        """The card the server runs on, by its number, and as `nvidia-smi` lists it (D2yy)."""
-        return chosen_card(self._cards(), self.environ.get("CUDA_VISIBLE_DEVICES"))
+        """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D2yy) — None
+        where it is pinned to none: no card here will do, or the owner names cards otherwise."""
+        choice = self._choice()
+        return (choice.card, choice.listed or {}) if choice.pinned and choice.card is not None else None
 
     def _reserve(self) -> int:
         said = getattr(self.settings, "reserve_memory_gb", None)
@@ -797,6 +793,13 @@ class PytorchFacts:
                                    "total_bytes": budget if source == "card" else self._total()}
         if said is not None and said.get("unavailable"):
             described["detail"] = str(said["unavailable"])[:300]
+        if self._cards():
+            # The card the server runs on, and each other card the machine lists with why it is not
+            # used — one below the set's floor beside the one used, say (D2yy).
+            choice = self._choice()
+            described["card"] = choice.card if choice.pinned else None
+            described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}
+                                           for number, name, why in choice.not_used]
         return described
 
     def _on_disk(self) -> list[dict[str, Any]]:

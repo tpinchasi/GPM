@@ -935,6 +935,13 @@ class CudaRuntime(_Runtime):
         if found < MIN_CAPABILITY:
             return (f"the NVIDIA card has compute capability {found[0]}.{found[1]}; PyTorch's CUDA here runs on "
                     f"{MIN_CAPABILITY[0]}.{MIN_CAPABILITY[1]} or higher")
+        try:
+            arches = list(self.torch.cuda.get_arch_list())
+        except Exception:  # noqa: BLE001 — unread: the install's own check ran a kernel on the card
+            arches = None
+        if arches is not None and not runs_on(arches, found):
+            return (f"this PyTorch has no kernels for the NVIDIA card's compute capability {found[0]}.{found[1]} "
+                    f"(it is built for {', '.join(arches) or 'no card it names'}): no build is run on it")
         return None
 
     def capability(self) -> Optional[tuple[int, int]]:
@@ -1010,6 +1017,24 @@ class CudaRuntime(_Runtime):
         if refused is not None:
             raise ModelFault(refused)
         return super().dtype(name)
+
+
+def runs_on(arches: Iterable[str], found: tuple[int, int]) -> bool:
+    """Whether a PyTorch built for `arches` (`torch.cuda.get_arch_list()`) has kernels for a card of
+    compute capability `found`: a binary for the same major at or below its minor (`sm_80` runs on
+    8.6; one for a family, `sm_100f`, likewise; one for an architecture alone, `sm_90a`, on that
+    one only), or code it compiles as it loads (`compute_80`) at or below it — the agent's own
+    (`pytorch_install.runs_on`), held equal by a test."""
+    for arch in arches:
+        binary = re.fullmatch(r"sm_(\d+)(\d)([af]?)", arch)
+        if binary and int(binary.group(1)) == found[0]:
+            minor = int(binary.group(2))
+            if minor == found[1] or (minor < found[1] and binary.group(3) != "a"):
+                return True
+        code = re.fullmatch(r"compute_(\d+)(\d)", arch)
+        if code and (int(code.group(1)), int(code.group(2))) <= found:
+            return True
+    return False
 
 
 def TorchRuntime(card: int = 0) -> Any:  # noqa: N802 — what the server runs builds with, as it was named

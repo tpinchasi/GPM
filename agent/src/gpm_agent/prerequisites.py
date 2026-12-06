@@ -21,8 +21,9 @@ they are installed once, here, at a terminal, by the person who owns the machine
   for, so the command it names says why.
 - **For PyTorch on Linux**, where this agent installs it (D2xx): the same five — Python's `venv`, a
   locked set for the agent's Python and the processor, the glibc and the NVIDIA driver the newest
-  set needs, and NVIDIA cards of compute capability 7.5 or higher (CUDA 13's floor) — the first
-  installed, the rest said. A Mac needs none of them.
+  set needs, and an NVIDIA card at the compute capability its PyTorch has kernels for (the set's:
+  7.5 on x86_64, 8.0 on aarch64) — one such card is enough — the first installed, the rest said. A
+  Mac needs none of them.
 
 What is already there is found first and left alone. `sudo` runs only when the owner said
 `--admin` at a terminal, where it asks for the password itself; otherwise the exact command is
@@ -33,6 +34,7 @@ printed for the owner to run. Every command is an argument list written here, ru
 from __future__ import annotations
 
 import dataclasses
+import os
 import platform
 import tempfile
 from pathlib import Path
@@ -95,8 +97,7 @@ TITLES = {
 ENGINE_TITLES = {
     "pytorch": {
         "glibc": "a C library (glibc) as new as PyTorch's wheels need",
-        "nvidia card": ("NVIDIA cards PyTorch's CUDA runs on (compute capability "
-                        f"{'.'.join(map(str, pytorch_install.MIN_CAPABILITY))} or higher)"),
+        "nvidia card": "an NVIDIA card PyTorch's CUDA runs on (compute capability 7.5 or higher on x86_64, 8.0 on aarch64)",
         "nvidia driver": "an NVIDIA driver new enough for PyTorch's CUDA",
     },
 }
@@ -119,12 +120,21 @@ class ForLockedSets:
     glibc: Optional[str] = dataclasses.field(default_factory=vllm_install.machine_glibc)
 
     #: The engine as the owner is told it, the least compute capability its CUDA runs on, what is
-    #: said where the machine has no processor it is built for, and what follows a reason it
-    #: cannot run here.
+    #: said where the machine has no processor it is built for, what follows a reason it cannot run
+    #: here, and which of the machine's cards count.
     named: ClassVar[str] = ""
     minimum: ClassVar[tuple[int, int]] = vllm_install.MIN_CAPABILITY
     no_processor: ClassVar[str] = ""
     otherwise: ClassVar[str] = ""
+    cards_rule: ClassVar[str] = " — every card the machine has counts, even one kept from {named} (CUDA_VISIBLE_DEVICES)"
+
+    def card_problems(self, cards: list[dict[str, Any]]) -> list[str]:
+        """Why the machine's cards cannot run the engine, in words — none where they can: every card
+        at the least compute capability."""
+        return vllm_install.card_reasons(cards, minimum=self.minimum)
+
+    def cards_present(self, cards: list[dict[str, Any]]) -> str:
+        return ", ".join(f"{card.get('name')} ({card.get('compute_capability')})" for card in cards)
 
     @classmethod
     def this(cls) -> Any:
@@ -168,12 +178,31 @@ class ForVllm(ForLockedSets):
 
 @dataclasses.dataclass(frozen=True)
 class ForPytorch(ForLockedSets):
-    """What a PyTorch set for Linux must be for (D2xx)."""
+    """What a PyTorch set for Linux must be for (D2xx) — and the cards the owner leaves visible
+    (`CUDA_VISIBLE_DEVICES` where this command runs), of which one at the newest set's compute
+    capability is enough (one card a machine for now)."""
 
     sets: Optional[Sequence[PytorchSet]] = None
+    visible: Optional[str] = dataclasses.field(default_factory=lambda: os.environ.get("CUDA_VISIBLE_DEVICES"))
     named: ClassVar[str] = "PyTorch"
-    minimum: ClassVar[tuple[int, int]] = pytorch_install.MIN_CAPABILITY
     no_processor: ClassVar[str] = "this agent carries PyTorch's sets for Linux on x86_64 and aarch64, not {processor}"
+    cards_rule: ClassVar[str] = (" — one is enough: the server runs on the first that is, of those "
+                                 "CUDA_VISIBLE_DEVICES leaves visible")
+
+    def _choice(self, cards: list[dict[str, Any]]) -> pytorch_install.CardChoice:
+        newest = self.newest()
+        return pytorch_install.choose_card(cards, self.visible,
+                                           floor=(newest.floor() if newest else None) or pytorch_install.MIN_CAPABILITY)
+
+    def card_problems(self, cards: list[dict[str, Any]]) -> list[str]:
+        """Why no card here runs the newest set — none where one does: one is enough."""
+        return self._choice(cards).reasons()
+
+    def cards_present(self, cards: list[dict[str, Any]]) -> str:
+        choice = self._choice(cards)
+        listed = choice.listed or {}
+        others = "".join(f"; {name} (card {number}) not used: {why}" for number, name, why in choice.not_used)
+        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}"
 
     def sets_here(self) -> list[PytorchSet]:
         return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets)
@@ -244,9 +273,9 @@ def found(machine: Machine, need: str, locked: Optional[ForLockedSets] = None) -
         return f"glibc {locked.glibc}" + (f", at or above {named} {locked.version_of(newest)}'s {floor}" if newest and floor else "")
     if need == "nvidia card":
         cards = nvidia_cards(machine)
-        if cards is None or vllm_install.card_reasons(cards, minimum=locked.minimum):
+        if cards is None or locked.card_problems(cards):
             return None
-        return ", ".join(f"{card.get('name')} ({card.get('compute_capability')})" for card in cards)
+        return locked.cards_present(cards)
     if need == "nvidia driver":
         have, newest = nvidia_driver(machine), locked.newest()
         key = vllm_install.driver_key(have)
@@ -326,10 +355,7 @@ def never_installed(machine: Machine, need: str, locked: ForLockedSets) -> str:
         cards = nvidia_cards(machine)
         if cards is None:
             return "nvidia-smi does not answer here, so no NVIDIA card can be seen: the driver below comes first"
-        return (
-            f"{'; '.join(vllm_install.card_reasons(cards, minimum=locked.minimum))} — every card the "
-            f"machine has counts, even one kept from {named} (CUDA_VISIBLE_DEVICES){locked.otherwise}"
-        )
+        return f"{'; '.join(locked.card_problems(cards))}{locked.cards_rule.format(named=named)}{locked.otherwise}"
     wanted = f"{newest.driver_floor} or later, which {named} {version}'s CUDA needs" if newest else "a recent one"
     have = nvidia_driver(machine)
     where = "no NVIDIA driver answers here (nvidia-smi does not run)" if have is None else f"the NVIDIA driver here is {have}"

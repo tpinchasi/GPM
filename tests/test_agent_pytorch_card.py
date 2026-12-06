@@ -1,5 +1,6 @@
 """The host agent's `pytorch` engine on Linux with an NVIDIA card (D2yy): the card the server is
-pinned to, its memory as the budget before the server runs, 1 GB a card as the reserve, the
+pinned to — the first that its set runs on — and the cards it does not use, its memory as the
+budget before the server runs, 1 GB a card as the reserve, the
 card's budget taken from the server once it says it, and a bfloat16 build refused on a card below
 compute capability 8.0 before anything of it is fetched.
 
@@ -12,9 +13,9 @@ from __future__ import annotations
 import httpx
 import pytest
 import test_agent_pytorch as agent
-from gpm_agent import modelhub, pytorch_engine
+from gpm_agent import modelhub, pytorch_engine, pytorch_install
 from gpm_agent.facts import NVIDIA_CARDS, NVIDIA_DETAILS, Probes
-from gpm_agent.pytorch_engine import PytorchFacts, checked_spec, chosen_card, directory_name
+from gpm_agent.pytorch_engine import PytorchFacts, checked_spec, directory_name
 
 GB = 10**9
 MIB = 1024 * 1024
@@ -28,9 +29,9 @@ def the_hub(monkeypatch):
     monkeypatch.setenv("HF_ENDPOINT", "https://hub.example")
 
 
-def a_linux_machine(*cards, asked=None):
-    """A Linux machine whose `nvidia-smi` lists `cards` — (name, MiB, capability) each — or does not
-    answer where none are given as None; every command asked is kept in `asked`."""
+def a_linux_machine(*cards, asked=None, processor="x86_64"):
+    """A Linux machine of `processor` whose `nvidia-smi` lists `cards` — (name, MiB, capability)
+    each — or does not answer where none are given as None; every command asked is kept in `asked`."""
 
     def run(argv):
         if asked is not None:
@@ -43,18 +44,19 @@ def a_linux_machine(*cards, asked=None):
             return "".join(f"{capability}, 580.95.05\n" for _, _, capability in cards)
         return None
 
-    return Probes(system=lambda: "Linux", run=run,
+    return Probes(system=lambda: "Linux", run=run, machine=lambda: processor,
                   read=lambda path: "MemTotal: 65536000 kB\nMemAvailable: 50000000 kB\n" if path == "/proc/meminfo" else None)
 
 
 RTX_3090 = ("NVIDIA GeForce RTX 3090", 24576, "8.6")
 T4 = ("Tesla T4", 15360, "7.5")
 L4 = ("NVIDIA L4", 23034, "8.9")
+K620 = ("Quadro K620", 2048, "5.0")
 
 
-def card_engine(tmp_path, *cards, spec=SPEC, environ=None, hub=None, **settings) -> PytorchFacts:
+def card_engine(tmp_path, *cards, spec=SPEC, environ=None, hub=None, processor="x86_64", **settings) -> PytorchFacts:
     engine = PytorchFacts(agent.settings_for(tmp_path, **settings), hub_transport=(hub or agent.Hub()).transport(),
-                          probes=a_linux_machine(*cards), environ=environ or {})
+                          probes=a_linux_machine(*cards, processor=processor), environ=environ or {})
     engine.set_specs({TAG: checked_spec(TAG, spec)})
     return engine
 
@@ -62,21 +64,69 @@ def card_engine(tmp_path, *cards, spec=SPEC, environ=None, hub=None, **settings)
 # --- the card the server runs on ---
 
 
-@pytest.mark.parametrize(("visible", "chosen"), [
-    (None, 0), ("", 0), ("  ", 0),
-    ("1", 1), ("2,1", 1), ("1,0", 0), (" 2 , 1 ", 1),
-    ("7", None), ("1,7", 1),
-    ("GPU-0b5e2a8c-0000-0000-0000-000000000000", None),
-    ("1,GPU-0b5e2a8c-0000-0000-0000-000000000000,0", 1),  # read as CUDA reads it: up to the first not a number
-    ("-1", None), ("1;0", None), ("０", None),
+#: (the owner's CUDA_VISIBLE_DEVICES, the card the server runs on, whether the agent pins it there).
+#: Named otherwise than by number — a UUID, or what CUDA reads as no card — the owner's setting
+#: stands: every card is looked at and the server is not pinned.
+@pytest.mark.parametrize(("visible", "chosen", "pinned"), [
+    (None, 0, True), ("", 0, True), ("  ", 0, True),
+    ("1", 1, True), ("2,1", 1, True), ("1,0", 0, True), (" 2 , 1 ", 1, True),
+    ("7", None, False), ("1,7", 1, True),
+    ("GPU-0b5e2a8c-0000-0000-0000-000000000000", 0, False),
+    ("1,GPU-0b5e2a8c-0000-0000-0000-000000000000,0", 1, True),  # read as CUDA reads it: up to the first not a number
+    ("-1", 0, False), ("1;0", 0, False), ("０", 0, False),
 ])
-def test_the_server_runs_on_the_first_card_by_pci_order_of_those_the_owner_leaves_visible(visible, chosen):
-    cards = [{"name": "a"}, {"name": "b"}, {"name": "c"}]
-    found = chosen_card(cards, visible)
-    assert (found[0] if found else None) == chosen
-    if found:
-        assert found[1] is cards[found[0]]
-    assert chosen_card([], visible) is None, "no card listed: none chosen"
+def test_the_server_runs_on_the_first_card_by_pci_order_of_those_the_owner_leaves_visible(visible, chosen, pinned):
+    cards = [{"name": name, "compute_capability": "8.6", "driver": "580.95.05"} for name in ("a", "b", "c")]
+    found = pytorch_install.choose_card(cards, visible, floor=(7, 5))
+    assert (found.card, found.pinned) == (chosen, pinned)
+    if found.card is not None:
+        assert found.listed == cards[found.card]
+    assert found.pin() == ({"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(chosen)} if pinned else {})
+    assert pytorch_install.choose_card([], visible, floor=(7, 5)).reasons() == ["no NVIDIA card"]
+    assert pytorch_install.choose_card(None, visible, floor=(7, 5)).reasons() == [
+        "nvidia-smi does not answer here: no NVIDIA card, or no driver for one"]
+
+
+def test_the_first_card_its_set_runs_on_is_used_and_each_other_said_with_why():
+    """From review: one good card is enough — an old display card before it is passed over, not a
+    reason to refuse the machine."""
+    cards = [{"name": "Quadro K620", "compute_capability": "5.0", "driver": "580.95.05"},
+             {"name": "Tesla T4", "compute_capability": "7.5", "driver": "575.51.03"},
+             {"name": "NVIDIA L4", "compute_capability": "8.9", "driver": "580.95.05"},
+             {"name": "NVIDIA L4", "compute_capability": "8.9", "driver": "580.95.05"},
+             {"name": "NVIDIA A10", "compute_capability": "8.6", "driver": "580.95.05"}]
+    found = pytorch_install.choose_card(cards, "0,1,2,3", floor=(7, 5), driver_floor="580.65.06")
+    assert (found.card, found.pinned, found.reasons()) == (2, True, [])
+    assert found.not_used == (
+        (0, "Quadro K620", "compute capability 5.0, below 7.5: this PyTorch has no kernels for it"),
+        (1, "Tesla T4", "driver 575.51.03, older than 580.65.06, which this PyTorch's CUDA needs"),
+        (3, "NVIDIA L4", "card 2 is used: one card a machine for now"),
+        (4, "NVIDIA A10", "hidden by CUDA_VISIBLE_DEVICES"))
+    arm = pytorch_install.choose_card(cards[:2], None, floor=(8, 0), driver_floor="580.65.06")
+    assert arm.card is None and arm.reasons() == [
+        "no NVIDIA card here that this PyTorch runs on — Quadro K620 (card 0): compute capability 5.0, below 8.0: this "
+        "PyTorch has no kernels for it; Tesla T4 (card 1): compute capability 7.5, below 8.0: this PyTorch has no "
+        "kernels for it"]
+
+
+async def test_the_agent_pins_the_server_past_an_old_card_and_says_it_is_not_used(tmp_path):
+    engine = card_engine(tmp_path, K620, T4)
+    assert engine._card() == (1, engine._cards()[1])
+    async with agent.client(engine) as c:
+        facts = await engine.describe(c)
+    assert facts["card"] == 1 and facts["cards_not_used"] == [
+        {"card": 0, "name": "Quadro K620", "why": "compute capability 5.0, below 7.5: this PyTorch has no kernels for it"}]
+    assert facts["memory"]["budget_bytes"] == 15360 * MIB, "the T4's memory, not the K620's"
+
+
+async def test_on_aarch64_the_agent_holds_a_card_to_its_sets_floor_of_8_0(tmp_path):
+    """PyTorch's aarch64 wheels have no kernels below 8.0: a T4 there is never the server's card."""
+    engine = card_engine(tmp_path, T4, processor="aarch64")
+    assert engine._floors()[0] == (8, 0) and engine._card() is None
+    async with agent.client(engine) as c:
+        facts = await engine.describe(c)
+    assert facts["card"] is None and facts["cards_not_used"][0]["why"].startswith("compute capability 7.5, below 8.0")
+    assert card_engine(tmp_path, L4, processor="aarch64")._card()[0] == 0
 
 
 def test_the_server_is_pinned_to_that_card_by_number(tmp_path, monkeypatch):

@@ -145,16 +145,26 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       `latest` is the newest of them.
 
 - [ ] **The `pytorch` engine's locked sets** (D216, D218, D2xx): for the PyTorch version the agent
-      supports, run `tools/pytorch-lock <version> --target macos-aarch64-mps` (`uv` on PATH; it reads
-      PyPI and installs nothing), then `tools/pytorch-lock <version> --keep-versions-from
-      macos-aarch64-mps` — with the same `--release` for a revised set — for Linux on x86_64 and
-      aarch64 with CUDA, each held to the Mac set of its release and Python. Each run writes one set
-      for each Python 3.11–3.14 and target, from PyPI as it stood when the run began, or none if any
-      fails — including a resolution that pulls in `kernels`, `bitsandbytes`, `peft` or a quantiser,
-      a Linux set whose CUDA is not 13, and a version the Mac set pins with no wheel for Linux, which
-      it refuses. Read its summary (each set's libraries' versions and size, and a Linux set's glibc,
-      CUDA and driver floor) before committing `agent/src/gpm_agent/pytorch_sets/`, and remove the
-      sets of a version no longer supported. **Where diffusers or transformers moved**, run
+      supports, run `tools/pytorch-lock <version>` (`uv` on PATH; it reads PyPI and installs
+      nothing), which makes the Mac's sets alone, then `tools/pytorch-lock <version>
+      --keep-versions-from macos-aarch64-mps` — with the same `--release` for a revised set — for
+      Linux on x86_64 and aarch64 with CUDA, each held to the Mac set of its release and Python. A
+      Linux target is never resolved on its own: the tool refuses one without `--keep-versions-from`.
+      A revision of a Linux set is held to the Linux set it revises too (CUDA's packages and triton
+      stay where they were), found by the tool in the sets directory, and refused where it and the
+      Mac's set disagree. **Before locking a new PyTorch version for Linux, read its CUDA build
+      table** — `TORCH_CUDA_ARCH_LIST_TABLE` in PyTorch's `.ci/wheel/linux/build_env_setup.py` at
+      the version's tag — and set each Linux target's least compute capability in the tool's
+      `TARGETS` to the oldest card that table builds kernels for on that processor (with no PTX, a
+      card below it runs none): v2.15.0's is 7.5 on x86_64 and 8.0 on aarch64. Each run writes one
+      set for each Python 3.11–3.14 and target, from PyPI as it stood when the run began, or none if
+      any fails — including a resolution that pulls in `kernels`, `bitsandbytes`, `peft` or a
+      quantiser, a Linux set whose CUDA is not 13, and a version the Mac set pins with no wheel for
+      Linux, which it refuses. Read its summary (each set's libraries' versions and size, and a
+      Linux set's glibc, CUDA, driver floor and least compute capability) before committing
+      `agent/src/gpm_agent/pytorch_sets/`, keep the `nvidia card` title in
+      `agent/src/gpm_agent/prerequisites.py` saying the same floors (a test holds it to the sets),
+      and remove the sets of a version no longer supported. **Where diffusers or transformers moved**, run
       `tools/pytorch-classes` with the Python of an engine of the new versions (D236): it rewrites
       `pytorch_classes.json` in both packages from what the libraries ship, and a test refuses the
       file until it is run.

@@ -22,6 +22,9 @@ from gpm_agent import pytorch_engine, pytorch_install, pytorch_server
 from gpm_agent.pytorch_server import CudaRuntime, DoesNotFit, ModelFault, MpsRuntime, Server
 
 GB = 10**9
+#: What PyTorch 2.15.0's wheels say they are built for, by processor (`torch.cuda.get_arch_list()`).
+X86_ARCHES = ("sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120")
+ARM_ARCHES = ("sm_80", "sm_90", "sm_100", "sm_110", "sm_120")
 
 
 @pytest.fixture(autouse=True)
@@ -34,9 +37,9 @@ class Card:
     """`torch.cuda` on one card: its memory, what PyTorch holds on it (its cache within), and every
     call that changes anything recorded."""
 
-    def __init__(self, total=24 * GB, capability=(8, 6), available=True):
+    def __init__(self, total=24 * GB, capability=(8, 6), available=True, arches=X86_ARCHES):
         self.total, self.free, self.reserved, self.cached = total, total, 0, 0
-        self.capability, self.available, self.calls = capability, available, []
+        self.capability, self.available, self.arches, self.calls = capability, available, arches, []
 
     def is_available(self):
         return self.available
@@ -62,6 +65,11 @@ class Card:
 
     def get_device_capability(self, device=None):
         return self.capability
+
+    def get_arch_list(self):
+        if self.arches is None:
+            raise RuntimeError("not said")
+        return list(self.arches)
 
 
 def fake_torch(card=None, *, mps=False, cuda_version="13.2"):
@@ -139,6 +147,9 @@ def test_mps_is_chosen_where_metal_is_available_else_cuda_on_linux(monkeypatch):
                                                  "(torch.cuda.is_available() is false)"),
     ("linux", fake_torch(Card(capability=(6, 0))), "the NVIDIA card has compute capability 6.0; PyTorch's CUDA here "
                                                    "runs on 7.5 or higher"),
+    ("linux", fake_torch(Card(capability=(7, 5), arches=ARM_ARCHES)),
+     "this PyTorch has no kernels for the NVIDIA card's compute capability 7.5 (it is built for sm_80, sm_90, sm_100, "
+     "sm_110, sm_120): no build is run on it"),
     ("darwin", fake_torch(), "PyTorch's Metal backend (MPS) is not available here: the pytorch engine runs builds "
                              "on an Apple-silicon Mac's GPU, or on Linux on an NVIDIA card"),
     ("win32", fake_torch(), "PyTorch's Metal backend (MPS) is not available here: the pytorch engine runs builds "
@@ -152,6 +163,15 @@ def test_where_neither_runs_the_server_says_why(monkeypatch, platform, torch, sa
     made = Server(None, runtime=runtime, loader=None)
     made.apply_plan(mac.plan(a=mac.entry("a", 1 * GB, pinned=True)))
     assert says in made.builds["a"].error and says in made.describe()["unavailable"]
+
+
+def test_a_card_its_pytorch_has_kernels_for_is_run_on_and_one_whose_list_is_unread_is_left_to_the_install_check(
+        monkeypatch):
+    """From review: the card's capability against what this PyTorch is built for — the install's
+    check ran a kernel on the card already, so a list not read is no reason to refuse."""
+    for card in (Card(capability=(8, 7), arches=ARM_ARCHES), Card(capability=(7, 5)), Card(arches=None)):
+        monkeypatch.setitem(sys.modules, "torch", fake_torch(card))
+        assert pytorch_server.TorchRuntime().unavailable() is None
 
 
 def test_the_server_still_picks_its_runtime_after_its_environment_is_hardened():

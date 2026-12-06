@@ -8,6 +8,7 @@ command is the exact argument list, and what is left is said with the command th
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 from gpm_agent import cli, prerequisites, startup, vllm_install
 from gpm_agent.installs import InstallRefused, Release, Target
 from gpm_agent.platform import LINUX
-from gpm_agent.pytorch_install import PytorchSet, PytorchSource
+from gpm_agent.pytorch_install import PytorchSet, PytorchSource, load_sets
 from gpm_agent.settings import Settings, fingerprint, save
 from gpm_agent.startup import Machine, Ran
 from gpm_agent.vllm_install import LockedSet, VllmSource
@@ -462,14 +463,16 @@ def test_auto_installs_what_the_engine_it_would_choose_here_needs_and_says_why_n
 TORCH_SETS = tuple(
     PytorchSet(torch="2.15.0", python=python, system=system, platform=processor, accelerator=accelerator,
                requirements="", size_bytes=1, release=release, glibc=glibc, driver_floor=floor,
-               macos="14.0" if system == "macos" else None)
-    for python, system, processor, accelerator, release, glibc, floor in (
-        ("3.12", "linux", "x86_64", "cuda", "2.15.0.3", "2.28", "580.65.06"),
-        ("3.13", "linux", "x86_64", "cuda", "2.15.0.3", "2.28", "580.65.06"),
-        ("3.14", "macos", "aarch64", "mps", "2.15.0.3", None, None),
+               macos="14.0" if system == "macos" else None, min_capability=least)
+    for python, system, processor, accelerator, release, glibc, floor, least in (
+        ("3.12", "linux", "x86_64", "cuda", "2.15.0.3", "2.28", "580.65.06", "7.5"),
+        ("3.13", "linux", "x86_64", "cuda", "2.15.0.3", "2.28", "580.65.06", "7.5"),
+        ("3.12", "linux", "aarch64", "cuda", "2.15.0.3", "2.28", "580.65.06", "8.0"),
+        ("3.14", "macos", "aarch64", "mps", "2.15.0.3", None, None, None),
     )
 )
-TORCH_HERE = prerequisites.ForPytorch(python="3.12", processor="x86_64", sets=TORCH_SETS, glibc="2.35")
+#: `visible` named: the cards counted are never those of the shell the tests run in.
+TORCH_HERE = prerequisites.ForPytorch(python="3.12", processor="x86_64", sets=TORCH_SETS, glibc="2.35", visible=None)
 
 
 def test_pytorch_the_agent_installs_on_linux_needs_venv_a_set_glibc_a_card_and_a_driver_and_a_mac_nothing():
@@ -487,18 +490,39 @@ def test_a_linux_machine_ready_for_pytorch_is_told_so_by_pytorchs_set():
         "venv": "/usr/bin/python3 makes one",
         "pytorch set": "PyTorch 2.15.0.3's, for Python 3.12 on x86_64",
         "glibc": "glibc 2.35, at or above PyTorch 2.15.0.3's 2.28",
-        "nvidia card": "NVIDIA GeForce RTX 4090 (8.9)",
+        "nvidia card": "NVIDIA GeForce RTX 4090 (8.9), card 0",
         "nvidia driver": "580.95.05, at or above PyTorch 2.15.0.3's 580.65.06",
     }
     assert not any(argv[0] == "sudo" for argv in runner.commands)
+
+
+def test_one_card_pytorch_runs_on_is_enough_and_the_others_are_said_as_not_used():
+    """From review: a good card beside an old display card is ready — the server runs on the good
+    one — where vLLM, which spreads over every card, still counts each."""
+    runner = VllmMachine(cards=(("Quadro P4000", "6.1"), ("NVIDIA RTX A6000", "8.6")))
+    report = prerequisites.ensure(a_machine("Linux", ("apt-get",), runner), engine="pytorch", install_engines=True,
+                                  admin=True, pytorch=TORCH_HERE)
+    assert report.still_needed == []
+    assert dict(report.present)["nvidia card"] == ("NVIDIA RTX A6000 (8.6), card 1; Quadro P4000 (card 0) not used: "
+                                                   "compute capability 6.1, below 7.5: this PyTorch has no kernels for it")
+    hidden = dataclasses.replace(TORCH_HERE, visible="0")
+    report = prerequisites.ensure(a_machine("Linux", ("apt-get",), runner), engine="pytorch", install_engines=True,
+                                  admin=True, pytorch=hidden)
+    assert dict(report.still_needed)["nvidia card"].startswith("no NVIDIA card here that this PyTorch runs on — Quadro "
+                                                               "P4000 (card 0): compute capability 6.1, below 7.5")
+    assert "NVIDIA RTX A6000 (card 1): hidden by CUDA_VISIBLE_DEVICES" in dict(report.still_needed)["nvidia card"]
 
 
 @pytest.mark.parametrize(("here_differs", "machine_differs", "said"), [
     ({"glibc": "2.27"}, {}, "this machine has glibc 2.27, and PyTorch 2.15.0.3's wheels need glibc 2.28 or later: "
                             "it comes only with a newer release of the distribution — the agent never changes the C "
                             "library\n"),
-    ({}, {"cards": (("Tesla P100", "6.0"),)}, "Tesla P100 has compute capability 6.0; this needs 7.5 or higher — every "
-                                               "card the machine has counts, even one kept from PyTorch (CUDA_VISIBLE_DEVICES)\n"),
+    ({}, {"cards": (("Tesla P100", "6.0"),)}, "no NVIDIA card here that this PyTorch runs on — Tesla P100 (card 0): "
+                                               "compute capability 6.0, below 7.5: this PyTorch has no kernels for it — "
+                                               "one is enough: the server runs on the first that is, of those "
+                                               "CUDA_VISIBLE_DEVICES leaves visible\n"),
+    ({"processor": "aarch64"}, {"cards": (("Tesla T4", "7.5"),)}, "Tesla T4 (card 0): compute capability 7.5, below "
+                                                                  "8.0: this PyTorch has no kernels for it"),
     ({}, {"driver": "575.51.03"}, "the NVIDIA driver here is 575.51.03: install NVIDIA's driver 580.65.06 or later, "
                                   "which PyTorch 2.15.0.3's CUDA needs"),
     ({"python": "3.11"}, {}, "this agent runs on Python 3.11, and carries PyTorch's sets for Python 3.12, 3.13 on "
@@ -507,7 +531,7 @@ def test_a_linux_machine_ready_for_pytorch_is_told_so_by_pytorchs_set():
 ])
 def test_what_pytorch_needs_on_linux_and_never_installs_is_said_in_its_own_words(here_differs, machine_differs, said, capsys):
     here = prerequisites.ForPytorch(**{"python": "3.12", "processor": "x86_64", "sets": TORCH_SETS, "glibc": "2.35",
-                                       **here_differs})
+                                       "visible": None, **here_differs})
     runner = VllmMachine(**machine_differs)
     assert prerequisites.run(a_machine("Linux", ("apt-get",), runner), engine="pytorch", install_engines=True,
                              admin=True, pytorch=here) == 1
@@ -517,7 +541,11 @@ def test_what_pytorch_needs_on_linux_and_never_installs_is_said_in_its_own_words
 
 
 def test_pytorchs_needs_are_named_in_its_own_words():
-    assert prerequisites.title("nvidia card", "pytorch") == "NVIDIA cards PyTorch's CUDA runs on (compute capability 7.5 or higher)"
+    assert prerequisites.title("nvidia card", "pytorch") == ("an NVIDIA card PyTorch's CUDA runs on (compute capability "
+                                                             "7.5 or higher on x86_64, 8.0 on aarch64)")
+    floors = {s.platform: s.min_capability for s in load_sets() if s.system == "linux"}
+    assert f"{floors['x86_64']} or higher on x86_64, {floors['aarch64']} on aarch64" in prerequisites.title(
+        "nvidia card", "pytorch"), "the title says the carried sets' own floors"
     assert prerequisites.title("glibc", "pytorch") == "a C library (glibc) as new as PyTorch's wheels need"
     assert prerequisites.title("nvidia driver", "pytorch") == "an NVIDIA driver new enough for PyTorch's CUDA"
     assert prerequisites.title("nvidia card", "vllm") == "NVIDIA cards vLLM runs on (compute capability 7.5 or higher)"
@@ -531,20 +559,24 @@ def test_pytorchs_needs_are_named_in_its_own_words():
     ({}, {"cards": ()}, "nvidia card"),
     ({}, {"driver": "575.51.03"}, "nvidia driver"),
     ({}, {"driver": None}, "nvidia driver"),
+    ({"processor": "aarch64"}, {"cards": (("Tesla T4", "7.5"),)}, "nvidia card"),
+    ({"visible": "1"}, {"cards": (("NVIDIA RTX A6000", "8.6"), ("Tesla P100", "6.0"))}, "nvidia card"),
 ])
 async def test_every_reason_the_installer_refuses_pytorch_on_linux_for_is_one_prerequisites_says(
         here_differs, machine_differs, need):
     """`PytorchSource` refuses a Linux machine naming `gpm-agent prerequisites`: each of its
     reasons must be something that command finds missing, never a machine it calls ready."""
     here = prerequisites.ForPytorch(**{"python": "3.12", "processor": "x86_64", "sets": TORCH_SETS, "glibc": "2.35",
-                                       **here_differs})
+                                       "visible": None, **here_differs})
     machine = a_machine("Linux", ("apt-get",), VllmMachine(**machine_differs))
 
     async def never_run(argv, **_):
         raise AssertionError(argv)
 
-    source = PytorchSource(Target(LINUX, "x86_64"), python=here.python, sets=list(TORCH_SETS), glibc=lambda: here.glibc,
-                           cards=lambda: prerequisites.nvidia_cards(machine), run=never_run, environ={})
+    environ = {} if here.visible is None else {"CUDA_VISIBLE_DEVICES": here.visible}
+    source = PytorchSource(Target(LINUX, here.processor), python=here.python, sets=list(TORCH_SETS),
+                           glibc=lambda: here.glibc, cards=lambda: prerequisites.nvidia_cards(machine), run=never_run,
+                           environ=environ)
     with pytest.raises(InstallRefused, match="gpm-agent prerequisites"):
         await source.stage(None, Release("2.15.0.3", "v2.15.0.3", ()), Path("/nowhere/2.15.0.3.partial"),
                            lambda *a: None, lambda *a: None)

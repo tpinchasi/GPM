@@ -8,6 +8,7 @@
   "glibc": "2.28",
   "driver_floor": "580.65.06",
   "cuda_runtime": "13.2.86",
+  "min_capability": "7.5",
   "index": "https://pypi.org/simple",
   "wheels": 95,
   "size_bytes": 3219110689,

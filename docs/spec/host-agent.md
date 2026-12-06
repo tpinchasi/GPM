@@ -539,12 +539,18 @@ it), so a load the check let through and that grows past it fails rather than sw
 
 **On an NVIDIA card** (Linux, D2yy; one card a machine for now). The server takes PyTorch's Metal
 backend where it is available, else CUDA on Linux, else loads nothing and says why — not a CUDA
-build, no card seen (`torch.cuda.is_available()` false), a card below compute capability 7.5. On
+build, no card seen (`torch.cuda.is_available()` false), a card below compute capability 7.5, or
+a card this PyTorch has no kernels for (`torch.cuda.get_arch_list()`, where it can be read). On
 CUDA every build runs on one card, `cuda:0`: the agent starts the server with
 `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=<n>`, `n` the first card by PCI order
-(`nvidia-smi`'s numbering) among those the owner leaves visible in the agent's own environment —
-a number read from the machine, never text from the pool; where the owner names cards otherwise
-than by number (a UUID), the server is not pinned and the owner's setting stands. **The budget** is
+(`nvidia-smi`'s numbering), among those the owner leaves visible in the agent's own environment,
+that its set runs on — compute capability at the set's floor (7.5 on x86_64, 8.0 on aarch64) and a
+driver at its floor, by the installed version's set, else the newest the agent carries for the
+processor (§3) — a number read from the machine, never text from the pool; where the owner names
+cards otherwise than by number (a UUID), the server is not pinned and the owner's setting stands.
+The agent's facts say that card (`card`, null where none will do or the server is not pinned) and
+each other card it lists with why it is not used (`cards_not_used`: its number, name and why — below
+the floor, hidden by `CUDA_VISIBLE_DEVICES`, its driver, or another card used). **The budget** is
 the card's whole memory (`torch.cuda.mem_get_info`; before the server runs, the agent takes
 `nvidia-smi`'s figure for that card) and **what is available** the card's free memory, with nothing
 taken off for the server's own builds or a build loading: the card's free figure already leaves out
@@ -733,7 +739,7 @@ build or a check — open no console window: at logon it runs under `pythonw.exe
 | Ollama | `ollama-darwin.tgz`, signed by team `3MU9H2V9Y9` | `ollama-linux-<arch>.tar.zst`, with `-rocm` on AMD | `ollama-windows-<arch>.zip`, with `-rocm` on AMD |
 | whisper.cpp | Built from the tag's source: static, Metal | Built from the tag's source: static, CUDA where `nvcc` is, else CPU | The release's archive: CUDA 12.4 or 11.8 by the driver, else BLAS |
 | vLLM (D157, D158) | — (Ollama under `auto`) | PyPI's wheels from the version's locked set, NVIDIA cards of compute capability 7.5 or higher | — (Ollama under `auto`) |
-| `pytorch` (D216, D218, D2xx) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, NVIDIA cards of compute capability 7.5 or higher and the set's driver | — (a later release) |
+| `pytorch` (D216, D218, D2xx) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver | — (a later release) |
 | ffmpeg | Homebrew, at `init` | apt or dnf, at `init` | winget, at `init` |
 
 Every file is checked against its release's published digest; on macOS, every Mach-O program
@@ -812,19 +818,30 @@ dependencies it declares and never imports (left out of the resolution; installe
 refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with
 CUDA 13 (D2xx): from PyPI alone, CUDA's libraries as wheels, at the oldest glibc every wheel is
 published for, with the least NVIDIA driver the set's CUDA runtime needs written in (`glibc`,
-`cuda_runtime`, `driver_floor`). Each is held to the Mac set of its release and Python
+`cuda_runtime`, `driver_floor`), and the least compute capability its PyTorch has kernels for
+(`min_capability`: by PyTorch's own build table for the processor, 7.5 on x86_64 and 8.0 on aarch64).
+A Linux set without its glibc, or a CUDA set without its driver floor or `min_capability`, is
+refused as no set. Each is held to the Mac set of its release and Python
 (`--keep-versions-from macos-aarch64-mps`): the libraries at that set's versions, and every package
-the two hold alike at the version there — so `pytorch_classes.json` (D236) holds on both. A version
+the two hold alike at the version there — so `pytorch_classes.json` (D236) holds on both. A Linux
+target is never resolved on its own, and a Linux set's revision is held to the Linux set it revises
+as well, CUDA's packages and triton included (D240). A version
 is kept only if its interpreter imports torch, diffusers, transformers, safetensors and Pillow — and
 torchvision, PyAV, `voxcpm.model.voxcpm2`
 and `audioseal.builder` where its set holds them — and says the version; on Linux, too, only if its
-PyTorch is a CUDA build (`torch.version.cuda` set) that sees a card (`torch.cuda.is_available()`).
-It is refused, saying why, before anything is fetched — not even the room asked for — on anything
-but an Apple-silicon Mac with the set's macOS, or Linux on x86_64 or aarch64 with the set's glibc,
-an NVIDIA card of compute capability 7.5 or higher (Turing onward, CUDA 13's floor) and the set's
-driver: every card the machine has counts, as for vLLM, and each refusal names `gpm-agent
-prerequisites`; `latest` is the newest version the agent has a set for. On Linux the server runs
-builds on one card (§2.1, D2yy): one card a machine for now.
+PyTorch is a CUDA build (`torch.version.cuda` set) that sees a card (`torch.cuda.is_available()`)
+and runs on the card its server will run on: checked pinned to that card as the server is, its
+`torch.cuda.get_arch_list()` must hold kernels for the card's compute capability (a binary for its
+major at or below its minor, or PTX at or below it) and a small kernel must run there and be waited
+for; a version that sees no card is refused naming the driver, `CUDA_VISIBLE_DEVICES`, and a driver
+library found only through `LD_LIBRARY_PATH`, which the agent does not pass on. It is refused,
+saying why, before anything is fetched — not even the room asked for — on anything but an
+Apple-silicon Mac with the set's macOS, or Linux on x86_64 or aarch64 with the set's glibc and an
+NVIDIA card the set runs on: of those the owner leaves visible (`CUDA_VISIBLE_DEVICES`), one with
+its compute capability at the set's `min_capability` and a driver at its `driver_floor`. One such
+card is enough; the refusal names each card and why it will not do, and `gpm-agent prerequisites`;
+`latest` is the newest version the agent has a set for. On Linux the server runs builds on one
+card, the first that its set runs on (§2.1, D2yy): one card a machine for now.
 
 **The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
 PyTorch's): before the agent starts it, the version's copy is made the same as the server file the
@@ -998,7 +1015,9 @@ apt, for cmake from PyPI); for vLLM, Python's `venv` for the agent's own interpr
 says, never installs, what only the owner or a release can change: a locked set for the agent's
 Python, glibc at the newest set's floor, every NVIDIA card at compute capability 7.5 or higher, and
 the driver at the set's floor — every reason the installer refuses a version for; for PyTorch on
-Linux the same five, by PyTorch's sets and in its words (D2xx), and on a Mac nothing — with
+Linux the same five, by PyTorch's sets and in its words (D2xx) — save that one card at the newest
+set's compute capability is enough, of those `CUDA_VISIBLE_DEVICES` leaves visible where the command
+runs, the others said as not used — and on a Mac nothing — with
 administrator rights only under `--admin` at a terminal, and otherwise prints the exact commands;
 `init` then ends non-zero while anything is still needed. The agent never asks for elevation
 itself, and does not update itself.
@@ -1131,7 +1150,8 @@ For `pytorch` (D215 (5), D220): `engine.memory` — the budget (`budget_bytes`, 
 `metal`, `card` or `three quarters of memory`), the owner's reserve, what is available, what its loaded
 builds hold idle (`held_bytes`) and what the fit check counts them at (`counted_bytes`), and the
 machine's total — on an NVIDIA card the card's memory, free and total (D2yy) — as the server counts them; with no server running, the budget, reserve and total
-as the agent counts them. `engine.models_loaded_sizes` — the most each loaded build was measured
+as the agent counts them. On a machine with NVIDIA cards, `engine.card` — the card the server is
+pinned to — and `engine.cards_not_used`, each other card with why (§2.1). `engine.models_loaded_sizes` — the most each loaded build was measured
 to need (its load and warm-up, or a request's peak); and each build's commit as its `digest` in
 `models_on_disk` and there, so the pool keeps the measurement by commit (D207). A build refused by
 the machine's check or by the fit check is in `models_failed` with the reason; one refused before

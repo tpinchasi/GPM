@@ -224,9 +224,12 @@ to a Python with `torch`, `diffusers`, `transformers` and `safetensors`.
 
 **On Linux with an NVIDIA card** (D2xx, D2yy) the same commands install PyTorch with CUDA 13 and
 its libraries — about 3.2 GB on x86_64, 3.4 GB on aarch64 — where the machine has glibc 2.28 or
-later, cards of compute capability 7.5 or higher (Turing onward) and NVIDIA's driver 580.65.06 or
-later; `gpm-agent prerequisites` says what is missing. The server runs on one card: the first, by
-`nvidia-smi`'s numbering, of those `CUDA_VISIBLE_DEVICES` in the agent's environment leaves visible.
+later, NVIDIA's driver 580.65.06 or later, and a card PyTorch has kernels for: compute capability
+7.5 or higher on x86_64 (Turing onward), 8.0 or higher on aarch64 (Ampere onward — PyTorch builds
+no Turing kernels for aarch64, so a T4G will not do). One such card is enough; `gpm-agent
+prerequisites` says what is missing. The server runs on one card: the first, by `nvidia-smi`'s
+numbering, of those `CUDA_VISIBLE_DEVICES` in the agent's environment leaves visible, that PyTorch
+runs on — an older card beside it is passed over, and the agent's facts say so.
 Its memory is the card's, and `reserve_memory_gb` is the card's too — 1 GB unset. A video model's
 frames are counted against the machine's own memory, beside the card. A `bfloat16` build is refused
 on a card below compute capability 8.0 (a T4, an RTX 20), before it is downloaded: catalogue it in
