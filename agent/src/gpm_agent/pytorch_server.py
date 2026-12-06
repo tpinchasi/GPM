@@ -1571,6 +1571,7 @@ _HEBREW_SIZES = {"vocab_size": 4096, "hidden_size": 1024, "num_hidden_layers": 2
 #: The marks Hebrew read aloud in Latin letters reads (D275), by their Unicode names.
 _SHVA, _DAGESH, _SIN_DOT = "\u05b0", "\u05bc", "\u05c2"
 _HOLAM, _HOLAM_FOR_VAV, _PATAH, _KAMATZ, _HATAF_KAMATZ = "\u05b9", "\u05ba", "\u05b7", "\u05b8", "\u05b3"
+_SEGOL, _HIRIQ = "\u05b6", "\u05b4"
 #: How a text is read aloud, marked as Phonikud's own package marks it (D275): ole (U+05AB) on the
 #: letter whose vowel is stressed, meteg (U+05BD) on a letter whose shva is spoken. The Hebrew step
 #: writes them from its model; an app that points its own text may write them too.
@@ -1603,13 +1604,23 @@ _HEBREW_UNIT = re.compile(f"([\u05d0-\u05ea])({_MARKS})(['\u05f3]?)({_MARKS})")
 #: Where Phonikud's package says a word's first shva is spoken when nothing marks it: under one of
 #: these letters, or before a guttural (its `mark_vocal_shva`).
 _SPOKEN_FIRST, _GUTTURAL = "למנרי", "אהע"
+#: Each final letter's ordinary form: a shva under a letter before the same letter is spoken, the
+#: second of the two written in either form (D286).
+_FINAL_FORMS = {"ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ"}
+_BEGADKEFAT = "בגדכפת"
+#: The endings after which a segol's yud is silent (D286): -ֶיךָ, -ֶיהָ, -ֶיהֶם, -ֶיהֶן.
+_SEGOL_ENDINGS = frozenset({"ך", "ה", "הם", "הן"})
+#: Words whose last vav, unmarked after an unmarked alef, is a consonant (D286): לָאו "lav", as in
+#: לאו דווקא — where the plural -או of a verb (בָּאו "baú", מָצְאו "matsú") is "u".
+_LAST_VAV_SAID = frozenset({"לאו"})
 
 
 def _word_in_latin(word: str, predicted: bool) -> str:
     """One pointed Hebrew word read aloud in Latin letters, its stressed vowel with an acute accent
-    (D275). A shva is spoken where meteg marks it — and, in a text the step did not point
-    (`predicted` false), where Phonikud's package says a word's first one is; any other shva is
-    silent. The stress is where ole marks it — on that letter's vowel, else the next vowel, else
+    (D275). A shva is spoken where meteg marks it; under the first of two of the same letter, and
+    as the second of two after a hiriq written without a yud (D286); and, in a text the step did
+    not point (`predicted` false), where Phonikud's package says a word's first one is; any other
+    shva is silent. The stress is where ole marks it — on that letter's vowel, else the next vowel, else
     the one before — and else the word's last syllable; a word of one syllable has no mark."""
     units = [(m.group(1), m.group(2) + m.group(4), bool(m.group(3))) for m in _HEBREW_UNIT.finditer(word)]
     n = len(units)
@@ -1624,6 +1635,20 @@ def _word_in_latin(word: str, predicted: bool) -> str:
         if _SHVA not in marks:
             return False
         if _SPOKEN_SHVA in marks:
+            return True
+        if at < n - 1 and units[at][0] not in "וי" \
+                and units[at][0] == _FINAL_FORMS.get(units[at + 1][0], units[at + 1][0]) \
+                and not (units[at + 1][0] in _BEGADKEFAT and _DAGESH in units[at + 1][1]):
+            # Under the first of two of the same letter (מְעַרְבְּבִים, "mearbevím"; D286) — but not
+            # before a בגדכפ״ת with dagesh, which says the shva closes a syllable: one consonant
+            # held (מַתְתִּי, "mattí").
+            return True
+        if 2 <= at < n - 1 and _SHVA in units[at - 1][1] and _SPOKEN_SHVA not in units[at - 1][1] \
+                and _HIRIQ in units[at - 2][1]:
+            # The second of two shvas inside a word, after a hiriq written without a yud (תִּשְׁמְעִי
+            # "tishmeí", סִפְרְךָ "sifrekhá"; D286) — not every second shva: a loanword's cluster is
+            # written so too, but a loanword writes its "i" with a yud (פִּינְגְּוִוין "pingvín") and
+            # its "a" with patah (אַנְגְּלִית "anglít").
             return True
         return not predicted and at == 0 and (units[0][0] in _SPOKEN_FIRST or (n > 1 and units[1][0] in _GUTTURAL))
 
@@ -1667,8 +1692,14 @@ def _word_in_latin(word: str, predicted: bool) -> str:
                     pieces.append(["e", second, "e"])
                 at += 2
                 continue
+            elif following is None and at > 0 and points[at - 1] is None and _SHVA not in units[at - 1][1] \
+                    and units[at - 1][0] not in "וי" and "".join(unit[0] for unit in units) not in _LAST_VAV_SAID:
+                # A word's last vav, unmarked, after a letter with neither vowel nor shva: that
+                # letter's "u", a shuruk the step left unmarked (הִתְפַּלְּלו, "hitpalelú"; בָּאו,
+                # "baú"; D286) — but for the words listed whose vav is a consonant there (לָאו, "lav").
+                pieces.append(["u", at, "v"])
             elif following is None:
-                pieces.append(["v", at, "c"])  # a word's last vav, unmarked: a consonant
+                pieces.append(["v", at, "c"])  # a word's last vav, unmarked, after a vowel: a consonant
             # else: an unmarked vav inside a word is a letter read as a vowel the points left out
             at += 1
             continue
@@ -1678,15 +1709,19 @@ def _word_in_latin(word: str, predicted: bool) -> str:
                     points[at + 1] == _HOLAM or (_DAGESH in following[1] and points[at + 1] is None
                                                  and _SHVA not in following[1])):
                 pieces.append(["y", at, "c"])  # before a vav read as a vowel (holam male, shuruk): "y"
-            elif units[at - 1][0] == "י" and (points[at - 1] is not None or _DAGESH in units[at - 1][1]):
-                pass  # the second yud of a pair, its consonant said by the first: silent
+            elif following is not None and units[at - 1][0] == "י" and (
+                    points[at - 1] is not None or _DAGESH in units[at - 1][1]):
+                pass  # the second yud of a pair inside a word, its consonant said by the first: silent
             elif before is None or before[2] in "ce":
                 pieces.append(["i", at, "v"])  # a yud read as the vowel the points left out
             elif before[2] == "v" and before[0] != "i" and not (
                     before[0] == "a" and following is not None and following[0] == "ו" and at + 1 == n - 1
-                    and not following[1]):
-                pieces.append(["i", at, "g"])  # a diphthong: ei, ai, oi, ui
-            # else silent: after "i" (hiriq male), or the yud of a word's last "-av" (qamats, yud, vav)
+                    and not following[1]) and not (
+                    points[at - 1] == _SEGOL and "".join(unit[0] for unit in units[at + 1:]) in _SEGOL_ENDINGS):
+                pieces.append(["i", at, "g"])  # a diphthong: ei, ai, oi, ui — and a word's last yud
+                # after a yud with a vowel (חַיַּי, "khayái")
+            # else silent: after "i" (hiriq male), the yud of a word's last "-av" (qamats, yud, vav), or
+            # a segol's yud before the endings -ךָ, -הָ, -הֶם (עָלֶיךָ "alékha", עָלֶיהָ "aléha")
             at += 1
             continue
         if letter == "ה" and last and point is None and not dagesh and _SHVA not in marks:
@@ -1781,7 +1816,7 @@ def hebrew_words(text: str, vowels: Callable[[str], str]) -> Pieces:
 
 def hebrew_in_latin(text: str, predicted: bool) -> str:
     """A text pointed one way, whole, read aloud as Latin letters with stress (D275): `predicted`,
-    by the Hebrew step, whose marks say every spoken shva; else by an app. See `read_in_latin`."""
+    by the Hebrew step, whose meteg says a spoken shva; else by an app. See `read_in_latin`."""
     pieces: Pieces = []
     at = 0
     for match in _HEBREW_WORD.finditer(text):
@@ -1795,9 +1830,10 @@ def read_in_latin(pieces: Pieces) -> str:
     """Hebrew read aloud as Latin letters with stress (D275): each pointed Hebrew word written as it
     is said — its stressed vowel with an acute accent — a word that begins a sentence with a capital,
     Hebrew punctuation in its Latin form, and everything else (spaces, punctuation, Latin words,
-    digits) as it was. Each word is read by who pointed it: the step, whose marks say every spoken
-    shva; or the app, whose meteg says one, else Phonikud's rule for a word's first shva — and a
-    word of the app's with no marks at all is left as written."""
+    digits) as it was. Each word is read by who pointed it: the step, whose meteg says a spoken
+    shva; or the app, whose meteg says one, else Phonikud's rule for a word's first shva — and, for
+    both, the two grammar rules of D286 (`_word_in_latin`). A word of the app's with no marks at
+    all is left as written."""
     text = "".join(piece for piece, _ in pieces)
     out: list[str] = []
     at = 0
