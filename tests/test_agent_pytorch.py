@@ -23,9 +23,9 @@ import httpx
 import pytest
 from gpm_agent import modelhub, pytorch_builds, pytorch_engine, pytorch_install
 from gpm_agent.facts import Probes
-from gpm_agent.installs import InstallRefused, Target
+from gpm_agent.installs import InstallRefused, Release, Target, source_for
 from gpm_agent.models import ModelWork, Refused
-from gpm_agent.platform import LINUX, MACOS
+from gpm_agent.platform import LINUX, MACOS, WINDOWS, Ran
 from gpm_agent.pytorch_engine import PytorchFacts, checked_spec, directory_name
 from gpm_agent.settings import Settings, SettingsError
 
@@ -773,12 +773,131 @@ async def test_an_apple_silicon_mac_takes_the_set_and_anything_else_is_refused_i
     old = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "13.6")
     with pytest.raises(InstallRefused, match="need macOS 14.0 or later"):
         await old.choose(release.version)
-    linux = pytorch_install.PytorchSource(Target(LINUX, "x86_64"), python="3.12")
-    with pytest.raises(InstallRefused, match="on macos aarch64 in this release, not on linux x86_64"):
-        await linux.latest(None)
+    windows = pytorch_install.PytorchSource(Target(WINDOWS, "amd64"), python="3.12")
+    with pytest.raises(InstallRefused, match="on linux aarch64, linux x86_64, macos aarch64 in this release, not on "
+                                             "windows x86_64: Windows with an NVIDIA card comes later"):
+        await windows.latest(None)
     intel = pytorch_install.PytorchSource(Target(MACOS, "x86_64"), python="3.12")
-    with pytest.raises(InstallRefused, match="not on macos x86_64"):
+    with pytest.raises(InstallRefused, match="not on macos x86_64$"):
         await intel.latest(None)
+    assert pytorch_install.check_argv(pathlib.Path("/v"))[-1].endswith("print('torch', torch.__version__)"), \
+        "a Mac's version is checked as before: no CUDA asked of it"
+
+
+# --- Linux with an NVIDIA card (D2xx) ---
+
+ADA = {"kind": "cuda", "name": "NVIDIA GeForce RTX 4090", "compute_capability": "8.9", "driver": "580.95.05"}
+TURING = {"kind": "cuda", "name": "Tesla T4", "compute_capability": "7.5", "driver": "580.95.05"}
+PASCAL = {"kind": "cuda", "name": "Tesla P100", "compute_capability": "6.0", "driver": "580.95.05"}
+LINUX_SET = pytorch_install.PytorchSet(
+    torch="2.15.0", python="3.12", system="linux", platform="x86_64", accelerator="cuda",
+    requirements="torch==2.15.0 \\\n    --hash=sha256:" + "a" * 64 + "\n", size_bytes=3 * 10**9, release="2.15.0.3",
+    glibc="2.28", driver_floor="580.65.06", cuda_runtime="13.2.86")
+
+
+async def never_run(argv, **_):
+    raise AssertionError(f"nothing is run before the machine is found able to run the set: {argv}")
+
+
+def on_linux(*, cards=(ADA,), glibc="2.35", run=None, sets=(LINUX_SET,), arch="x86_64"):
+    return pytorch_install.PytorchSource(
+        Target(LINUX, arch), python="3.12", sets=None if sets is None else list(sets),
+        cards=lambda: None if cards is None else [dict(c) for c in cards], glibc=lambda: glibc, run=run or never_run,
+        environ={})
+
+
+async def test_a_linux_machine_takes_the_carried_cuda_set_where_its_glibc_card_and_driver_run_it():
+    linux = on_linux(sets=None)
+    release = await linux.latest(None)
+    locked = await linux.choose(release.version)
+    assert (release.version, locked.system, locked.accelerator) == ("2.15.0.3", "linux", "cuda")
+    assert (locked.glibc, locked.driver_floor) == ("2.28", "580.65.06")
+    assert (await on_linux(sets=None, arch="aarch64").choose("2.15.0.3")).platform == "aarch64"
+    assert await on_linux(cards=(TURING,)).reasons_against(LINUX_SET) == [], "Turing, CUDA 13's floor, is taken"
+    assert isinstance(source_for("pytorch", Target(LINUX, "x86_64")), pytorch_install.PytorchSource)
+
+
+@pytest.mark.parametrize(("cards", "glibc", "says"), [
+    ((ADA,), "2.27", "its wheels need glibc 2.28 or later, and this machine has 2.27"),
+    ((ADA,), None, "its wheels need glibc 2.28 or later, and this machine's C library is not glibc"),
+    (None, "2.35", "nvidia-smi does not answer here: no NVIDIA card, or no driver for one"),
+    ((), "2.35", "no NVIDIA card"),
+    ((PASCAL,), "2.35", "Tesla P100 has compute capability 6.0; this needs 7.5 or higher"),
+    ((ADA, PASCAL), "2.35", "Tesla P100 has compute capability 6.0; this needs 7.5 or higher"),
+    (({**ADA, "driver": "575.51.03"},), "2.35",
+     "NVIDIA GeForce RTX 4090's driver 575.51.03 is older than 580.65.06, which PyTorch's CUDA needs"),
+    (({"kind": "cuda", "name": "NVIDIA GeForce RTX 4090", "driver": "580.95.05"},), "2.35",
+     "NVIDIA GeForce RTX 4090: its compute capability could not be read"),
+])
+async def test_a_linux_machine_that_cannot_run_the_set_is_refused_in_words_before_anything_is_fetched(
+        cards, glibc, says, tmp_path):
+    asked = []
+    with pytest.raises(InstallRefused) as refused:
+        await on_linux(cards=cards, glibc=glibc).stage(
+            None, Release("2.15.0.3", "v2.15.0.3", ()), tmp_path / "2.15.0.3.partial", lambda *a: None,
+            lambda needed, what: asked.append(needed))
+    assert str(refused.value).startswith("PyTorch 2.15.0.3 is not installed here: ") and says in str(refused.value)
+    assert str(refused.value).endswith("`gpm-agent prerequisites` at a terminal here says what the machine needs")
+    assert asked == [] and list(tmp_path.iterdir()) == [], "not even the room asked for"
+
+
+class Commands:
+    """venv, pip and the check as the source runs them on Linux: each recorded; the check says
+    `says`, as a version's interpreter would print it."""
+
+    def __init__(self, says="torch 2.15.0+cu132\ncuda 13.2 True\n", check_code=0):
+        self.says, self.check_code, self.calls = says, check_code, []
+
+    async def __call__(self, argv, **options):
+        self.calls.append(list(argv))
+        if argv[1:4] == ["-I", "-m", "venv"]:
+            (pathlib.Path(argv[4]) / "bin").mkdir(parents=True)
+            (pathlib.Path(argv[4]) / "bin" / "python").write_text("")
+            return Ran(0, "")
+        if argv[1:5] == ["-I", "-m", "pip", "install"]:
+            return Ran(0, "")
+        if argv[1:3] == ["-I", "-c"]:
+            return Ran(self.check_code, self.says)
+        raise AssertionError(argv)
+
+
+async def stage_on_linux(commands, tmp_path):
+    into = tmp_path / "pytorch" / "8192" / "2.15.0.3.partial"
+    into.mkdir(parents=True)
+    await on_linux(run=commands).stage(None, Release("2.15.0.3", "v2.15.0.3", ()), into, lambda *a: None,
+                                       lambda *a: None)
+    return into
+
+
+async def test_a_linux_version_is_kept_only_where_its_pytorch_is_a_cuda_build_that_sees_the_card(tmp_path):
+    commands = Commands()
+    into = await stage_on_linux(commands, tmp_path)
+    assert (into / "requirements.txt").read_text() == LINUX_SET.requirements
+    check = commands.calls[-1][-1]
+    assert "print('torch', torch.__version__); print('cuda', torch.version.cuda, torch.cuda.is_available())" in check
+    assert pytorch_install.IMPORTS_TORCHVISION in check, "and everything the server imports, as on a Mac"
+    assert (into / pytorch_install.SERVER).read_bytes() == pytorch_install.server_source()
+
+
+@pytest.mark.parametrize(("says", "refused"), [
+    ("torch 2.15.0\ncuda None False\n", "PyTorch 2.15.0.3, installed, is not a CUDA build (torch.version.cuda is not set)"),
+    ("torch 2.15.0\n", "is not a CUDA build"),
+    ("UserWarning: CUDA initialization: The NVIDIA driver on your system is too old\ntorch 2.15.0+cu132\n"
+     "cuda 13.2 False\n", "PyTorch 2.15.0.3, installed, sees no NVIDIA card (torch.cuda.is_available() is false; its "
+     "CUDA is 13.2)"),
+    ("torch 2.14.1+cu132\ncuda 13.2 True\n", "says it is another version"),
+])
+async def test_a_linux_version_that_is_not_a_cuda_build_or_sees_no_card_is_refused(says, refused, tmp_path):
+    with pytest.raises(InstallRefused) as said:
+        await stage_on_linux(Commands(says), tmp_path)
+    assert refused in str(said.value)
+
+
+def test_a_cuda_check_is_read_from_its_own_line():
+    assert pytorch_install.cuda_seen("torch 2.15.0+cu132\ncuda 13.2 True\n") == ("13.2", True)
+    assert pytorch_install.cuda_seen("cuda 13.2 False") == ("13.2", False)
+    assert pytorch_install.cuda_seen("cuda None False\n") == (None, False)
+    assert pytorch_install.cuda_seen("a line saying cuda 13.2 True in passing\n") == (None, False)
 
 
 async def test_a_revised_set_is_a_newer_version_and_the_one_before_it_stays_for_a_rollback():
