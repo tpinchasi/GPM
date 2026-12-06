@@ -25,7 +25,8 @@ merged (#127, #128: an Apple-silicon Mac serves hub models on its GPU), and its 
 S21 and S22 merged; S23 step 1 merged (#163); **S24 stages 2–4 merged** (the voice registry #167,
 speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 and 2 merged** (video
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
-`main` is at **gpm-server 0.91.0, gpm-client 0.18.1, gpm-agent 0.42.0** (41003a4, after #176),
+**S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
+`main` is at **gpm-server 0.104.0, gpm-client 0.19.1, gpm-agent 0.55.0** (6db56c5, after #200),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
@@ -44,9 +45,11 @@ balance is counted down from (a typed balance can be older than the retention).
 **Running on the owner's laptop:**
 - **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), hosts
   `mac-gemma` (Gemma 4 E4B pinned), `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (FLUX 3
-  Klein, VoxCPM2 and Wan 2.2 TI2V-5B on the `pytorch` engine, `on_demand`; reserve 2 GB),
+  Klein, VoxCPM2, Wan 2.2 TI2V-5B and Wan 2.1 VACE 14B in 8 bits on the `pytorch` engine, `on_demand`;
+  reserve 2 GB; `videos: { fps: 16, max_run_s: 43200 }` for VACE),
   `anthropic`, `gemini`, `openai` and `ollama-cloud`, the two-engine rented config (no lease open);
-  on main 5d1dc58 (gpm-server 0.103.0 / gpm-agent 0.53.0, every agent) since 2026-12-06. Started and
+  on main abda605 (gpm-server 0.104.0 / gpm-agent 0.54.0, every agent) since the evening of
+  2026-12-06. #200 (gpm-agent 0.55.0) changes nothing on a Mac and is not deployed. Started and
   stopped by its own `start.sh` / `stop.sh`; nothing starts it at login.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   **stopped since 2026-12-01 at the owner's word** and left stopped (its launchd jobs booted out) to
@@ -55,32 +58,62 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **VACE 14B on the Mac: run once, out of memory** (2026-12-06, through the pool, D290's stated
-  37.5 GB in its entry): downloaded (46.6 GB, ~15 min), planned in turns, loaded; its drawing half
-  holds **36.58 GB** as loaded (the files say 35.24), leaving about 3 GiB of Metal's 40.2 GB budget.
-  A 1 s clip at 480×832 (17 frames, one reference picture, 20 steps) failed after 160 s before its
-  first step — `MPS backend out of memory (MPS allocated: 37.03 GiB … max allowed: 37.44 GiB)` —
-  cleanly, nothing swapped, the job `engine_failed`. The server's own log is not kept, so where in
-  the drawing it ran out (the VAE encoding the clip's frames, or VACE's hints) is not known. A 5 s
-  clip needs more again (8 hints of ~34,000 tokens alone are ~2.8 GB). Unloaded after; its files
-  stay on disk (`wan21-vace-14b` on `mac-pytorch`, `on_demand`); `videos.fps` back to 24. Ways it
-  could fit, each the owner's: the VAE tiled (a small engine change), 8-bit weights for the
-  transformer (a new kind of build), a raised macOS GPU limit (`sysctl iogpu.wired_limit_mb`,
-  sudo, until reboot), or a rented card once S20 runs on NVIDIA.
+- **VACE 14B on the Mac in 8 bits: it runs** (2026-12-06). The bfloat16 build ran out of memory on
+  its first 1 s clip (its drawing half 36.58 GB, about 3 GiB of Metal's 40.2 GB budget left). The
+  owner chose 8-bit weights first: **D292** (`quantized: int8`) and **D293** (a clip's task deadline
+  24 hours), #199. The copy (`tools/pytorch-int8`, 489 linear layers, transformer 34.68 → 17.65 GB,
+  each layer within half a step of its source) is the owner's private
+  `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…` (29.6 GB). The bfloat16 build was removed from the
+  pool and the disk; its hub repository is kept until the room is needed (owner: "ok"). Deployed at
+  the owner's "deploy" (abda605), the entry `wan21-vace-14b-int8` added (no stated memory figure;
+  the agent's estimate 22.9 GB, in turns), `videos: { fps: 16, max_run_s: 43200 }`. Runs through the
+  pool at 480×832 with one reference picture:
+  - **1 s, 4 steps:** 682 s, about 140 s a step; the drawing half held 18.34 GB as loaded; the
+    engine's footprint 28 GB through the steps, 31 GB at its peak.
+  - **5 s, 2 steps:** 1,876 s (about 14 minutes a step, about 90 s to decode); the engine's footprint
+    32 GB at its peak, the Mac's free memory never below 19%.
+  - **5 s, 20 steps:** started 22:39, about 14 minutes a step, due about 03:30 on 2026-12-07
+    (`video_b259aa47…`; the run's script and logs in this session's scratchpad `vace-live/`).
+  Next: judge the 20-step clip by eye against the 5B's; consider stating `memory_in_turns_gb` in
+  the entry from the measured figure (32.3 GB in turns); then decide whether `videos.fps` and
+  `max_run_s` stay as VACE needs or go back to the 5B's defaults.
+
+- **S20 stage 8, the `pytorch` engine on Linux with an NVIDIA card — first part merged** (#200,
+  2026-12-06, gpm-agent 0.55.0; the owner: "lets in parallel work on pytorch for NVidia cards", then
+  "go"). **D294**: locked CUDA 13 sets from PyPI alone (2.15.0.3, Python 3.11–3.14, x86_64 and
+  aarch64; each held to the Mac set of its release), floors by processor (7.5 on x86_64, 8.0 on
+  aarch64), the agent's install refusing an unfit machine before anything is fetched and proving a
+  kernel runs on the card after, `gpm-agent prerequisites`. **D295**: the server on one card (the
+  card's memory as budget, 1 GB reserve a card, a clip's frames against the machine's memory,
+  bfloat16 refused below 8.0, pinned to the first qualifying card by PCI order, the owner's
+  `CUDA_VISIBLE_DEVICES` read as CUDA reads it). The owner's choices: packages on a plain Python
+  image (not provider images), CUDA 13 only (97% of Vast's single-card offers have drivers ≥ 580.65;
+  RunPod's types are on 13.x), Turing allowed with bfloat16 refused there, the frames against host
+  memory, memory measured per platform, Vast and RunPod (not Verda for now), and every multi-card
+  way is wanted. **The owner has no Linux machine**, so nothing of it has run on a card: its first
+  live run is the rented check after the renting stage. Next stages, each on the owner's word:
+  (4) measurements kept per platform (`db.build_measurements` has no platform today); (5) renting
+  on Vast and RunPod — a sizing rule for `pytorch` (today `sizing.needs_for` is vLLM's), one-card
+  offers, `PytorchEngine.default_image` (a plain Python image), `--models-path /opt/gpm/models`
+  (RunPod's container disk is 20 GB), lifting `PoolConfig._no_rented_machine_runs_pytorch_yet`;
+  (6) RunPod's driver vouched for; then one server per card, a model split across cards, and one
+  clip across cards. Live checks after (5), each with its cap and the owner's word: SDXL on a Vast
+  card ($2 cap), then VACE in 8 bits on a 48 GB card ($5 cap).
 
 - **Attention on the Mac is memory-efficient — checked** (2026-12-06, PyTorch 2.15.0 on macOS,
   random bf16 tensors [1, 40, N, 128], one call each in a fresh process): extra peak 0 GB at N =
   2,000–16,000 and 1.07 GB at N = 32,760 (a 5 s clip at 480×832), 3.9 s a call; the whole matrix
   would be 86 GB there. The process's footprint counter was first shown to see a 4 GB GPU tensor.
-  Chunked attention (the plan's D293) is not needed; attention does not keep long clips off the Mac.
+  Chunked attention (proposed in the A14B plan) is not needed; attention does not keep long clips off the Mac.
 
 - **Wan 2.2 I2V-A14B on the Mac: planned, not built** (2026-12-06; the owner: "start planning for the
   GPM change + the download", then "choose different paths automatically" on rented hosts). The plan:
   (0) **an attention check first** — PyTorch 2.15 on Metal offers only the math kernel for
   `scaled_dot_product_attention`; if it builds the whole matrix, a 5 s clip at 480×832 (32,760 tokens,
   40 heads) needs ~86 GB and cannot run, VACE 14B's 5 s clip included; ~2 minutes on random tensors,
-  pool idle, the owner's word; if it does, chunked attention (D293, exact, ~10–30 % slower);
-  (1) **D292**: one expert held at a time — the pipeline loaded without `transformer_2`, the expert
+  pool idle, the owner's word; if it does, chunked attention (exact, ~10–30 % slower);
+  (1) **one expert held at a time** (proposed, unnumbered: D292 and D293 went to 8-bit builds and
+  the clip deadline) — the pipeline loaded without `transformer_2`, the expert
   swapped in place at the boundary step from the step callback (moved to the meta device, memory checked
   to fall before the second loads), the held half counted as one expert and the VAE (28.8 GB loaded,
   ~34.9 GB estimated); `ENCODED_BY["WanImageToVideoPipeline"] = "WanPipeline"` (its prompt cleaning
@@ -371,7 +404,8 @@ balance is counted down from (a typed balance can be older than the retention).
 - **S20 stages 3–10 still to do** ([docs/stories/S20-pytorch-engine.md](docs/stories/S20-pytorch-engine.md)):
   3, the agent made per engine inside (D214); 4, the pool's side (several hosts on one agent);
   5, memory across engines (the router's check of cold models); 6, adding an engine from the
-  console; 7, the Add model card (D217); 8, Linux with an NVIDIA card and rented machines; 9, the
+  console; 7, the Add model card (D217); 8, Linux with an NVIDIA card and rented machines (its first
+  part, one card on Linux, merged as #200; renting next, above); 9, the
   owner's live checks (the Mac's part done 2026-11-30); 10, Windows and embeddings.
 - **D211 is merged (#121) and rented side by side live (2026-11-29)** on `~/gpm-pool` under a $2 lease: Gemma on Ollama on a Vast RTX 3090 answered chat, FLUX in a container on a Vast RTX A6000 drew a 1024×1024 picture in 3.8 s; about $0.20 spent, both machines destroyed and verified. `limits.max_rented_hosts` was raised to 2 for the test and put back to 1. The guide is [docs/several-engines.md](docs/several-engines.md).
 - **D213 is merged (#124, gpm-server 0.63.0) and `~/gpm-pool` runs it**: with several profiles, `one_at_a_time` holds per profile, so machines of different profiles rent in the same pass (the live test above waited ~12 minutes for the first before renting the second). Not yet run against a real provider.
@@ -415,10 +449,12 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Open owner decisions
 
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
-- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B ran out of memory on its first 1 s clip
-  (above); whether to try one of the ways it could fit, or leave it; and whether to go on with the
-  A14B (D292 and its ~69 GB copy; its held half, one expert, leaves ~11 GB beside it), which the
-  owner put on hold after the 5B's clip looked good.
+- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B runs in 8 bits (above). The bfloat16
+  hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the owner's "ok";
+  the account's private storage is 100 GB, about 82.5 GB used, 46.6 of them that copy). Whether to go on
+  with the A14B (one expert at a time and its ~69 GB copy, which fits the account only if the
+  bfloat16 VACE copy goes; its held half, one expert, leaves ~11 GB beside it), which the owner put
+  on hold after the 5B's clip looked good.
 - **S23–S25** (2026-12-04): which of the three to build first; downloading Qwen3.5-4B and MiniCPM-V for S23's comparison; the dollar cap for S25's rental check (set when it is run).
 - **Checking a container image before money is spent on it** (asked 2026-11-30). Today a container
   build is checked as text only; a rented host is ready when `GET /health` answers, and a failed
@@ -442,6 +478,13 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** tested only against a fake
+  `nvidia-smi` and a fake `torch.cuda`; the owner has no Linux machine. First run: the rented check
+  after S20's renting stage (above). Unverified there: how much host memory a load takes before
+  its weights move to the card, whether `mem_get_info`'s free figure behaves as D295 assumes, MIG
+  cards, and Tegra (decisions.md's unverified assumptions).
+- **D293 (a clip's 24-hour deadline):** VACE's clips so far ran under 4 hours; the 20-step 5 s clip
+  (due about 03:30, about 4.7 hours) is the first past the old deadline.
 - **D288 (Ollama's short memory figures):** against Ollama 0.40.21 on the Mac, idle, after
   installing gpm-agent 0.52.0: with Gemma 4 E4B loaded on `mac-gemma`, the agent's facts give E4B
   `size_from: footprint` at about 2.1 GB (`reported_bytes` 0.65 GB) — the reader alone gave
@@ -590,6 +633,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-06 | **Deployed, VACE in 8 bits run, #200 merged.** At the owner's "deploy" the pool moved to abda605 (gpm-server 0.104.0, gpm-agent 0.54.0) and the 8-bit VACE entry went in with `videos: { fps: 16, max_run_s: 43200 }`. VACE 14B in 8 bits ran on the Mac through the pool: 1 s at 4 steps (682 s, 18.34 GB held, 31 GB peak footprint), 5 s at 2 steps (1,876 s, 32 GB peak, free memory ≥ 19%; the clip sent), and 5 s at 20 steps started 22:39. In parallel, S20 stage 8's first part — the `pytorch` engine on Linux with an NVIDIA card — was planned, built by an agent, and reviewed independently twice (round 1: floor per processor, one qualifying card, a kernel check after install, Linux revisions' own pins, sets missing fields refused; round 2: `CUDA_VISIBLE_DEVICES` read as CUDA reads it, pinning only in PCI order, the true peak on a card, the Mac not reading Linux sets); numbered D294 and D295; full suite 5107 passed, 2 skipped; **#200 merged** on green CI at the owner's "go" (gpm-agent 0.55.0). The owner has no Linux machine: the owned-machine check is dropped and the first live run is the rented one after the renting stage. |
+| 2026-12-06 | **#199 merged** (D292 `quantized: int8`, D293 a clip's 24-hour deadline; gpm-agent 0.54.0, gpm-server 0.104.0; CI green), at the owner's "push and merge when review passes, then convert". **VACE 14B converted to 8 bits** on the Mac (`tools/pytorch-int8`, 46 s, 4 GB peak; 489 layers; transformer 34.68 → 17.65 GB; checked tensor by tensor against the source and by the agent's own check) and uploaded, at the owner's "go", to the private `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…`. **The bfloat16 build removed** ("cleanup the old model that we cant use"): out of `pool.yaml` by `gpm config apply`, its 46.6 GB deleted by its agent, the conversion's source copy deleted; 83 GiB free after. The hub's bfloat16 repository kept, its deletion asked. Not deployed; nothing run on the GPU. |
 | 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |
 | 2026-12-06 | **D288–D291 merged and deployed** (#193 D289 gpm-agent 0.50.0 / gpm-server 0.102.0; #194 D291 0.51.0; #195 D288 0.52.0 / 0.102.1; #196 D290 0.53.0 / 0.103.0; each renumbered at its rebase onto the one before; CI green but for unrelated flakes named in each: `test_provider_credentials` sign-in, `test_sdk_local_cache`, each passing alone). Pool restarted on 5d1dc58 when idle; D288 checked live (E4B 2.08 GB by footprint against Ollama's 0.65 GB). The Wan 5B clip from the owner's photo ran through the pool (5 s, 59 min) and was sent. The Wan 2.2 I2V-A14B plan written (D292 proposed, the attention check as its gate, renting's choice of way as a separate stage); waiting on the owner. |
 | 2026-12-06 | **D289 built against fakes** (gpm-agent 0.50.0, gpm-server 0.102.0; worktree branch `feat/delete-removed-models`, committed locally, not pushed; the version numbers assume D288 takes gpm-agent 0.50.0). The owner asked that removing a model in the console also delete its files. The agent now records each model it fetched (a finished pull, or a file the pool sent that was not on disk already) as `fetched_by_agent` in its state file, and deletes only those, through the engine's own delete, ten minutes after every set has left the model out. It never deletes before the pool's set arrives, never one loaded on any server (nothing at all while a per-card server is silent), starting or being pulled, and never where `allow_delete: false`. A build's directory goes complete marker first, and a pull the owner made meanwhile is neither repeated nor recorded. Per engine: Ollama, vLLM, whisper.cpp and ONNX keep the record; `pytorch` is unchanged (its own marker, D216 (2)); container builds are never deleted on its own. The plan says it first (`agent_delete`, with sizes and the wait, and what stays and why), and the console's surplus list says which model is being deleted and when. Amends D40 and D260 (3); extends D216 (2). An independent review found the wait, the silent per-card server, the marker order, the pull race and the plan's engine-mismatch case; all fixed, with tests. Its recheck found a removal stopped halfway was forgotten unseen (now tried once more), and that an NVIDIA driver fault making the agent report no accelerator for longer than the wait would narrow the set and delete the builds that need the cards; on the owner's "D289 - do the fix", D289 (7): the supervisor keeps the platform an agent found through answers that name none, and holds the set of a host whose agent reports `cards_unread` (NVIDIA cards it has read there before, unreadable now) with no platform known otherwise; "none" is taken at its word only from Linux after `cuda` alone where the agent says no driver is left (`cards_unread: false`). Reviewed again: no blocking finding; its suggestions taken (the held reason as the host's error, the driver-removed case, Windows and copied state named as limits). Full suite 4741 passed, 2 skipped, 1 failed: the browser test `test_console_try_models::test_a_browser_draws_each_answer_as_what_it_is`, which passes alone (its file 32 passed) and touches nothing changed here. |
