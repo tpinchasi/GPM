@@ -179,19 +179,26 @@ class ForVllm(ForLockedSets):
 @dataclasses.dataclass(frozen=True)
 class ForPytorch(ForLockedSets):
     """What a PyTorch set for Linux must be for (D2xx) — and the cards the owner leaves visible
-    (`CUDA_VISIBLE_DEVICES` where this command runs), of which one at the newest set's compute
-    capability is enough (one card a machine for now)."""
+    (`CUDA_VISIBLE_DEVICES` and `CUDA_DEVICE_ORDER` where this command runs, None where unset, read
+    as the agent reads them), of which one at the newest set's compute capability is enough (one
+    card a machine for now)."""
 
     sets: Optional[Sequence[PytorchSet]] = None
     visible: Optional[str] = dataclasses.field(default_factory=lambda: os.environ.get("CUDA_VISIBLE_DEVICES"))
+    device_order: Optional[str] = dataclasses.field(default_factory=lambda: os.environ.get("CUDA_DEVICE_ORDER"))
     named: ClassVar[str] = "PyTorch"
     no_processor: ClassVar[str] = "this agent carries PyTorch's sets for Linux on x86_64 and aarch64, not {processor}"
     cards_rule: ClassVar[str] = (" — one is enough: the server runs on the first that is, of those "
                                  "CUDA_VISIBLE_DEVICES leaves visible")
 
+    def environment(self) -> dict[str, str]:
+        """The two names the cards are read by, as set where this command runs — none unset."""
+        said = {"CUDA_VISIBLE_DEVICES": self.visible, "CUDA_DEVICE_ORDER": self.device_order}
+        return {name: value for name, value in said.items() if value is not None}
+
     def _choice(self, cards: list[dict[str, Any]]) -> pytorch_install.CardChoice:
         newest = self.newest()
-        return pytorch_install.choose_card(cards, self.visible,
+        return pytorch_install.choose_card(cards, self.environment(),
                                            floor=(newest.floor() if newest else None) or pytorch_install.MIN_CAPABILITY)
 
     def card_problems(self, cards: list[dict[str, Any]]) -> list[str]:
@@ -202,7 +209,8 @@ class ForPytorch(ForLockedSets):
         choice = self._choice(cards)
         listed = choice.listed or {}
         others = "".join(f"; {name} (card {number}) not used: {why}" for number, name, why in choice.not_used)
-        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}"
+        unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
+        return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}{unpinned}"
 
     def sets_here(self) -> list[PytorchSet]:
         return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets)

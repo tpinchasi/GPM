@@ -803,11 +803,11 @@ async def never_run(argv, **_):
     raise AssertionError(f"nothing is run before the machine is found able to run the set: {argv}")
 
 
-def on_linux(*, cards=(ADA,), glibc="2.35", run=None, sets=(LINUX_SET,), arch="x86_64"):
+def on_linux(*, cards=(ADA,), glibc="2.35", run=None, sets=(LINUX_SET,), arch="x86_64", environ=None):
     return pytorch_install.PytorchSource(
         Target(LINUX, arch), python="3.12", sets=None if sets is None else list(sets),
         cards=lambda: None if cards is None else [dict(c) for c in cards], glibc=lambda: glibc, run=run or never_run,
-        environ={})
+        environ=environ or {})
 
 
 async def test_a_linux_machine_takes_the_carried_cuda_set_where_its_glibc_card_and_driver_run_it():
@@ -844,6 +844,18 @@ async def test_one_card_that_runs_the_set_is_enough_and_an_old_card_beside_it_is
     assert choice.not_used == ((0, "Tesla P100", "compute capability 6.0, below 7.5: this PyTorch has no kernels for it"),
                                (2, "Tesla T4", "card 1 is used: one card a machine for now"))
     assert choice.pin() == {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "1"}
+
+
+@pytest.mark.parametrize("environ", [{"CUDA_VISIBLE_DEVICES": ""}, {"CUDA_VISIBLE_DEVICES": "-1"},
+                                     {"CUDA_VISIBLE_DEVICES": "3", "CUDA_DEVICE_ORDER": "PCI_BUS_ID"}])
+async def test_a_machine_whose_owner_leaves_cuda_no_card_is_refused_before_anything_is_fetched(environ, tmp_path):
+    """From review: set and empty, or naming no card before an entry CUDA stops at, the list hides
+    every card from CUDA — refused, not pinned to card 0."""
+    asked = []
+    with pytest.raises(InstallRefused) as refused:
+        await on_linux(environ=environ).stage(None, Release("2.15.0.3", "v2.15.0.3", ()), tmp_path / "2.15.0.3.partial",
+                                              lambda *a: None, lambda needed, what: asked.append(needed))
+    assert "NVIDIA GeForce RTX 4090 (card 0): hidden by CUDA_VISIBLE_DEVICES" in str(refused.value) and asked == []
 
 
 @pytest.mark.parametrize(("cards", "glibc", "says"), [
@@ -896,11 +908,11 @@ class Commands:
         raise AssertionError(argv)
 
 
-async def stage_on_linux(commands, tmp_path, cards=(ADA,)):
+async def stage_on_linux(commands, tmp_path, cards=(ADA,), environ=None):
     into = tmp_path / "pytorch" / "8192" / "2.15.0.3.partial"
     into.mkdir(parents=True)
-    await on_linux(run=commands, cards=cards).stage(None, Release("2.15.0.3", "v2.15.0.3", ()), into, lambda *a: None,
-                                                    lambda *a: None)
+    await on_linux(run=commands, cards=cards, environ=environ).stage(
+        None, Release("2.15.0.3", "v2.15.0.3", ()), into, lambda *a: None, lambda *a: None)
     return into
 
 
@@ -923,6 +935,18 @@ async def test_a_linux_version_is_checked_on_the_card_its_server_will_run_on(tmp
     commands = Commands()
     await stage_on_linux(commands, tmp_path, cards=(PASCAL, ADA))
     assert commands.environments[-1]["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+async def test_an_unpinned_check_that_fails_on_cudas_first_card_says_the_server_is_not_pinned(tmp_path, monkeypatch):
+    """From review: numbers in CUDA's own order are not pinned — the check runs on the card CUDA puts
+    first, as the server will, and a refusal there says so."""
+    monkeypatch.delenv("CUDA_DEVICE_ORDER", raising=False)
+    commands = Commands("torch 2.15.0+cu132\ncuda 13.2 True\ncard 6.0 sm_75,sm_80\nkernel ran\n")
+    with pytest.raises(InstallRefused) as refused:
+        await stage_on_linux(commands, tmp_path, cards=(ADA, PASCAL), environ={"CUDA_VISIBLE_DEVICES": "0,1"})
+    assert "has no kernels for the card it would run on (compute capability 6.0" in str(refused.value)
+    assert pytorch_install.BY_CUDA_ORDER in str(refused.value)
+    assert commands.environments[-1].get("CUDA_DEVICE_ORDER") is None, "nothing pinned: the owner's setting stands"
 
 
 @pytest.mark.parametrize(("says", "refused"), [

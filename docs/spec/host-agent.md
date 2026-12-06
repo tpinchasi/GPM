@@ -546,17 +546,26 @@ CUDA every build runs on one card, `cuda:0`: the agent starts the server with
 (`nvidia-smi`'s numbering), among those the owner leaves visible in the agent's own environment,
 that its set runs on — compute capability at the set's floor (7.5 on x86_64, 8.0 on aarch64) and a
 driver at its floor, by the installed version's set, else the newest the agent carries for the
-processor (§3) — a number read from the machine, never text from the pool; where the owner names
-cards otherwise than by number (a UUID), the server is not pinned and the owner's setting stands.
-The agent's facts say that card (`card`, null where none will do or the server is not pinned) and
-each other card it lists with why it is not used (`cards_not_used`: its number, name and why — below
-the floor, hidden by `CUDA_VISIBLE_DEVICES`, its driver, or another card used). **The budget** is
+processor (§3) — a number read from the machine, never text from the pool. The owner's
+`CUDA_VISIBLE_DEVICES` is read as CUDA reads it: unset, every card; set and empty, none; else each
+entry in turn — a number within the cards listed kept, a UUID (`GPU-…`, `MIG-…`) naming cards
+otherwise, anything else where CUDA stops reading, the cards before it the visible ones. Its numbers
+are `nvidia-smi`'s only under `CUDA_DEVICE_ORDER=PCI_BUS_ID`, or on a machine of one card (CUDA's
+own order is fastest first). Where the owner names cards otherwise — a UUID, or numbers in CUDA's
+order — every card is looked at, the server is not pinned and the owner's setting stands: it runs on
+the card CUDA puts first. The agent's facts say that card (`card`, null where none will do or the
+server is not pinned), each other card it lists with why it is not used (`cards_not_used`: its
+number, name and why — below the floor, hidden by `CUDA_VISIBLE_DEVICES`, its driver, or another
+card used), and why the server is not pinned where it is not (`card_not_pinned`). **The budget** is
 the card's whole memory (`torch.cuda.mem_get_info`; before the server runs, the agent takes
 `nvidia-smi`'s figure for that card) and **what is available** the card's free memory, with nothing
-taken off for the server's own builds or a build loading: the card's free figure already leaves out
-what this process holds there. The reserve, unset, is 1 GB. A peak is the memory PyTorch has
-reserved on the card (`torch.cuda.memory_reserved`) after a synchronize, its cache included, read
-before `empty_cache`; PyTorch's own limit is the card less the reserve
+taken off for the server's own builds: the card's free figure already leaves out what this process
+holds there — of a build loading, only what it has allocated so far. The reserve, unset, is 1 GB. A run's peak — kept only for a load or a request
+that ran alone — is the most PyTorch reserved on the card during it, its cache included: its peak
+statistics reset as it begins alone (`torch.cuda.reset_peak_memory_stats`) and read after a
+synchronize at its end (`torch.cuda.max_memory_reserved`, never below `memory_reserved`), before
+`empty_cache` — not the reserved figure at its end, which falls below the peak when the allocator
+frees its cache to retry at the limit; what the server holds now is `memory_reserved`. PyTorch's own limit is the card less the reserve
 (`set_per_process_memory_fraction((budget − reserve) / total)`), set as the server starts and again
 whenever the plan's reserve moves. Facts say `budget_from: "card"` and the card's `total_bytes`, and
 refusals say *the card has*. **A clip's frames** (32 bytes a pixel a frame) are the machine's memory,
@@ -837,8 +846,9 @@ for; a version that sees no card is refused naming the driver, `CUDA_VISIBLE_DEV
 library found only through `LD_LIBRARY_PATH`, which the agent does not pass on. It is refused,
 saying why, before anything is fetched — not even the room asked for — on anything but an
 Apple-silicon Mac with the set's macOS, or Linux on x86_64 or aarch64 with the set's glibc and an
-NVIDIA card the set runs on: of those the owner leaves visible (`CUDA_VISIBLE_DEVICES`), one with
-its compute capability at the set's `min_capability` and a driver at its `driver_floor`. One such
+NVIDIA card the set runs on: of those the owner leaves visible (`CUDA_VISIBLE_DEVICES`, read as
+CUDA reads it, §2.1 — set and empty, none), one with its compute capability at the set's
+`min_capability` and a driver at its `driver_floor`. One such
 card is enough; the refusal names each card and why it will not do, and `gpm-agent prerequisites`;
 `latest` is the newest version the agent has a set for. On Linux the server runs builds on one
 card, the first that its set runs on (§2.1, D2yy): one card a machine for now.
@@ -1151,7 +1161,8 @@ For `pytorch` (D215 (5), D220): `engine.memory` — the budget (`budget_bytes`, 
 builds hold idle (`held_bytes`) and what the fit check counts them at (`counted_bytes`), and the
 machine's total — on an NVIDIA card the card's memory, free and total (D2yy) — as the server counts them; with no server running, the budget, reserve and total
 as the agent counts them. On a machine with NVIDIA cards, `engine.card` — the card the server is
-pinned to — and `engine.cards_not_used`, each other card with why (§2.1). `engine.models_loaded_sizes` — the most each loaded build was measured
+pinned to — `engine.cards_not_used`, each other card with why, and `engine.card_not_pinned`, why
+the server is not pinned where it is not (§2.1). `engine.models_loaded_sizes` — the most each loaded build was measured
 to need (its load and warm-up, or a request's peak); and each build's commit as its `digest` in
 `models_on_disk` and there, so the pool keeps the measurement by commit (D207). A build refused by
 the machine's check or by the fit check is in `models_failed` with the reason; one refused before

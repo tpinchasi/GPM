@@ -48,8 +48,25 @@ class Card:
         self.calls.append(("mem_get_info", device))
         return self.free, self.total
 
+    @property
+    def reserved(self):
+        return self._reserved
+
+    @reserved.setter
+    def reserved(self, value):
+        # PyTorch's peak statistics: the most reserved since they were last reset.
+        self._reserved = value
+        self.peak = max(getattr(self, "peak", 0), value)
+
     def memory_reserved(self, device=None):
         return self.reserved
+
+    def reset_peak_memory_stats(self, device=None):
+        self.calls.append(("reset_peak", device))
+        self.peak = self._reserved
+
+    def max_memory_reserved(self, device=None):
+        return self.peak
 
     def synchronize(self, device=None):
         self.calls.append(("synchronize", device))
@@ -78,6 +95,21 @@ def fake_torch(card=None, *, mps=False, cuda_version="13.2"):
         backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: mps)),
         mps=types.SimpleNamespace(), float16="float16", bfloat16="bfloat16", float32="float32")
     return torch
+
+
+class Tight(mac.Pipeline):
+    """A request that meets PyTorch's limit part-way: the caching allocator frees `drops` of its
+    cache and tries again, so what is reserved at the end is below the most it reserved."""
+
+    drops = 0
+
+    def __call__(self, prompt, num_inference_steps=30, width=1024, height=1024, guidance_scale=5.0,
+                 negative_prompt=None, generator=None, callback_on_step_end=None):
+        answer = super().__call__(prompt, num_inference_steps, width, height, guidance_scale, negative_prompt,
+                                  generator, callback_on_step_end)
+        self.runtime.cache -= self.drops
+        self.runtime.allocated_now -= self.drops
+        return answer
 
 
 class CardRuntime(CudaRuntime):
@@ -117,6 +149,9 @@ def card_server(*, card=None, host=64 * GB, host_total=64 * GB, settle_s=0.0, **
         runtime.allocated_now += entry["size"]
         if entry["task"] == "text-to-video":
             made = clips.FakeWan(runtime, entry.get("takes", 0))
+        elif entry.get("drops"):
+            made = Tight(entry["path"], runtime, entry.get("grows", 0))
+            made.drops = entry["drops"]
         else:
             made = mac.Pipeline(entry["path"], runtime, entry.get("grows", 0))
         made.size = entry["size"]
@@ -206,6 +241,43 @@ def test_what_a_build_held_is_read_after_a_synchronize_its_cache_included_then_g
     assert build.peak == 13 * GB, "the cache kept until emptied is the most the request held (D220)"
     assert calls.index(("synchronize", 0)) < calls.index(("empty_cache",))
     assert runtime.torch.cuda.reserved == 9 * GB and runtime.torch.cuda.free == 15 * GB, "the cache given back"
+
+
+def test_a_runs_peak_on_a_card_is_the_most_pytorch_reserved_since_it_began_alone_not_what_is_left_at_its_end():
+    """From review: at PyTorch's limit the caching allocator frees its cache and tries again, so the
+    reserved figure at a request's end is below its peak exactly when memory is tight. The peak
+    statistics are reset as a run begins alone — the only runs whose figures are kept — and read at
+    its end."""
+    made, runtime, _ = card_server()
+    made.apply_plan(mac.plan(reserve=1 * GB, a=mac.entry("a", 10 * GB, pinned=True, size=9 * GB, grows=6 * GB,
+                                                         drops=4 * GB)))
+    calls = runtime.torch.cuda.calls
+    calls.clear()
+    made.predict("a", mac.BIG, mac.never_gone)
+    assert made.builds["a"].peak == 15 * GB, "9 GB held and the 6 GB it reached, not the 2 GB left at its end"
+    assert ("reset_peak", 0) in calls
+    assert runtime.allocated() == 9 * GB, "what is held now is still the reserved figure"
+
+
+def test_a_run_that_did_not_begin_alone_resets_no_peak_and_keeps_no_figure():
+    made, runtime, _ = card_server()
+    made.apply_plan(mac.plan(reserve=1 * GB, a=mac.entry("a", 10 * GB, pinned=True, size=9 * GB, grows=6 * GB)))
+    calls = runtime.torch.cuda.calls
+    calls.clear()
+    with made._state:
+        other = made._begin()  # another request running
+    made.predict("a", mac.BIG, mac.never_gone)
+    made._end(other)
+    assert ("reset_peak", 0) not in calls and made.builds["a"].peak < 15 * GB
+
+
+def test_where_the_peak_cannot_be_reset_the_figure_held_at_the_end_is_read_as_before():
+    runtime = CardRuntime(fake_torch())
+    runtime.torch.cuda.reset_peak_memory_stats = None  # not callable: an older PyTorch, say
+    runtime.allocated_now += 5 * GB
+    runtime.reset_peak()
+    runtime.allocated_now -= 2 * GB
+    assert runtime.peak() == 3 * GB
 
 
 def test_pytorch_is_held_to_the_card_less_the_reserve_and_again_as_the_reserve_moves():

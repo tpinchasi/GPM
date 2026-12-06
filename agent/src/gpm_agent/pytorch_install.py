@@ -69,8 +69,16 @@ INSTALLED_ON = frozenset({"macos", "linux"})
 #: (`pytorch_engine.BFLOAT16_CAPABILITY`, D2yy). The server's own (`pytorch_server.MIN_CAPABILITY`),
 #: held equal by a test.
 MIN_CAPABILITY = (7, 5)
-#: A card's number as `CUDA_VISIBLE_DEVICES` may give it: digits only.
+#: A card's number as `CUDA_VISIBLE_DEVICES` may give it: decimal digits only.
 CARD_NUMBER = re.compile(r"[0-9]{1,4}")
+#: A card as `CUDA_VISIBLE_DEVICES` may name it by its UUID: a whole card's, or a MIG instance's.
+CARD_UUID = re.compile(r"(GPU|MIG)-\S+")
+#: Why the agent leaves the server unpinned where the owner names cards otherwise than by
+#: `nvidia-smi`'s numbers (D2yy): the owner's setting stands, and the install's check runs on the
+#: card CUDA puts first, as the server will.
+BY_UUID = "CUDA_VISIBLE_DEVICES names cards by UUID: the server is not pinned, and runs on the card CUDA puts first"
+BY_CUDA_ORDER = ("CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUDA_DEVICE_ORDER is not PCI_BUS_ID: the "
+                 "server is not pinned, and runs on the card CUDA puts first")
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"
 #: What the server imports, checked once a version is installed and before it is first started.
@@ -279,6 +287,9 @@ class CardChoice:
     not_used: tuple[tuple[int, str, str], ...] = ()
     #: False where `nvidia-smi` did not answer at all.
     answered: bool = True
+    #: Why the server is not pinned, where the owner names cards otherwise than by `nvidia-smi`'s
+    #: numbers — a UUID, or numbers in CUDA's own order.
+    unpinned: Optional[str] = None
 
     def reasons(self) -> list[str]:
         """Why no card here will do, in words — none where one will."""
@@ -299,36 +310,72 @@ class CardChoice:
         return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": str(int(self.card))}
 
 
-def choose_card(cards: Optional[Sequence[dict[str, Any]]], visible: Optional[str], *, floor: tuple[int, int],
+@dataclasses.dataclass(frozen=True)
+class VisibleCards:
+    """The cards the owner leaves CUDA, read from the agent's environment as CUDA reads it (D2yy):
+    `numbers`, by `nvidia-smi`'s numbering — or None where the owner names cards otherwise (a UUID,
+    or numbers in CUDA's own order), so that every card is looked at and nothing is pinned, `unpinned`
+    saying why — and what a card left out is said to be."""
+
+    numbers: Optional[frozenset[int]]
+    unpinned: Optional[str] = None
+    hidden: str = "hidden by CUDA_VISIBLE_DEVICES"
+
+
+def visible_cards(count: int, environ: Mapping[str, str]) -> VisibleCards:
+    """The cards of the `count` `nvidia-smi` lists that CUDA sees, by `CUDA_VISIBLE_DEVICES` as CUDA
+    reads it — the one reading the engine, the installer and `gpm-agent prerequisites` share. Unset,
+    every card. Set and empty or blank, none. Else each entry in turn: a number within the cards
+    listed is kept; a UUID (`GPU-…`, `MIG-…`) means the owner names cards otherwise; anything else —
+    a number past the cards, `-1`, a word — is where CUDA stops reading, and the cards before it are
+    the ones it sees, none if there are none. The numbers are `nvidia-smi`'s (PCI order) only where
+    `CUDA_DEVICE_ORDER=PCI_BUS_ID` or the machine lists one card: CUDA's own order is fastest first,
+    so otherwise they are read as naming cards otherwise too."""
+    said = environ.get("CUDA_VISIBLE_DEVICES")
+    if said is None:
+        return VisibleCards(frozenset(range(count)))
+    if not said.strip():
+        return VisibleCards(frozenset(), hidden="hidden by CUDA_VISIBLE_DEVICES, which is set and empty: CUDA sees no card")
+    numbers: list[int] = []
+    stopped = False
+    for item in (part.strip() for part in said.split(",")):
+        if CARD_UUID.fullmatch(item):
+            return VisibleCards(None, unpinned=BY_UUID)
+        if CARD_NUMBER.fullmatch(item) and int(item) < count:
+            numbers.append(int(item))
+            continue
+        stopped = True
+        break
+    if not numbers:
+        return VisibleCards(frozenset(), hidden="hidden by CUDA_VISIBLE_DEVICES, which names no card here before an "
+                                                "entry CUDA stops reading it at")
+    if count > 1 and environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
+        return VisibleCards(None, unpinned=BY_CUDA_ORDER)
+    return VisibleCards(frozenset(numbers), hidden="hidden by CUDA_VISIBLE_DEVICES" + (
+        " (CUDA stops reading it at an entry that names no card here)" if stopped else ""))
+
+
+def choose_card(cards: Optional[Sequence[dict[str, Any]]], environ: Mapping[str, str], *, floor: tuple[int, int],
                 driver_floor: Optional[str] = None) -> CardChoice:
     """The card the server runs on: the first by PCI order — `nvidia-smi`'s numbering, which
     `CUDA_DEVICE_ORDER=PCI_BUS_ID` makes CUDA's — of those the owner leaves visible in the agent's
-    own environment (`CUDA_VISIBLE_DEVICES`, its numbers read as `nvidia-smi`'s, and as CUDA reads
-    it, up to its first entry that is not a number), that the set runs on: compute capability at
-    `floor` and, where given, a driver at `driver_floor`. One such card is enough — one card a machine
-    for now — and a card below them beside it (an old display card) is said as not used. Where the
-    owner names cards otherwise than by number (a card's UUID), every card is looked at, and the
-    server is not pinned: the owner's own setting stands."""
+    own environment (`environ`'s `CUDA_VISIBLE_DEVICES`, read as `visible_cards` reads it), that the
+    set runs on: compute capability at `floor` and, where given, a driver at `driver_floor`. One such
+    card is enough — one card a machine for now — and a card below them beside it (an old display
+    card) is said as not used. Where the owner names cards otherwise than by `nvidia-smi`'s numbers
+    (a UUID, or numbers in CUDA's own order), every card is looked at and the server is not pinned:
+    the owner's own setting stands, and the server runs on the card CUDA puts first."""
     if cards is None:
         return CardChoice(answered=False)
-    said = (visible or "").strip()
-    items = [item.strip() for item in said.split(",")] if said else []
-    by_number = not items or bool(CARD_NUMBER.fullmatch(items[0]))
-    if items and by_number:
-        numbers = []
-        for item in items:
-            if not CARD_NUMBER.fullmatch(item):
-                break
-            numbers.append(int(item))
-        looked_at = set(numbers)
-    else:
-        looked_at = set(range(len(cards)))
+    visible = visible_cards(len(cards), environ)
+    by_number = visible.numbers is not None
+    looked_at = visible.numbers if visible.numbers is not None else frozenset(range(len(cards)))
     chosen, listed, not_used = None, None, []
     for number, card in enumerate(cards):
         name = str(card.get("name") or "an NVIDIA card")
         found, driver = capability(card.get("compute_capability")), driver_key(card.get("driver"))
         if number not in looked_at:
-            why = "hidden by CUDA_VISIBLE_DEVICES"
+            why = visible.hidden
         elif found is None:
             why = "its compute capability could not be read"
         elif found < floor:
@@ -337,13 +384,16 @@ def choose_card(cards: Optional[Sequence[dict[str, Any]]], visible: Optional[str
             why = "its driver's version could not be read"
         elif driver_floor is not None and driver < (driver_key(driver_floor) or ()):
             why = f"driver {card.get('driver')}, older than {driver_floor}, which this PyTorch's CUDA needs"
-        elif chosen is not None:
-            why = f"card {chosen} is used: one card a machine for now"
-        else:
+        elif chosen is None:
             chosen, listed = number, dict(card)
             continue
+        elif by_number:
+            why = f"card {chosen} is used: one card a machine for now"
+        else:
+            continue  # unpinned: which of the cards that run it CUDA puts first is CUDA's to say
         not_used.append((number, name, why))
-    return CardChoice(card=chosen, listed=listed, pinned=chosen is not None and by_number, not_used=tuple(not_used))
+    return CardChoice(card=chosen, listed=listed, pinned=chosen is not None and by_number, not_used=tuple(not_used),
+                      unpinned=visible.unpinned)
 
 
 def sets_for(python: str, system: str, processor: str, sets: Optional[Sequence[PytorchSet]] = None) -> list[PytorchSet]:
@@ -462,8 +512,7 @@ class PytorchSource:
         """The card a CUDA set's server would run on here, by the set's floors (D2xx)."""
         cards = await asyncio.to_thread(self.cards)
         environ = os.environ if self.environ is None else self.environ
-        return choose_card(cards, environ.get("CUDA_VISIBLE_DEVICES"), floor=locked.floor() or MIN_CAPABILITY,
-                           driver_floor=locked.driver_floor)
+        return choose_card(cards, environ, floor=locked.floor() or MIN_CAPABILITY, driver_floor=locked.driver_floor)
 
     async def reasons_against(self, locked: PytorchSet) -> list[str]:
         """Every reason this machine cannot run a Linux set, in words — none where it can: its C
@@ -559,8 +608,9 @@ class PytorchSource:
         await asyncio.to_thread(move_environment, venv, final / VENV)
         cuda = locked.accelerator == "cuda"
         # A CUDA set is checked on the card its server will run on, pinned as the server is (D2yy).
-        pin = (await self.card_choice(locked)).pin() if cuda else {}
-        checked = await self.run(check_argv(venv, cuda=cuda), env=host_platform.program_environment(pin),
+        choice = await self.card_choice(locked) if cuda else CardChoice()
+        unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
+        checked = await self.run(check_argv(venv, cuda=cuda), env=host_platform.program_environment(choice.pin()),
                                  timeout_s=CHECK_TIMEOUT_S, log=log)
         if checked.code != 0:
             raise refused(f"PyTorch {version}, installed, does not import: {_last_words(checked)}; nothing of it is kept")
@@ -583,8 +633,8 @@ class PytorchSource:
                 card = f"compute capability {found[0]}.{found[1]}" if found else "its compute capability not said"
                 raise refused(
                     f"PyTorch {version}, installed, has no kernels for the card it would run on ({card}; it is built "
-                    f"for {', '.join(arches) or 'no card it names'}); nothing of it is kept"
+                    f"for {', '.join(arches) or 'no card it names'}){unpinned}; nothing of it is kept"
                 )
             if kernel != "ran":
                 raise refused(f"PyTorch {version}, installed, could not run a kernel on the card it would run on "
-                              f"({kernel or 'nothing said'}); nothing of it is kept")
+                              f"({kernel or 'nothing said'}){unpinned}; nothing of it is kept")

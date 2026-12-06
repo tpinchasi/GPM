@@ -378,6 +378,8 @@ class PytorchFacts:
         #: was asked: it is asked again after `NO_CARDS_KEPT_S`.
         self._nvidia: Optional[list[dict[str, Any]]] = None
         self._nvidia_asked = -NO_CARDS_KEPT_S
+        #: The floors a card is held to, and the version run they were read for (`_floors`).
+        self._floors_of: Optional[tuple[Optional[str], tuple[tuple[int, int], Optional[str]]]] = None
 
     def use_installer(self, installer: Any) -> None:
         self.installer = installer
@@ -482,23 +484,28 @@ class PytorchFacts:
     def _floors(self) -> tuple[tuple[int, int], Optional[str]]:
         """What the card the server runs on must have — the least compute capability and driver — by
         the set of the version it runs: the installed version's, else the newest the agent carries for
-        this machine's processor; CUDA 13's floor where it carries none (D2xx)."""
-        sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine())
+        this machine's processor; CUDA 13's floor where it carries none (D2xx). The sets are read once
+        for each version run: they ship with the agent and do not change while it runs."""
         running = self.installer.record.running if self.installer is not None else None
-        locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
-        return (locked.floor() if locked else None) or pytorch_install.MIN_CAPABILITY, \
-            (locked.driver_floor if locked else None)
+        if self._floors_of is None or self._floors_of[0] != running:
+            sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine())
+            locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
+            self._floors_of = (running, ((locked.floor() if locked else None) or pytorch_install.MIN_CAPABILITY,
+                                         locked.driver_floor if locked else None))
+        return self._floors_of[1]
 
     def _choice(self) -> pytorch_install.CardChoice:
         """The card the server runs on — the first by PCI order, of those the owner leaves visible,
         that its set runs on — and why each other card is not used (D2yy)."""
         floor, driver = self._floors()
-        return pytorch_install.choose_card(self._cards(), self.environ.get("CUDA_VISIBLE_DEVICES"), floor=floor,
-                                           driver_floor=driver)
+        return pytorch_install.choose_card(self._cards(), self.environ, floor=floor, driver_floor=driver)
 
     def _card(self) -> Optional[tuple[int, dict[str, Any]]]:
         """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D2yy) — None
-        where it is pinned to none: no card here will do, or the owner names cards otherwise."""
+        where it is pinned to none: no NVIDIA card here (a Mac, which reads no set for it), none that
+        will do, or the owner names cards otherwise."""
+        if not self._cards():
+            return None
         choice = self._choice()
         return (choice.card, choice.listed or {}) if choice.pinned and choice.card is not None else None
 
@@ -528,9 +535,11 @@ class PytorchFacts:
         """Why a build cannot run on the card its server runs on, in fixed words (D2yy): a bfloat16
         build on a card below compute capability 8.0, which has no bfloat16 of its own. None where it
         can, or where the card's capability is not known here — the server checks it then."""
+        if spec.get("dtype") != "bfloat16" or not self._cards():
+            return None
         card = self._card()
         found = capability(card[1].get("compute_capability")) if card is not None else None
-        if spec.get("dtype") != "bfloat16" or found is None or found >= BFLOAT16_CAPABILITY:
+        if found is None or found >= BFLOAT16_CAPABILITY:
             return None
         return (f"bfloat16 is not run on this machine's card (compute capability {found[0]}.{found[1]}): a card "
                 f"below {BFLOAT16_CAPABILITY[0]}.{BFLOAT16_CAPABILITY[1]} has no bfloat16 of its own — catalogue the "
@@ -800,6 +809,8 @@ class PytorchFacts:
             described["card"] = choice.card if choice.pinned else None
             described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}
                                            for number, name, why in choice.not_used]
+            if choice.unpinned and not choice.pinned:
+                described["card_not_pinned"] = choice.unpinned
         return described
 
     def _on_disk(self) -> list[dict[str, Any]]:

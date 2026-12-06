@@ -914,6 +914,8 @@ class CudaRuntime(_Runtime):
         super().__init__(torch)
         self.card = int(card)
         self.device = f"cuda:{self.card}"
+        #: Whether PyTorch's peak statistics were reset as the last run alone began (`reset_peak`).
+        self._peak_from_reset = False
 
     def unavailable(self) -> Optional[str]:
         if not sys.platform.startswith("linux"):
@@ -969,8 +971,8 @@ class CudaRuntime(_Runtime):
 
     def available(self) -> Optional[int]:
         """The card's free memory now. It already leaves out what this process holds on the card —
-        its builds, a build loading, PyTorch's cache — so nothing is taken off it, as D251 takes
-        a Mac's builds off the figure macOS counts free."""
+        its builds and PyTorch's cache, and of a build loading only what it has allocated so far — so
+        nothing is taken off it, as D251 takes a Mac's builds off the figure macOS counts free."""
         read = self._memory()
         return read[0] if read else None
 
@@ -988,12 +990,35 @@ class CudaRuntime(_Runtime):
             log.warning("PyTorch's memory limit could not be set: %s", exc)
 
     def allocated(self) -> Optional[int]:
-        """What PyTorch holds on the card, its cache included, after a synchronize: read before the
-        cache is emptied it is the most the run held, as Metal's driver-allocated memory is (D220)."""
+        """What PyTorch holds on the card now, its cache included, after a synchronize."""
         try:
             self.torch.cuda.synchronize(self.card)
             return int(self.torch.cuda.memory_reserved(self.card))
         except Exception:  # noqa: BLE001 — unknown: the plan's figure stands for what it holds
+            return None
+
+    def reset_peak(self) -> None:
+        """A load or a request begins alone on the card: PyTorch's peak starts again from what it
+        holds now, so `peak` at the run's end is that run's (D2yy (2))."""
+        try:
+            self.torch.cuda.reset_peak_memory_stats(self.card)
+            self._peak_from_reset = True
+        except Exception:  # noqa: BLE001 — then `peak` is what is held at the end, as before
+            self._peak_from_reset = False
+
+    def peak(self) -> Optional[int]:
+        """The most PyTorch reserved on the card since `reset_peak`, after a synchronize — never below
+        what it holds now. Not the reserved figure at the run's end: where an allocation meets
+        PyTorch's limit or the card's end, the caching allocator frees its cache and tries again, so
+        that figure falls below the peak exactly when memory is tight. What is held now where no reset
+        was made: a peak since the process began would be no run's."""
+        if not self._peak_from_reset:
+            return self.allocated()
+        try:
+            self.torch.cuda.synchronize(self.card)
+            return max(int(self.torch.cuda.max_memory_reserved(self.card)),
+                       int(self.torch.cuda.memory_reserved(self.card)))
+        except Exception:  # noqa: BLE001 — unknown: not measured
             return None
 
     def release(self) -> None:
@@ -3549,10 +3574,23 @@ class Server:
     def _allocated(self) -> Optional[int]:
         return self.runtime.allocated() if self.runtime is not None else None
 
+    def _from_here(self, began: tuple[bool, int]) -> None:
+        """A load or a request begins: where it began alone — the only runs whose figures are kept —
+        and the runtime keeps a peak of its own (a card's), that peak starts again now (D2yy (2))."""
+        reset = getattr(self.runtime, "reset_peak", None)
+        if began[0] and reset is not None:
+            reset()
+
+    def _peak(self) -> Optional[int]:
+        """The most the run held: the runtime's own peak since the run began, where it keeps one (a
+        card's), else what the process holds now, read before the cache is emptied (Metal's, D220)."""
+        peak = getattr(self.runtime, "peak", None)
+        return peak() if peak is not None else self._allocated()
+
     def _reached(self, pipeline: Any) -> Optional[int]:
-        """What the process holds now — or, for a build in turns, the most it held at any point of
+        """The most the run held (`_peak`) — or, for a build in turns, the most it held at any point of
         its last turn, where that is more (D235): an encoder freed mid-request no longer shows."""
-        now = self._allocated()
+        now = self._peak()
         if not isinstance(pipeline, InTurns):
             return now
         reached = pipeline.taken()
@@ -3615,6 +3653,7 @@ class Server:
                                          "running alone on this machine (D263); nothing else is loaded until it ends")
                     began = self._begin()
                 before = self._allocated()
+                self._from_here(began)
                 pipeline = self.loader(build.entry, self.runtime)
                 # Loaded means answered: one made-up input before it is served (D179's rule).
                 RUNNERS[build.entry["task"]](pipeline, warm_up_of(build.entry), self.runtime, lambda *_: None)
@@ -3792,6 +3831,7 @@ class Server:
                     if isinstance(build.pipeline, InTurns):
                         build.pipeline.taken()  # a turn's reading is this request's only if it runs one
                     before = self._allocated()
+                    self._from_here(began)
                     if answering:
                         answer = answer_in_words(build.pipeline, build.entry, checked, self.runtime, step)
                     else:
@@ -3927,6 +3967,7 @@ class Server:
                 if isinstance(build.pipeline, InTurns):
                     build.pipeline.taken()  # a turn's reading is this request's only if it runs one
                 before = self._allocated()
+                self._from_here(began)
                 pipeline, built = build.pipeline, build.entry.get("picture_pipeline")
                 if built and checked.get("image") is not None and not isinstance(pipeline, InTurns):
                     # Loaded whole: its prompts encoded by its own pipeline, the clip drawn by the one
