@@ -736,7 +736,9 @@ function engineControl(host, agent, facts) {
 }
 
 // What the machine holds against what the pool asked it to hold. The agent pulls what is
-// missing; it never deletes. Deleting is the button below, and only that.
+// missing, and deletes on its own only a model it downloaded itself once the pool no longer names
+// it (D289; gpm-agent 0.51.0 and later, where the machine's owner allows it). Deleting any other
+// is the button below, and only that.
 function agentModels(host, agent, facts) {
   if (!agent.manages_models) return el("p", { class: "muted" }, "This agent reports only: manage_models is off for this host.");
   const models = agent.models;
@@ -755,6 +757,18 @@ function agentModels(host, agent, facts) {
     return pill("not on disk yet", "warn");
   };
   const mayDelete = facts.allows.delete;
+  // Whether the agent deletes what it downloaded once the pool no longer names it (D289): an older
+  // agent does not say, and deletes nothing on its own.
+  const deletesItsOwn = models.deletes_what_it_fetched === true;
+  const surplusNote = (model) => {
+    if (model.loaded && !(deletesItsOwn && model.fetched_by_agent)) return "loaded now";
+    if (!deletesItsOwn || !model.fetched_by_agent) return "";
+    if (model.delete_error) return `downloaded by its agent; deleting it failed: ${model.delete_error}`;
+    if (model.loaded) return "downloaded by its agent: deleted once no longer loaded";
+    // Out of the set for a while first, so a change undone in that time deletes nothing.
+    const minutes = Math.ceil((model.delete_in_s || 0) / 60);
+    return minutes > 0 ? `downloaded by its agent: deleted in about ${minutes} min` : "downloaded by its agent: being deleted";
+  };
   return el("div", {},
     el("h2", {}, "Models the pool asked this machine to hold ", el("span", { class: "muted" }, `· ${models.residency === "on_demand" ? "on demand" : "pinned"}`)),
     el("table", {}, el("tbody", {}, models.models.map((model) => el("tr", {},
@@ -763,11 +777,13 @@ function agentModels(host, agent, facts) {
           ? el("span", { class: "muted" }, model.residency === "on_demand" ? " · on demand" : " · pinned") : null),
       el("td", { class: "num muted" }, gigabytes(model.size_bytes)), el("td", {}, stateOf(model)))))),
     el("p", { class: "muted" }, `${gigabytes(models.free_disk_bytes)} free; pulls stop before it falls under this machine's ${gigabytes(models.min_free_disk_bytes)} floor, which its owner sets.`),
-    el("h2", {}, "Other models on this machine ", el("span", { class: "muted" }, "· not named by this pool; never touched unless you delete one")),
+    el("h2", {}, "Other models on this machine ", el("span", { class: "muted" }, deletesItsOwn
+      ? "· not named by this pool; its agent deletes one it downloaded itself, and never touches any other unless you delete it"
+      : "· not named by this pool; never touched unless you delete one")),
     models.surplus.length ? el("table", {}, el("tbody", {}, models.surplus.map((model) => el("tr", {},
       el("td", { class: "mono" }, model.tag),
       el("td", { class: "num muted" }, gigabytes(model.size_bytes)),
-      el("td", { class: "muted" }, model.loaded ? "loaded now" : ""),
+      el("td", { class: "muted" }, surplusNote(model)),
       el("td", {}, mayDelete
         ? el("button", { class: "small danger", onclick: async (e) => {
             const ok = await confirmAction({

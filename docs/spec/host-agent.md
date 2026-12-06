@@ -44,11 +44,13 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
   restarted or reinstalled converges on the next pass. "The console broadcasts configuration to
   the agents" is this: the console changes configuration through validate → plan → apply, and
   the supervisor's next pass carries it to every agent.
-- **The agent is all but stateless about the pool.** It persists its own settings and one
-  thing more: which models *it* pinned, in an owner-only file beside them — or it would forget
-  across its own restart and never release them. A remembered pin the engine has since dropped
-  is forgotten, not re-asserted. Desired state lives in the pool's configuration, the single
-  source of truth, and is said again every pass.
+- **The agent is all but stateless about the pool.** It persists its own settings and two
+  things more, in an owner-only file beside them: which models *it* pinned — or it would forget
+  across its own restart and never release them — and which models *it* fetched, the only ones
+  it ever deletes without an operator's act, once the pool's set no longer names them (§4, D289).
+  A remembered pin the engine has since dropped is forgotten, not re-asserted; a fetched model
+  found gone from the disk is forgotten too. Desired state lives in the pool's configuration, the
+  single source of truth, and is said again every pass.
 
 ## 2.1 Engines the agent knows
 
@@ -1045,8 +1047,9 @@ silent override in either direction.
 | **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time |
 | **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
 | **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
-| **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes |
-| **Delete a model** | Only as an **explicit operator action in the console** — never by the supervisor's own reconciliation, so no configuration change, bug or pass can delete anything. The tag is typed again to confirm; a tag this pool requires on that host is refused; and the agent refuses all deletion when its own configuration says `allow_delete: false`, which the machine's owner sets and the pool cannot change |
+| **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes and whether this agent fetched each (D289) |
+| **Delete a model it fetched itself, once the pool's set no longer names it** (D289) | Only a tag in the agent's own record of what it fetched — a pull it finished, or a file the pool sent that was not on disk before — kept in its state file beside its settings, which survives its restarts; a pull whose model is on disk already when its turn comes is not made, nor recorded. Only once every set the pool sent this host has left it out for ten minutes (counted from the first such set since the agent started; a set that names it again ends the wait), and never before the pool has sent a set since the agent started; never one loaded (serving a request, held by the agent, or held for ever by the machine's owner — Ollama's `keep_alive: -1` — on any of its servers, and nothing while one of its servers per card does not say what it holds), starting (vLLM's `models_loading`; whisper.cpp's and ONNX's own delete stops or restarts their server without it first) or being pulled; through the engine's own delete (Ollama's `DELETE /api/delete`; the build's directory for the others, its complete marker first, so nothing reading the directory meanwhile takes it for a whole model), before the pass's fetches and again after its releases. Never a model on disk before the pool named it, one the machine's owner fetched by hand into a store it shares with the pool (Ollama's), or one fetched before gpm-agent 0.51.0, which kept no record: those are surplus. A tag found gone from the disk is forgotten. Per engine: Ollama, vLLM, whisper.cpp and ONNX keep the record; `pytorch` removes each weights directory it made that no build names, by its marker (D216 (2)); a `container` build is never deleted on its own — its image is in Docker's store, shared with everything on the machine, and the agent no longer knows its weights once the pool stops naming it. Refused altogether where `allow_delete: false` |
+| **Delete any other model** | Only as an **explicit operator action in the console** — never by the supervisor's own reconciliation, so no configuration change, bug or pass can delete a model the agent did not fetch. The tag is typed again to confirm; a tag this pool requires on that host is refused; and the agent refuses all deletion when its own configuration says `allow_delete: false`, which the machine's owner sets and the pool cannot change |
 | **Restart the engine, apply engine settings** (parallelism, keep-alive, models held at once) | Only through a command the **operator wrote into the agent's own configuration on that host** — or, for an engine the agent runs itself (§2.3), by restarting its own process with the pool's numbers. The pool can ask for it to be run; it cannot say what it is |
 | **Install an engine, and switch its version** (§2.3) | Only where the machine's owner set `install_engines: true`. An engine name from the agent's own list and a version — never a URL, path or command; only from the engine's official repository, each file checked against its published digest and, where the platform has one, its pinned signature. Switched only when the pool asks, after draining the host; the previous version kept for going back |
 | **Receive a model file** (D182) | Only bytes with their sha256, kept under the models directory by that hash and only if it matches; refused below the disk floor. Never a name, path or URL |
@@ -1061,7 +1064,8 @@ silent override in either direction.
 
 The closed verb list is the security property: compromise of the pool's admin key lets an
 attacker make a host download *catalogued* models, restart its engine and — where the machine's
-owner has not switched it off — delete models that can be pulled again. It never lets them read
+owner has not switched it off — delete models that can be pulled again: from the console, or by
+taking out of a host's set a model its agent fetched (D289). It never lets them read
 traffic or reach anything that is not a model. **It lets them execute code only through a
 container image (D180)**: the admin key can turn `containers.enabled` on and catalogue an image of
 their choosing, which then runs on every machine whose owner has not set `run_containers: never`.
@@ -1106,8 +1110,15 @@ touches the one the engine's traffic is on.
 
 **Hosts** gains, per host with an agent: derived capabilities, memory and disk, engine version,
 agent version and last contact; and a progress line while a pull runs. **Models** shows fit
-(set size against this host's memory and disk) and surplus. Adding or changing a model set shows
-in **plan** what each agent would download, in gigabytes, before apply.
+(set size against this host's memory and disk) and surplus — of each surplus model, whether its
+agent downloaded it and when it is deleted (in about how many minutes, once no longer loaded, or
+why it could not be), and a **Delete** button for an operator. Adding or changing a model set
+shows in **plan** what each agent would download, in gigabytes, and (`agent_delete`, D289) what it
+would delete — the models leaving its set that it fetched itself, with their sizes and the wait
+its agent says — and what it keeps: one it did not fetch, or all of them where the machine's owner
+forbids deleting, its engine deletes nothing on its own (a container build), or its agent is older
+than 0.51.0. Read from what each agent last said; not for a host out of service, nor one whose
+agent runs another engine than the configuration names — neither is sent a set.
 
 A host whose agent stops answering keeps serving: the engine is verified by the probe as it is
 today. The console says the agent is unreachable; nothing is inferred from its silence.
@@ -1120,9 +1131,9 @@ fails until it is edited on purpose to admit another.
 | Verb | Body | Does |
 |---|---|---|
 | `GET /facts` | — | §3 |
-| `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time, and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error), free disk, the owner's floor, and the surplus. A tag that failed is left alone for a minute, not retried every pass |
+| `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time — deleting, in the same pass, each model it fetched itself that the state no longer names (§4, D289) — and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error, `fetched_by_agent`), free disk, the owner's floor, `deletes_what_it_fetched` (false where the owner set `allow_delete: false`, and for a container build), `deletes_after_s` (how long such a model is out of every set before it is deleted; 0 where its engine removes its own at once, `pytorch`), and the surplus, each with `fetched_by_agent`, while it waits out that time `delete_in_s`, and, where its automatic deletion failed, `delete_error`. `fetched_by_agent` is left out for an engine that keeps no record (a container build). A tag that failed is left alone for a minute, not retried every pass |
 | `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands |
-| `DELETE /models` | `{tag}` | §4's deletion, inside its bounds |
+| `DELETE /models` | `{tag}` | §4's deletion by an operator, inside its bounds |
 | `POST /models/unload` | `{tag}` and nothing else (D274) | Unloads that model from memory now, if it is loaded, and answers `{tag, unloaded, freed_bytes}` — `unloaded: false` where it was not loaded. Nothing is deleted. Refused: `400 bad_tag`; `404 not_in_set` (not a tag the pool gave this host); `409 model_pinned` (pinned by the pool's residency, by the agent, or by the machine's owner — an Ollama model kept for ever); `409 model_busy` (being pulled, the agent loading a model now, or — for the `pytorch` server — serving a request); `409 cannot_unload_alone`, with the engine's reason, for an engine that cannot unload one model alone; `502 engine_refused`. The supervisor asks it only for D273's room. Per engine: Ollama — a request with `keep_alive: 0` and no prompt, on every server of the machine (§2.4), which Ollama carries out once the model's running requests end; `pytorch` — its server's `/v1/unload`; whisper.cpp — refused, one model is held for the life of the process; ONNX — refused, the server holds the whole set and would be restarted without it; vLLM and a container — refused, the model is the process |
 | `POST /heartbeat` | — | Touches the dead-man timer's file on a host the pool created (D63). No body, and no other bound: it can only *postpone* a shutdown the pool could equally cause by going silent. A machine nobody rented carries no timer, and the verb says so |
 | `PUT /engine/version` | `{version, switch}` and nothing else — `version` is `latest` or a version in the engine's own form; `switch` is a boolean (D151) | Works toward that version in the background — resolving, fetching or building, checking, staging — and answers **at once**, even to a switch, with `engine.install` (§2.3). `switch: true` starts the staged version, or the previous one when that is the version named — a rollback — in the background. Refused: `403 installs_not_allowed` unless the owner set `install_engines: true`; `409 busy` (a switch running), `not_staged`, `foreign_engine` (an engine it did not start holds the port), `older_than_running` (older than the version running, and not the one before it); `400` for anything else in the body |

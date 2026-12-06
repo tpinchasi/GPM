@@ -47,14 +47,16 @@ over the same SSH connection, exposed to nothing.
 
 **What it can be asked to do is a closed list** of four: restart the engine with *your* command
 (below); report facts; hold this set of model
-tags (it pulls what is missing, and pins or releases as the host's `residency` says); delete
-this one tag, when an operator presses the button for it. There is no operation that takes a
+tags (it pulls what is missing, pins or releases as the host's `residency` says, and deletes a
+model it pulled itself once the pool has not named it for ten minutes and nothing holds it loaded —
+never one you put there yourself); delete any other tag, when an operator presses the button for it. There is no operation that takes a
 command, a path or a URL from the pool, and there never will be. The pool dials the agent; the agent never dials the pool, never sees a request
 or a response, and never holds a pool or provider credential.
 
 This machine's owner has the last word, in `~/.config/gpm-agent/agent.json`: `min_free_disk_gb`
-(pulls stop before free disk falls under it; default 10), `allow_delete` (whether the pool may
-ever delete a model here) and `restart_command` (how the engine is
+(pulls stop before free disk falls under it; default 10), `allow_delete` (whether a model may
+ever be deleted here — by the pool's operator, or by the agent once a model it pulled leaves the
+pool's set) and `restart_command` (how the engine is
 restarted — the pool may ask for it to run, never say what it is).
 
 To let the pool restart the engine and set how it runs, add both to `agent.json` yourself:

@@ -589,10 +589,16 @@ def create_app(
         floor = int(settings.min_free_disk_gb * 1e9)
         if free is not None and free - length < floor:
             return _error(507, "disk_floor", f"the file would leave less than the owner's floor of {settings.min_free_disk_gb} GB free")
+        # What was on disk before: a file this agent writes now is one it fetched (D289); one
+        # already here is not recorded by this call.
+        before = ({m.get("tag") for m in (await engine.describe(engine_client)).get("models_on_disk", [])
+                   if isinstance(m, dict)} if work is not None else set())
         try:
             tag = await receive(digest, length, request.stream())
         except Refused as no:
             return _error(no.status, no.error, no.detail)
+        if work is not None and tag not in before:
+            work.note_received(tag)
         return JSONResponse({"tag": tag, "on_disk": True})
 
     async def hold_models(request: Request) -> JSONResponse:

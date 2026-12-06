@@ -135,6 +135,11 @@ class ContainerFacts:
     serves_one_model = True
     #: Why it unloads nothing for room (D274): the container holds its build for its whole life.
     unload_refusal = "a container build holds its model for the container's whole life; its host is always pinned (D148)"
+    #: Nothing is deleted on its own here (D289): an image is in Docker's store, shared with
+    #: everything else on the machine, where pulling one already there cannot be told from fetching
+    #: it; and a build's weights directory is named from declarations the pool stops sending once the
+    #: build leaves the set, so the build is no longer known here to remove.
+    records_what_it_fetched = False
 
     def __init__(self, settings: Any = None, *, docker_transport: Optional[httpx.AsyncBaseTransport] = None,
                  docker_config: Optional[Path] = None, hub_transport: Optional[httpx.AsyncBaseTransport] = None) -> None:

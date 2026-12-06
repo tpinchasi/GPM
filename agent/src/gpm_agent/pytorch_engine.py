@@ -280,6 +280,9 @@ class PytorchFacts:
     #: Its server loads a build on its first request where the host is `on_demand` (D39), within
     #: its own fit check: kept running with the set on disk under either residency.
     loads_on_request = True
+    #: It removes each weights directory it made that no build names any more itself (`_prune`,
+    #: D216 (2)), by the marker it writes into each — its own record of what it fetched (D289).
+    removes_its_own = True
 
     def __init__(self, settings: Any = None, *, hub_transport: Optional[httpx.AsyncBaseTransport] = None,
                  probes: Optional[machine_facts.Probes] = None) -> None:
@@ -356,6 +359,11 @@ class PytorchFacts:
     def _directory(self, tag: str) -> Optional[Path]:
         spec = self.specs.get(tag)
         return self._models_dir / directory_name(spec) if spec else None
+
+    def made_here(self, tag: str) -> bool:
+        """Whether this agent made the build's weights directory — its marker is in it (D289)."""
+        directory = self._directory(tag)
+        return directory is not None and (directory / OWN_MARKER).is_file()
 
     def _prepare_state(self) -> Path:
         state = self._state_dir

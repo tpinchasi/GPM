@@ -158,6 +158,9 @@ class OnnxFacts:
     fetches_without_engine = True
     loads_by_restart = False
     splits_across_cards = False
+    #: A build this agent fetched, or was sent by the pool (D182), is recorded, and removed once the
+    #: pool's set no longer names it and the server no longer holds it (D289).
+    records_what_it_fetched = True
     #: Why it unloads nothing for room (D274): its server holds every build it was started with,
     #: and leaving one out means starting it again — every build dropped and reloaded, the requests
     #: of the others cut — on a host that is always pinned (D148).
@@ -552,7 +555,7 @@ class OnnxFacts:
             directory = self._models_dir / build.directory
             if directory.is_dir():
                 try:
-                    shutil.rmtree(directory)
+                    modelhub.remove(directory)
                 except OSError as exc:
                     raise _refused(f"could not remove {tag} from disk: {exc}") from exc
 
