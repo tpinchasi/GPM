@@ -3409,7 +3409,9 @@ class Server:
                 if build.error and not build.loaded:
                     row["error"] = build.error
                 rows.append(row)
-        return {"object": "list", "plan": self.applied, "memory": self.memory(), "data": rows,
+            # Every request in the server, a build set aside by a new plan included (D281).
+            busy = sum(build.busy for build in [*self.builds.values(), *self._retiring])
+        return {"object": "list", "plan": self.applied, "memory": self.memory(), "data": rows, "busy": busy,
                 **({"unavailable": self.why_not} if self.why_not else {})}
 
 

@@ -2332,3 +2332,19 @@ def test_an_answer_that_ends_itself_on_the_limit_is_not_said_to_be_cut():
     reader.generation_config = types.SimpleNamespace(eos_token_id=[103, 999])
     assert made.predict("a", {**conversation(), "max_tokens": 4}, never_gone, "answer")["stopped"] == "stop"
     assert made.predict("a", {**conversation(), "max_tokens": 3}, never_gone, "answer")["stopped"] == "length"
+
+
+def test_the_server_counts_a_request_in_a_build_set_aside_by_a_new_plan():
+    """From review (D281): a newer agent's plan with a changed entry sets the running build aside
+    for a fresh one; the request still in the old one is counted, so the agent does not take the
+    server for idle and stop it under a clip."""
+    made, machine = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    build = made.builds["a"]
+    build.busy += 1  # a clip running in it
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True, deadline_s=1800)))
+    said = made.describe()
+    assert [row["busy"] for row in said["data"]] == [0] and build in made._retiring
+    assert said["busy"] == 1
+    build.busy -= 1
+    assert made.describe()["busy"] == 0

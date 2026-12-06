@@ -284,6 +284,9 @@ class PytorchFacts:
         self._process: Optional[host_platform.Process] = None
         self._record: Optional[dict[str, Any]] = None
         self._record_read = False
+        #: The server file this agent would start differs from the running server's, and a request
+        #: was in the server when that was seen: it is started again once no request is (D281).
+        self._new_server_waits = False
         self._confirmed: Optional[tuple[int, float]] = None
         self._lock = asyncio.Lock()
         self.installer: Any = None
@@ -905,11 +908,23 @@ class PytorchFacts:
         # agent's — is started again (D221).
         wanted = _server_digest(self._program()[1]) if record is not None else None
         if record is not None and self._alive(record) and (wanted is None or record.get("server") == wanted):
+            self._new_server_waits = False
             if await self._answered_within(client, record, max(15.0, float(record.get("started_at") or 0)
                                                                 + START_TIMEOUT_S - time.time())):
                 return self._write_plan(plan)
+        elif record is not None and self._alive(record) and await self._serving_a_request(client, record):
+            # Its server file changed under a request — an upgrade of the agent, or of the checkout an
+            # agent runs from: the request is let finish, and the server is started again on a later
+            # pass, once none is in it (D281). It is handed no new plan meanwhile: a changed entry
+            # would have it set the running build aside and load another beside it.
+            if not self._new_server_waits:
+                log.info("%s's server file changed; it is started again once no request is in it", PROGRAM)
+            self._new_server_waits = True
+            kept = self._plan_written()
+            return kept if kept is not None else self._write_plan(plan)
         if self.installer is not None and self.installer.starting:
             return None
+        self._new_server_waits = False
         await self._stop()
         python, server, version = self._program()
         if python is None or server is None:
@@ -923,6 +938,27 @@ class PytorchFacts:
         if not self._alive(record):
             raise _refused(self._why_stopped(record))
         raise _refused(f"{PROGRAM} has not answered in {START_TIMEOUT_S:.0f}s; it is started afresh on the next attempt")
+
+    async def _serving_a_request(self, client: httpx.AsyncClient, record: dict[str, Any]) -> bool:
+        """Whether a request may be in the running server now (D281): as it says — its own count of
+        requests in it (`busy`, from gpm-agent 0.46.1, builds set aside included), else its builds'
+        — and, where it does not say, whether it still answers at all: a server slow to list its
+        builds under a large clip is kept for this pass; one silent for 15 s is started again."""
+        said = await self._served(client)
+        if said is None:
+            return await self._answered_within(client, record, 15.0)
+        if isinstance(said.get("busy"), int):
+            return said["busy"] > 0
+        return any(isinstance(row.get("busy"), int) and row["busy"] > 0 for row in said["data"])
+
+    def _plan_written(self) -> Optional[str]:
+        """The digest of the plan the running server was last handed, as it is on disk; None where
+        there is none."""
+        try:
+            raw = (self._prepare_state() / PLAN_FILE).read_bytes()
+        except OSError:
+            return None
+        return hashlib.sha256(raw).hexdigest()
 
     async def _answered_within(self, client: httpx.AsyncClient, record: dict[str, Any], seconds: float) -> bool:
         deadline = time.monotonic() + seconds

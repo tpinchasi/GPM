@@ -1154,6 +1154,53 @@ async def test_a_running_server_started_from_another_server_file_is_started_agai
         await engine._stop()
 
 
+async def test_a_server_file_changed_under_a_request_waits_for_the_request_to_end(tmp_path):
+    """Seen live (2026-12-06): a pull into the checkout an agent runs from restarted its server under
+    a 4-second clip at 80%, and the clip began again from nothing. A server serving a request is let
+    finish it and started again on a later pass, once none is in it (D281)."""
+    engine = with_fake_server(await fetched_engine(tmp_path), tmp_path)
+    try:
+        async with client(engine) as c:
+            await engine.hold(c, TAG, pinned=True)
+            record = engine._current()
+            engine._remember({**record, "server": "0" * 64})  # the file changed since it started
+            said = engine._served
+
+            async def a_request_in_it(c):
+                return {**await said(c), "busy": 1}
+
+            async def too_slow_to_say(c):
+                return None
+
+            plan_file = engine._prepare_state() / pytorch_engine.PLAN_FILE
+            handed = plan_file.read_bytes()
+            engine._served = a_request_in_it
+            await engine.keep_only(c, [TAG])
+            planned = engine._plan
+
+            def a_newer_agents_plan():
+                made = planned()
+                made["builds"][TAG] = {**made["builds"][TAG], "deadline_s": 1800}  # a changed entry
+                return made
+
+            engine._plan = a_newer_agents_plan
+            assert json.dumps(a_newer_agents_plan(), sort_keys=True).encode() != handed
+            await engine.keep_only(c, [TAG])
+            assert engine._current()["pid"] == record["pid"], "a request in it: kept"
+            assert engine._new_server_waits
+            assert plan_file.read_bytes() == handed, "no new plan while it waits: it would set the build aside"
+            engine._served = too_slow_to_say  # its builds not listed in time, though it answers
+            await engine.keep_only(c, [TAG])
+            assert engine._current()["pid"] == record["pid"], "slow to say, but answering: kept for this pass"
+            engine._served = said  # the request ended
+            await engine.keep_only(c, [TAG])
+            assert engine._current()["pid"] != record["pid"], "none in it: started again from this agent's file"
+            assert engine._current()["server"] == record["server"] and not engine._new_server_waits
+            assert (await engine.describe(c))["models_loaded"] == [TAG]
+    finally:
+        await engine._stop()
+
+
 # --- a build too large whole, planned in turns (D235) ---
 
 

@@ -691,7 +691,11 @@ PyTorch's): before the agent starts it, the version's copy is made the same as t
 agent carries — rewritten whole, a new file moved over the old, where it differs — and the start's
 record keeps the digest of the file it ran. A running server whose record says another file than
 the one the agent would start now — one an older agent started, or a record with no digest — is not
-kept: it is stopped and started again, once, so an agent's upgrade reaches the server too. An
+kept: it is stopped and started again, once, so an agent's upgrade reaches the server too — for
+PyTorch's, only once no request is in it, as the server's `busy` says (every request in it, a
+build a new plan set aside included): a clip or a picture running when the file changed is let
+finish, the server handed no new plan meanwhile, and started again on a later pass; one slow to
+list its builds is kept while it answers its health check within 15 s (D281). An
 owner's own Python (`engine_binary`) runs the agent's file where it is, and nothing is copied.
 
 **vLLM** (Linux with an NVIDIA card, D157–D159) is a private Python environment per version, made
