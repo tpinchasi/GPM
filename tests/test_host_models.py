@@ -337,6 +337,94 @@ def test_residency_is_toggled_and_the_plan_says_what_it_means(pool):
     assert hosts_in(path)["laptop"]["models"] == ["chat-small"], "the list is left as it was"
 
 
+def test_each_model_is_pinned_or_on_demand_on_its_own(pool):
+    """The owner: "why does pinned is still engine level and not model on UI?" (D278). A model held
+    otherwise than its machine is written `{name, residency}`; back to the machine's way, a plain
+    name again, so it follows the machine when that changes."""
+    supervisor, url, path = pool
+    with admin(url) as http:
+        assert http.put("/pool/config/hosts/laptop/models", json={"models": ["chat-small", "big-chat"]}).status_code == 200
+        plan = http.put("/pool/config/hosts/laptop/models",
+                        json={"model_residency": {"big-chat": "on_demand"}, "plan_only": True})
+        assert plan.status_code == 200, plan.text
+        assert any(c["kind"] == "model_residency" for c in plan.json()["changes"]), plan.json()
+        assert hosts_in(path)["laptop"]["models"] == ["chat-small", "big-chat"], "a plan writes nothing"
+
+        answer = http.put("/pool/config/hosts/laptop/models", json={"model_residency": {"big-chat": "on_demand"}})
+        assert answer.status_code == 200, answer.text
+        assert hosts_in(path)["laptop"]["models"] == ["chat-small", {"name": "big-chat", "residency": "on_demand"}]
+        assert "residency" not in hosts_in(path)["laptop"], "the machine's own is left as it was"
+        view = {m["name"]: (m["residency"], m["residency_said"])
+                for m in http.get("/pool/config/hosts/laptop/models").json()["models"]}
+        assert view == {"chat-small": ("pinned", False), "big-chat": ("on_demand", True)}
+
+        # The machine made on demand alone: big-chat's own entry stays, and is still said to be its own —
+        # it would not follow the machine back (found in review).
+        assert http.put("/pool/config/hosts/laptop/models", json={"residency": "on_demand"}).status_code == 200
+        (_, big) = http.get("/pool/config/hosts/laptop/models").json()["models"]
+        assert big["residency"] == "on_demand" and big["residency_said"] is True
+        assert http.put("/pool/config/hosts/laptop/models", json={"residency": "pinned"}).status_code == 200
+
+        assert http.put("/pool/config/hosts/laptop/models",
+                        json={"model_residency": {"big-chat": "pinned"}}).status_code == 200
+        assert hosts_in(path)["laptop"]["models"] == ["chat-small", "big-chat"], "held as the machine says: a plain name"
+
+        # The machine made on demand, one model kept pinned, in one write.
+        answer = http.put("/pool/config/hosts/laptop/models",
+                          json={"residency": "on_demand", "model_residency": {"chat-small": "pinned"}})
+        assert answer.status_code == 200, answer.text
+    laptop = hosts_in(path)["laptop"]
+    assert laptop["residency"] == "on_demand"
+    assert laptop["models"] == [{"name": "chat-small", "residency": "pinned"}, "big-chat"]
+    assert next(h for h in supervisor.config.hosts if h.id == "laptop").residency_of("big-chat") == "on_demand"
+
+
+def test_a_models_residency_is_refused_in_words(pool):
+    supervisor, url, path = pool
+    before = path.read_text()
+    cases = [
+        ("laptop", {"model_residency": {"embedder": "on_demand"}}, 400, "not_held", "not one of 'laptop'"),
+        ("laptop", {"model_residency": {"chat-small": "sometimes"}}, 400, "bad_residency", "pinned"),
+        ("laptop", {"model_residency": {}}, 400, "bad_residency", "on_demand"),
+        ("laptop", {"model_residency": ["chat-small"]}, 400, "bad_residency", "name"),
+        ("laptop", {"models": ["embedder"], "model_residency": {"chat-small": "on_demand"}}, 400, "not_held", "chat-small"),
+    ]
+    with admin(url) as http:
+        for host, body, status, error, words in cases:
+            answer = http.put(f"/pool/config/hosts/{host}/models", json=body)
+            assert answer.status_code == status, (body, answer.text)
+            assert answer.json()["error"] == error and words in answer.json()["detail"], (body, answer.text)
+    assert path.read_text() == before
+
+
+def test_a_model_named_twice_is_written_once_with_its_residency(tmp_path, monkeypatch):
+    """A hand-written list may name a model twice; its residency is written on one entry, which
+    the file takes (found in review)."""
+    monkeypatch.setenv("GPM_TEST_HOSTED_KEY", "not-a-real-key")
+    text = pool_file().replace("models: [chat-small]   # what it holds", "models: [chat-small, chat-small]")
+    supervisor, server, loop, database, path = serve(tmp_path, text)
+    try:
+        with admin(server.base_url) as http:
+            answer = http.put("/pool/config/hosts/laptop/models", json={"model_residency": {"chat-small": "on_demand"}})
+    finally:
+        server.stop()
+        loop.stop()
+        database.close()
+    assert answer.status_code == 200, answer.text
+    assert hosts_in(path)["laptop"]["models"] == [{"name": "chat-small", "residency": "on_demand"}]
+
+
+@pytest.mark.parametrize("pool", [("all", False)], indirect=True)
+def test_a_models_residency_needs_machines_that_name_their_models(pool):
+    supervisor, url, path = pool
+    before = path.read_text()
+    with admin(url) as http:
+        answer = http.put("/pool/config/hosts/laptop/models", json={"model_residency": {"chat-small": "on_demand"}})
+    assert answer.status_code == 400 and answer.json()["error"] == "models_per_host_all", answer.text
+    assert "declared" in answer.json()["detail"]
+    assert path.read_text() == before
+
+
 # --- refused, in words ---
 
 

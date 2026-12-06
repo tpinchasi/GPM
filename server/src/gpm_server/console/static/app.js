@@ -3837,12 +3837,25 @@ function machineModelsPanel(view) {
   const wholeSet = view.edits === "pool_set";
   const remove = (m) => (e) => run(e.target, () => saveHostModels(id, { models: names.filter((n) => n !== m.name) },
     wholeSet ? `Take ${m.name} out of the pool's set?` : `Take ${m.name} off ${id}?`, wholeSet ? "Take it out" : "Take it off"));
+  // Each model pinned or on demand on its own (D272, D278); the machine's residency is the default
+  // for the models that say none. Where every machine holds the whole set, they hold it as the machine says.
+  const heldCell = (m) => {
+    const held = m.residency || view.residency;
+    const other = held === "on_demand" ? "pinned" : "on_demand";
+    const cannot = other === "on_demand" && !view.may_load_on_demand;
+    return el("td", { "data-model-residency": m.name },
+      held === "on_demand" ? "on demand" : "pinned",
+      m.residency_said ? null : el("span", { class: "muted" }, " · as the machine"),
+      wholeSet || !m.build ? null : el("div", {}, el("button", {
+        class: "small",
+        onclick: (e) => run(e.target, () => saveHostModels(id, { model_residency: { [m.name]: other } },
+          other === "on_demand" ? `Hold ${m.name} on demand on ${id}?` : `Pin ${m.name} on ${id}?`,
+          other === "on_demand" ? "Hold it on demand" : "Pin it")),
+        ...(cannot ? { disabled: true, title: `${view.engine} cannot load a model on first use, so its models are pinned` } : {}),
+      }, other === "on_demand" ? "Hold on demand" : "Pin it")));
+  };
   const rows = view.models.map((m) => el("tr", {},
-    el("td", { class: "mono" }, m.name,
-      // Held otherwise than the machine says, by its own entry in the file (D272).
-      m.residency && m.residency !== view.residency
-        ? el("span", { class: "muted", title: "This model's own entry says its residency; the machine's is the default for the others" },
-          m.residency === "on_demand" ? " · on demand" : " · pinned") : null),
+    el("td", { class: "mono" }, m.name),
     el("td", { class: "mono muted" }, buildWords(m.build)),
     el("td", { class: "num" }, sizeWords(m.build && m.build.size_gb)),
     el("td", {}, pill(m.state, MODEL_STATE_PILL[m.state] || "warn"),
@@ -3850,12 +3863,13 @@ function machineModelsPanel(view) {
       m.state === "downloading" && m.total
         ? el("div", { class: "burn" }, el("div", { style: `width:${(Math.min(1, m.completed / m.total) * 100).toFixed(1)}%` }))
         : null),
+    heldCell(m),
     el("td", {}, names.length > 1 || wholeSet
       ? el("button", { class: "small", onclick: remove(m) }, wholeSet ? "Take out of the set" : "Take off")
       : el("span", { class: "muted", title: "A machine holds at least one model: take the host out of service or remove it instead" }, "the only one"))));
   const other = view.residency === "on_demand" ? "pinned" : "on_demand";
   const residency = el("div", { class: "kv" },
-    el("div", { class: "k" }, "residency"),
+    el("div", { class: "k" }, wholeSet ? "residency" : "residency of models that say none"),
     el("div", {}, el("strong", {}, view.residency === "on_demand" ? "on demand" : "pinned"), " ",
       el("button", { class: "small", onclick: (e) => run(e.target, () => saveHostModels(id, { residency: other },
         `Make ${id} ${other === "on_demand" ? "on demand" : "pinned"}?`)),
@@ -3870,7 +3884,7 @@ function machineModelsPanel(view) {
     wholeSet ? el("p", { class: "muted" },
       "Every machine in this pool holds the pool's whole set (pool.models_per_host: all), so this list is the set: a model added here is asked of every machine, and one taken out leaves the pool — every machine, and any hosted API that served it. To give each machine models of its own, set pool.models_per_host to declared and name each machine's models on the Configuration screen.") : null,
     rows.length ? el("table", {},
-      el("thead", {}, el("tr", {}, ...["Model", "Build", "Size", "State", ""].map((h) => el("th", {}, h)))),
+      el("thead", {}, el("tr", {}, ...["Model", "Build", "Size", "State", "Held", ""].map((h) => el("th", {}, h)))),
       el("tbody", {}, rows)) : el("p", { class: "muted" }, "None yet."),
     el("div", { class: "row" },
       el("button", { class: "primary small", onclick: () => hostModelsDialog(view) }, wholeSet ? "Add a model to the set…" : "Add a model…")),
