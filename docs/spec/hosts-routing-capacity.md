@@ -890,16 +890,18 @@ catalog:
   `steps` and `seconds`. The router reads a predict request's model field only and passes `inputs`
   through, as for every trained model: the agent's server checks them, so no slow or per-task work
   is on the request path.
-- **Where it runs: a configured host with an agent, on an Apple-silicon Mac** (S20 stage 2). A host
+- **Where it runs: a configured host with an agent, or a rented machine** (S20 stages 2 and 8). A host
   whose engine is `pytorch` is held to what every engine whose server the agent starts is held to
   (D148): it has an `agent` that manages its models, and is reached on loopback or through a
   `tunnel`. Unlike those, it may be `residency: on_demand` (D219): the agent's server loads a build on its
   first request, within its own fit check, so such a host is routable once its set is on disk (D39).
-  The agent installs the engine from its locked set on an Apple-silicon Mac only (host-agent §2.3);
-  on any other machine it says why in its facts and the host never becomes ready. **Renting for it
-  is refused at load** — a shared lease, an engine's setup or a model profile on `pytorch` — until
-  rented machines carry it (S20 stage 8). The console's **Add model** takes ONNX and container
-  builds; a `pytorch` build is written in the file.
+  The agent installs the engine from its locked set on an Apple-silicon Mac, or on Linux with an
+  NVIDIA card its set runs on (host-agent §2.3, D294); on any other machine it says why in its facts
+  and the host never becomes ready. **A machine is rented for it** as for any engine — a shared
+  lease, an engine's setup or a model profile on `pytorch` — from a plain Python image its agent
+  installs the locked CUDA set on (D2bb), searched for and sized by the one card its server runs on
+  (D2cc, supervisor §6.1). The console's **Add model** takes ONNX and container builds; a `pytorch`
+  build is written in the file.
 - **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
   number of bytes (`memory_bytes` in the *set models* body): what a host of the same platform as
   the machine told — a Mac's (`macos-aarch64-mps`) or Linux with an NVIDIA card's

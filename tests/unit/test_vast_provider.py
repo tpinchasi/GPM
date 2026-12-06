@@ -819,3 +819,40 @@ async def test_the_credit_is_read_but_not_yet_declared_the_accounts_balance():
 async def test_an_answer_without_credit_leaves_the_balance_unknown():
     status = await provider(lambda r: httpx.Response(200, json={"id": 1})).account()
     assert status.credential_valid and status.credit_remaining is None
+
+
+async def test_a_machine_for_one_card_is_asked_for_by_its_cards_capability_and_memory():
+    """D2cc: one card, the card's compute capability (the provider's, a hundred times it) and the
+    machine's memory are asked of the market; CUDA is not — each offer says its driver, which the
+    pool judges, and the provider's own CUDA figure is not asked to agree with it."""
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.read())
+        seen.append(body)
+        return httpx.Response(200, json={"offers": [OFFER] if body["type"] == "bid" else [ON_DEMAND]})
+
+    await provider(handler).search_offers(OfferQuery(max_gpus=1, min_compute_capability="8.0", min_ram_gb=12,
+                                                     min_cuda_version="13.0"))
+    assert seen[0]["num_gpus"] == {"lte": 1}
+    assert seen[0]["compute_cap"] == {"gte": 800}
+    assert seen[0]["cpu_ram"] == {"gte": 12 * 1024}
+    assert not any("cuda" in key for key in seen[0])
+    seen.clear()
+    await provider(handler).search_offers(OfferQuery(min_gpus=2, max_gpus=4, min_compute_capability="7.5"))
+    assert seen[0]["num_gpus"] == {"gte": 2, "lte": 4} and seen[0]["compute_cap"] == {"gte": 750}
+
+
+async def test_an_offer_says_its_cuda_its_cards_capability_and_the_machines_memory():
+    row = {**OFFER, "driver_version": "580.95.05", "cuda_max_good": 13.0, "compute_cap": 860, "cpu_ram": 64512}
+    (offer,) = await provider(market(bid_offers=(row,))).search_offers(OfferQuery())
+    assert (offer.driver_version, offer.cuda_version, offer.compute_capability) == ("580.95.05", "13.0", "8.6")
+    assert offer.ram_gb == pytest.approx(63.0)
+    (unsaid,) = await provider(market()).search_offers(OfferQuery())
+    assert (unsaid.cuda_version, unsaid.compute_capability, unsaid.ram_gb) == (None, None, None)
+    odd = {**OFFER, "cuda_max_good": "n/a", "compute_cap": None, "cpu_ram": 0}
+    (odd_offer,) = await provider(market(bid_offers=(odd,))).search_offers(OfferQuery())
+    assert (odd_offer.cuda_version, odd_offer.compute_capability, odd_offer.ram_gb) == (None, None, None)
+    twelve = {**OFFER, "compute_cap": 1200}
+    (newest,) = await provider(market(bid_offers=(twelve,))).search_offers(OfferQuery())
+    assert newest.compute_capability == "12.0"

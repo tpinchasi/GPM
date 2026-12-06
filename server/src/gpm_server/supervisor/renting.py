@@ -25,9 +25,23 @@ from gpm_agent import volume as model_volume
 
 from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
-from ..config import BiddingConfig, OfferPolicy, PoolConfig, RentedConfig, TransportConfig
+from ..config import (
+    TEXT_TO_VIDEO,
+    BiddingConfig,
+    OfferPolicy,
+    PoolConfig,
+    RentedConfig,
+    TransportConfig,
+)
 from ..deadman import heartbeat_command, onstart_script
-from ..directory import RENTED_PLATFORM, build_memory_gb, machine_platform, record_measurements
+from ..directory import (
+    RENTED_PLATFORM,
+    build_memory_bytes,
+    build_memory_gb,
+    machine_platform,
+    record_measurements,
+    with_memory_figures,
+)
 from ..engines import get_engine
 from ..engines.base import PullResult
 from ..engines.trained import container_start_line, weights_directory
@@ -50,7 +64,7 @@ from ..providers.base import (
     VolumeSpec,
     redacted,
 )
-from ..sizing import Needs, needs_for
+from ..sizing import Needs, clip_memory_gb, needs_for, pytorch_needs_for
 from ..stats import MEASURED_ROWS
 from ..strategies import (
     Demand,
@@ -62,6 +76,7 @@ from ..strategies import (
     decide_ramp,
     decide_rent,
     decide_teardown,
+    driver_below,
     filter_name,
     image_for,
     price_bid,
@@ -443,6 +458,14 @@ def describe_query(query: OfferQuery) -> list[str]:
         said.append(f"card memory ≥ {query.min_gpu_memory_gb:g} GB")
     if query.min_gpus > 1:
         said.append(f"≥ {query.min_gpus} cards")
+    if query.max_gpus is not None:
+        said.append(f"≤ {query.max_gpus} card{'s' if query.max_gpus > 1 else ''}")
+    if query.min_cuda_version is not None:
+        said.append(f"CUDA ≥ {query.min_cuda_version}")
+    if query.min_compute_capability is not None:
+        said.append(f"compute capability ≥ {query.min_compute_capability}")
+    if query.min_ram_gb:
+        said.append(f"machine memory ≥ {query.min_ram_gb:g} GB")
     if query.min_disk_gb:
         said.append(f"disk ≥ {query.min_disk_gb:g} GB")
     if query.max_all_in_hourly is not None:
@@ -1614,8 +1637,60 @@ class Fleet:
     def needs_of(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1
     ) -> Needs:
-        """The least card, cards and disk a machine holding these builds needs (D111, D114)."""
+        """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
+        builds of an engine whose server runs on one card, by that engine's own fit check (D2cc)."""
+        engine = self._engine_named(self.engine_name_for(builds))
+        if getattr(engine, "runs_on_one_card", False):
+            chosen = self._chosen_variants(models, builds)
+            in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
+            return pytorch_needs_for(self.build_sizes(models, builds), self._figures_by_commit(engine.name, chosen),
+                                     in_turns)
         return needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
+
+    def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
+        """What each build was measured to take loaded on a machine of the platform rented (D2aa), in
+        GB, by its commit — the figure its agent is then sent (`with_memory_figures`), so a machine is
+        sized by what its agent is told; None where none was."""
+        found: dict[str, Optional[float]] = {}
+        for model, variant in chosen.items():
+            weights = variant.repositories()
+            revision = getattr(weights[0], "revision", None) if weights else None
+            figure = build_memory_bytes(self.leases.db, engine, variant.tag, revision, None, RENTED_PLATFORM)
+            found[model] = figure / 1e9 if figure else None
+        return found
+
+    def _chosen_variants(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        """The catalog's entry for each build a machine holding these models fetches, by model."""
+        chosen = self.builds_of(models, builds)
+        found: dict[str, Any] = {}
+        for model, tag in chosen.items():
+            entry = self.config.catalog.get(model)
+            variant = next((v for v in entry.variants if v.tag == tag), None) if entry is not None else None
+            if variant is not None:
+                found[model] = variant
+        return found
+
+    def _one_card_floors(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        """What a machine for builds of an engine whose server runs on one card must offer beyond
+        memory and disk (D2cc): that one card, at the CUDA its locked sets are built for and the
+        compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
+        for a clip's builds, the machine's own memory its frames need beside the card. Empty for
+        any other engine."""
+        engine = self._engine_named(self.engine_name_for(builds))
+        if not getattr(engine, "runs_on_one_card", False):
+            return {}
+        chosen = self._chosen_variants(models, builds)
+        capability = engine.min_compute_capability
+        if any(v.dtype == "bfloat16" for v in chosen.values()):
+            capability = engine.bfloat16_compute_capability
+        floors: dict[str, Any] = {"max_gpus": 1, "min_cuda_version": engine.min_cuda_version,
+                                  "min_compute_capability": capability}
+        if any(v.task == TEXT_TO_VIDEO for v in chosen.values()):
+            clips = self.config.pool.videos
+            width, _, height = clips.default_size.partition("x")
+            frames = min(clips.max_frames, clips.max_seconds * clips.fps + 1)
+            floors["min_ram_gb"] = clip_memory_gb(int(width), int(height), frames)
+        return floors
 
     def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
         """What each model's build was seen to take loaded on a machine that held it (D207), or
@@ -1635,13 +1710,25 @@ class Fleet:
         searched for is the disk the host is rented with (D108), so it is raised as one."""
         base = base or self.rented.policy_in_force
         needs = self.needs_of(models, builds, cards_per_copy)
-        raised: dict[str, float] = {}
+        raised: dict[str, Any] = {}
         if needs.card_memory_gb > base.min_gpu_memory_gb:
             raised["min_gpu_memory_gb"] = needs.card_memory_gb
         if needs.disk_gb > base.min_disk_gb:
             raised["min_disk_gb"] = needs.disk_gb
         if cards_per_copy > base.gpus_multiple_of:
             raised["gpus_multiple_of"] = cards_per_copy
+        # An engine on one card (D2cc): its floors, each raised where the operator's is lower — and
+        # the cards held to one, whatever the operator allowed.
+        for key, floor in self._one_card_floors(models, builds).items():
+            said = getattr(base, key)
+            if key == "max_gpus":
+                if said is None or said > floor:
+                    raised[key] = floor
+            elif key == "min_ram_gb":
+                if floor > said:
+                    raised[key] = floor
+            elif said is None or driver_below(said, floor) is True:
+                raised[key] = floor
         return base.model_copy(update=raised) if raised else base
 
     @property
@@ -2100,8 +2187,11 @@ class Fleet:
                 engine_port=self.port_of(host),
                 engine=self.engine_of(host).name,
                 # Where the agent fetches to, for an engine that does not fetch for itself —
-                # the same directory its start command reads (D97).
-                models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place) else None,
+                # the same directory its start command reads (D97) — or one whose builds go on the
+                # disk the machine was sized for, not its agent's own default (D2cc).
+                models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place
+                                                     or getattr(self.engine_of(host), "fetches_into_models_dir", False))
+                else None,
                 # An engine its agent installs from the locked set it carries (ONNX Runtime, S15).
                 installs_engine=bool(getattr(self.engine_of(host), "installed_by_agent", False)),
                 hub_token=hub_token,
@@ -2969,6 +3059,13 @@ class Fleet:
             # for, started as soon as it is in, since nothing runs there yet to drain.
             await agents.set_engine_version(host.agent, "latest", transport=self._agent_transport)
         specs = self.config.trained_build_specs(tags)
+        if specs:
+            # A `pytorch` build's memory, as measured on a machine like this one (D2aa) — the figure it
+            # was rented by (D2cc) — or estimated; the platform the machine says, until it has said,
+            # the one rented.
+            sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
+            specs = with_memory_figures(self.leases.db, specs, sizes,
+                                        machine_platform(host.agent_facts) or RENTED_PLATFORM)
         report = None
         for attempt in range(self.agent_hold_attempts):
             if attempt:
@@ -5034,6 +5131,9 @@ class Fleet:
                 # Armed before anything else runs, and carrying no account credential.
                 onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
+                # Placed on a host at the CUDA the offer was searched at (D2cc), where the provider
+                # places by it: the offer said it on that word.
+                min_cuda_version=policy.min_cuda_version,
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).
@@ -5965,6 +6065,10 @@ class Fleet:
             avoid_machines=tuple(policy.avoid_machines),
             interruptible=bids,
             on_demand=fixed,
+            max_gpus=policy.max_gpus,
+            min_compute_capability=policy.min_compute_capability,
+            min_cuda_version=policy.min_cuda_version,
+            min_ram_gb=policy.min_ram_gb,
         )
 
     # --- the provider's daily search quota (D121) ---

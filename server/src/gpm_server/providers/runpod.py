@@ -97,6 +97,21 @@ _NO_CAPACITY = re.compile(
 )
 
 
+def _version_key(version: Any) -> tuple[int, ...]:
+    """A "major.minor" version as numbers, compared numerically as the provider compares them; ()
+    where it is not one."""
+    found = re.findall(r"\d+", str(version or ""))
+    return tuple(int(n) for n in found) if found else ()
+
+
+def _version_at_least(version: Any, least: str) -> bool:
+    got, want = _version_key(version), _version_key(least)
+    if not got:
+        return False
+    width = max(len(got), len(want))
+    return got + (0,) * (width - len(got)) >= want + (0,) * (width - len(want))
+
+
 def _problem(response: httpx.Response) -> str:
     """An RFC 9457 problem's own words: its `detail`, with each validation failure listed."""
     try:
@@ -369,14 +384,18 @@ class RunPodProvider:
         if not query.on_demand:
             return []  # nothing here can be bid for
         gpus = max(1, int(query.min_gpus))
+        if query.max_gpus is not None and gpus > query.max_gpus:
+            return []
+        params: dict[str, Any] = {"include": "AVAILABILITY", "product": "POD", "count": gpus}
+        if query.min_cuda_version is not None:
+            # Stock and price scoped to hosts whose CUDA is this or later (D2cc): the pod is then
+            # created held to it (`gpu.minCudaVersion`), so each offer can say it.
+            params["minCudaVersion"] = query.min_cuda_version
         answers: list[tuple[str, list[Any]]] = []
         for cloud in self.clouds:
             if query.verified_only and cloud != "SECURE":
                 continue
-            payload = await self._call(
-                "GET", "/catalog/gpus",
-                params={"include": "AVAILABILITY", "product": "POD", "cloud": cloud, "count": gpus},
-            )
+            payload = await self._call("GET", "/catalog/gpus", params={**params, "cloud": cloud})
             rows = payload.get("gpus") if isinstance(payload, dict) else None
             if not isinstance(rows, list):
                 raise ProviderUnavailable("GET /catalog/gpus: the answer carries no `gpus` list")
@@ -452,6 +471,11 @@ class RunPodProvider:
         machine = f"{cloud}:{gpu_id}:{gpus}"
         if machine in query.avoid_machines:
             return None
+        cuda = None
+        if query.min_cuda_version is not None:
+            cuda = self._least_cuda(row, query.min_cuda_version)
+            if cuda is None:
+                return None  # none of this type free now on a host that new
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
         all_in = price * gpus + storage
@@ -475,8 +499,10 @@ class RunPodProvider:
             # "No fees for data ingress or egress" (pricing and billing pages).
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
-            # The catalog reports CUDA versions per GPU type (in `raw`), not a driver.
+            # The catalog reports CUDA versions per GPU type (in `raw`), not a driver. Where the
+            # search asked for a least CUDA, the least the pod would be placed at (D2cc).
             driver_version=None,
+            cuda_version=cuda,
             reliability=self.assumed_reliability,
             # Secure cloud is the provider's own data-centre hardware; community is hosted by
             # others. Read as "verified" — an interpretation, so it is said to be assumed.
@@ -489,6 +515,19 @@ class RunPodProvider:
             volume_per_gb_hourly=_NETWORK_VOLUME_PER_GB_MONTH / _HOURS_PER_MONTH if secure else None,
             raw=row,
         )
+
+    @staticmethod
+    def _least_cuda(row: dict[str, Any], least: str) -> Optional[str]:
+        """The least CUDA version, `least` or later, this GPU type is free on now — from the catalog's
+        `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D2cc). A row
+        that lists none is taken at `least`: its stock was scoped to it, and the pod is created held
+        to it, so it lands on such a host or not at all."""
+        listed = row.get("cudaVersions")
+        if not isinstance(listed, list):
+            return least
+        found = [str(v.get("version")) for v in listed
+                 if isinstance(v, dict) and v.get("available") and _version_at_least(v.get("version"), least)]
+        return min(found, key=_version_key) if found else None
 
     # --- creating ---
 
@@ -644,6 +683,9 @@ class RunPodProvider:
             "disk": container_gb,
             "ports": ports,
         }
+        if spec.min_cuda_version is not None:
+            # Placed only on a host whose CUDA is this or later (D2cc), as the offer was scoped.
+            body["gpu"]["minCudaVersion"] = spec.min_cuda_version
         if network is not None:
             volume_id, mount, where = network
             body["mounts"] = {"network": [{"volumeId": volume_id, "path": mount}]}

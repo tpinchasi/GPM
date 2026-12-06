@@ -29,7 +29,6 @@ from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_h
 from ..config import (
     AUTO_ENGINE,
     AUTO_ENGINES,
-    PYTORCH_ENGINE,
     AgentConfig,
     ConfigError,
     HostConfig,
@@ -39,7 +38,7 @@ from ..config import (
 )
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
-from ..directory import Directory, build_memory_bytes, machine_platform, record_measurements
+from ..directory import Directory, machine_platform, record_measurements, with_memory_figures
 from ..engines import Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
@@ -1296,24 +1295,10 @@ class Supervisor:
 
     def with_memory_figures(self, specs: dict[str, dict[str, Any]],
                             platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
-        """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
-        (D215 (2)): measured by its commit where a host of the same `platform` — the machine's
-        being told — has held it (D2aa), else D207's estimate where its size is known. None known,
-        none sent: the agent estimates from its files by the same rule."""
+        """Each `pytorch` build's declarations with the memory it needs loaded (D215 (2)), for a
+        machine of `platform` (D2aa): `directory.with_memory_figures`."""
         sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
-        for tag, said in specs.items():
-            if said.get("engine") != PYTORCH_ENGINE:
-                continue
-            weights = said.get("weights") or []
-            revision = weights[0].get("revision") if weights and isinstance(weights[0], dict) else None
-            try:
-                figure = build_memory_bytes(self.db, PYTORCH_ENGINE, tag, revision, sizes.get(tag), platform)
-            except Exception:  # noqa: BLE001 — a figure not read is one not sent; the agent estimates
-                log.exception("the memory %s needs could not be read", tag)
-                figure = None
-            if figure:
-                said["memory_bytes"] = figure
-        return specs
+        return with_memory_figures(self.db, specs, sizes, platform)
 
     # --- files uploaded to the pool, sent to the hosts that hold them (D182) ---
 

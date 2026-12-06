@@ -1163,3 +1163,62 @@ async def test_a_registry_answer_that_is_not_json_is_a_provider_error():
     with pytest.raises(ProviderError, match="gave no id"):
         await provider(handler).create(await an_offer(min_gpus=1), SPEC, None,
                                        registry_login=RegistryLogin("ghcr.io", "me", "x", key="k" * 20))
+
+
+# --- a least CUDA version (D2cc) ---
+
+
+def cuda_row(gpu_id, versions, **more):
+    return {**row(gpu_id=gpu_id, name=gpu_id, community=False, **more),
+            "cudaVersions": [{"available": free, "version": version} for version, free in versions]}
+
+
+async def test_a_search_at_a_least_cuda_scopes_the_catalog_and_says_the_least_each_type_is_free_at():
+    seen = []
+    rows = [cuda_row("newer", [("12.8", True), ("13.0", False), ("13.2", True)]),
+            cuda_row("older", [("12.4", True), ("13.0", False)]),
+            cuda_row("unlisted", [])]
+    del rows[2]["cudaVersions"]
+    offers = await provider(catalog(*rows, seen=seen)).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_cuda_version="13.0"))
+    assert all(r.url.params["minCudaVersion"] == "13.0" for r in seen)
+    found = {o.offer_id.split(":")[1]: o.cuda_version for o in offers}
+    # Free only on hosts older than asked: no offer. Listing none: taken at what the stock was
+    # scoped to, the pod being created held to it.
+    assert found == {"newer": "13.2", "unlisted": "13.0"}
+    assert all(o.driver_version is None for o in offers)
+
+
+async def test_the_real_catalogs_cuda_versions_are_read():
+    offers = await provider(catalog()).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_cuda_version="13.0"))
+    found = {o.offer_id: o.cuda_version for o in offers}
+    assert found["SECURE:NVIDIA GeForce RTX 4090:1"] == "13.0"
+    assert all(tuple(map(int, v.split("."))) >= (13, 0) for v in found.values())
+    rows = {r["id"]: r for r in CATALOG["gpus"]}
+    for offer_id in found:
+        listed = rows[offer_id.split(":")[1]].get("cudaVersions")
+        assert listed is None or any(v["available"] and v["version"] == found[offer_id] for v in listed)
+
+
+async def test_a_search_without_a_least_cuda_asks_and_says_none():
+    seen = []
+    offers = await provider(catalog(cuda_row("newer", [("13.2", True)]), seen=seen)).search_offers(ON_DEMAND)
+    assert all("minCudaVersion" not in r.url.params for r in seen)
+    assert [o.cuda_version for o in offers] == [None], "an offer that says nothing of its driver is refused for CUDA"
+
+
+async def test_a_search_for_one_card_at_most_never_asks_for_more():
+    seen = []
+    assert await provider(catalog(seen=seen)).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_gpus=2, max_gpus=1)) == []
+    assert seen == []
+
+
+async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at():
+    api = Api()
+    await provider(api).create(await an_offer(), dataclasses.replace(SPEC, min_cuda_version="13.0"), None)
+    assert api.body("POST", "/v2/pods")["gpu"] == {"id": "NVIDIA Test 1", "count": 1, "minCudaVersion": "13.0"}
+    api = Api()
+    await provider(api).create(await an_offer(), SPEC, None)
+    assert "minCudaVersion" not in api.body("POST", "/v2/pods")["gpu"]

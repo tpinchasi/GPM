@@ -440,6 +440,19 @@ hosted` host and catalog builds.
   locked set it carries, and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — and reads what the server loaded from the agent, as for whisper.cpp.
+- **A `pytorch` build** (D2bb, D2cc) rents the same way from the same plain Python image, by default:
+  its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
+  machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
+  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds. The machine is
+  searched for with one card, at CUDA 13 and the card's compute capability (supervisor §6.1), which
+  each provider says its own way: **Vast** reports each machine's driver, which the pool judges, and
+  its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
+  `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
+  (`minCudaVersion`), keeps a GPU type only where one of its `cudaVersions` at or above it is in
+  stock, says the least in the offer (`cuda_version`), and creates the pod held to it
+  (`gpu.minCudaVersion`, from `InstanceSpec.min_cuda_version`). A provider whose offers say neither a
+  driver nor a CUDA version — Verda's, whose machines boot an image of its own choosing — has every
+  offer refused for these builds, in the same words each search.
 - **A container build** rents with `rented.engine: container` and its one model in `rented.models`
   (D183): the machine is the build's image, started by the build's `start` (an argument list) after
   the dead-man timer, on the build's `port`; no agent is put on it, and it is ready when

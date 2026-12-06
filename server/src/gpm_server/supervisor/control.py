@@ -82,7 +82,6 @@ from ..hubbuilds import HubUnavailable, valid_search
 from ..keys import verify
 from ..ledger import LeaseRefused
 from ..pytorch_builds import tasks as pytorch_tasks
-from ..sizing import needs_for
 from ..translate import OPENAI_VOICES
 from . import agents
 from .service import Supervisor
@@ -703,7 +702,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         for name, models in rented.model_profiles.items():
             sizes = fleet.build_sizes(list(models), models) if fleet is not None else {}
             cards = rented.cards_per_copy(name)
-            needs = needs_for(sizes, cards, fleet.build_memory(list(models), models)) if fleet is not None else None
+            # The rule of the engine the profile runs (D2cc): one card and its reserve for `pytorch`.
+            needs = fleet.needs_of(list(models), models, cards) if fleet is not None else None
             view.append({
                 "name": name,
                 "rented": name in rented.rent_profiles,

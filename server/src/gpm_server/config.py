@@ -159,10 +159,6 @@ TEXT_TO_VIDEO = "text-to-video"
 #: translation (D268, D269) — never on `predict`, so no app names a voice sample (D268).
 TEXT_TO_SPEECH = "text-to-speech"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
-#: Why no rented machine runs `pytorch` builds in this release: the agent's server runs on a
-#: machine its owner set up, an Apple-silicon Mac so far (D216, S20 stage 2).
-PYTORCH_NOT_RENTED_YET = ("the agent's PyTorch server runs on a machine its owner set up — an Apple-silicon Mac, in "
-                          "this release — and rented machines for it come in a later release (D216)")
 
 
 def cloud_tag(tag: str) -> bool:
@@ -1600,6 +1596,18 @@ class WorkloadsConfig(BaseModel):
         return self
 
 
+#: The least NVIDIA driver that runs each CUDA major, by NVIDIA's minor-version compatibility: any
+#: 12.x on 525.60.13 or later, any 13.x on 580.65.06 or later — the drivers released with 12.0 and
+#: 13.0 (D2cc). The table the lock tools write each set's `driver_floor` from (`tools/vllm-lock`
+#: `DRIVER_FLOORS`), held equal to the agent's pytorch sets by a test.
+CUDA_DRIVER_FLOORS = {12: "525.60.13", 13: "580.65.06"}
+
+
+def cuda_major(version: str) -> int:
+    """The major of a "major.minor" CUDA version."""
+    return int(str(version).split(".", 1)[0])
+
+
 class OfferPolicy(BaseModel):
     """Hard filters on the market. Never relaxed unattended (supervisor.md §6.1)."""
 
@@ -1632,11 +1640,37 @@ class OfferPolicy(BaseModel):
     #: accelerator's price. Seen live: an A100-80GB on driver 535 under an image wanting
     #: 550, which loaded a 26B model at 100% CPU and was given up 30 minutes later.
     min_driver_version: Optional[str] = None
+    #: The least CUDA version, "major.minor", the machine's driver must run (D2cc): a driver the
+    #: offer reports is held to the least driver of that CUDA major (`CUDA_DRIVER_FLOORS`); a
+    #: machine whose driver is not reported, to the CUDA version its offer says it runs; one that
+    #: says neither is refused. Raised to 13.0 for a machine bought for `pytorch` builds, whose
+    #: locked sets are built for CUDA 13.
+    min_cuda_version: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d{1,2}$")
+    #: The least compute capability, "major.minor", of a card whose offer says it (D2cc): below it
+    #: the engine's libraries carry no code for the card. Raised to the agent's sets' floor for a
+    #: machine bought for `pytorch` builds, and to 8.0 where one of them is in bfloat16.
+    min_compute_capability: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d$")
+    #: The most cards a machine may have (D2cc). Set to 1 for a machine bought for `pytorch` builds,
+    #: whose server runs on one card (D295): another would be paid for and never used.
+    max_gpus: Optional[int] = Field(default=None, ge=1)
+    #: The least memory of the machine's own, in GB, where its offer says it (D2cc): what a clip's
+    #: frames need beside the card's (D262), with the agent's margin.
+    min_ram_gb: float = Field(default=0.0, ge=0)
     verified_only: bool = True
     avoid_machines: list[str] = Field(default_factory=list)
     #: Hardware names to refuse by substring, case-insensitive — a mining card passes every
     #: numeric filter and will not run the engine.
     exclude_hardware: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _a_machine_can_pass(self) -> "OfferPolicy":
+        if self.max_gpus is not None and self.max_gpus < self.gpus_multiple_of:
+            raise ValueError(f"max_gpus ({self.max_gpus}) is below gpus_multiple_of ({self.gpus_multiple_of}): "
+                             "no machine could pass both")
+        if self.min_cuda_version is not None and cuda_major(self.min_cuda_version) not in CUDA_DRIVER_FLOORS:
+            raise ValueError(f"min_cuda_version {self.min_cuda_version!r}: the pool knows the least driver of CUDA "
+                             f"{', '.join(str(m) for m in sorted(CUDA_DRIVER_FLOORS))} only")
+        return self
 
 
 class ScaleConfig(BaseModel):
@@ -2404,7 +2438,6 @@ class PoolConfig(BaseModel):
         self._copy_fits_the_preparing_window()
         self._builds_serve_what_their_engine_can()
         self._agent_managed_engines_are_well_placed()
-        self._no_rented_machine_runs_pytorch_yet()
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
         self._rented_images_carry_what_builds_need()
@@ -2938,8 +2971,6 @@ class PoolConfig(BaseModel):
             return "`auto` is chosen by a configured host's own agent, and a rented machine's engine comes with its image"
         if engine in HOSTED_ENGINES:
             return "it is a hosted API, which no machine runs"
-        if engine == PYTORCH_ENGINE:
-            return PYTORCH_NOT_RENTED_YET
         from .engines import EngineNotFound, get_engine
 
         try:
@@ -3658,22 +3689,6 @@ class PoolConfig(BaseModel):
                         "differently; a file is served one way — give both the same declarations, or one of them its own file"
                     )
                 seen.setdefault(variant.tag, (name, said))
-
-    def _no_rented_machine_runs_pytorch_yet(self) -> None:
-        """A configured host runs `pytorch` with its agent (D216: the agent's own server, held to
-        the engine's rules as every agent-run engine is, `_agent_managed_engines_are_well_placed`;
-        an agent on a machine with no set for it says so in its facts). Renting for it is refused,
-        not left waiting or billing, until rented machines carry it."""
-        if self.rented is None:
-            return
-        # Every way a rented machine could be on it: the shared lease's engine, an engine's setup,
-        # and any profile — rented by the shared lease or named by a workload (D211, D212).
-        where = {"rented.engine": self.rented_engine(),
-                 **{f"rented.engine_setup.{e}": e for e in self.rented.engine_setup},
-                 **{f"rented.model_profiles.{p}": self.profile_engine(p) for p in self.rented.model_profiles}}
-        for said, engine in where.items():
-            if engine == PYTORCH_ENGINE:
-                raise ValueError(f"{said} rents machines on pytorch: {PYTORCH_NOT_RENTED_YET}")
 
     def _containers_only_where_enabled(self) -> None:
         """A container build runs its image's code on a machine: none is catalogued while

@@ -1,0 +1,364 @@
+"""A rented machine for `pytorch` builds (S20 stage 8, D2bb, D2cc): searched for at CUDA 13, its
+card's compute capability and one card; sized by the card its server runs on — each build's figure
+as measured on such a machine, never a Mac's, and a 1 GB reserve — with the disk for the agent's
+PyTorch environment; started from a plain Python image; its agent installing PyTorch's locked set,
+fetching into the models directory, given the hub's read token, and told each build's memory.
+
+The fake provider and the real fleet, supervisor and router; the machine's agent is a stand-in.
+Nothing here spends money or needs a card."""
+
+import json
+import math
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes.harness import EngineSpec, pool_harness
+from gpm_server.config import CUDA_DRIVER_FLOORS, OfferPolicy, PoolConfig
+from gpm_server.db import Database
+from gpm_server.directory import record_measurements
+from gpm_server.engines.trained import PytorchEngine
+from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
+from gpm_server.providers import FakeProvider, default_offer
+from gpm_server.sizing import (
+    CARD_RESERVE_GB,
+    CLIP_BYTES_A_PIXEL,
+    HOST_MARGIN_SHARE,
+    LEAST_HOST_MARGIN_GB,
+    PYTORCH_ENVIRONMENT_GB,
+    clip_memory_gb,
+    memory_estimate_bytes,
+    pytorch_needs_for,
+)
+from gpm_server.strategies import rank_offers, reject_reasons
+from gpm_server.supervisor import hostagent
+from gpm_server.supervisor.renting import Fleet
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+DRAWER = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype": "float16", "size_gb": 10.0,
+          "weights": {"hub": "owner/drawing-model", "revision": COMMIT}}
+CLIPPER = {**DRAWER, "tag": "clipper", "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_gb": 30.0}
+IMAGE = "python:3.12.16-slim-bookworm"
+MAC, CUDA = "macos-aarch64-mps", "linux-x86_64-cuda"
+AGENT_KEY = "gpmg_" + "e" * 64
+TOKEN = "hf_not_a_real_read_token"
+
+
+def config(build=DRAWER, **rented):
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["drawing"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"drawing": {"variants": [build]}},
+        "hosts": [],
+        "rented": {"provider": "fake", "engine": "pytorch", "workers": 1, "models": ["drawing"],
+                   "bidding": {"premium": 0.02}, "scale": {"scale_up_after_s": 0},
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}, **rented},
+    })
+
+
+def card(offer_id, **said):
+    """A one-card machine that passes everything a pytorch machine is searched for, but what is said."""
+    base = dict(gpu_memory_gb=48.0, disk_gb=200.0, driver_version="580.95.05", compute_capability="8.6", ram_gb=64.0)
+    return default_offer(offer_id, f"m-{offer_id}", **{**base, **said})
+
+
+@pytest.fixture
+def make_fleet(tmp_path):
+    databases = []
+
+    def build(cfg, offers):
+        database = Database(tmp_path / f"gpm{len(databases)}.sqlite3")
+        databases.append(database)
+        return Fleet(cfg, cfg.rented, FakeProvider(offers=offers), LeaseStore(database), EventLog(database),
+                     SpendLedger(database))
+
+    yield build
+    for database in databases:
+        database.close()
+
+
+def measure(database, memory_bytes, platform, digest=COMMIT):
+    engine = {"name": "pytorch", "answers": True,
+              "models_on_disk": [{"tag": "drawer", "size_bytes": 10 * 10**9, "digest": digest}],
+              "models_loaded_sizes": [{"tag": "drawer", "digest": digest, "size_bytes": memory_bytes}]}
+    record_measurements(database, engine, "a-host", platform)
+
+
+# --- the search ---
+
+
+def test_a_pytorch_machine_is_searched_for_at_cuda_13_its_cards_capability_and_one_card(make_fleet):
+    fleet = make_fleet(config(), [])
+    policy = fleet.next_host_policy()
+    assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability) == (1, "13.0", "7.5")
+    assert policy.min_ram_gb == 0, "no clip's frames to hold beside the card"
+    estimate = memory_estimate_bytes(10e9) / 1e9
+    assert policy.min_gpu_memory_gb == math.ceil(estimate + CARD_RESERVE_GB) == 16
+    assert policy.min_disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+
+    clips = make_fleet(config(CLIPPER), []).next_host_policy()
+    assert clips.min_compute_capability == "8.0", "a bfloat16 build needs a card with bfloat16 of its own (D295)"
+    assert clips.min_gpu_memory_gb == math.ceil(30.0 + CARD_RESERVE_GB), "a clip's build by its figure in turns (D290)"
+    assert clips.min_ram_gb == clip_memory_gb(832, 480, 241) == math.ceil(832 * 480 * 241 * 32 / 1e9 + 4)
+
+
+def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fleet):
+    fleet = make_fleet(config(), [])
+    stricter = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, min_cuda_version="13.2",
+                           min_compute_capability="8.9", min_ram_gb=128)
+    assert fleet.next_host_policy(stricter).model_dump(include={"min_cuda_version", "min_compute_capability",
+                                                                 "min_ram_gb", "max_gpus"}) == {
+        "min_cuda_version": "13.2", "min_compute_capability": "8.9", "min_ram_gb": 128, "max_gpus": 1}
+    looser = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, min_cuda_version="12.4", max_gpus=8)
+    raised = fleet.next_host_policy(looser)
+    assert (raised.min_cuda_version, raised.max_gpus) == ("13.0", 1)
+
+
+def test_another_engines_search_is_left_as_it_was(make_fleet):
+    cfg = PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
+        "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1,
+                                "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}},
+    })
+    policy = make_fleet(cfg, []).next_host_policy()
+    assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb) == (
+        None, None, None, 0)
+
+
+@pytest.mark.parametrize(("offer", "filter_name"), [
+    (card("two", gpus=2), "cards"),
+    (card("old-driver", driver_version="550.144.03"), "cuda"),
+    (card("old-card", compute_capability="7.0"), "compute capability"),
+    (card("silent", driver_version=None), "cuda"),
+    (card("cuda-12", driver_version=None, cuda_version="12.8"), "cuda"),
+])
+def test_a_machine_that_cannot_run_the_engine_is_refused_by_name(make_fleet, offer, filter_name):
+    policy = make_fleet(config(), []).next_host_policy()
+    reasons = reject_reasons(offer, policy)
+    assert [r.split(":")[0] for r in reasons] == [filter_name], reasons
+
+
+def test_a_machine_saying_neither_its_driver_nor_its_cuda_is_refused_in_fixed_words():
+    """A provider whose offers say neither — one that boots its own image, of a driver it does not
+    report — is never rented for these builds: every offer refused, the reason the same each time."""
+    policy = OfferPolicy(min_cuda_version="13.0")
+    (reason,) = reject_reasons(default_offer(), policy)
+    assert reason == "cuda: this machine says neither its driver nor the CUDA it runs, and CUDA 13.0 is required"
+
+
+def test_a_driver_is_judged_by_nvidias_floor_and_a_cuda_figure_only_where_there_is_no_driver():
+    policy = OfferPolicy(min_cuda_version="13.0")
+    assert reject_reasons(card("ok", driver_version="580.65.06"), policy) == []
+    assert reject_reasons(card("under", driver_version="580.65.05"), policy)
+    # The driver decides where it is reported, whatever the provider's own CUDA figure says.
+    assert reject_reasons(card("driver", driver_version="590.44.01", cuda_version="12.8"), policy) == []
+    assert reject_reasons(card("placed", driver_version=None, cuda_version="13.0"), policy) == []
+    assert reject_reasons(card("placed-later", driver_version=None, cuda_version="13.2"), policy) == []
+
+
+def test_capability_and_memory_are_judged_only_where_the_offer_says_them():
+    policy = OfferPolicy(min_compute_capability="8.0", min_ram_gb=32)
+    assert reject_reasons(card("unsaid", compute_capability=None, ram_gb=None), policy) == []
+    assert [r.split(":")[0] for r in reject_reasons(card("small", ram_gb=16.0), policy)] == ["machine memory"]
+    assert reject_reasons(card("newer", compute_capability="12.0"), policy) == [], "compared as numbers"
+
+
+def test_a_policy_no_machine_could_pass_is_refused_and_an_unknown_cuda_too():
+    with pytest.raises(ValueError, match="no machine could pass both"):
+        OfferPolicy(max_gpus=1, gpus_multiple_of=2)
+    with pytest.raises(ValueError, match="least driver of CUDA 12, 13 only"):
+        OfferPolicy(min_cuda_version="11.8")
+    with pytest.raises(ValueError):
+        OfferPolicy(min_compute_capability="eight")
+
+
+async def test_the_machine_rented_is_the_one_that_can_run_it_and_placed_at_cuda_13(make_fleet):
+    cheap = dict(min_bid_hourly=0.05)
+    offers = [card("two", gpus=2, **cheap), card("old-driver", driver_version="550.144.03", **cheap),
+              card("old-card", compute_capability="7.0", **cheap), card("silent", driver_version=None, **cheap),
+              card("good", min_bid_hourly=0.20), card("placed", driver_version=None, cuda_version="13.0",
+                                                     min_bid_hourly=0.40)]
+    fleet = make_fleet(config(), offers)
+    ranked, rejected = rank_offers(offers, fleet.next_host_policy(), fleet.rented.bidding, 4.0, 10.0)
+    assert [o.offer_id for o, _ in ranked] == ["good", "placed"]
+    assert set(rejected) == {"old-driver", "old-card", "silent", "two"}
+
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    host = await fleet.rent_one(lease, [])
+    assert host.offer.offer_id == "good"
+    spec = fleet.provider.instances[host.instance.instance_id].spec
+    assert spec.image == IMAGE
+    assert spec.min_cuda_version == "13.0", "a provider that places by CUDA is held to it"
+    assert spec.disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+
+
+# --- sizing by the platform rented ---
+
+
+def test_a_macs_figure_never_sizes_a_rented_card_and_one_measured_on_a_card_does(make_fleet):
+    fleet = make_fleet(config(), [])
+    measure(fleet.leases.db, 30 * 10**9, MAC)
+    assert fleet.next_host_policy().min_gpu_memory_gb == 16, "still D207's estimate"
+    measure(fleet.leases.db, 12 * 10**9, CUDA)
+    assert fleet.next_host_policy().min_gpu_memory_gb == math.ceil(12 + CARD_RESERVE_GB)
+
+
+def test_a_figure_measured_for_another_commit_does_not_size_this_one(make_fleet):
+    fleet = make_fleet(config(), [])
+    measure(fleet.leases.db, 40 * 10**9, CUDA, digest="f" * 40)
+    assert fleet.next_host_policy().min_gpu_memory_gb == 16
+
+
+def test_the_card_holds_every_build_at_once_and_the_disk_the_environment():
+    needs = pytorch_needs_for({"a": 10.0, "b": 4.0}, {"a": 12.0}, {"b": 2.0})
+    assert needs.card_memory_gb == math.ceil(12.0 + 2.0 + CARD_RESERVE_GB)
+    assert needs.disk_gb == math.ceil(14 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+    assert needs.cards_per_copy == 1
+    unknown = pytorch_needs_for({"a": None})
+    assert (unknown.card_memory_gb, unknown.unknown) == (0.0, ["a"])
+    assert unknown.disk_gb == math.ceil(10 + PYTORCH_ENVIRONMENT_GB), "the environment, whatever the weights"
+
+
+# --- held equal to the agent's own figures ---
+
+
+def test_the_pools_figures_are_the_agents():
+    from gpm_agent import pytorch_engine, pytorch_install, pytorch_server, vllm_install
+
+    assert CARD_RESERVE_GB * 1e9 == pytorch_engine.CARD_RESERVE
+    assert CLIP_BYTES_A_PIXEL == pytorch_server.CLIP_BYTES_A_PIXEL
+    assert HOST_MARGIN_SHARE == pytorch_server.HOST_MARGIN_SHARE
+    assert LEAST_HOST_MARGIN_GB * 1e9 == pytorch_server.LEAST_HOST_MARGIN
+    assert tuple(int(n) for n in PytorchEngine.bfloat16_compute_capability.split(".")) \
+        == pytorch_engine.BFLOAT16_CAPABILITY
+    linux = [s for s in pytorch_install.load_sets() if s.system == "linux" and s.platform == "x86_64"]
+    newest = max(s.release for s in linux)
+    for found in (s for s in linux if s.release == newest):
+        major = int(found.cuda_runtime.split(".")[0])
+        assert PytorchEngine.min_cuda_version == f"{major}.0"
+        assert CUDA_DRIVER_FLOORS[major] == found.driver_floor
+        assert PytorchEngine.min_compute_capability == found.min_capability
+        assert PYTORCH_ENVIRONMENT_GB * 1e9 >= found.size_bytes * vllm_install.UNPACKED_MARGIN
+        assert found.python in ("3.11", "3.12", "3.13", "3.14") and found.glibc <= "2.36"
+    assert IMAGE.startswith("python:3.12.") and "bookworm" in IMAGE, "Debian 12: glibc 2.36, a Python a set is for"
+
+
+# --- the machine, through its agent ---
+
+
+class MachineAgent:
+    """What the pool hears from the rented machine's agent."""
+
+    def __init__(self, server):
+        self.server = server
+        self.asked: list[tuple[str, dict]] = []
+        self.loaded: list[str] = []
+        self.transport = httpx.MockTransport(self.answer)
+
+    def answer(self, request):
+        body = json.loads(request.content) if request.content else None
+        self.asked.append((request.url.path, body))
+        if request.url.path.endswith("/facts"):
+            return httpx.Response(200, json={"agent": {"version": "t", "protocol": "1"}, "os": "Linux", "arch": "x86_64",
+                                             "capabilities": ["cuda"], "engine": {"name": "pytorch", "answers": bool(self.loaded),
+                                                                                  "models_loaded": self.loaded}})
+        if request.url.path.endswith("/engine/version"):
+            return httpx.Response(200, json={"allowed": True, "running": "2.15.0.3"})
+        if request.url.path.endswith("/models"):
+            self.server.start(body["tags"])
+            self.loaded = list(body["tags"])
+            return httpx.Response(200, json={"engine_answers": True, "models": [
+                {"tag": t, "on_disk": True, "loaded": True, "size_bytes": 1000} for t in body["tags"]], "surplus": []})
+        return httpx.Response(404)
+
+
+def test_a_rented_machine_is_bought_for_a_pytorch_build_and_serves_it(monkeypatch):
+    offer = card("o-1")
+    with pool_harness(
+        [EngineSpec(id="mac", resident={"chatter:7b"})],
+        host_overrides={"mac": {"models": ["chatter"]}},
+        rentable=[EngineSpec(id="market-1", resident=set(), engine="pytorch")],
+        model_set=["drawing", "chatter"],
+        catalog={"drawing": {"variants": [DRAWER]}, "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        rented={"provider": "fake", "engine": "pytorch", "workers": 2, "models": ["drawing"],
+                "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.60}, "bidding": {"premium": 0.02},
+                "scale": {"scale_up_after_s": 0}, "teardown": {"idle_minutes": 10}},
+        pool_settings={"models_per_host": "declared"},
+    ) as pool:
+        fleet = pool.supervisor.fleet
+        fleet.provider.offers = [offer]
+        assert pool.supervisor.config.rented_image() == IMAGE
+        measure(fleet.leases.db, 30 * 10**9, MAC)
+        measure(fleet.leases.db, 12 * 10**9, CUDA)
+        server = pool.rentable["market-1"].fake
+        agent = MachineAgent(server)
+        fleet._agent_transport = agent.transport
+        fleet.agent_hold_retry_s = 0.01
+        fleet.hub_read_token = lambda: TOKEN
+        given: list[dict] = []
+
+        async def install(**kwargs):
+            given.append(kwargs)
+            return AGENT_KEY
+
+        async def forward(*_):
+            return "http://agent-market-1"
+
+        monkeypatch.setattr(hostagent, "install", install)
+        monkeypatch.setattr(fleet, "_open_agent_tunnel", forward)
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            pool.reprobe()
+            live = [h for h in fleet.hosts.values() if not h.released]
+            if live and all(h.state == "ready" for h in live):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"not ready: {[(h.host_id, h.state) for h in fleet.hosts.values()]}; {fleet.last_refusal}; "
+                                 f"{[e['summary'] for e in pool.supervisor.events.recent(15)]}")
+
+        (host,) = [h for h in fleet.hosts.values() if not h.released]
+        (installed,) = given
+        assert installed["engine"] == "pytorch" and installed["installs_engine"] is True
+        assert installed["models_path"] == hostagent.MODELS_DIR, "on the disk the machine was sized for"
+        assert installed["hub_token"] == TOKEN and installed["hub_endpoint"]
+        version = next(body for path, body in agent.asked if path.endswith("/engine/version"))
+        assert version["version"] == "latest", "told to install PyTorch's newest set it carries"
+        held = next(body for path, body in agent.asked if path.endswith("/models"))
+        assert held["specs"]["drawer"]["memory_bytes"] == 12 * 10**9, "the card's figure, never the Mac's"
+        spec = fleet.provider.instances[host.instance.instance_id].spec
+        assert (spec.image, spec.min_cuda_version) == (IMAGE, "13.0")
+        with pool.client() as client:
+            answer = client.post("/v1/predict", json={"model": "drawing", "inputs": {"prompt": "a boat"}})
+        assert answer.status_code == 200, answer.text
+        assert answer.headers["X-GPM-Host"] == host.host_id
+        summaries = [e["summary"] for e in pool.supervisor.events.recent(50)]
+        assert all(TOKEN not in s for s in summaries)
+
+
+def test_the_agent_is_installed_to_install_pytorch_and_fetch_into_the_models_directory():
+    import asyncio
+
+    ran: list[str] = []
+
+    async def run(command):
+        ran.append(command)
+        if command.startswith("command -v"):
+            return 0, "/usr/local/bin/python3"
+        if " init " in command:
+            return 0, "agent key: gpmg_" + "d" * 64
+        return 0, "started"
+
+    async def push(data, path):
+        return 0, ""
+
+    asyncio.run(hostagent.install(run=run, push=push, archive=Path(__file__), engine_port=8192, engine="pytorch",
+                                  models_path=hostagent.MODELS_DIR, installs_engine=True))
+    init = next(c for c in ran if " init " in c)
+    assert "--install-engines" in init and "--engine pytorch" in init
+    assert f"--models-path {hostagent.MODELS_DIR}" in init and "--restart-command" not in init

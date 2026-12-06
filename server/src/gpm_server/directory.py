@@ -449,6 +449,28 @@ def build_memory_bytes(database: Database, engine: str, tag: str, digest: Option
     return memory_estimate_bytes(float(size) * 1e9) if size else None
 
 
+def with_memory_figures(database: Database, specs: dict[str, dict[str, Any]],
+                        sizes: dict[str, Optional[float]], platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
+    """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
+    (D215 (2)): measured by its commit where a host of the same `platform` — the machine's being
+    told — has held it (D2aa), else D207's estimate where its size (`sizes`, by tag) is known. None
+    known, none sent: the agent estimates from its files by the same rule. For a configured host and
+    a rented one alike (D2cc)."""
+    for tag, said in specs.items():
+        if said.get("engine") != "pytorch":
+            continue
+        weights = said.get("weights") or []
+        revision = weights[0].get("revision") if weights and isinstance(weights[0], dict) else None
+        try:
+            figure = build_memory_bytes(database, "pytorch", tag, revision, sizes.get(tag), platform)
+        except Exception:  # noqa: BLE001 — a figure not read is one not sent; the agent estimates
+            log.exception("the memory %s needs could not be read", tag)
+            figure = None
+        if figure:
+            said["memory_bytes"] = figure
+    return specs
+
+
 def _gb(value: Any) -> Optional[float]:
     return round(value / 1e9, 3) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 

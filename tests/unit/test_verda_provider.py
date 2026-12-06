@@ -498,3 +498,18 @@ async def test_the_first_tidy_runs_on_a_machine_booted_moments_ago(monkeypatch):
                  "DELETE /v1/scripts/s-old": None})
     await provider(api).list_instances("gpm-test/")
     assert [p for p in api.paths() if p.startswith("DELETE")] == ["DELETE /v1/scripts/s-old"]
+
+
+async def test_its_offers_say_neither_driver_nor_cuda_so_none_is_rented_for_pytorch_builds():
+    """D2cc: its machines boot an image the provider chooses, whose driver no offer reports — so a
+    search at a least CUDA refuses every one, in the same words, and a pytorch machine is never
+    rented here."""
+    from gpm_server.config import OfferPolicy
+    from gpm_server.strategies import reject_reasons
+
+    offers = await provider(Api()).search_offers(SPOT) + await provider(Api()).search_offers(ON_DEMAND)
+    assert offers
+    for offer in offers:
+        assert (offer.driver_version, offer.cuda_version) == (None, None)
+        assert "cuda: this machine says neither its driver nor the CUDA it runs, and CUDA 13.0 is required" \
+            in reject_reasons(offer, OfferPolicy(min_cuda_version="13.0"))

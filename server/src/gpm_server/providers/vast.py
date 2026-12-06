@@ -73,6 +73,30 @@ def _gb(megabytes: Optional[float]) -> float:
     return float(megabytes or 0) / 1024.0
 
 
+def _capability_number(version: str) -> int:
+    """"8.6" as the provider's search counts a compute capability: a hundred times it, 860."""
+    major, _, minor = str(version).partition(".")
+    return int(major) * 100 + int(minor or 0) * 10
+
+
+def _capability_words(number: Any) -> Optional[str]:
+    """The provider's 860 as "8.6"; None where it says none."""
+    try:
+        value = int(float(number))
+    except (TypeError, ValueError):
+        return None
+    return f"{value // 100}.{(value % 100) // 10}" if value > 0 else None
+
+
+def _cuda_words(version: Any) -> Optional[str]:
+    """The provider's CUDA figure, a number (12.8), as "12.8"; None where it says none."""
+    try:
+        value = float(version)
+    except (TypeError, ValueError):
+        return None
+    return f"{value:.1f}" if value > 0 else None
+
+
 class VastProvider:
     interface_version: ClassVar[str] = "2"
     name: ClassVar[str] = "vast"
@@ -311,6 +335,8 @@ class VastProvider:
             body["disk_space"] = {"gte": query.min_disk_gb}
         if query.min_gpus > 1:
             body["num_gpus"] = {"gte": query.min_gpus}
+        if query.max_gpus is not None:
+            body.setdefault("num_gpus", {})["lte"] = query.max_gpus
         # The rest of the pool's filters, as conditions they imply (D123): every offer returned
         # counts against the provider's daily quota, so what the pool would only throw away is
         # better never returned. The pool still filters each offer itself.
@@ -326,6 +352,12 @@ class VastProvider:
             body["reliability"] = {"gte": query.min_reliability}
         if query.exclude_hardware:
             body["gpu_name"] = {"notin": list(query.exclude_hardware)}
+        if query.min_compute_capability is not None:
+            body["compute_cap"] = {"gte": _capability_number(query.min_compute_capability)}
+        if query.min_ram_gb:
+            body["cpu_ram"] = {"gte": query.min_ram_gb * 1024}
+        # Not `min_cuda_version`: each offer says its driver, which the pool judges (D2cc), and the
+        # provider's own CUDA figure, read from that driver, is not asked to agree with it.
         avoided = [int(m) for m in query.avoid_machines if str(m).isdigit()]
         if avoided:
             body["machine_id"] = {"notin": avoided}
@@ -388,6 +420,11 @@ class VastProvider:
             download_mbps=float(entry.get("inet_down") or 0),
             # What the engine image will find when it looks for the card (D81).
             driver_version=str(entry["driver_version"]) if entry.get("driver_version") else None,
+            # The newest CUDA its driver runs, as the provider reads it from the driver; its card's
+            # compute capability, kept a hundred times over; and the machine's memory (D2cc).
+            cuda_version=_cuda_words(entry.get("cuda_max_good")),
+            compute_capability=_capability_words(entry.get("compute_cap")),
+            ram_gb=_gb(entry["cpu_ram"]) if entry.get("cpu_ram") else None,
             reliability=float(entry.get("reliability") or entry.get("reliability2") or 0),
             verified=str(entry.get("verification", "")).lower() == "verified",
             # `dlperf` is the provider's own throughput index; it ranks, it does not benchmark.
