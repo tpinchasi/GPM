@@ -1263,3 +1263,38 @@ async def test_a_type_not_in_the_table_is_not_offered_where_a_capability_is_aske
     unasked = await provider(catalog(*rows)).search_offers(ON_DEMAND)
     assert {o.offer_id.split(":")[1]: o.compute_capability for o in unasked} == {
         "NVIDIA GeForce RTX 4090": "8.9", "NVIDIA Next Card": None}
+
+
+# --- the machine's own memory (D2cc) ---
+
+
+async def test_a_search_for_machine_memory_scopes_the_catalog_per_card_and_says_the_least_the_pod_gets():
+    seen = []
+    offers = await provider(catalog(row(community=False), seen=seen)).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_ram_gb=30.4))
+    assert seen and {r.url.params["minRamPerGpu"] for r in seen} == {"31"}, "whole GB, never below what was asked"
+    assert [o.ram_gb for o in offers] == [31.0]
+    seen.clear()
+    (two,) = await provider(catalog(row(community=False), seen=seen)).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_gpus=2, min_ram_gb=61))
+    assert seen[0].url.params["minRamPerGpu"] == "31", "per card: the catalog multiplies it by the cards"
+    assert two.ram_gb == 62.0
+
+
+async def test_a_search_for_no_machine_memory_asks_none_and_says_none():
+    seen = []
+    offers = await provider(catalog(row(community=False), seen=seen)).search_offers(ON_DEMAND)
+    assert all("minRamPerGpu" not in r.url.params for r in seen)
+    assert [o.ram_gb for o in offers] == [None], "the pool does not guess a machine's memory"
+
+
+async def test_a_pod_is_created_held_to_the_machine_memory_its_offer_was_searched_at():
+    api = Api()
+    await provider(api).create(await an_offer(min_ram_gb=31), dataclasses.replace(SPEC, min_ram_gb=31.0), None)
+    assert api.body("POST", "/v2/pods")["gpu"] == {"id": "NVIDIA Test 1", "count": 1, "minRamPerGpu": 31}
+    api = Api()
+    await provider(api).create(await an_offer(min_gpus=2), dataclasses.replace(SPEC, min_ram_gb=61.0), None)
+    assert api.body("POST", "/v2/pods")["gpu"]["minRamPerGpu"] == 31
+    api = Api()
+    await provider(api).create(await an_offer(), SPEC, None)
+    assert "minRamPerGpu" not in api.body("POST", "/v2/pods")["gpu"]

@@ -537,13 +537,15 @@ model set. **Parked hosts are tried first** (§8).
    `min_ram_gb` (`machine memory`): a clip at `pool.videos.default_size` and the most frames a job
    may ask for, 32 bytes a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
    (D295 (3)). A card whose offer does not say its capability is refused, as an unknown driver is:
-   *this card does not say its compute capability, and 7.5 is required*. The machine's memory is
-   judged only where an offer says it.
+   *this card does not say its compute capability, and 7.5 is required*; and, where a floor on the
+   machine's memory applies, a machine whose offer says none: *this machine does not say its memory,
+   and N GB is required*.
    Card memory is one card holding every build at once, each at its figure — measured on
    `linux-x86_64-cuda` at its commit (D2aa), else its stated `memory_in_turns_gb`, else D207's
    estimate — plus the 1 GB its agent keeps on a card, with no share held back; disk adds 13 GB
-   for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA is
-   told the least at create (`InstanceSpec.min_cuda_version`, providers §11). The agent is installed
+   for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
+   memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
+   `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
    with `--install-engines` and `--models-path /opt/gpm/models`, is told each build's memory as an
    owned machine's agent is, for the platform its facts name, and is given the hub's read token as
    any machine whose agent fetches a hub build is (D184).

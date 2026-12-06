@@ -452,7 +452,10 @@ hosted` host and catalog builds.
   or above it is in stock — a type that lists none, as the catalog's AMD and `unknown` rows do, is
   never offered at a CUDA, whatever its stock was scoped to — says the least in the offer
   (`cuda_version`), and creates the pod held to it (`gpu.minCudaVersion`, from
-  `InstanceSpec.min_cuda_version`). Its catalog says no card's compute capability either: the
+  `InstanceSpec.min_cuda_version`). A clip's floor on the machine's own memory is held the same
+  way: the catalog asked per card (`minRamPerGpu`), the offer saying the least the pod would get
+  (`ram_gb`), the pod created held to it (`gpu.minRamPerGpu`, from `InstanceSpec.min_ram_gb`); with
+  no floor, a RunPod offer says no memory. Its catalog says no card's compute capability either: the
   plug-in reads it from NVIDIA's published table by the GPU type's id, a slice's its card's, and a
   type not in the table has none — not offered where a capability is asked, and refused by the pool
   if it were. A provider whose offers say neither a

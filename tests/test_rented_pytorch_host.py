@@ -158,10 +158,15 @@ def test_a_driver_is_judged_by_nvidias_floor_and_a_cuda_figure_only_where_there_
     assert reject_reasons(card("placed-later", driver_version=None, cuda_version="13.2"), policy) == []
 
 
-def test_memory_is_judged_only_where_the_offer_says_it():
+def test_a_machine_that_does_not_say_its_memory_is_refused_where_a_clip_needs_some():
+    """A clip's frames are held in the machine's memory beside the card, and the server refuses a
+    clip that does not fit only once the machine bills: unknown is refused where a floor applies."""
     policy = OfferPolicy(min_ram_gb=32)
-    assert reject_reasons(card("unsaid", ram_gb=None), policy) == []
+    assert reject_reasons(card("unsaid", ram_gb=None), policy) == [
+        "machine memory: this machine does not say its memory, and 32GB is required"]
     assert [r.split(":")[0] for r in reject_reasons(card("small", ram_gb=16.0), policy)] == ["machine memory"]
+    assert reject_reasons(card("enough", ram_gb=32.0), policy) == []
+    assert reject_reasons(card("unsaid", ram_gb=None), OfferPolicy()) == [], "no floor, no reason"
 
 
 def test_a_card_that_does_not_say_its_compute_capability_is_refused_in_fixed_words():

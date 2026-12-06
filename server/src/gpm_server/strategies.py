@@ -554,8 +554,15 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
             f"cards: {offer.gpus}, more than the {policy.max_gpus} the engine runs on — the rest would be "
             "paid for and never used"
         )
-    if policy.min_ram_gb and offer.ram_gb is not None and offer.ram_gb < policy.min_ram_gb:
-        reasons.append(f"machine memory: {offer.ram_gb:g}GB, below the {policy.min_ram_gb:g}GB minimum")
+    if policy.min_ram_gb:
+        # Unknown is refused: a clip's frames are held in the machine's memory beside the card, and
+        # the server refuses a clip that does not fit only after the machine bills.
+        if offer.ram_gb is None:
+            reasons.append(
+                f"machine memory: this machine does not say its memory, and {policy.min_ram_gb:g}GB is required"
+            )
+        elif offer.ram_gb < policy.min_ram_gb:
+            reasons.append(f"machine memory: {offer.ram_gb:g}GB, below the {policy.min_ram_gb:g}GB minimum")
     if policy.verified_only and not offer.verified:
         reasons.append("verification: the provider has not verified this machine")
     if offer.machine_id in policy.avoid_machines:

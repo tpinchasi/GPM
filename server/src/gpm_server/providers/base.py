@@ -205,8 +205,10 @@ class Offer:
     #: `compute_cap`) or its plug-in knows it by the card's name from NVIDIA's own table (RunPod's).
     #: None where neither: refused wherever a capability floor applies (D2cc).
     compute_capability: Optional[str] = None
-    #: The machine's own memory in GB, where the provider says (Vast's `cpu_ram`). None where it
-    #: does not: no floor on it is applied then (D2cc).
+    #: The machine's own memory in GB, where the provider says (Vast's `cpu_ram`), or — where the
+    #: provider places a machine by its memory and the search asked for some (`OfferQuery.min_ram_gb`)
+    #: — the least it would be placed with (RunPod's catalog, the pod created with `minRamPerGpu`).
+    #: None where neither: refused wherever a floor on it applies (D2cc).
     ram_gb: Optional[float] = None
     reliability: float = 0.0
     verified: bool = False
@@ -304,6 +306,10 @@ class InstanceSpec:
     #: places a machine by CUDA version holds the create to it (RunPod's `gpu.minCudaVersion`); one
     #: whose offers are single machines with their driver reported was chosen by that driver already.
     min_cuda_version: Optional[str] = None
+    #: The least memory of the machine's own, in GB (D2cc): a provider that places a machine by its
+    #: memory holds the create to it (RunPod's `gpu.minRamPerGpu`, per card); one whose offers are
+    #: single machines with their memory reported was chosen by it already. 0: no floor.
+    min_ram_gb: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -435,7 +441,9 @@ class OfferQuery:
     #: its driver and is refused. One that reports each machine's driver leaves it to the pool, which
     #: judges the driver.
     min_cuda_version: Optional[str] = None
-    #: The least machine memory in GB, of a provider that reports it (D2cc).
+    #: The least machine memory in GB (D2cc). A provider that places a machine by its memory scopes
+    #: its offers to it and says so in each offer's `ram_gb`; one that reports each machine's leaves
+    #: out those below it. An offer that says no memory is refused where this is set.
     min_ram_gb: float = 0.0
 
 

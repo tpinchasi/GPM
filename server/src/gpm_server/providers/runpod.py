@@ -435,6 +435,12 @@ class RunPodProvider:
             # Stock and price scoped to hosts whose CUDA is this or later (D2cc): the pod is then
             # created held to it (`gpu.minCudaVersion`), so each offer can say it.
             params["minCudaVersion"] = query.min_cuda_version
+        ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
+        if ram_per_card is not None:
+            # Stock scoped to hosts with this much of their own memory per card, as the pod is then
+            # created held to (`gpu.minRamPerGpu`, the catalog multiplying it by `count` as the
+            # create does), so each offer can say it (D2cc).
+            params["minRamPerGpu"] = ram_per_card
         answers: list[tuple[str, list[Any]]] = []
         for cloud in self.clouds:
             if query.verified_only and cloud != "SECURE":
@@ -528,6 +534,7 @@ class RunPodProvider:
         if query.min_compute_capability is not None and (
                 capability is None or _version_key(capability) < _version_key(query.min_compute_capability)):
             return None  # below the floor, or not known to be at it: the pool would refuse it (D2cc)
+        ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
         all_in = price * gpus + storage
@@ -557,6 +564,9 @@ class RunPodProvider:
             cuda_version=cuda,
             # Not in the catalog: NVIDIA's own table, by the type's id (`_COMPUTE_CAPABILITY`).
             compute_capability=capability,
+            # The machine's own memory only where the search asked for some: the least the pod would
+            # be placed with. None otherwise — the pool does not guess it.
+            ram_gb=float(ram_per_card * gpus) if ram_per_card is not None else None,
             reliability=self.assumed_reliability,
             # Secure cloud is the provider's own data-centre hardware; community is hosted by
             # others. Read as "verified" — an interpretation, so it is said to be assumed.
@@ -582,6 +592,14 @@ class RunPodProvider:
         found = [str(v.get("version")) for v in listed
                  if isinstance(v, dict) and v.get("available") and _version_at_least(v.get("version"), least)]
         return min(found, key=_version_key) if found else None
+
+    @staticmethod
+    def _ram_per_card(least_gb: float, cards: int) -> Optional[int]:
+        """The machine memory asked per card, in whole GB, so `cards` of it are at least `least_gb`
+        — what the catalog's and the create's `minRamPerGpu` take — or None where none is asked."""
+        if not least_gb or least_gb <= 0:
+            return None
+        return max(1, math.ceil(float(least_gb) / max(1, int(cards))))
 
     # --- creating ---
 
@@ -740,6 +758,11 @@ class RunPodProvider:
         if spec.min_cuda_version is not None:
             # Placed only on a host whose CUDA is this or later (D2cc), as the offer was scoped.
             body["gpu"]["minCudaVersion"] = spec.min_cuda_version
+        ram_per_card = self._ram_per_card(spec.min_ram_gb, count)
+        if ram_per_card is not None:
+            # Placed only on a host with this much memory of its own per card (D2cc): a placement
+            # filter, not what the pod is given, which may be more.
+            body["gpu"]["minRamPerGpu"] = ram_per_card
         if network is not None:
             volume_id, mount, where = network
             body["mounts"] = {"network": [{"volumeId": volume_id, "path": mount}]}

@@ -5131,9 +5131,10 @@ class Fleet:
                 # Armed before anything else runs, and carrying no account credential.
                 onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
-                # Placed on a host at the CUDA the offer was searched at (D2cc), where the provider
-                # places by it: the offer said it on that word.
+                # Placed on a host at the CUDA and with the memory the offer was searched at (D2cc),
+                # where the provider places by them: the offer said them on that word.
                 min_cuda_version=policy.min_cuda_version,
+                min_ram_gb=policy.min_ram_gb,
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).

@@ -1654,8 +1654,9 @@ class OfferPolicy(BaseModel):
     #: The most cards a machine may have (D2cc). Set to 1 for a machine bought for `pytorch` builds,
     #: whose server runs on one card (D295): another would be paid for and never used.
     max_gpus: Optional[int] = Field(default=None, ge=1)
-    #: The least memory of the machine's own, in GB, where its offer says it (D2cc): what a clip's
-    #: frames need beside the card's (D262), with the agent's margin.
+    #: The least memory of the machine's own, in GB (D2cc): what a clip's frames need beside the
+    #: card's (D262), with the agent's margin. A machine whose offer does not say its memory is
+    #: refused where this is set.
     min_ram_gb: float = Field(default=0.0, ge=0)
     verified_only: bool = True
     avoid_machines: list[str] = Field(default_factory=list)
