@@ -231,7 +231,7 @@ Everything is read and bounded before the job is written: a field no engine take
 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
 letters, digits and `_.-` counted there, not named); a length,
 size or frame count past the pool's is `400 invalid_field`. A picture goes only to a build that takes
-one to start a clip from: a text-to-video build may (D262, D282), and the host's agent says which do;
+one to start a clip from: a text-to-video build may (D262, D282, D2dd), and the host's agent says which do;
 where no ready machine's build of the model takes one, and no machine the pool could rent would, the
 job is `400 input_not_accepted`. Such a build resizes the picture to exactly the clip's `size`, so an
 app asks a size of the picture's own shape. **Reference pictures** (D284; an optional addition — the
@@ -259,7 +259,11 @@ running them, `engine_refused`,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
-24 hours from when the job finished; then the job and its clip are gone. `DELETE /v1/videos/{id}`
+24 hours from when the job finished; then the job and its clip are gone. **A clip has sound where its
+model makes it** (D2dd; an addition — the contract version is unchanged): a second stream in the same
+file — AAC in an MP4, Opus in a WebM — cut to its frames' length, never longer; a clip from a model
+that makes none has no sound stream, as before. Nothing in the job says which — OpenAI's video object
+has no such field — so an app that cares reads the clip's own streams. `DELETE /v1/videos/{id}`
 removes a job whatever its state — a running one is stopped, its machine's engine between steps —
 and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request

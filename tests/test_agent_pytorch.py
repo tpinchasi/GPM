@@ -1801,6 +1801,38 @@ def test_a_clips_build_is_planned_in_turns_even_where_it_fits_whole_with_its_own
     assert "picture_pipeline" not in engine._plan()["builds"][TAG], "it starts from a picture itself"
 
 
+def test_a_clips_build_that_takes_a_picture_by_its_own_pipeline_or_draws_unguided_is_planned_so(tmp_path, monkeypatch):
+    """D2dd: a build whose own pipeline starts a clip from a picture or none, where its files are of
+    a model that takes one, is planned `start_picture` with no pipeline built from it; one whose
+    model_index.json names a scheduler on the task's `unguided` list is planned `unguided`. Both its
+    text encoders are its text half."""
+    clip_spec = {**SPEC, "task": "text-to-video", "dtype": "bfloat16"}
+    engine = engine_for(tmp_path, spec=clip_spec, reserve_memory_gb=2)
+    engine._metal_budget = int(40.2 * GB)
+    monkeypatch.setattr(pytorch_engine.modelhub, "is_complete", lambda directory: True)
+    components = (("diffusers", "Kandinsky6Transformer3DModel"), ("diffusers", "PiflowScheduler"),
+                  ("transformers", "CLIPTextModel"), ("transformers", "Qwen2_5_VLForConditionalGeneration"))
+    kandinsky = pytorch_builds.Checked(task="text-to-video", class_name="Kandinsky6TI2VAPipeline", files=(),
+                                       size_bytes=int(26.6 * GB), encoder_bytes=int(17.1 * GB),
+                                       encoders=("text_encoder", "text_encoder_2"), components=components,
+                                       optional_picture=True)
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: kandinsky)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    assert build["start_picture"] is True and "picture_pipeline" not in build, "its own pipeline takes the picture"
+    assert build["unguided"] is True and build["turns"] == ["text_encoder", "text_encoder_2"]
+    guided = dataclasses.replace(kandinsky, optional_picture=False, components=tuple(
+        (library, "FlowMatchEulerDiscreteScheduler" if name == "PiflowScheduler" else name)
+        for library, name in components))
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: guided)
+    build = engine._plan()["builds"][TAG]
+    assert build["start_picture"] is False, "a model whose transformer takes no picture is planned to refuse one"
+    assert "unguided" not in build, "a build not distilled draws with guidance, as before"
+    monkeypatch.setattr(engine, "_tree_checked", lambda tag, spec, directory: a_clip(int(24.2 * GB), int(11.4 * GB)))
+    assert "unguided" not in engine._plan()["builds"][TAG]
+
+
 async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_or_none_and_says_so(tmp_path, monkeypatch):
     """D282: a text-to-video build whose check found a pipeline built from it to start from a picture
     is planned as taking a picture (`start_picture`) by that pipeline (`picture_pipeline`), and its

@@ -96,6 +96,7 @@ import inspect
 import io
 import json
 import logging
+import numbers
 import os
 import random
 import re
@@ -182,11 +183,19 @@ CLIP_FPS = 24
 #: `libvpx-vp9` (VP9 in WebM) or `libsvtav1` (AV1 in MP4). Each with its container and the
 #: settings it is run at: near-lossless for what a model drew, at an encoder's usual speed.
 CLIP_CODEC = "libx264"
+#: Each with the encoder of a clip's sound beside it, where its build makes one (D2dd): one every
+#: player of its container reads — AAC in an MP4, Opus in a WebM.
 CLIP_ENCODERS: dict[str, dict[str, Any]] = {
-    "libx264": {"format": "mp4", "options": {"crf": "18", "preset": "medium"}},
-    "libvpx-vp9": {"format": "webm", "options": {"crf": "30", "b": "0", "deadline": "good", "cpu-used": "4"}},
-    "libsvtav1": {"format": "mp4", "options": {"crf": "30"}},
+    "libx264": {"format": "mp4", "options": {"crf": "18", "preset": "medium"}, "audio": "aac"},
+    "libvpx-vp9": {"format": "webm", "options": {"crf": "30", "b": "0", "deadline": "good", "cpu-used": "4"},
+                   "audio": "libopus"},
+    "libsvtav1": {"format": "mp4", "options": {"crf": "30"}, "audio": "aac"},
 }
+#: A clip's sound is encoded at this many bits a second for each of its channels (D2dd): AAC's and
+#: Opus's own transparent rates for music, a few percent of a near-lossless clip's size.
+CLIP_AUDIO_BIT_RATE = 128_000
+#: The samples a second of sound a pipeline may hand back, least and most: telephone to studio.
+CLIP_AUDIO_RATES = (8_000, 192_000)
 #: An MP4's index written at its front, so a player starts before the whole clip is in (D264).
 CLIP_CONTAINER_OPTIONS = {"mp4": {"movflags": "+faststart"}}
 #: What a clip's frames take in this process's own memory, beyond the GPU's, in bytes for each
@@ -1373,6 +1382,41 @@ def _encode_wan(pipeline: Any, prompt: str, negative_prompt: Optional[str] = Non
     return found
 
 
+def _unpadded(embeds: Any, mask: Any) -> Any:
+    """One prompt's embeddings cut to its own tokens by its padding mask — as they are where the
+    mask is None, nothing padded. Only a mask of one prompt whose tokens come first, then padding,
+    is cut so; any other is the build's fault."""
+    if mask is None:
+        return embeds
+    rows = mask.tolist()
+    if len(rows) != 1 or not rows[0]:
+        raise ModelFault("a prompt's padding mask is not of one prompt")
+    row = [bool(kept) for kept in rows[0]]
+    tokens = sum(row)
+    if not tokens or not all(row[:tokens]):
+        raise ModelFault("a prompt's padding mask is not its tokens first, then padding")
+    return embeds[:, :tokens]
+
+
+def _encode_kandinsky6(pipeline: Any, prompt: str, negative_prompt: Optional[str] = None,
+                       guided: bool = True) -> dict[str, Any]:
+    """Kandinsky 6's prompt, encoded as its own pipeline encodes it — Qwen2.5-VL's tokens in its
+    chat template and CLIP's pooled embedding, at its own longest sequence — and the negative
+    prompt's too (its own default where none is sent) where the clip is drawn with guidance (D2dd).
+    Its call takes no padding mask with embeddings handed to it, so each is cut to its prompt's own
+    tokens: in diffusers 0.43.0 the mask only hides the padding that follows them from every
+    attention, and the text's positions count from its first token, so the drawing is the same."""
+    length = inspect.signature(type(pipeline).__call__).parameters["max_sequence_length"].default
+    embeds, pooled, mask, negative, negative_pooled, negative_mask = pipeline.encode_prompt(
+        prompt=prompt, negative_prompt=negative_prompt, do_classifier_free_guidance=guided,
+        max_sequence_length=length)
+    found = {"prompt_embeds": _unpadded(embeds, mask), "pooled_prompt_embeds": pooled}
+    if guided:
+        found["negative_prompt_embeds"] = _unpadded(negative, negative_mask)
+        found["negative_pooled_prompt_embeds"] = negative_pooled
+    return found
+
+
 #: Pipelines whose own prompt encoding the engine's set cannot run, and the pipeline of their family
 #: that encodes for them (D284): read in diffusers 0.43.0, the first's `encode_prompt` and its text
 #: step are the second's, copied ("Copied from" in the library's source), but its prompt cleaning
@@ -1401,6 +1445,7 @@ ENCODERS: dict[str, Callable[..., dict[str, Any]]] = {"FluxPipeline": _encode_fl
                                                       "Flux2KleinPipeline": _encode_flux2_klein,
                                                       "WanPipeline": _encode_wan,
                                                       "WanImageToVideoPipeline": _encode_wan,
+                                                      "Kandinsky6TI2VAPipeline": _encode_kandinsky6,
                                                       **{own: _encoded_by(by) for own, by in ENCODED_BY.items()}}
 
 #: Text-to-video pipelines that draw what reference pictures show into a clip, and how many frames
@@ -1417,6 +1462,29 @@ CLIP_REFERENCES: dict[str, int] = {"WanVACEPipeline": 4}
 #: held equal by a test. The agent's plan names one only for a build whose files are of a model that
 #: takes a picture that way.
 PICTURE_PIPELINES: dict[str, str] = {"WanPipeline": "WanImageToVideoPipeline"}
+
+#: Text-to-video pipelines whose own call starts a clip from a picture or from none, and how many
+#: frames of the clip's the picture is drawn as (D2dd) — the task's `start_picture.optional`, held
+#: equal by a test. The agent's plan says `start_picture` only for a build whose files are of a model
+#: that takes one. Read in diffusers 0.43.0's `Kandinsky6TI2VAPipeline`: the picture is VAE-encoded
+#: as one latent frame and drawn after the clip's, held clean by a mask — so a clip from a picture is
+#: counted as one of `vae_scale_factor_temporal` frames more (4: its VAE quarters time).
+PICTURE_OR_NONE: dict[str, int] = {"Kandinsky6TI2VAPipeline": 4}
+
+#: Text-to-video pipelines that make a clip's sound with its frames, and the attribute of the loaded
+#: pipeline that says the rate of the sound it hands back (D2dd) — the task's `sound` list, held equal
+#: by a test. Read in diffusers 0.43.0's `Kandinsky6TI2VAPipeline`: its call takes `frame_rate`, the
+#: rate its frames are played at, which sets its sound's length, and hands back `audio`, one mono
+#: waveform for each clip in [-1, 1] at `audio_sample_rate` — its audio VAE's, the rate its vocoder
+#: makes. (LTX-2's pipelines say another rate than their vocoder makes — `audio_sampling_rate` is its
+#: audio VAE's — which is why the attribute is each pipeline's own decision.)
+CLIP_SOUND: dict[str, str] = {"Kandinsky6TI2VAPipeline": "audio_sample_rate"}
+
+def _unguided(entry: dict[str, Any]) -> bool:
+    """Whether a clip's build is distilled to draw without guidance, as its plan says (D2dd): its
+    model_index.json names a scheduler on its task's `unguided` list. It draws each clip at a
+    guidance of 1, and is refused more, or a negative prompt, which it would never use."""
+    return entry.get("task") == TEXT_TO_VIDEO and entry.get("unguided") is True
 
 
 def picture_pipeline_of(pipeline: Any, name: str) -> Any:
@@ -1558,18 +1626,18 @@ class ClipInTurns(InTurns):
                  width: Optional[int] = None, height: Optional[int] = None, num_frames: Optional[int] = None,
                  guidance_scale: Optional[float] = None, generator: Any = None, image: Any = None,
                  callback_on_step_end: Any = None, output_type: Optional[str] = None,
-                 reference_images: Any = None) -> Any:
+                 reference_images: Any = None, frame_rate: Optional[float] = None) -> Any:
         """A clip drawn by the image half from the encoded prompts. Guided unless the request says
         a guidance of 1 or less, as the pipeline itself is. Sent a picture, a build whose plan names a
         pipeline built from it to start from one draws with that pipeline, made from the image half
         just loaded (D282); its prompts are encoded as they always are. Reference pictures go to the
-        image half with the rest (D284)."""
+        image half with the rest (D284), and so does the frame rate of a build that makes sound (D2dd)."""
         guided = guidance_scale is None or guidance_scale > 1
         encoding = ENCODERS[self.entry["pipeline"]]
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "num_frames": num_frames, "guidance_scale": guidance_scale, "generator": generator, "image": image,
                  "callback_on_step_end": callback_on_step_end, "output_type": output_type,
-                 "reference_images": reference_images}
+                 "reference_images": reference_images, "frame_rate": frame_rate}
         built = self.entry.get("picture_pipeline") if image is not None else None
         return self._turn(lambda encoders: encoding(encoders, prompt, negative_prompt=negative_prompt, guided=guided),
                           asked, (lambda drawing: picture_pipeline_of(drawing, built)) if built else (lambda d: d))
@@ -1828,11 +1896,82 @@ def _frame_pixels(frame: Any, numpy: Any) -> Any:
     return (numpy.clip(array[:, :, :3], 0.0, 1.0) * 255.0 + 0.5).astype(numpy.uint8)
 
 
-def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CLIP_CODEC) -> tuple[bytes, str, int, int, int]:
+def clip_sound(made: Any, rate: Any) -> tuple[Any, int]:
+    """The sound a pipeline made with its clip (D2dd) — its output's `audio`, the first clip's: one
+    waveform, or one or two channels of it — as float32 channels × samples within [-1, 1], and its
+    rate, said by the loaded pipeline. Sound that is missing, of another shape, not all numbers, or at
+    a rate past `CLIP_AUDIO_RATES` is the build's fault, never put in a clip."""
+    import numpy
+
+    audio = getattr(made, "audio", None)
+    if audio is None or len(audio) < 1:
+        raise OutputFault("the pipeline made no sound with its clip")
+    first = audio[0]
+    if hasattr(first, "detach"):  # a tensor: off the GPU, at 32 bits
+        first = first.detach().float().cpu().numpy()
+    samples = numpy.asarray(first, dtype=numpy.float32)
+    if samples.ndim == 1:
+        samples = samples[None, :]
+    if samples.ndim != 2 or samples.shape[0] not in (1, 2) or samples.shape[1] < 1:
+        raise OutputFault("the pipeline's sound is not one or two channels of samples")
+    if not numpy.isfinite(samples).all():
+        raise OutputFault("the pipeline's sound holds values that are not numbers")
+    low, high = CLIP_AUDIO_RATES
+    if isinstance(rate, bool) or not isinstance(rate, numbers.Integral) or not low <= int(rate) <= high:
+        raise OutputFault(f"the pipeline says its sound's rate is not a whole number of samples a second from {low} "
+                          f"to {high}")
+    return numpy.ascontiguousarray(numpy.clip(samples, -1.0, 1.0)), int(rate)
+
+
+def sound_rate(codec: str, rate: int) -> int:
+    """The rate a clip's sound is encoded at by the sound encoder `codec`: its own where the encoder
+    takes it, else the least rate above it the encoder takes (Opus: 48 kHz), else the encoder's most."""
+    import av
+
+    rates = sorted(av.Codec(codec, "w").audio_rates or ())
+    if rates and rate not in rates:
+        return next((r for r in rates if r > rate), rates[-1])
+    return rate
+
+
+def _sound_stream(container: Any, codec: str, rate: int, channels: int) -> Any:
+    """The stream a clip's sound is encoded to, at `sound_rate`."""
+    stream = container.add_stream(codec, rate=sound_rate(codec, rate))
+    stream.layout = "mono" if channels == 1 else "stereo"
+    stream.bit_rate = CLIP_AUDIO_BIT_RATE * channels
+    return stream
+
+
+def _feed_sound(container: Any, stream: Any, sound: tuple[Any, int], fed: int, until: int) -> int:
+    """A clip's sound from sample `fed` to `until` into its stream, stamped at its own place from the
+    clip's start; the encoder resamples it to its stream's rate and cuts it into its own frames.
+    Fed after each frame, as far as the frames so far last, so the file holds sound and frames
+    side by side however long the clip. The sample it got to."""
+    from fractions import Fraction
+
+    import av
+    import numpy
+
+    samples, rate = sound
+    if until <= fed:
+        return fed
+    frame = av.AudioFrame.from_ndarray(numpy.ascontiguousarray(samples[:, fed:until]), format="fltp",
+                                       layout="mono" if samples.shape[0] == 1 else "stereo")
+    frame.sample_rate, frame.pts, frame.time_base = rate, fed, Fraction(1, rate)
+    for packet in stream.encode(frame):
+        container.mux(packet)
+    return until
+
+
+def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CLIP_CODEC,
+                sound: Optional[tuple[Any, int]] = None) -> tuple[bytes, str, int, int, int]:
     """A clip's frames encoded with PyAV, in this process (D264): the frames are what the pipeline
     made — no bytes from outside reach the encoder — written to a file of the server's own making
     (an MP4's index is moved to its front, which needs a file) and read back. `step` is called
-    before each frame and raises `Cancelled` to stop there. The clip, its format, and its frames,
+    before each frame and raises `Cancelled` to stop there. With `sound` — the samples and rate
+    `clip_sound` read — the clip carries it in a stream of its own, by its codec's sound encoder
+    (D2dd): cut to its frames' length, never lengthened — a pipeline makes a little more than its
+    frames last — and fed a frame's worth after each frame. The clip, its format, and its frames,
     width and height."""
     import av
     import numpy
@@ -1843,9 +1982,9 @@ def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CL
         path = os.path.join(folder, f"clip.{container_format}")
         container = av.open(path, mode="w", format=container_format,
                             options=dict(CLIP_CONTAINER_OPTIONS.get(container_format, {})))
-        count, width, height, finished = 0, 0, 0, False
+        count, width, height, finished, fed = 0, 0, 0, False, 0
         try:
-            stream = None
+            stream = heard = None
             for frame in frames:
                 step()
                 pixels = _frame_pixels(frame, numpy)
@@ -1856,15 +1995,24 @@ def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CL
                     stream = container.add_stream(codec, rate=int(fps))
                     stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
                     stream.options = dict(spec["options"])
+                    if sound is not None:
+                        # Every stream is added before the first packet, which writes the header.
+                        heard = _sound_stream(container, spec["audio"], sound[1], int(sound[0].shape[0]))
                 elif (int(pixels.shape[0]), int(pixels.shape[1])) != (height, width):
                     raise OutputFault("the pipeline's frames are not all one size")
                 for packet in stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")):
                     container.mux(packet)
                 count += 1
+                if heard is not None and sound is not None:
+                    fed = _feed_sound(container, heard, sound, fed,
+                                      min(int(sound[0].shape[1]), round(count * sound[1] / int(fps))))
             if stream is None:
                 raise OutputFault("the pipeline made no frames")
             for packet in stream.encode():
                 container.mux(packet)
+            if heard is not None:
+                for packet in heard.encode(None):
+                    container.mux(packet)
             finished = True
         finally:
             if finished:
@@ -1880,14 +2028,32 @@ def encode_clip(frames: Any, fps: int, step: Callable[[], None], codec: str = CL
     return clip, container_format, count, width, height
 
 
-def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
+def _drawing(pipeline: Any) -> Any:
+    """The loaded pipeline that draws a clip: the build's own, or its image half in turns (D262)."""
+    if isinstance(pipeline, InTurns):
+        return pipeline.image
+    if isinstance(pipeline, ClipFromPicture):
+        return pipeline.loaded
+    return pipeline
+
+
+def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None],
+                  sound: Optional[str] = None) -> dict[str, Any]:
     """One clip, as the task's shape says (D262): `step(done, total)` is called after every step —
     the streamed progress — and before each frame is encoded, and raises `Cancelled` to stop the
     run there. The pipeline's own pass that decodes its frames, after its last step, is not
-    stopped. The frames are let go once encoded, before the clip is put in its answer."""
+    stopped. The frames are let go once encoded, before the clip is put in its answer. A build
+    that makes sound — `sound` names its pipeline's attribute saying the rate (`CLIP_SOUND`) — is
+    given the clip's frame rate, and its sound goes in the clip (D2dd); any other's `audio` is never
+    read."""
     accepts = inspect.signature(pipeline.__call__).parameters
     seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
+    fps = int(inputs.get("fps") or CLIP_FPS)
     kwargs: dict[str, Any] = {"prompt": inputs["prompt"], "generator": runtime.generator(seed)}
+    if sound is not None:
+        if "frame_rate" not in accepts:
+            raise ModelFault("this build's pipeline makes sound but takes no frame rate to make it at")
+        kwargs["frame_rate"] = float(fps)
     for said, name in (("steps", "num_inference_steps"), ("width", "width"), ("height", "height"),
                        ("frames", "num_frames"), ("guidance", "guidance_scale"), ("negative_prompt", "negative_prompt")):
         if said in inputs:
@@ -1921,19 +2087,33 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     started = time.monotonic()
     made = pipeline(**kwargs)
     frames = made.frames[0]
+    heard = clip_sound(made, getattr(_drawing(pipeline), sound, None)) if sound is not None else None
     del made
-    fps = int(inputs.get("fps") or CLIP_FPS)
-    clip, container_format, count, width, height = encode_clip(frames, fps, step)
+    codec = CLIP_CODEC
+    clip, container_format, count, width, height = encode_clip(frames, fps, step, codec=codec, sound=heard)
     del frames
     seconds = time.monotonic() - started
-    return {"video": base64.b64encode(clip).decode("ascii"), "format": container_format, "frames": count, "fps": fps,
-            "width": width, "height": height, "seed": seed, "steps": steps, "seconds": round(seconds, 3)}
+    answer = {"video": base64.b64encode(clip).decode("ascii"), "format": container_format, "frames": count, "fps": fps,
+              "width": width, "height": height, "seed": seed, "steps": steps, "seconds": round(seconds, 3)}
+    if heard is not None:
+        answer.update({"audio_rate": sound_rate(CLIP_ENCODERS[codec]["audio"], heard[1]),
+                       "audio_channels": int(heard[0].shape[0])})
+    return answer
 
 
 def _requires_picture(entry: dict[str, Any]) -> bool:
     """Whether a build starts every clip from a picture: its own pipeline does (D262). One that
-    starts from a picture only by a pipeline built from it (D282) takes one or none."""
-    return bool(entry.get("start_picture")) and not entry.get("picture_pipeline")
+    starts from a picture only by a pipeline built from it (D282), or whose own pipeline starts from
+    a picture or none (D2dd), takes one or none."""
+    return (bool(entry.get("start_picture")) and not entry.get("picture_pipeline")
+            and entry.get("pipeline") not in PICTURE_OR_NONE)
+
+
+def clip_options(entry: dict[str, Any]) -> dict[str, Any]:
+    """What `text_to_video` is told of a build beside a clip's inputs: the attribute that says the
+    rate of its sound, where its pipeline makes one (D2dd)."""
+    sound = CLIP_SOUND.get(entry.get("pipeline")) if entry.get("task") == TEXT_TO_VIDEO else None
+    return {"sound": sound} if sound is not None else {}
 
 
 def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
@@ -1942,8 +2122,11 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
     takes a picture by a pipeline built from it is warmed up from words, by its own (D282). One that
     draws from reference pictures (D284) is warmed up with one plain reference of the warm-up's size:
     what only references take — each prepared, placed on its canvas and encoded — then runs once at
-    load, where a failure says the build failed rather than the first job, for one more encoded frame."""
+    load, where a failure says the build failed rather than the first job, for one more encoded frame.
+    A build distilled to draw without guidance is warmed up at a guidance of 1, as it always draws (D2dd)."""
     inputs = WARM_UPS[entry["task"]]
+    if _unguided(entry):
+        inputs = {**inputs, "guidance": 1.0}
     if _requires_picture(entry):
         from PIL import Image
 
@@ -3020,6 +3203,9 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     if entry["task"] == TEXT_TO_VIDEO and entry.get("reference_pictures") and name not in CLIP_REFERENCES:
         # Only a pipeline this server counts and hands reference pictures to for a clip (D284).
         raise ModelFault(f"{tag}: not a pipeline this server hands reference pictures to for a clip")
+    if "unguided" in entry and (entry["unguided"] is not True or entry["task"] != TEXT_TO_VIDEO):
+        # Said only of a clip's build distilled to draw without guidance (D2dd), and only as true.
+        raise ModelFault(f"{tag}: only a clip's build says it draws without guidance, and only as true")
     quantized = entry.get("quantized")
     if quantized is not None and (quantized not in QUANTIZED_FORMS or entry["task"] == SPEECH_TASK
                                   or entry.get("modular") is not None):
@@ -3663,7 +3849,8 @@ class Server:
                 self._from_here(began)
                 pipeline = self.loader(build.entry, self.runtime)
                 # Loaded means answered: one made-up input before it is served (D179's rule).
-                RUNNERS[build.entry["task"]](pipeline, warm_up_of(build.entry), self.runtime, lambda *_: None)
+                RUNNERS[build.entry["task"]](pipeline, warm_up_of(build.entry), self.runtime, lambda *_: None,
+                                             **clip_options(build.entry))
                 # The peak of its load and warm-up — Metal's driver-allocated memory, its cache
                 # included — then the cache given back, and what it holds idle (D220).
                 peak = self._reached(pipeline)
@@ -3940,10 +4127,11 @@ class Server:
     def _clip(self, build: Build, checked: dict[str, Any], gone: Callable[[], bool], deadline: float,
               progress: Optional[Callable[[int, Optional[int]], None]]) -> dict[str, Any]:
         """One clip (D262, D263): refused before the build is loaded where it sends a picture its
-        pipeline does not start from, or reference pictures it does not draw from (D284); loaded at
-        its whole figure; counted by its pixels and frames — each reference picture as the frames its
-        pipeline draws it as — its frames' own memory beside the GPU's; run alone where its size was
-        never measured here."""
+        pipeline does not start from, or reference pictures it does not draw from (D284), or — for a
+        build distilled to draw without guidance — guidance or a negative prompt (D2dd); loaded at
+        its whole figure; counted by its pixels and frames — each reference picture, or a picture its
+        own pipeline starts from, as the frames its pipeline draws it as — its frames' own memory
+        beside the GPU's; run alone where its size was never measured here."""
         if checked.get("image") is not None and not build.entry.get("start_picture"):
             raise BadInput("this build takes no picture to start from")
         if checked.get("image") is None and _requires_picture(build.entry):
@@ -3951,10 +4139,21 @@ class Server:
         references = len(checked.get("images") or ())
         if references and not (build.entry.get("reference_pictures") and build.entry["pipeline"] in CLIP_REFERENCES):
             raise BadInput("this build takes no reference pictures")
+        unguided = _unguided(build.entry)
+        if unguided:
+            # Distilled to draw without guidance: drawn at 1, as it always is, never at more (D2dd).
+            if isinstance(checked.get("guidance"), (int, float)) and checked["guidance"] > 1:
+                raise BadInput("this build is distilled to draw without guidance: send a guidance of 1 or none")
+            if checked.get("negative_prompt") is not None:
+                raise BadInput("this build is distilled to draw without guidance, so it takes no negative prompt")
+            checked = {**checked, "guidance": 1.0}
         pixels, frames = int(checked["width"]) * int(checked["height"]), int(checked["frames"])
-        # What the GPU draws: the clip's frames and, ahead of them, each reference picture's (D284).
-        # The frames handed back, which the server's own memory holds, are the clip's alone.
+        # What the GPU draws: the clip's frames and, ahead of them, each reference picture's (D284) —
+        # or after them, a picture its own pipeline starts from (D2dd). The frames handed back, which
+        # the server's own memory holds, are the clip's alone.
         drawn = frames + references * CLIP_REFERENCES.get(build.entry["pipeline"], 0)
+        if checked.get("image") is not None:
+            drawn += PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
         while True:
             # A clip waits — its caller there, up to its deadline — for another build's clip running
             # alone to end, rather than be refused its load meanwhile (D263 (3)).
@@ -3980,13 +4179,14 @@ class Server:
                     # Loaded whole: its prompts encoded by its own pipeline, the clip drawn by the one
                     # built from it (D282). In turns, the build does both itself each turn.
                     pipeline = ClipFromPicture(pipeline, build.entry, self.runtime)
-                answer = text_to_video(pipeline, checked, self.runtime, step)
+                answer = text_to_video(pipeline, checked, self.runtime, step, **clip_options(build.entry))
                 answered = True
                 return answer
             finally:
                 try:
-                    # Only a whole clip drawn with guidance says what its size takes, as a picture's (D233).
-                    whole = answered and _guided(checked)
+                    # Only a whole clip drawn with guidance says what its size takes, as a picture's (D233)
+                    # — or, of a build that never draws with it, any whole clip (D2dd).
+                    whole = answered and (_guided(checked) or unguided)
                     self._end_request(build, began, before, counts=whole, clip=(pixels, drawn) if whole else None)
                 finally:
                     with self._state:

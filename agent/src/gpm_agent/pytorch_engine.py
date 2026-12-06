@@ -205,9 +205,17 @@ def _requires_a_picture(task: dict[str, Any], checked: pytorch_builds.Checked) -
 
 
 def _takes_a_picture(task: dict[str, Any], checked: pytorch_builds.Checked) -> bool:
-    """Whether a build takes a picture to start a clip from: its own pipeline does (D262), or one
-    built from it does (D282)."""
-    return _requires_a_picture(task, checked) or checked.picture_pipeline is not None
+    """Whether a build takes a picture to start a clip from: its own pipeline does, always (D262)
+    or where its files are of a model that takes one (D2dd), or one built from it does (D282)."""
+    return _requires_a_picture(task, checked) or checked.optional_picture or checked.picture_pipeline is not None
+
+
+def _draws_unguided(task: dict[str, Any], checked: pytorch_builds.Checked) -> bool:
+    """Whether a build is distilled to draw without guidance: its model_index.json names a scheduler
+    on its task's `unguided` list (D2dd)."""
+    schedulers = (task.get("unguided") or {}).get("schedulers") or ()
+    return checked.modular is None and any(library == "diffusers" and name in schedulers
+                                           for library, name in checked.components)
 
 
 def _always_in_turns(task: dict[str, Any]) -> bool:
@@ -1108,11 +1116,14 @@ class PytorchFacts:
                 builds[tag]["deadline_s"] = task["deadline_s"]
             if "start_picture" in task:
                 # Whether it starts a clip from a picture sent in (D262): its pipeline on the task's
-                # list — or, where its files are of a model that takes one, the pipeline built from it
-                # for such a clip (D282), the picture then the request's choice.
+                # list — or, where its files are of a model that takes one, its own pipeline (D2dd) or
+                # the pipeline built from it for such a clip (D282), the picture then the request's choice.
                 builds[tag]["start_picture"] = _takes_a_picture(task, checked)
                 if checked.picture_pipeline is not None and not _requires_a_picture(task, checked):
                     builds[tag]["picture_pipeline"] = checked.picture_pipeline
+            if _draws_unguided(task, checked):
+                # Distilled to draw without guidance (D2dd): its scheduler on the task's list.
+                builds[tag]["unguided"] = True
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
             if spec.get("quantized"):

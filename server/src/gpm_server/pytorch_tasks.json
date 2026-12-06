@@ -49,21 +49,35 @@
       "library": "diffusers",
       "roles": ["main"],
       "models": [],
-      "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"],
+      "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"],
       "deadline_s": 86400,
       "in_turns": {
         "about": "A clip's text encoder is used once for a run of minutes or hours, so a build of these pipelines is always loaded in turns where both halves fit (D262): the video model held, the text encoders (these classes) loaded for the prompt and freed before drawing, leaving their memory to the frames.",
         "always": true,
-        "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"],
-        "encoders": ["UMT5EncoderModel"]
+        "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"],
+        "encoders": ["UMT5EncoderModel", "Qwen2_5_VLForConditionalGeneration", "CLIPTextModel"]
+      },
+      "sound": {
+        "about": "Pipelines that make a clip's sound with its frames (D2dd): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound.",
+        "pipelines": {"Kandinsky6TI2VAPipeline": {"components": ["audio_vae", "vocoder"]}}
+      },
+      "unguided": {
+        "about": "Schedulers of builds distilled to draw without guidance (D2dd): read in the library's own source, each a decision. A build whose model_index.json names one draws every clip at a guidance of 1, and refuses more, or a negative prompt, which it would never use, before it is loaded.",
+        "schedulers": ["PiflowScheduler"]
       },
       "reference_pictures": {
         "about": "Pipelines that draw what reference pictures show — people, objects — into a clip of the prompt's scene (D284): read in the library's own source, each a decision. A build of one takes up to `images`' most pictures or none, and is served in turns, its turn handing them to the image half with the embeddings; each is placed on a white canvas of the clip's size and drawn as frames of its own ahead of the clip's, which the server counts. Any other build refuses reference pictures before it is loaded or its memory counted.",
         "pipelines": ["WanVACEPipeline"]
       },
       "start_picture": {
-        "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
+        "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `optional` or `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
         "pipelines": ["WanImageToVideoPipeline"],
+        "optional": {
+          "about": "Pipelines whose own call starts a clip from a picture or from none (D2dd): a build of one takes a picture or none where each named component's config.json holds each `configs` setting (a setting left out read as null) — what makes its model take the picture as its first frame — and refuses one otherwise. Each read in the library's own source, each a decision.",
+          "pipelines": {
+            "Kandinsky6TI2VAPipeline": {"configs": {"transformer": {"visual_cond": true, "visual_token_type_num_embeddings": 2}}}
+          }
+        },
         "built_from": {
           "about": "Text-to-video pipelines whose family also starts a clip from a picture with the same components (D282): for a clip sent a picture, the pipeline named is built from the build already loaded — its own components and settings, nothing read from disk, no memory more. Only a build whose model_index.json holds each `index` setting, and each named component's config.json each `configs` setting (a setting left out read as null): what makes its model take the picture as its first frame, with no component it lacks. Each read in the library's own source, each a decision.",
           "pipelines": {
@@ -97,7 +111,9 @@
           "height": "integer",
           "seed": "integer",
           "steps": "integer",
-          "seconds": "number"
+          "seconds": "number",
+          "audio_rate": "integer: the samples a second of the clip's sound, only where it has sound (D2dd)",
+          "audio_channels": "integer: 1 or 2, only where the clip has sound"
         }
       }
     },

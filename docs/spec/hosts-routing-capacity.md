@@ -665,7 +665,7 @@ picture or sound goes to a build whose `inputs` list it, else to one that states
 whose list leaves it out is never used. That is the structured-output guard's three-valued rule
 (§4.1), for every input. On hosts whose engine can say what a build accepts — Ollama, per version;
 the `pytorch` engine's text-to-video builds, whose server says through the agent, from the plan it
-applied, whether each takes a picture to start a clip from (D282) and reference pictures to draw from
+applied, whether each takes a picture to start a clip from (D282, D2dd) and reference pictures to draw from
 (`reference_images`, D284) — dispatch narrows the declaration by what the host reports. A video job
 carrying a picture or reference pictures that no ready machine's build of its model takes — all it
 carries, on one build — where no machine the pool could rent would take them, is refused `400
