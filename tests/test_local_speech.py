@@ -80,7 +80,7 @@ def written(monkeypatch):
     return stand_in_soundfile(monkeypatch)
 
 
-def a_pool(machine, voices=None, cache=None, hosted=False, both=False):
+def a_pool(machine, voices=None, cache=None, hosted=False, both=False, workers=1):
     catalog = {"voice": {"variants": [SPEAKER]}}
     if both:  # the same model from a hosted API too
         catalog["voice"]["variants"].append({"tag": "provider-voice-too", "engine": "openai-api", "serves": ["speech"],
@@ -89,7 +89,7 @@ def a_pool(machine, voices=None, cache=None, hosted=False, both=False):
         catalog["far-voice"] = {"variants": [{"tag": "provider-voice", "engine": "openai-api", "serves": ["speech"],
                                               "price": {"per_million_characters": 15.0}}]}
     return pool_harness(
-        [EngineSpec(id="mac", resident={"speaker"}, engine="pytorch")],
+        [EngineSpec(id="mac", resident={"speaker"}, engine="pytorch", workers=workers)],
         model_set=["voice", *(["far-voice"] if hosted else [])], catalog=catalog,
         pool_settings={"models_per_host": "declared", "voices": voices or {"enabled": True, "shared": True},
                        **({"answer_cache": cache} if cache else {})},
@@ -404,3 +404,243 @@ def test_the_engine_takes_speech_by_translation_to_its_own_path_and_says_its_kin
         made.response(b'{"outputs": {"audio": "AAAA", "format": "wav"}}')
     with pytest.raises(ValueError, match="only once the pool has opened it"):
         made.request(b'{"model": "speaker", "input": "Hi", "voice": {"id": "voice_' + b"0" * 32 + b'"}}')
+
+
+# --- how a text is read aloud, asked with `"read_as": true` (D280) ---
+
+
+def read_as(pool, key=APP_KEY, headers=None, **fields):
+    return speak(pool, key=key, headers=headers, read_as=True, **fields)
+
+
+def test_read_as_answers_the_latin_the_model_would_read_without_speaking(pool):
+    spoken, marked = len(pool.machine.speaking.model.calls), pool.machine.speaking.watermark.marked
+    answered = read_as(pool, input="שלום   עולם")
+    assert answered.status_code == 200, answered.text
+    assert answered.headers["content-type"] == "application/json"
+    assert answered.headers["x-gpm-host"] == "mac" and "x-gpm-cost-usd" not in answered.headers
+    pointed = "ש" + VOWEL + "ל" + VOWEL + "ו" + VOWEL + "ם" + VOWEL + " ע" + VOWEL + "ו" + VOWEL + "ל" + VOWEL + "ם" + VOWEL
+    assert answered.json() == {"object": "speech.read_as", "model": "voice", "input": "שלום   עולם",
+                               "read_as": pytorch_server.hebrew_in_latin(pointed, True), "hebrew": True}
+    assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם"
+    assert len(pool.machine.speaking.model.calls) == spoken, "the speech model is never run"
+    assert pool.machine.speaking.watermark.marked == marked, "no audio, nothing marked"
+    # The very text speech hands its model.
+    assert speak(pool, input="שלום   עולם").status_code == 200
+    assert pool.machine.speaking.model.calls[-1]["text"] == answered.json()["read_as"]
+
+
+def test_read_as_of_text_without_hebrew_and_of_an_apps_own_pointing(pool):
+    english = read_as(pool, input="  Hello\n there ")
+    assert english.json()["read_as"] == "Hello there" and english.json()["hebrew"] is False
+    steps = len(pool.machine.speaking.hebrew.calls)
+    pointed = read_as(pool, input="שָׁלוֹם")
+    assert pointed.json()["read_as"] == "Shalóm" and pointed.json()["hebrew"] is True
+    assert len(pool.machine.speaking.hebrew.calls) == steps, "the app's own marks: the step's model is not run"
+    # One word the app pointed, the rest the step's (D279): as speech reads it.
+    mixed = read_as(pool, input="עולם לָךְ")
+    assert mixed.json()["read_as"] == "Avalamá lakh" and pool.machine.speaking.hebrew.calls[-1] == "עולם לך"
+
+
+@pytest.mark.parametrize("pool", [{"entry": {"parts": ["watermark"]}}], indirect=True)
+def test_read_as_on_a_build_without_its_hebrew_step_is_the_text_as_written(pool):
+    answered = read_as(pool, input="שלום")
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["read_as"] == "שלום" and answered.json()["hebrew"] is False
+
+
+@pytest.mark.parametrize(("fields", "status", "said"), [
+    ({"read_as": "yes"}, 400, "`read_as` is true or false"),
+    ({"read_as": None}, 400, "`read_as` is true or false"),
+    ({"read_as": True, "stream_format": "sse"}, 400, "stream_format"),
+    ({"read_as": True, "voice": "alloy"}, 400, "voice 'alloy'"),
+    ({"read_as": True, "instructions": "whisper it"}, 400, "instructions"),
+    ({"read_as": True, "input": "x" * 501}, 400, "at most 500 characters"),
+    ({"read_as": True, "voice": "calm"}, 400, "own voices are default"),
+])
+def test_read_as_is_held_to_the_rules_speech_is(pool, fields, status, said):
+    refused = speak(pool, **fields)
+    assert refused.status_code == status, refused.text
+    assert said in refused.text
+
+
+def test_read_as_false_is_speech(pool):
+    answered = speak(pool, read_as=False, response_format="wav")
+    assert answered.status_code == 200 and answered.headers["content-type"] == "audio/wav"
+
+
+def test_read_as_with_a_registered_voice_is_opened_as_speech_is_and_sends_no_sample(pool):
+    voice = register(pool)
+    answered = read_as(pool, voice={"id": voice})
+    assert answered.status_code == 200 and answered.json()["read_as"] == "Hello there"
+    other = named_key(pool, "other-app")
+    assert read_as(pool, key=other, voice={"id": voice}).status_code == 404
+
+
+def test_read_as_is_never_kept_in_the_answer_cache_nor_given_for_speech(pool, tmp_path):
+    pool.state.config.pool.answer_cache.enabled = True
+    pool.state.config.pool.answer_cache.directory = str(tmp_path / "kept")
+    session = {"X-GPM-Session": "talk-b"}
+    first = read_as(pool, headers=session)
+    again = read_as(pool, headers=session)
+    assert first.status_code == again.status_code == 200
+    assert "x-gpm-cache" not in first.headers and "x-gpm-cache" not in again.headers
+    spoken = speak(pool, headers=session)
+    assert spoken.headers.get("x-gpm-cache") == "miss" and spoken.headers["content-type"] == "audio/mpeg"
+
+
+@pytest.mark.parametrize("pool", [{"hosted": True}], indirect=True)
+def test_read_as_for_a_model_only_a_hosted_api_speaks_is_answered_by_the_pool_unchanged(pool):
+    answered = read_as(pool, model="far-voice", input="שלום  עולם")
+    assert answered.status_code == 200, answered.text
+    assert answered.json() == {"object": "speech.read_as", "model": "far-voice", "input": "שלום  עולם",
+                               "read_as": "שלום  עולם", "hebrew": False}
+    assert "x-gpm-host" not in answered.headers and "x-gpm-cost-usd" not in answered.headers
+    refused = read_as(pool, model="far-voice", stream_format="sse")
+    assert refused.status_code == 400 and refused.json()["reason"] == "unsupported_feature"
+    voice = register(pool)
+    assert read_as(pool, model="far-voice", voice={"id": voice}).json()["reason"] == "voice_local_only"
+
+
+@pytest.mark.parametrize("pool", [{"hosted": True, "both": True}], indirect=True)
+def test_read_as_for_a_model_served_here_and_by_a_hosted_api_asks_the_build_here(pool):
+    for _ in range(3):
+        answered = read_as(pool, input="שלום")
+        assert answered.status_code == 200 and answered.headers["x-gpm-host"] == "mac"
+        assert answered.json()["hebrew"] is True
+    refused = read_as(pool, instructions="whisper it")
+    assert refused.status_code == 400 and "build on the pool's own machines" in refused.json()["detail"]
+
+
+@pytest.mark.parametrize("pool", [{"workers": 2}], indirect=True)
+def test_read_as_does_not_wait_for_the_builds_speech_running(pool):
+    """A speech generation holds the build's worker for the whole of its speech: a request asking
+    how a text is read runs the Hebrew step beside it (D280)."""
+    speaking, release = threading.Event(), threading.Event()
+    pool.machine.speaking.model.delay = lambda: (speaking.set(), release.wait(20))
+    long = threading.Thread(target=speak, args=(pool,), daemon=True)
+    long.start()
+    try:
+        assert speaking.wait(10), "the speech is under way"
+        started = time.monotonic()
+        answered = read_as(pool, input="שלום")
+        assert answered.status_code == 200 and answered.json()["hebrew"] is True
+        assert time.monotonic() - started < 5 and long.is_alive()
+    finally:
+        release.set()
+        long.join(20)
+
+
+# --- the engine's server: how a text is read, from the Hebrew step alone (D280) ---
+
+
+def read_as_directly(machine, inputs, **body):
+    return httpx.post(f"{machine.url}/v1/speech", timeout=30,
+                      json={"model": "speaker", "inputs": {**inputs, "read_as": body.pop("read_as", True)}, **body})
+
+
+@pytest.mark.parametrize("pool", [{"entry": {"pinned": False}}], indirect=True)
+def test_the_build_is_loaded_only_for_text_its_hebrew_steps_model_must_read(pool):
+    machine = pool.machine
+    assert not machine.server.builds["speaker"].loaded
+    count = len(machine.loaded)
+    english = read_as_directly(machine, {"text": "Hello"})
+    assert english.status_code == 200 and english.json()["outputs"] == {"read_as": "Hello", "hebrew": False}
+    pointed = read_as_directly(machine, {"text": "שָׁלוֹם"})
+    assert pointed.json()["outputs"] == {"read_as": "Shalóm", "hebrew": True}
+    assert len(machine.loaded) == count and not machine.server.builds["speaker"].loaded
+    hebrew = read_as_directly(machine, {"text": "שלום"})
+    assert hebrew.status_code == 200 and hebrew.json()["outputs"]["hebrew"] is True
+    assert len(machine.loaded) == count + 1 and machine.server.builds["speaker"].loaded
+
+
+def test_the_engines_server_refuses_read_as_off_the_speech_path_or_not_a_boolean(pool):
+    machine = pool.machine
+    spoken = len(machine.speaking.model.calls)
+    off_path = httpx.post(f"{machine.url}/v1/predict", timeout=30,
+                          json={"model": "speaker", "inputs": {"text": "Hi", "read_as": True}})
+    assert off_path.status_code == 400
+    # A server before it (gpm-agent 0.44.0) reads the inputs without taking `read_as` out: refused,
+    # never spoken.
+    with pytest.raises(pytorch_server.BadInput, match="does not take: read_as"):
+        machine.server.predict("speaker", {"text": "Hi", "read_as": True}, lambda: False, speech=True)
+    assert len(machine.speaking.model.calls) == spoken
+    for bad in ("yes", 1, None):
+        refused = read_as_directly(machine, {"text": "Hi"}, read_as=bad)
+        assert refused.status_code == 400, bad
+    with_ask = read_as_directly(machine, {"text": "Hi"}, ask="answer")
+    assert with_ask.status_code == 400
+    unknown = read_as_directly(machine, {"text": "Hi", "volume": 3})
+    assert unknown.status_code == 400 and "does not take" in unknown.json()["error"]["message"]
+
+
+def test_the_engines_server_answers_read_as_while_the_builds_worker_is_held(pool):
+    machine = pool.machine
+    build = machine.server.builds["speaker"]
+    assert build.worker.acquire(timeout=5), "held, as a speech generation holds it"
+    try:
+        started = time.monotonic()
+        answered = read_as_directly(machine, {"text": "שלום", "voice": "default", "format": "wav"})
+        assert answered.status_code == 200 and answered.json()["outputs"]["hebrew"] is True
+        assert time.monotonic() - started < 5
+    finally:
+        build.worker.release()
+
+
+def test_a_pass_of_the_hebrew_step_counts_as_a_request_and_yields_to_a_clip_running_alone(pool):
+    machine = pool.machine
+    server = machine.server
+    before = server._starts
+    assert read_as_directly(machine, {"text": "שלום"}).status_code == 200
+    assert server._starts == before + 1 and server._active == 0, "begun and ended as a request (D220)"
+    assert read_as_directly(machine, {"text": "Hello"}).status_code == 200
+    assert server._starts == before + 1, "no model run, nothing counted"
+
+    class Clip:
+        tag = "video"
+
+    with server._state:
+        server._alone = Clip()
+    try:
+        refused = read_as_directly(machine, {"text": "שלום"})
+        assert refused.status_code == 503 and refused.json()["error"]["type"] == "does_not_fit"
+        assert read_as_directly(machine, {"text": "שָׁלוֹם"}).json()["outputs"]["read_as"] == "Shalóm", \
+            "an app's own pointing needs no model, and runs beside it"
+    finally:
+        with server._state:
+            server._alone = None
+
+
+def test_a_speech_translation_asked_read_as_carries_no_sample_and_answers_json():
+    from gpm_server import translate
+
+    made = translate.SpeechTranslation(lenient=False)
+    made.speaks_in(wav(), "Good evening")
+    sent = json.loads(made.request(json.dumps({"model": "voice", "input": "Hi", "read_as": True,
+                                               "voice": {"id": "voice_" + "0" * 32}}).encode()))
+    assert sent == {"model": "voice", "inputs": {"text": "Hi", "format": "mp3", "read_as": True}}
+    assert made.media_type == "application/json"
+    assert json.loads(made.response(b'{"model": "speaker", "outputs": {"read_as": "Hi", "hebrew": false}}')) == \
+        {"object": "speech.read_as", "model": "voice", "input": "Hi", "read_as": "Hi", "hebrew": False}
+    with pytest.raises(ValueError, match="says nothing"):
+        made.response(b'{"outputs": {"audio": "AAAA", "format": "mp3"}}')
+
+
+def test_the_sdk_asks_read_as_and_never_keeps_it_on_the_apps_machine(pool, tmp_path):
+    import asyncio
+
+    from gpm_client import AsyncPoolClient, PoolClient, ReadAs
+
+    with PoolClient(base_url=pool.url, api_key=APP_KEY, cache_dir=tmp_path / "local") as client:
+        first = client.read_as("voice", "שָׁלוֹם", voice="default")
+        again = client.read_as("voice", "שָׁלוֹם", voice="default")
+    assert isinstance(first, ReadAs) and first.text == "Shalóm" and first.hebrew is True
+    assert first.input == "שָׁלוֹם" and first.host == "mac"
+    assert not again.cached_locally and not again.cached, "never kept on the app's machine"
+
+    async def asked() -> ReadAs:
+        async with AsyncPoolClient(base_url=pool.url, api_key=APP_KEY) as client:
+            return await client.read_as("voice", "Hello")
+
+    answered = asyncio.run(asked())
+    assert answered.text == "Hello" and answered.hebrew is False

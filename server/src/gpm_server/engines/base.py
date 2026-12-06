@@ -264,6 +264,9 @@ class RequestFacts:
     partials: int = 0
     characters: int = 0
     speed: float = 1.0
+    #: A speech request that asks how its text would be read aloud, not for the speech (`read_as`,
+    #: a GPM field, D280): answered in JSON, by a build on the pool's own machines or by the pool.
+    read_as: bool = False
 
 
 class InvalidField(ValueError):

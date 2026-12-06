@@ -473,8 +473,21 @@ wrote no mark on is pointed by Phonikud, with its stress and spoken shvas — ru
 text with the app's marks taken out, and not at all where the app pointed every word — while each
 word the app pointed keeps its pointing, D267, D279; all handed to the model as Latin letters with
 the stressed vowel accented, D275), `watermarked` (always true: the AudioSeal mark is applied after
-the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`. Its
-sizes record names the task's packages' versions too (D265 (5)). **A load started by a request naming its picture's size** needs, of the machine's
+the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`.
+**Asked with `"read_as": true` among its inputs** (D280) it answers `{"read_as", "hebrew"}`
+instead — the text it would hand its model, decided by the same code as its speech, and whether the
+Hebrew step read it — its other inputs held to the same shape and its voice to the build's; nothing
+else is run, nothing marked. It is an input so that a server before it refuses it as one it does not
+know, never speaking instead. It takes neither the build's worker nor any request's memory check: it
+runs the Hebrew step alone, which takes turns only with a speech request's own pass through that
+step; the step's model is part of what the build is counted at, and one pass over at most the task's
+500 characters is not counted beside it. A pass begins and ends as a request does, so a load or a
+request beside it keeps no measured figure, and gives the cache back after it; while a clip of a
+size not yet measured runs alone it is refused `does_not_fit`, as every request is (D263). The build
+is loaded for it — waiting for another load as any request does — only where its text needs the
+step's model (Hebrew without marks, on a build with the step); any other text touches no device.
+`read_as` other than `true` or `false`, or `true` with `ask`, is `400`; on `/v1/predict` it is an
+input no task takes. Its sizes record names the task's packages' versions too (D265 (5)). **A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size
 takes, where both load figures were measured (kept in the sizes file); else, and always against the
 GPU budget, its whole figure. A load that was not measured is taken to hold what an earlier load was

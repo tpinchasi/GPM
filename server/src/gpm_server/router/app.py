@@ -1657,8 +1657,8 @@ def create_app(
         except MediaNotInline as inline:
             refused = ("media_not_inline", f"{inline.what}: send pictures and sound inside the request")
         except InvalidField as invalid:
-            refused = ("invalid_field", f"`{invalid.field}` is {invalid.expected}; the most the request may cost is "
-                                        "held from it")
+            refused = ("invalid_field", f"`{invalid.field}` is {invalid.expected}" + (
+                "" if invalid.field == "read_as" else "; the most the request may cost is held from it"))
         except BadUpload as upload:
             refused = ("bad_upload", f"the upload could not be read as one clean form: {upload.why}")
         requested = facts.model
@@ -1777,6 +1777,27 @@ def create_app(
                                   "that registered it, in its workload — a rotated or revoked key's voices are gone, "
                                   "and are registered again with the new key")
 
+        # How a speech request's text would be read aloud (`read_as`, D280): asked of the model's
+        # builds on the pool's own machines alone — the engines a registered voice reaches. Where it
+        # has none, the pool answers it itself: a hosted API is given the text as written. No host
+        # and no hosted API is asked, and nothing is held or charged.
+        own_speech = frozenset(name for name, candidate in state.engines.items()
+                               if getattr(candidate, "speaks_registered_voices", False))
+        if facts.read_as and voice is None and not state.reachable_through(requested, facts.kind, own_speech):
+            try:
+                answer = translate.read_as_written(body)
+            except translate.Unsupported as refused_fields:
+                await record("rejected", status_code=400, reason="unsupported_feature")
+                return _error(400, "bad_request", "unsupported_feature", "; ".join(refused_fields.fields))
+            except ValueError as bad:
+                await record("rejected", status_code=400, reason="invalid_field")
+                return _error(400, "bad_request", "invalid_field", str(bad))
+            await record("ok", reason="read_as_written", status_code=200,
+                         latency_ms=(time.monotonic() - started) * 1000)
+            return Response(content=answer, status_code=200, media_type="application/json", headers={
+                "X-GPM-Wait-S": "0.000", "X-GPM-Contract": CONTRACT_VERSION, "X-GPM-Delivery": "buffered",
+                "X-GPM-Attempts": "0"})
+
         # A burst its machines cannot meet may spill to a hosted API, within its budget (D165):
         # after `after_s`, holding its worst case before it is sent (D166).
         burst = state.hosted_burst_for(who.workload)
@@ -1843,6 +1864,20 @@ def create_app(
                     "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
                 )
         default_max = burst.reserve_max_tokens if burst is not None else translate.DEFAULT_MAX_TOKENS
+        if facts.read_as and voice is None:
+            # How the text is read, asked of a build on the pool's own machines alone (D280): one is
+            # there (checked above), so a hosted API — which would speak, and charge — is never asked.
+            native = frozenset()
+            translated = translated & own_speech
+            if not state.reachable_through(requested, facts.kind, translated):
+                fields = sorted({field for name, why in held_back.items() if name in own_speech for field in why})
+                await record("rejected", status_code=400, reason="unsupported_feature")
+                return _error(
+                    400, "bad_request", "unsupported_feature",
+                    f"how a text is read aloud is asked of {requested!r}'s build on the pool's own machines, and "
+                    f"the request carries what it cannot take: {'; '.join(fields)}. Remove it, or send "
+                    "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
+                )
         if voice is not None:
             # Spoken only by a build on the pool's own machines, which the router hands the sample
             # to: never sent to a hosted API, which would be given the pool's id of it (D269).
@@ -1904,8 +1939,9 @@ def create_app(
         asked_cache = request.headers.get("x-gpm-cache")
         build = state.build_word(requested) if cache is not None else ""
         if (cache is not None and token and affinity.named(session_id) is not None and voice is None
-                and answers.might(facts.kind, asked_cache)):
-            # Never speech in a registered voice: deleted, its speech is kept nowhere (D269).
+                and not facts.read_as and answers.might(facts.kind, asked_cache)):
+            # Never speech in a registered voice: deleted, its speech is kept nowhere (D269). Never
+            # how a text is read (D280): an answer in JSON, kept nowhere beside the speech.
             cached = state.config.pool.answer_cache
 
             def read() -> tuple[Optional[answers.Slot], Optional[answers.Kept]]:
@@ -2296,6 +2332,11 @@ def create_app(
                 await record("rejected", status_code=400, reason="voice_local_only")
                 return _error(400, "bad_request", "voice_local_only",
                               "a registered voice is spoken only by a build on the pool's own machines")
+            elif facts.read_as:
+                await free(assignment, cost=0.0)  # never reached: such a request goes to no native host
+                await record("rejected", status_code=400, reason="unsupported_feature")
+                return _error(400, "bad_request", "unsupported_feature",
+                              "how a text is read aloud is asked of a build on the pool's own machines alone")
             thinking = state.thinking_of(assignment.variant.tag)
             if thinking is not None and translation is not None and says_thinking(path, body):
                 thinking = None  # the app said, in the format it sent; a dropped field still counts

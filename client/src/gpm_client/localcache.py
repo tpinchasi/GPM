@@ -80,6 +80,8 @@ def wanted(kind: Optional[str], cache: Optional[str], body: Any, path: str = "")
     if isinstance(body, dict):
         if body.get("stream") or body.get("stream_format") == "sse":
             return False
+        if kind == "speech" and body.get("read_as") is True:
+            return False  # how a text is read, not speech: kept nowhere, as the pool keeps it nowhere (D280)
         if "/api/" in path and body.get("stream") is not False:
             return False
     if said == "use" or kind in SAME_EVERY_TIME:
