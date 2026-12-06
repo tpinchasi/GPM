@@ -221,8 +221,8 @@ class Speech:
 @dataclasses.dataclass
 class ReadAs:
     """What `read_as()` returns (D280): how the pool's speech reads a text aloud — `text`, what the
-    speech model is handed (Hebrew in Latin letters with its stress, where the build has its Hebrew
-    step; any other text as sent) — and whether the Hebrew step read it. No speech is made."""
+    speech model is handed (Hebrew in Latin letters with no stress mark, where the build has its
+    Hebrew step: D291; any other text as sent) — and whether the Hebrew step read it. No speech is made."""
 
     text: str
     hebrew: bool
@@ -942,8 +942,8 @@ class PoolClient:
                 priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None,
                 **extra: Any) -> ReadAs:
         """How `speech()` would read `text` aloud, without speaking it (D280): the text the speech
-        model is handed — Hebrew in Latin letters with its stress, where the model's build has its
-        Hebrew step — and whether that step read it. Free; never kept by the pool or this client's
+        model is handed — Hebrew in Latin letters with no stress mark, where the model's build has
+        its Hebrew step (D291) — and whether that step read it. Free; never kept by the pool or this client's
         cache. `voice` and `extra` are held to the rules speech is; a model only a hosted API
         speaks is answered with `text` unchanged."""
         headers = self._headers(session_id, priority, keep_on, substitute)
