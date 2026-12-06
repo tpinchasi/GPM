@@ -150,7 +150,8 @@ and no ONNX. **Whoever builds `hebrew/` attributes Dicta** (the base model, CC-B
 own licence is not explicit ("cc" on their card, D267), so publishing them waits for the authors.
 Since D275 the step also writes Phonikud's stress and spoken shva, and the model is handed the
 Hebrew as Latin letters with its stress; since D279 the app's pointing wins word by word — a word it
-pointed keeps its marks, every other word is pointed by Phonikud, run on the whole text.
+pointed keeps its marks, every other word is pointed by Phonikud, run on the whole text; since D291
+the model is handed those Latin letters with no stress mark (the owner heard less accent without).
 
 ### 6. Where no local model is good enough
 

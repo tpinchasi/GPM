@@ -528,19 +528,20 @@ or MP3 — kind, length, rate and channels from its header, bounded before it is
 by libsndfile, refused unless it opened it as that kind, and no further than its header said (an
 MP3 may decode up to four frames short: its encoder's delay and padding) — and written afresh for the
 package to read; its transcript (`voice_sample_text`) has its Hebrew read as the text's is — in Latin
-letters with its stress, the step run on it too, its whitespace kept (D287). It answers `audio` (base64, in `format`), `format`, `sample_rate`,
+letters with no stress mark, the step run on it too, its whitespace kept (D287, D291). It answers `audio` (base64, in `format`), `format`, `sample_rate`,
 `audio_seconds`, `seed`, `hebrew` (whether the Hebrew step read the text: each Hebrew word the app
 wrote no mark on is pointed by Phonikud, with its stress and spoken shvas — run once, on the whole
 text with the app's marks taken out, and not at all where the app pointed every word — while each
-word the app pointed keeps its pointing, D267, D279; all handed to the model as Latin letters with
-the stressed vowel accented, D275, D286), `watermarked` (always true: the AudioSeal mark is applied after
+word the app pointed keeps its pointing, D267, D279; all handed to the model as Latin letters,
+D275, D286, with no stress mark — the reading's acute accents are left out, while Latin the app
+wrote itself keeps its own, D291), `watermarked` (always true: the AudioSeal mark is applied after
 the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`. Every
 silence *inside* the speech longer than 0.35 s is shortened to 0.35 s before its speed and its mark —
 its middle cut out, a 10 ms fade each side; the silence before the first sound and after the last, and
 every shorter pause, are left as they are, and an answer with no sound is left whole (D285).
 **Asked with `"read_as": true` among its inputs** (D280) it answers `{"read_as", "hebrew"}`
-instead — the text it would hand its model, decided by the same code as its speech, and whether the
-Hebrew step read it — its other inputs held to the same shape and its voice to the build's; nothing
+instead — the text it would hand its model, decided by the same code as its speech (so with no
+stress mark, D291), and whether the Hebrew step read it — its other inputs held to the same shape and its voice to the build's; nothing
 else is run, nothing marked. It is an input so that a server before it refuses it as one it does not
 know, never speaking instead. It takes neither the build's worker nor any request's memory check: it
 runs the Hebrew step alone, which takes turns only with a speech request's own pass through that

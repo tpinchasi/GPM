@@ -20,7 +20,7 @@ plan again whenever the agent rewrites it, and answers
   of the build's own or one from a voice sample the router set from a registered voice, every
   output marked by the build's watermark before it is encoded (D266, D268). With `"read_as": true`
   among its inputs it answers `{"model", "outputs": {"read_as", "hebrew"}}` instead: the text the build would hand
-  its model (its Hebrew in Latin letters with its stress), from its Hebrew step alone — no speech,
+  its model (its Hebrew in Latin letters, no stress marked: D291), from its Hebrew step alone — no speech,
   no audio, and no wait on a generation running (D280).
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
@@ -1553,7 +1553,7 @@ _SEANET_WORDS = {"activation": ("ELU",), "norm": ("none",), "pad_mode": ("consta
 #: dots, cantillation — but not the block's punctuation (maqaf U+05BE, paseq U+05C0, sof pasuq
 #: U+05C3, nun hafukha U+05C6), which unpointed text is written with too. Each Hebrew word an app
 #: wrote a mark on is read from its marks; every other word is given its vowels by the step (D279).
-#: Either way it is then written in Latin letters with its stress (D275).
+#: Either way it is then written in Latin letters (D275), handed to the model with no stress mark (D291).
 _HEBREW_LETTER = re.compile("[\u05d0-\u05ea]")
 _HEBREW_MARK = re.compile("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]")
 #: What one of Phonikud's vowel classes may be: nothing, its word for a letter read as a vowel
@@ -1615,9 +1615,10 @@ _SEGOL_ENDINGS = frozenset({"ך", "ה", "הם", "הן"})
 _LAST_VAV_SAID = frozenset({"לאו"})
 
 
-def _word_in_latin(word: str, predicted: bool) -> str:
+def _word_in_latin(word: str, predicted: bool, *, stress: bool = True) -> str:
     """One pointed Hebrew word read aloud in Latin letters, its stressed vowel with an acute accent
-    (D275). A shva is spoken where meteg marks it; under the first of two of the same letter, and
+    (D275) — unless `stress` is false: what the speech model is handed carries no mark (D291). A
+    shva is spoken where meteg marks it; under the first of two of the same letter, and
     as the second of two after a hiriq written without a yud (D286); and, in a text the step did
     not point (`predicted` false), where Phonikud's package says a word's first one is; any other
     shva is silent. The stress is where ole marks it — on that letter's vowel, else the next vowel, else
@@ -1745,7 +1746,7 @@ def _word_in_latin(word: str, predicted: bool) -> str:
         at += 1
 
     syllables = [piece for piece in pieces if piece[2] in "ve"]
-    if len(syllables) > 1:
+    if stress and len(syllables) > 1:
         vowels = [(index, piece[1]) for index, piece in enumerate(pieces) if piece[2] == "v"]
         stressed = [index for index, (_, marks, _) in enumerate(units) if _STRESS in marks]
         target = None
@@ -1826,14 +1827,15 @@ def hebrew_in_latin(text: str, predicted: bool) -> str:
     return read_in_latin(pieces)
 
 
-def read_in_latin(pieces: Pieces) -> str:
+def read_in_latin(pieces: Pieces, *, stress: bool = True) -> str:
     """Hebrew read aloud as Latin letters with stress (D275): each pointed Hebrew word written as it
-    is said — its stressed vowel with an acute accent — a word that begins a sentence with a capital,
-    Hebrew punctuation in its Latin form, and everything else (spaces, punctuation, Latin words,
-    digits) as it was. Each word is read by who pointed it: the step, whose meteg says a spoken
-    shva; or the app, whose meteg says one, else Phonikud's rule for a word's first shva — and, for
-    both, the two grammar rules of D286 (`_word_in_latin`). A word of the app's with no marks at
-    all is left as written."""
+    is said — its stressed vowel with an acute accent, unless `stress` is false, as in what the
+    speech model is handed (D291) — a word that begins a sentence with a capital, Hebrew
+    punctuation in its Latin form, and everything else (spaces, punctuation, Latin words, digits)
+    as it was: an app's own Latin keeps its accents either way. Each word is read by who pointed
+    it: the step, whose meteg says a spoken shva; or the app, whose meteg says one, else Phonikud's
+    rule for a word's first shva — and, for both, the two grammar rules of D286
+    (`_word_in_latin`). A word of the app's with no marks at all is left as written."""
     text = "".join(piece for piece, _ in pieces)
     out: list[str] = []
     at = 0
@@ -1867,7 +1869,7 @@ def read_in_latin(pieces: Pieces) -> str:
             latin = word
         else:
             # A word that says nothing (a lone silent letter) is said as nothing, not as Hebrew.
-            latin = _word_in_latin(word, predicted)
+            latin = _word_in_latin(word, predicted, stress=stress)
             if latin and ends in ("", ".", "!", "?", "…"):
                 latin = latin[:1].upper() + latin[1:]
         out.append(latin + closing)
@@ -2316,8 +2318,9 @@ def read_aloud(text: str, point: Optional[Callable[[str], str]], step: Callable[
     (D280). `point` is the build's Hebrew step, None where its files hold none: a text with Hebrew
     letters is then given its vowels, stress and spoken shvas in every word the app wrote no mark on
     (D267, D279) — the step run only where some word has none — and its Hebrew, each word as the step
-    or the app pointed it, written in Latin letters with its stress (D275). Any other text is handed
-    over as it is."""
+    or the app pointed it, written in Latin letters (D275) with no stress mark (D291): the accents
+    the reading would write are left out, while Latin the app wrote itself keeps its own. Any other
+    text is handed over as it is."""
     hebrew = point is not None and bool(_HEBREW_LETTER.search(text))
     if hebrew:
         def vowels(bare: str) -> str:
@@ -2325,7 +2328,7 @@ def read_aloud(text: str, point: Optional[Callable[[str], str]], step: Callable[
             return point(bare)
 
         # A text whose Hebrew says nothing aloud (a lone silent letter) is handed over as it was.
-        text = read_in_latin(hebrew_words(text, vowels)).strip() or text
+        text = read_in_latin(hebrew_words(text, vowels), stress=False).strip() or text
     return text, hebrew
 
 
@@ -2333,8 +2336,8 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
     `voice_sample` where the router set one — written to a private directory for the package to
     read, and removed after. The text is first read as `read_aloud` says (its Hebrew in Latin
-    letters with its stress, where the build has its Hebrew step: D267, D275), and so is the
-    sample's transcript (D287); then spoken, brought
+    letters with no stress mark, where the build has its Hebrew step: D267, D275, D291), and so is
+    the sample's transcript (D287); then spoken, brought
     to the speed asked, **always marked** with the build's watermark — no input or setting goes
     around it (D266) — and encoded as asked (D269). The package calls back after no step of its
     own, so a request is stopped between the stages, and never inside one."""
@@ -3355,7 +3358,7 @@ class Server:
 
     def read_as(self, tag: Any, inputs: Any, gone: Callable[[], bool], deadline_s: Any = None) -> dict[str, Any]:
         """How a speech build would read `inputs` aloud (D280): the text it would hand its model —
-        for Hebrew, the Latin letters with their stress, from its Hebrew step — and whether that
+        for Hebrew, the Latin letters from its Hebrew step, with no stress mark (D291) — and whether that
         step read it, decided by `read_aloud` as speech is. Its speech model is never run: no audio,
         nothing marked. The inputs are held to the speech shape and the voice to the build's, as
         for speech.

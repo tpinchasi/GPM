@@ -1,6 +1,6 @@
 """Hebrew read aloud as Latin letters with stress (D275): the speech task's Hebrew step writes its
-pointing — or an app's own — as Latin letters, the stressed vowel with an acute accent, and that is
-what the speech model is handed.
+pointing — or an app's own — as Latin letters, the stressed vowel with an acute accent; what the
+speech model is handed is that reading with no stress mark (D291).
 
 Pure: no model, no PyTorch. The pointed text is written here as Phonikud's model points it (its
 vowel classes, the shin and sin dots), with its third head's marks as its own package writes them:
@@ -10,14 +10,22 @@ shva is spoken.
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
-from gpm_agent.pytorch_server import _HEBREW_WORD, hebrew_in_latin, hebrew_words, read_in_latin
+from gpm_agent.pytorch_server import (
+    _HEBREW_WORD,
+    hebrew_in_latin,
+    hebrew_words,
+    read_aloud,
+    read_in_latin,
+)
 
 #: Ole: the letter's vowel is stressed. Meteg: the letter's shva is spoken.
 S, V = "\u05ab", "\u05bd"
 
 
-@pytest.mark.parametrize(("pointed", "latin"), [
+TABLE = [
     # the stressed vowel with an acute accent, on whichever vowel it is
     (f"סֵ{S}פֶר", "séfer"), (f"מֶ{S}לֶךְ", "mélekh"), (f"קָטָ{S}ן", "katán"), (f"חִ{S}ילּוּק", "khíluk"),
     (f"שׁוּ{S}ק", "shuk"),
@@ -67,7 +75,10 @@ S, V = "\u05ab", "\u05bd"
     (f"תִּקְוָ{S}וה", "tikvá"), (f"גִ׳ירָפָ{S}ה", "jirafá"), (f"ז׳ַקֶ{S}ט", "zhakét"), (f"צִ'יפְּ{S}ס", "chips"), (f"צ'ִיפְּ{S}ס", "chips"),
     # one syllable: no mark, wherever ole is
     (f"מִ{S}י", "mi"), (f"כֵּ{S}ן", "ken"), (f"לֹ{S}א", "lo"),
-])
+]
+
+
+@pytest.mark.parametrize(("pointed", "latin"), TABLE)
 def test_each_rule_of_the_table(pointed, latin):
     assert hebrew_in_latin(f"x {pointed}", True) == f"x {latin}"
 
@@ -219,3 +230,52 @@ def test_an_owners_sentence_to_a_woman_reads_its_last_word_with_its_last_yud():
     "khayá", its last yud dropped as the second of a pair."""
     assert hebrew_in_latin("אֲנִי מְחַכֶּה לָךְ בַּפַּארְק, אַהֲבַת חַיַּי", False) == \
         "Aní mekhaké lakh bapárk, ahavát khayái"
+
+
+# --- what the speech model is handed: the reading with no stress mark (D291) ---
+
+
+def unstressed(latin):
+    """A reading with its acute accents taken out, and nothing else changed."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", latin).replace("\u0301", ""))
+
+
+def no_step(text):
+    raise AssertionError(f"the Hebrew step's model was run on {text!r}")
+
+
+@pytest.mark.parametrize(("pointed", "latin"), TABLE)
+def test_each_rule_of_the_table_read_with_no_stress_mark_is_the_same_reading_less_its_accent(pointed, latin):
+    assert read_in_latin([("x ", None), (pointed, True)], stress=False) == f"x {unstressed(latin)}"
+
+
+def test_what_the_model_is_handed_for_hebrew_has_no_stress_mark():
+    """The owner's blind listening (2026-12-06): the marks made the accent worse. The step still
+    points and reads every word; only the accents it would write are left out — on the step's
+    words and on an app's, its ole included, and on a capital that begins a sentence."""
+    vowels = step({"תודה": f"תּוֹדָ{S}ה", "רבה": f"רַבָּ{S}ה"})
+    assert read_aloud("תודה רבה", vowels, lambda: None) == ("Toda raba", True)
+    assert vowels.calls == ["תודה רבה"], "the step is run as before"
+    pointed = "אֲנִי מְחַכֶּה לָךְ בַּפַּארְק, אַהֲבַת חַיַּי"
+    assert read_aloud(pointed, no_step, lambda: None) == ("Ani mekhake lakh bapark, ahavat khayai", True)
+    assert hebrew_in_latin(pointed, False) == "Aní mekhaké lakh bapárk, ahavát khayái", "the reading keeps its stress"
+    assert read_aloud(f"עֶ{S}רֶב טוֹב", no_step, lambda: None) == ("Erev tov", True), "not \"Érev\""
+
+
+@pytest.mark.parametrize("text", ["Café au lait, s'il vous plaît", "Aní mekhaké lakh bapárk", "ÉTÉ naïve"])
+def test_latin_an_app_wrote_itself_is_handed_over_as_sent_accents_and_all(text):
+    assert read_aloud(text, no_step, lambda: None) == (text, False)
+    assert read_aloud(text, None, lambda: None) == (text, False), "a build without the step: as before"
+    assert read_aloud(f"{text} שָׁלוֹם", no_step, lambda: None) == (f"{text} shalom", True), \
+        "beside Hebrew the reading runs, and the app's Latin is still as sent"
+
+
+def test_in_a_mixed_text_only_the_hebrew_loses_its_marks_and_the_apps_latin_keeps_them():
+    """Hebrew words the step pointed and words the app pointed are read with no stress mark; Latin
+    the app wrote beside them — the owner's own hand spelling, say — keeps every accent it has."""
+    vowels = step({"שלום": f"שָׁלוֹ{S}ם", "עולם": f"עוֹלָ{S}ם"})
+    said, hebrew = read_aloud(f"Café שלום, bapárk עולם! Ahavát חַיַּ{S}י.", vowels, lambda: None)
+    assert hebrew is True and said == "Café shalom, bapárk olam! Ahavát khayai."
+    assert vowels.calls == ["Café שלום, bapárk עולם! Ahavát חיי."]
+    assert read_aloud("Mélange שָׁלוֹם", None, lambda: None) == ("Mélange שָׁלוֹם", False), \
+        "a build without the step hands it over as written, as before"
