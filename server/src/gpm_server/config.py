@@ -1663,6 +1663,10 @@ class OfferPolicy(BaseModel):
     #: say its cards' maker is refused wherever a list applies. Narrowed, never widened, to what
     #: the engine runs on for a machine bought for its builds (`cuda` for `pytorch`).
     accelerators: Optional[list[Literal["cuda", "rocm"]]] = None
+    #: Whole cards only, never a slice of one (NVIDIA's MIG) (D2cc). Set for a machine bought for
+    #: `pytorch` builds: the agent sizes the server by the card's memory as `nvidia-smi` reads it,
+    #: and on a slice that reading is not known to be the slice's.
+    whole_cards: bool = False
     verified_only: bool = True
     avoid_machines: list[str] = Field(default_factory=list)
     #: Hardware names to refuse by substring, case-insensitive — a mining card passes every

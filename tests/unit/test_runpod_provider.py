@@ -1214,6 +1214,17 @@ async def test_an_offer_says_the_platform_its_cards_run_by_their_maker():
     assert {o.offer_id.split(":")[1]: o.accelerator for o in offers} == {"nv": "cuda", "amd": "rocm", "who": None}
 
 
+async def test_a_slice_of_a_card_says_so_and_is_left_out_where_whole_cards_are_asked():
+    """D2cc: the catalog names a MIG slice by its card and profile. A whole-card search — for an
+    engine sized by its card's memory as `nvidia-smi` reads it — leaves every one out."""
+    every = await provider(catalog()).search_offers(ON_DEMAND)
+    slices = {o.offer_id.split(":")[1] for o in every if o.card_slice}
+    assert slices and all(" MIG " in t for t in slices)
+    assert not [o for o in every if not o.card_slice and " MIG " in o.offer_id]
+    whole = await provider(catalog()).search_offers(OfferQuery(on_demand=True, interruptible=False, whole_cards=True))
+    assert whole and not [o for o in whole if o.card_slice or " MIG " in o.offer_id]
+
+
 async def test_a_search_without_a_least_cuda_asks_and_says_none():
     seen = []
     offers = await provider(catalog(cuda_row("newer", [("13.2", True)]), seen=seen)).search_offers(ON_DEMAND)

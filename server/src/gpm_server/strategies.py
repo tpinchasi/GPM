@@ -559,6 +559,11 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
                 f"compute capability: {offer.compute_capability} below the {policy.min_compute_capability} "
                 "the engine's builds need"
             )
+    if policy.whole_cards and offer.card_slice:
+        reasons.append(
+            "cards: a slice of a card (MIG), and the engine runs on a whole one — its memory read on "
+            "a slice is not known to be the slice's"
+        )
     if policy.max_gpus is not None and offer.gpus > policy.max_gpus:
         reasons.append(
             f"cards: {offer.gpus}, more than the {policy.max_gpus} the engine runs on — the rest would be "

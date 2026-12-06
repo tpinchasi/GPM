@@ -533,7 +533,9 @@ model set. **Parked hosts are tried first** (§8).
    (`accelerators`), the operator's list narrowed to them, never widened; an offer whose provider
    does not say who made its cards (`Offer.accelerator`) refused: *this machine does not say who
    made its cards, and cuda is required*; an engine that says none, every engine but `pytorch` for
-   now, leaves the list unset; `max_gpus` 1 (`cards`); `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
+   now, leaves the list unset; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
+   (MIG, `Offer.card_slice`), on which the card's memory the agent reads is not known to be the
+   slice's; `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
    reports one, against the least driver of that CUDA major (580.65.06 for 13, NVIDIA's
    minor-version rule), else the CUDA the offer says the machine runs, else refused: *this machine
    says neither its driver nor the CUDA it runs, and CUDA 13.0 is required*; `min_compute_capability`

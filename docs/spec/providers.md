@@ -461,7 +461,9 @@ hosted` host and catalog builds.
   no floor, a RunPod offer says no memory. Its catalog says no card's compute capability either: the
   plug-in reads it from NVIDIA's published table by the GPU type's id, a slice's its card's, and a
   type not in the table has none — not offered where a capability is asked, and refused by the pool
-  if it were. A provider whose offers say neither a
+  if it were. A type the catalog names as a slice of a card (` MIG ` and its profile) says so
+  (`Offer.card_slice`) and is left out of a whole-card search, as these builds' is. A provider
+  whose offers say neither a
   driver nor a CUDA version — Verda's, whose machines boot an image of its own choosing — has every
   offer refused for these builds, in the same words each search.
 - **A container build** rents with `rented.engine: container` and its one model in `rented.models`

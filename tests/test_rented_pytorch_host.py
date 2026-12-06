@@ -93,6 +93,7 @@ def test_a_pytorch_machine_is_searched_for_at_cuda_13_its_cards_capability_and_o
     policy = fleet.next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability) == (1, "13.0", "7.5")
     assert policy.accelerators == ["cuda"], "the sets are built for NVIDIA's cards alone"
+    assert policy.whole_cards is True, "sized by the card's memory, as nvidia-smi reads it"
     assert policy.min_ram_gb == 0, "no clip's frames to hold beside the card"
     estimate = memory_estimate_bytes(10e9) / 1e9
     assert policy.min_gpu_memory_gb == math.ceil(estimate + CARD_RESERVE_GB) == 16
@@ -131,7 +132,7 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     })
     policy = make_fleet(cfg, []).next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb,
-            policy.accelerators) == (None, None, None, 0, None)
+            policy.accelerators, policy.whole_cards) == (None, None, None, 0, None, False)
     assert reject_reasons(card("amd", accelerator="rocm"), policy) == [], "another engine's search is unchanged"
 
 
@@ -142,6 +143,7 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     (card("silent", driver_version=None), "cuda"),
     (card("cuda-12", driver_version=None, cuda_version="12.8"), "cuda"),
     (card("amd", accelerator="rocm"), "accelerator"),
+    (card("slice", card_slice=True), "cards"),
 ])
 def test_a_machine_that_cannot_run_the_engine_is_refused_by_name(make_fleet, offer, filter_name):
     policy = make_fleet(config(), []).next_host_policy()

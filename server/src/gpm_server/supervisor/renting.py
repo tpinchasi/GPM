@@ -460,6 +460,8 @@ def describe_query(query: OfferQuery) -> list[str]:
         said.append(f"≥ {query.min_gpus} cards")
     if query.max_gpus is not None:
         said.append(f"≤ {query.max_gpus} card{'s' if query.max_gpus > 1 else ''}")
+    if query.whole_cards:
+        said.append("whole cards, no slice")
     if query.min_cuda_version is not None:
         said.append(f"CUDA ≥ {query.min_cuda_version}")
     if query.min_compute_capability is not None:
@@ -1683,7 +1685,9 @@ class Fleet:
         capability = engine.min_compute_capability
         if any(v.dtype == "bfloat16" for v in chosen.values()):
             capability = engine.bfloat16_compute_capability
-        floors: dict[str, Any] = {"max_gpus": 1, "min_cuda_version": engine.min_cuda_version,
+        # A whole card: its agent sizes the server by the card's memory as `nvidia-smi` reads it, and
+        # on a slice of one (MIG) that reading is not known to be the slice's.
+        floors: dict[str, Any] = {"max_gpus": 1, "whole_cards": True, "min_cuda_version": engine.min_cuda_version,
                                   "min_compute_capability": capability}
         if any(v.task == TEXT_TO_VIDEO for v in chosen.values()):
             clips = self.config.pool.videos
@@ -1724,6 +1728,9 @@ class Fleet:
             if key == "max_gpus":
                 if said is None or said > floor:
                     raised[key] = floor
+            elif key == "whole_cards":
+                if floor and not said:
+                    raised[key] = True
             elif key == "min_ram_gb":
                 if floor > said:
                     raised[key] = floor
@@ -6074,6 +6081,7 @@ class Fleet:
             interruptible=bids,
             on_demand=fixed,
             max_gpus=policy.max_gpus,
+            whole_cards=policy.whole_cards,
             min_compute_capability=policy.min_compute_capability,
             min_cuda_version=policy.min_cuda_version,
             min_ram_gb=policy.min_ram_gb,

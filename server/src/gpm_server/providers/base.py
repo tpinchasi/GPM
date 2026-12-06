@@ -205,6 +205,10 @@ class Offer:
     #: catalog's platforms: `cuda` for NVIDIA's, `rocm` for AMD's (`accelerator_of`). None where the
     #: provider does not say who made them: refused wherever the pool asks for a platform.
     accelerator: Optional[str] = None
+    #: Its card is a slice of a physical card (NVIDIA's Multi-Instance GPU), where the provider names
+    #: it so (D2cc): memory and compute fenced off on a card the machine's tools may still show
+    #: whole. Refused where whole cards are asked for (`OfferPolicy.whole_cards`).
+    card_slice: bool = False
     #: The machine's accelerator driver, as the provider reports it ("595.84"). None
     #: where a provider does not say. An engine image needs a floor, and a machine below
     #: it runs on the CPU instead of the accelerator being paid for (D81).
@@ -446,6 +450,8 @@ class OfferQuery:
     avoid_machines: tuple[str, ...] = ()
     #: The most cards a machine may have (D2cc): one, for an engine that runs on one card.
     max_gpus: Optional[int] = None
+    #: Whole cards only (D2cc): a provider that lists slices of cards leaves them out.
+    whole_cards: bool = False
     #: The least compute capability, `major.minor` (D2cc): a provider that knows its cards' leaves
     #: out those below it and those it does not know, which the pool would refuse.
     min_compute_capability: Optional[str] = None

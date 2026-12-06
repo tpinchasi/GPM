@@ -522,6 +522,12 @@ class RunPodProvider:
         machine = f"{cloud}:{gpu_id}:{gpus}"
         if machine in query.avoid_machines:
             return None
+        # A slice of a card (MIG), by its name: left out where whole cards are asked — an engine
+        # whose server is sized by its card's memory, as `nvidia-smi` reads it, is not known to read
+        # a slice's there rather than the whole card's (D2cc).
+        card_slice = bool(_MIG_SLICE.search(gpu_id) or _MIG_SLICE.search(f" {name} "))
+        if card_slice and query.whole_cards:
+            return None
         # Who made the cards, as the catalog says (`manufacturer`): `UNKNOWN` is not guessed.
         accelerator = accelerator_of(row.get("manufacturer"))
         cuda = None
@@ -564,6 +570,7 @@ class RunPodProvider:
             # The catalog reports CUDA versions per GPU type (in `raw`), not a driver. Where the
             # search asked for a least CUDA, the least the pod would be placed at (D2cc).
             accelerator=accelerator,
+            card_slice=card_slice,
             driver_version=None,
             cuda_version=cuda,
             # Not in the catalog: NVIDIA's own table, by the type's id (`_COMPUTE_CAPABILITY`).
