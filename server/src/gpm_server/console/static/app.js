@@ -737,7 +737,7 @@ function engineControl(host, agent, facts) {
 
 // What the machine holds against what the pool asked it to hold. The agent pulls what is
 // missing, and deletes on its own only a model it downloaded itself once the pool no longer names
-// it (D289; gpm-agent 0.51.0 and later, where the machine's owner allows it). Deleting any other
+// it (D289; gpm-agent 0.50.0 and later, where the machine's owner allows it). Deleting any other
 // is the button below, and only that.
 function agentModels(host, agent, facts) {
   if (!agent.manages_models) return el("p", { class: "muted" }, "This agent reports only: manage_models is off for this host.");

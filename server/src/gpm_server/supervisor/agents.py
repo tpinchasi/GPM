@@ -445,7 +445,7 @@ def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozen
 
     One answer of "none" is taken at its word: from Linux, after `cuda` alone, where the agent says
     in so many words that no NVIDIA driver is left whose cards it read (`cards_unread: false`,
-    gpm-agent 0.51.0) — the driver was removed. A failed `nvidia-smi` with the driver still there
+    gpm-agent 0.50.0) — the driver was removed. A failed `nvidia-smi` with the driver still there
     says `true`, and an older agent says neither."""
     derived = view.derived_capabilities if view else None
     if not derived and found_before and view is not None and view.reachable:
@@ -458,7 +458,7 @@ def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozen
 
 def cards_unread(view: Optional[AgentView]) -> bool:
     """Whether an answering agent names no platform while it says it cannot read the NVIDIA cards
-    it has read on this machine before (`cards_unread`, gpm-agent 0.51.0) — a fault, not none."""
+    it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault, not none."""
     facts = view.facts if view is not None and view.reachable else None
     return bool(isinstance(facts, dict) and facts.get("cards_unread") is True and not view.derived_capabilities)
 

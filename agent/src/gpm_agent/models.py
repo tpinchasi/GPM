@@ -116,7 +116,7 @@ class ModelWork:
         #: ever deleted without an operator asking, once the pool's set no longer names them: a
         #: model already on disk when the pool first named it, or one the machine's owner fetched
         #: by hand, is never in it. Remembered in the same file, so a restart forgets nothing; a
-        #: model fetched before this record existed (gpm-agent 0.51.0) is not in it either.
+        #: model fetched before this record existed (gpm-agent 0.50.0) is not in it either.
         self.fetched_by_agent: set[str] = remembered.get("fetched_by_agent", set())
         #: Whether this agent has read NVIDIA cards on this machine (D289 (7)): a look that finds the
         #: driver and cannot read them is then a fault, said as `cards_unread` — not a machine with no

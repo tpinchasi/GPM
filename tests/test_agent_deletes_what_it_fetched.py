@@ -152,7 +152,7 @@ async def test_the_record_survives_a_restart_and_nothing_is_deleted_before_the_p
 
 
 async def test_a_model_pulled_before_the_record_existed_is_not_deleted(tmp_path):
-    """An agent before 0.51.0 wrote its pins alone: what it pulled is not known, so it is kept."""
+    """An agent before 0.50.0 wrote its pins alone: what it pulled is not known, so it is kept."""
     state_file = tmp_path / "agent.state.json"
     state_file.write_text('{"pinned_by_agent": []}')
     machine = Machine(available={"chat:4b"}, state_path=state_file)
@@ -639,9 +639,9 @@ def test_the_plan_names_nothing_to_delete_when_nothing_leaves(tmp_path):
 def test_the_plan_says_the_files_stay_where_the_owner_forbids_it_or_the_agent_is_older(tmp_path):
     forbidden = plan_for(tmp_path, "small, big", "small", holding(deletes_what_it_fetched=False), allows_delete=False)
     assert "files stay on the machine" in forbidden["agent_delete"] and "allow_delete: false" in forbidden["agent_delete"]
-    older = {"models": holding()["models"]}  # an agent before 0.51.0 says neither
+    older = {"models": holding()["models"]}  # an agent before 0.50.0 says neither
     said = plan_for(tmp_path, "small, big", "small", older)["agent_delete"]
-    assert "older than gpm-agent 0.51.0" in said and "by hand" in said
+    assert "older than gpm-agent 0.50.0" in said and "by hand" in said
 
 
 def test_a_machine_taken_out_of_service_deletes_nothing_meanwhile(tmp_path):
@@ -858,7 +858,7 @@ def test_a_platform_found_is_kept_through_answers_that_name_none_but_another_pla
     assert effective_capabilities(["fp8"], said([]), cuda) == {"fp8", "cuda"}
     assert effective_capabilities(["rocm"], said([]), cuda) == {"rocm"}, "a typed platform stands"
 
-    # A 0.51.0 agent on Linux says outright that no driver is left whose cards it read: taken.
+    # A 0.50.0 agent on Linux says outright that no driver is left whose cards it read: taken.
     linux = lambda found, unread: AgentView(True, facts={"agent": {}, "os": "Linux", "capabilities": found,  # noqa: E731
                                                           "cards_unread": unread})
     assert platform_of(linux([], False), cuda) == frozenset(), "the driver was removed"

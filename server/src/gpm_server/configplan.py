@@ -525,7 +525,7 @@ def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str]
     if dropped:
         said.append(f"{', '.join(dropped)} {'is' if len(dropped) == 1 else 'are'} no longer asked of it"
                     + ("; its agent deletes the files of one it downloaded itself once it is no longer loaded "
-                       "(gpm-agent 0.51.0 and later, where the machine's owner allows deleting), and leaves any "
+                       "(gpm-agent 0.50.0 and later, where the machine's owner allows deleting), and leaves any "
                        "other on the machine, to delete by hand under its agent on the Hosts screen"
                        if agent is not None and agent.manage_models else
                        "; its files stay on the machine" if agent is not None else ""))
@@ -587,7 +587,7 @@ def _agent_deletes(host_id: str, chose: str, machine: MachineNow, wanted: set[st
     head = f"host {host_id!r}{chose}: {leaving} {'leaves' if one else 'leave'} its set"
     deletes = said.get("deletes_what_it_fetched")
     if deletes is None:
-        return Change("agent_delete", f"{head}; its agent, older than gpm-agent 0.51.0, keeps {'its' if one else 'their'} "
+        return Change("agent_delete", f"{head}; its agent, older than gpm-agent 0.50.0, keeps {'its' if one else 'their'} "
                       "files on the machine — delete them by hand under its agent on the Hosts screen")
     if deletes is not True:
         why = ("the machine's owner has switched deletion off in the agent's own settings (allow_delete: false)"
