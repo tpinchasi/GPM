@@ -1404,26 +1404,21 @@ _SEANET_WORDS = {"activation": ("ELU",), "norm": ("none",), "pad_mode": ("consta
 
 #: Hebrew (D267, D275): the letters, and any mark written on them — vowel points, the shin and sin
 #: dots, cantillation — but not the block's punctuation (maqaf U+05BE, paseq U+05C0, sof pasuq
-#: U+05C3, nun hafukha U+05C6), which unpointed text is written with too. A text with Hebrew letters
-#: and no marks is given its vowels before it is read; one an app wrote its own marks into is read
-#: from its marks. Either way it is then written in Latin letters with its stress (D275).
+#: U+05C3, nun hafukha U+05C6), which unpointed text is written with too. Each Hebrew word an app
+#: wrote a mark on is read from its marks; every other word is given its vowels by the step (D279).
+#: Either way it is then written in Latin letters with its stress (D275).
 _HEBREW_LETTER = re.compile("[\u05d0-\u05ea]")
 _HEBREW_MARK = re.compile("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]")
 #: What one of Phonikud's vowel classes may be: nothing, its word for a letter read as a vowel
-#: (`<MAT_LECT>`, written as the letter alone), or up to three marks of the vowel-point block.
+#: (`<MAT_LECT>`, written as the letter alone), or up to three marks of the vowel-point block — never
+#: its punctuation, so the step's text with its marks taken out is the text it was handed (D279).
 _MAT_LECT = "<MAT_LECT>"
-_VOWEL_CLASS = re.compile("^[ְ-ׇ]{0,3}$")
+_VOWEL_CLASS = re.compile("^[ְ-ׇֽֿׁׂׅׄ]{0,3}$")
 _SHIN_DOTS = ("ׁ", "ׂ")
 #: The sizes a Hebrew step's model may be made in: Phonikud's own (a 24-layer BERT of 1 024 wide
 #: over 2 048 characters). The model is made from its config before any weight is read.
 _HEBREW_SIZES = {"vocab_size": 4096, "hidden_size": 1024, "num_hidden_layers": 24, "num_attention_heads": 16,
                  "intermediate_size": 4096, "max_position_embeddings": 2048, "type_vocab_size": 2}
-
-
-def wants_vowels(text: str) -> bool:
-    """Whether a text is given its vowels before it is read (D267): it holds Hebrew letters and no
-    mark an app wrote on them. Told by the script — OpenAI's request names no language."""
-    return bool(_HEBREW_LETTER.search(text)) and not _HEBREW_MARK.search(text)
 
 
 #: The marks Hebrew read aloud in Latin letters reads (D275), by their Unicode names.
@@ -1585,13 +1580,78 @@ def _word_in_latin(word: str, predicted: bool) -> str:
     return "".join(piece[0] for piece in pieces)
 
 
+#: A text in pieces as it is read aloud: each Hebrew word with who pointed it — the Hebrew step
+#: (True) or the app (False) — and the text between words (None).
+Pieces = list[tuple[str, Optional[bool]]]
+
+
+def _apart(text: str) -> tuple[str, list[str]]:
+    """A text with its Hebrew marks taken out, and the marks written after each of its characters:
+    `marks[i + 1]` after character `i`, and `marks[0]` any written before the first (which no
+    letter carries). The text is the same characters either way, so whatever is told on the text
+    without marks — its words — is told the same on any pointing of it."""
+    bare: list[str] = []
+    marks = [""]
+    for character in text:
+        if _HEBREW_MARK.match(character):
+            marks[-1] += character
+        else:
+            bare.append(character)
+            marks.append("")
+    return "".join(bare), marks
+
+
+def hebrew_words(text: str, vowels: Callable[[str], str]) -> Pieces:
+    """The text's Hebrew words, each pointed by whoever pointed it (D279): a word the app wrote any
+    mark on, as the app pointed it; every other word, as the step (`vowels`) pointed it. The step is
+    run once, on the whole text with the app's marks taken out — so it reads each word in its
+    sentence — and only where some word has no mark: a text the app pointed whole is not handed to
+    it, and a text with no marks is handed to it as it is. Words are told on the text without marks
+    — Hebrew letters with a geresh or gershayim inside them; a maqaf, punctuation, spaces, Latin
+    letters and digits between words — so the app's words and the step's are the same, letter for
+    letter. What lies between words is kept as the app wrote it."""
+    bare, marks = _apart(text)
+    words = [match.span() for match in _HEBREW_WORD.finditer(bare)]
+    own = [any(marks[start + 1:end + 1]) for start, end in words]
+    theirs = marks
+    if not all(own):
+        again, theirs = _apart(vowels(bare))
+        if again != bare:
+            raise OutputFault("the Hebrew step changed the text's letters, not only its marks")
+
+    def written(start: int, end: int, source: list[str]) -> str:
+        return "".join(bare[at] + source[at + 1] for at in range(start, end))
+
+    pieces: Pieces = []
+    at, lead = 0, marks[0]
+    for (start, end), app in zip(words, own, strict=True):
+        pieces.append((lead + written(at, start, marks), None))
+        pieces.append((written(start, end, marks if app else theirs), not app))
+        at, lead = end, ""
+    pieces.append((lead + written(at, len(bare), marks), None))
+    return [piece for piece in pieces if piece[0] or piece[1] is not None]
+
+
 def hebrew_in_latin(text: str, predicted: bool) -> str:
+    """A text pointed one way, whole, read aloud as Latin letters with stress (D275): `predicted`,
+    by the Hebrew step, whose marks say every spoken shva; else by an app. See `read_in_latin`."""
+    pieces: Pieces = []
+    at = 0
+    for match in _HEBREW_WORD.finditer(text):
+        pieces += [(text[at:match.start()], None), (match.group(0), predicted)]
+        at = match.end()
+    pieces.append((text[at:], None))
+    return read_in_latin(pieces)
+
+
+def read_in_latin(pieces: Pieces) -> str:
     """Hebrew read aloud as Latin letters with stress (D275): each pointed Hebrew word written as it
     is said — its stressed vowel with an acute accent — a word that begins a sentence with a capital,
     Hebrew punctuation in its Latin form, and everything else (spaces, punctuation, Latin words,
-    digits) as it was. `predicted`: the text was pointed by the Hebrew step, whose marks say every
-    spoken shva; else it is an app's own pointing, where a word with no marks at all is left as
-    written (the app pointed what it meant to)."""
+    digits) as it was. Each word is read by who pointed it: the step, whose marks say every spoken
+    shva; or the app, whose meteg says one, else Phonikud's rule for a word's first shva — and a
+    word of the app's with no marks at all is left as written."""
+    text = "".join(piece for piece, _ in pieces)
     out: list[str] = []
     at = 0
     quoted = False  # an apostrophe opened a quotation that no apostrophe has closed yet
@@ -1610,10 +1670,12 @@ def hebrew_in_latin(text: str, predicted: bool) -> str:
         if kept:
             ends = kept[-1]
 
-    for match in _HEBREW_WORD.finditer(text):
-        between(text[at:match.start()], at)
-        at = match.end()
-        word, closing = match.group(0), ""
+    for piece, predicted in pieces:
+        start, at = at, at + len(piece)
+        if predicted is None:
+            between(piece, start)
+            continue
+        word, closing = piece, ""
         if quoted and word.endswith("'"):
             # A word's last apostrophe after ג ז צ ץ ת, inside a quotation an apostrophe opened, closes
             # it ('אֶרֶץ'), and is no geresh.
@@ -1628,7 +1690,6 @@ def hebrew_in_latin(text: str, predicted: bool) -> str:
         out.append(latin + closing)
         if latin:
             ends = latin[-1]
-    between(text[at:], at)
     return "".join(out)
 
 
@@ -1830,8 +1891,11 @@ class HebrewVowels:
         read = (read_logits[0] > 0).tolist()
         out, at = [], 0
         for index, (start, end) in enumerate(offsets):
-            if end - start != 1:
-                continue  # a special token, or a piece of more than one character: left as written
+            if end - start != 1 or start < at:
+                # A special token, or a piece of more than one character: left as written. Nor is a
+                # character written twice where the tokenizer's normalizing made it several tokens of
+                # the same place ("…" is three dots, each its own token at that one character).
+                continue
             out.append(text[at:start])
             at = end
             letter = text[start:end]
@@ -1991,8 +2055,9 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     """Speech from text, as the task's shape says (D268): in a built-in voice, or in the voice of
     `voice_sample` where the router set one — written to a private directory for the package to
     read, and removed after. Where the build has its Hebrew step, a text with Hebrew letters is
-    first given its vowels, stress and spoken shvas where it has no marks (D267), and its Hebrew —
-    the step's pointing or the app's own — written in Latin letters with its stress (D275); then
+    first given its vowels, stress and spoken shvas in every word the app wrote no mark on (D267,
+    D279), and its Hebrew — each word as the step or the app pointed it — written in Latin letters
+    with its stress (D275); then
     spoken, brought to the speed asked, **always marked** with the
     build's watermark — no input or setting goes around it (D266) — and encoded as asked (D269).
     The package calls back after no step of its own, so a request is stopped between the stages,
@@ -2018,12 +2083,12 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     started = time.monotonic()
     hebrew = speaking.hebrew is not None and bool(_HEBREW_LETTER.search(text))
     if hebrew:
-        predicted = wants_vowels(text)
-        if predicted:
+        def vowels(bare: str) -> str:
             step()
-            text = speaking.hebrew(text)
+            return speaking.hebrew(bare)
+
         # A text whose Hebrew says nothing aloud (a lone silent letter) is handed over as it was.
-        text = hebrew_in_latin(text, predicted).strip() or text
+        text = read_in_latin(hebrew_words(text, vowels)).strip() or text
     step()
     import tempfile
 

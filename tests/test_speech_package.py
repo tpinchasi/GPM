@@ -463,6 +463,44 @@ def test_text_the_app_pointed_is_read_from_its_own_marks_without_the_model(monke
     assert loaded.hebrew.calls == [] and out["hebrew"] is True and loaded.model.calls[-1]["text"] == said
 
 
+#: How the stand-in step points three words, as Phonikud might: לך as said to a man.
+GUESSED = {"תודה": f"תּוֹדָ{STRESS}ה", "לך": f"לְ{SPOKEN}ךָ{STRESS}", "רבה": f"רַבָּ{STRESS}ה"}
+
+
+@pytest.mark.parametrize(("text", "said"), [
+    ("תודה לָךְ", "Todá lakh"),  # the app says it is to a woman; the step would have said "lekhá"
+    ("תודה רבה לָךְ!", "Todá rabá lakh!"),
+    ("לָךְ, תודה", "Lakh, todá"),
+    ("תודה לְךָ", "Todá lekhá"),
+    ("תודה לך", "Todá lekhá"),  # no marks: the step's pointing, as before
+])
+def test_a_word_the_app_pointed_keeps_its_pointing_and_every_other_word_is_given_its_vowels(monkeypatch, text,
+                                                                                          said):
+    """D279: the step is run once, on the whole text with the app's marks taken out, and each word
+    the app wrote no mark on is read as the step pointed it; each word it pointed, as it did."""
+    stand_in_soundfile(monkeypatch)
+    loaded = Speaking(Speaker(), Mark(), Vowels(GUESSED), {"default": {"seed": 1}})
+    out = pytorch_server.text_to_speech(loaded, {"text": text}, None, lambda: None)
+    assert loaded.hebrew.calls == [re.sub("[\u0591-\u05c7]", "", text)], "once, the whole sentence, no marks"
+    assert loaded.model.calls[-1]["text"] == said and out["hebrew"] is True
+
+
+def test_the_request_may_be_stopped_before_the_step_where_it_runs(monkeypatch):
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    seen: list[list[str]] = []
+    pytorch_server.text_to_speech(loaded, {"text": "תודה לָךְ"}, None, lambda: seen.append(list(loaded.hebrew.calls)))
+    assert seen[0] == [] and seen[1] == ["תודה לך"], "a stop between the stages, the first before the step"
+
+
+def test_a_step_that_changes_the_texts_letters_is_a_fault_not_a_reading(monkeypatch):
+    stand_in_soundfile(monkeypatch)
+    loaded = Speaking(Speaker(), Mark(), Vowels(letters={"ת": "ט"}), {"default": {"seed": 1}})
+    with pytest.raises(pytorch_server.OutputFault, match="changed the text's letters"):
+        pytorch_server.text_to_speech(loaded, {"text": "תודה לָךְ"}, None, lambda: None)
+    assert loaded.model.calls == []
+
+
 @pytest.mark.parametrize("text", ["בית־ספר גדול", "פסוק׀ אחד׃"])
 def test_hebrew_punctuation_is_not_a_writers_marks(monkeypatch, text):
     """Maqaf, paseq and sof pasuq are written in unpointed text too: it is still given its vowels."""
@@ -955,6 +993,7 @@ def hebrew_folder(tmp_path, **change):
     ({"num_hidden_layers": 48}, "num_hidden_layers is outside"),
     ({"nikud_classes": ["a"]}, "vowel classes are not vowel points"),
     ({"nikud_classes": ["ַ" * 4]}, "vowel classes are not vowel points"),
+    ({"nikud_classes": ["", "ַ־"]}, "vowel classes are not vowel points"),  # a maqaf is punctuation, not a mark
     ({"shin_classes": ["x", "y"]}, "shin classes"),
     ({"hidden_act": "relu"}, "not the BERT Phonikud is"),
 ])
@@ -1040,6 +1079,31 @@ def test_the_hebrew_step_writes_phonikuds_stress_and_spoken_shva_from_its_third_
     assert pointed == f"ל\u05b0{SPOKEN}ך\u05b8{STRESS} מ\u05b7ה{STRESS}", \
         "spoken shva on the lamed, stress on the kaf; no meteg on the mem, which has no shva"
     assert pytorch_server.hebrew_in_latin(pointed, True) == "Lekhá ma"
+
+
+def test_a_character_the_tokenizer_makes_several_tokens_of_is_written_once():
+    """Phonikud's tokenizer normalizes first (NFKC): "…" becomes three dots, three tokens all at
+    that one character. It is written once, and the step's text with its marks taken out is the
+    text it was handed — so a word an app pointed beside it is kept, and nothing fails (D279)."""
+    text = "שם… לך"
+
+    class Tokenizer:
+        def encode(self, said):
+            return types.SimpleNamespace(ids=[1, 10, 11, 5, 5, 5, 0, 12, 13, 2],
+                                         offsets=[(0, 0), (0, 1), (1, 2), (2, 3), (2, 3), (2, 3), (3, 4), (4, 5),
+                                                  (5, 6), (0, 0)])
+
+    class Model:
+        def __call__(self, inputs):
+            return Logits([0, 1, 1, 0, 0, 0, 0, 1, 1, 0]), Logits([0] * 10), Read([[-1, -1, -1]] * 10)
+
+    torch = types.SimpleNamespace(
+        long="long", inference_mode=lambda: __import__("contextlib").nullcontext(),
+        tensor=lambda rows, dtype, device: rows, ones_like=lambda ids: ids, zeros_like=lambda ids: ids)
+    step = pytorch_server.HebrewVowels(Model(), Tokenizer(), torch, "mps", ["", "ַ"])
+    assert step(text) == "שַׁםַ… לַךַ"
+    pieces = pytorch_server.hebrew_words("שם… לָךְ", step)
+    assert pieces == [("שַׁםַ", True), ("… ", None), ("לָךְ", False)]
 
 
 def test_the_hebrew_step_reads_its_tokenizer_from_its_own_file(tmp_path):

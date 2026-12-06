@@ -11,7 +11,7 @@ shva is spoken.
 from __future__ import annotations
 
 import pytest
-from gpm_agent.pytorch_server import hebrew_in_latin
+from gpm_agent.pytorch_server import _HEBREW_WORD, hebrew_in_latin, hebrew_words, read_in_latin
 
 #: Ole: the letter's vowel is stressed. Meteg: the letter's shva is spoken.
 S, V = "\u05ab", "\u05bd"
@@ -119,3 +119,77 @@ def test_text_an_app_pointed_is_read_from_its_marks_with_phonikuds_rules_for_wha
     assert hebrew_in_latin(f"עֶ{S}רֶב טוֹב", False) == "Érev tov"
     assert hebrew_in_latin("שָׁלוֹם עולם", False) == "Shalóm עולם"
     assert hebrew_in_latin("לְמָחָר", True) == "Lmakhár", "the step's own text: only its meteg says a shva is spoken"
+
+
+# --- a word the app pointed among words it did not (D279) ---
+
+
+def step(words):
+    """A Hebrew step that points each word in `words` (its letters) as given and leaves any other
+    as it is, recording each text it is handed."""
+    calls = []
+
+    def vowels(text):
+        calls.append(text)
+        return _HEBREW_WORD.sub(lambda m: words.get(m.group(0), m.group(0)), text)
+
+    vowels.calls = calls
+    return vowels
+
+
+def test_each_word_is_read_as_whoever_pointed_it():
+    """The app's לָךְ (to a woman) is kept where the step would have said לְךָ; תודה, unpointed, is
+    the step's. The step is handed the whole text with the app's marks taken out."""
+    vowels = step({"תודה": f"תּוֹדָ{S}ה", "לך": f"לְ{V}ךָ{S}"})
+    pieces = hebrew_words("תודה לָךְ", vowels)
+    assert vowels.calls == ["תודה לך"]
+    assert pieces == [(f"תּוֹדָ{S}ה", True), (" ", None), ("לָךְ", False)]
+    assert read_in_latin(pieces) == "Todá lakh"
+
+
+def test_the_apps_words_and_the_steps_are_read_by_their_own_rules_for_a_spoken_shva():
+    """The app's word: its first shva spoken under ל (Phonikud's rule, D275 (4)); the step's: only
+    where its head wrote meteg, and here it wrote none."""
+    vowels = step({"למחר": "לְמָחָר"})
+    assert read_in_latin(hebrew_words("לְמָחָר למחר", vowels)) == "Lemakhár lmakhár"
+
+
+def test_a_text_the_app_pointed_whole_is_not_handed_to_the_step_and_reads_as_before():
+    vowels = step({})
+    text = f"לְךָ, Dana! עֶ{S}רֶב טוֹב 3"
+    assert read_in_latin(hebrew_words(text, vowels)) == hebrew_in_latin(text, False) == "Lekhá, Dana! Érev tov 3"
+    assert vowels.calls == []
+
+
+def test_a_text_with_no_marks_is_handed_to_the_step_as_it_is_and_reads_as_before():
+    words = {"שלום": f"שָׁלוֹ{S}ם", "עולם": f"עוֹלָ{S}ם", 'צה"ל': 'צַהַ"ל', "ג'ירפה": f"גִ'ירָפָ{S}ה"}
+    vowels = step(words)
+    text = "שלום, עולם! Hi 2 צה\"ל ג'ירפה־שלום"
+    pieces = hebrew_words(text, vowels)
+    assert vowels.calls == [text]
+    assert read_in_latin(pieces) == hebrew_in_latin(step(words)(text), True) == \
+        "Shalóm, olám! Hi 2 tsahál jirafá-shalóm"
+
+
+@pytest.mark.parametrize(("text", "handed", "pieces"), [
+    # a maqaf joins two words, each pointed by whoever pointed it
+    ("כׇּל־הכבוד", "כל־הכבוד", [("כׇּל", False), ("־", None), ("הכבוד", True)]),
+    # gershayim inside a word: one word, the app's whole or the step's whole
+    ('צה"ל אָמַר', 'צה"ל אמר', [('צה"ל', True), (" ", None), ("אָמַר", False)]),
+    ('צַהַ"ל אמר', 'צה"ל אמר', [('צַהַ"ל', False), (" ", None), ("אמר", True)]),
+    ("צה״ְל אמר", "צה״ל אמר", [("צה״ְל", False), (" ", None), ("אמר", True)]),  # a mark after the gershayim
+    # a geresh after the letter it changes, Hebrew's or an apostrophe, is inside the word
+    ("צִ'יפְּס ג'ירפה", "צ'יפס ג'ירפה", [("צִ'יפְּס", False), (" ", None), ("ג'ירפה", True)]),
+    ("צ׳ִיפְּס ג׳ירפה", "צ׳יפס ג׳ירפה", [("צ׳ִיפְּס", False), (" ", None), ("ג׳ירפה", True)]),
+    # punctuation, digits and Latin letters lie between words, even with no space
+    ("ב-2026 שָׁלוֹם GPM.", "ב-2026 שלום GPM.", [("ב", True), ("-2026 ", None), ("שָׁלוֹם", False), (" GPM.", None)]),
+    ("הGPM שֶׁלִּי", "הGPM שלי", [("ה", True), ("GPM ", None), ("שֶׁלִּי", False)]),
+    ("(לָךְ) «תודה»", "(לך) «תודה»", [("(", None), ("לָךְ", False), (") «", None), ("תודה", True), ("»", None)]),
+    # a mark on no Hebrew letter makes no word the app's, and stays where the app wrote it
+    ("Aְ שלום", "A שלום", [("Aְ ", None), ("שלום", True)]),
+    ("ְשלום לָךְ", "שלום לך", [("ְ", None), ("שלום", True), (" ", None), ("לָךְ", False)]),
+])
+def test_words_are_told_on_the_text_without_marks_so_the_apps_and_the_steps_are_the_same_words(text, handed, pieces):
+    vowels = step({})
+    assert hebrew_words(text, vowels) == pieces
+    assert vowels.calls == [handed]

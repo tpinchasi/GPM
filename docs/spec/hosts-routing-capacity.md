@@ -748,7 +748,8 @@ catalog:
   `watermark/` (AudioSeal's generator, `norm: none`; **required** — a build without it is refused,
   and every answer is marked, D266) and `hebrew/` (Phonikud's model — vowels, stress, spoken shva —
   and its `tokenizer.json`; optional — an `include` that leaves it out turns the Hebrew step off,
-  D267; the step hands the model Hebrew as Latin letters with its stress, D275; an operator who builds
+  D267; the step points the words an app left unpointed and keeps those it pointed, D279, and hands
+  the model Hebrew as Latin letters with its stress, D275; an operator who builds
   it attributes Dicta's base model, CC-BY-4.0, and Phonikud, with a visible link to the Phonikud
   project, in the repository's card, and keeps the repository private until Phonikud's authors give
   its weights an explicit licence). A part is taken whole
