@@ -1646,8 +1646,9 @@ class OfferPolicy(BaseModel):
     #: says neither is refused. Raised to 13.0 for a machine bought for `pytorch` builds, whose
     #: locked sets are built for CUDA 13.
     min_cuda_version: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d{1,2}$")
-    #: The least compute capability, "major.minor", of a card whose offer says it (D2cc): below it
-    #: the engine's libraries carry no code for the card. Raised to the agent's sets' floor for a
+    #: The least compute capability, "major.minor", of the card (D2cc): below it the engine's
+    #: libraries carry no code for the card, and a card whose offer does not say it is refused, as
+    #: an unknown driver is. Raised to the agent's sets' floor for a
     #: machine bought for `pytorch` builds, and to 8.0 where one of them is in bfloat16.
     min_compute_capability: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d$")
     #: The most cards a machine may have (D2cc). Set to 1 for a machine bought for `pytorch` builds,

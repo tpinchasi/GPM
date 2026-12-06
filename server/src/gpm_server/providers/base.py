@@ -201,8 +201,9 @@ class Offer:
     #: least it would be placed at (RunPod's catalog, the pod created with `minCudaVersion`). None
     #: where it says neither. What a machine whose driver is not reported is judged by.
     cuda_version: Optional[str] = None
-    #: Its card's compute capability, `major.minor` ("8.6"), where the provider says (Vast's
-    #: `compute_cap`). None where it does not: no capability floor is applied then (D2cc).
+    #: Its card's compute capability, `major.minor` ("8.6"), where the provider says it (Vast's
+    #: `compute_cap`) or its plug-in knows it by the card's name from NVIDIA's own table (RunPod's).
+    #: None where neither: refused wherever a capability floor applies (D2cc).
     compute_capability: Optional[str] = None
     #: The machine's own memory in GB, where the provider says (Vast's `cpu_ram`). None where it
     #: does not: no floor on it is applied then (D2cc).
@@ -425,7 +426,8 @@ class OfferQuery:
     avoid_machines: tuple[str, ...] = ()
     #: The most cards a machine may have (D2cc): one, for an engine that runs on one card.
     max_gpus: Optional[int] = None
-    #: The least compute capability, `major.minor`, of a provider that reports it (D2cc).
+    #: The least compute capability, `major.minor` (D2cc): a provider that knows its cards' leaves
+    #: out those below it and those it does not know, which the pool would refuse.
     min_compute_capability: Optional[str] = None
     #: The least CUDA version the machine's driver must run, `major.minor` (D2cc). A provider that
     #: places a machine by CUDA version scopes its offers to what it would place at this version or

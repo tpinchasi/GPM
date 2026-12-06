@@ -536,8 +536,15 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
         refused = _cuda_refusal(offer, policy.min_cuda_version)
         if refused:
             reasons.append(f"cuda: {refused}")
-    if policy.min_compute_capability is not None and offer.compute_capability is not None:
-        if driver_below(offer.compute_capability, policy.min_compute_capability) is not False:
+    if policy.min_compute_capability is not None:
+        # Unknown is refused as an unknown driver is (D81): a card below the floor has no kernels in
+        # the engine's libraries, and the agent refuses it only after the machine bills.
+        if offer.compute_capability is None:
+            reasons.append(
+                f"compute capability: this card does not say its compute capability, and "
+                f"{policy.min_compute_capability} is required"
+            )
+        elif driver_below(offer.compute_capability, policy.min_compute_capability) is not False:
             reasons.append(
                 f"compute capability: {offer.compute_capability} below the {policy.min_compute_capability} "
                 "the engine's builds need"

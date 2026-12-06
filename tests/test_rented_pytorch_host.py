@@ -158,11 +158,20 @@ def test_a_driver_is_judged_by_nvidias_floor_and_a_cuda_figure_only_where_there_
     assert reject_reasons(card("placed-later", driver_version=None, cuda_version="13.2"), policy) == []
 
 
-def test_capability_and_memory_are_judged_only_where_the_offer_says_them():
-    policy = OfferPolicy(min_compute_capability="8.0", min_ram_gb=32)
-    assert reject_reasons(card("unsaid", compute_capability=None, ram_gb=None), policy) == []
+def test_memory_is_judged_only_where_the_offer_says_it():
+    policy = OfferPolicy(min_ram_gb=32)
+    assert reject_reasons(card("unsaid", ram_gb=None), policy) == []
     assert [r.split(":")[0] for r in reject_reasons(card("small", ram_gb=16.0), policy)] == ["machine memory"]
+
+
+def test_a_card_that_does_not_say_its_compute_capability_is_refused_in_fixed_words():
+    """Below the floor a card has no kernels in the sets, and the agent would refuse it only once the
+    machine bills: an unknown capability is refused as an unknown driver is."""
+    policy = OfferPolicy(min_compute_capability="8.0")
+    assert reject_reasons(card("unsaid", compute_capability=None), policy) == [
+        "compute capability: this card does not say its compute capability, and 8.0 is required"]
     assert reject_reasons(card("newer", compute_capability="12.0"), policy) == [], "compared as numbers"
+    assert reject_reasons(card("unsaid", compute_capability=None), OfferPolicy()) == [], "no floor, no reason"
 
 
 def test_a_policy_no_machine_could_pass_is_refused_and_an_unknown_cuda_too():

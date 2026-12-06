@@ -536,7 +536,9 @@ model set. **Parked hosts are tried first** (§8).
    7.5, 8.0 where one of its builds is in bfloat16 (`compute capability`); and, for a clip's builds,
    `min_ram_gb` (`machine memory`): a clip at `pool.videos.default_size` and the most frames a job
    may ask for, 32 bytes a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
-   (D295 (3)). The capability and the machine's memory are judged only where an offer says them.
+   (D295 (3)). A card whose offer does not say its capability is refused, as an unknown driver is:
+   *this card does not say its compute capability, and 7.5 is required*. The machine's memory is
+   judged only where an offer says it.
    Card memory is one card holding every build at once, each at its figure — measured on
    `linux-x86_64-cuda` at its commit (D2aa), else its stated `memory_in_turns_gb`, else D207's
    estimate — plus the 1 GB its agent keeps on a card, with no share held back; disk adds 13 GB

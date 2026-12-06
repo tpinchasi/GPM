@@ -84,6 +84,44 @@ _MAX_NETWORK_VOLUME_GB = 4096
 #: page, 2026-10-07): $0.07 up to 1 TB, $0.05 beyond. The higher rate is used throughout, so
 #: the figure is never below what is billed.
 _NETWORK_VOLUME_PER_GB_MONTH = 0.07
+#: Each NVIDIA GPU type's compute capability, by the id RunPod's catalog gives it (D2cc): the
+#: catalog says none, and a card whose capability is unknown is refused wherever a floor applies.
+#: Source: NVIDIA's own table, "CUDA GPUs — Compute Capability" (https://developer.nvidia.com/cuda-gpus),
+#: and for Volta its legacy table (https://developer.nvidia.com/cuda-legacy-gpus), read 2026-12-07.
+#: NVIDIA names a family once ("NVIDIA H100", "RTX 6000 Ada"); each of RunPod's form factors of it
+#: (SXM, PCIe, NVL, "Generation") is that family's. Two types are on neither page and are taken by
+#: their generation, every card of which NVIDIA lists at one capability: the RTX A4500 (Ampere
+#: workstation, 8.6 as every RTX A card listed) and the GeForce RTX 4080 SUPER (Ada, 8.9 as every
+#: GeForce RTX 40 listed). A type not here — a new one — has no capability, and is refused where
+#: one is asked for until it is added. A MIG slice (`… MIG 1g.24gb`) is its card's.
+_COMPUTE_CAPABILITY = {
+    "Tesla V100-PCIE-16GB": "7.0", "Tesla V100-SXM2-16GB": "7.0",
+    "NVIDIA A100 80GB PCIe": "8.0", "NVIDIA A100-SXM4-40GB": "8.0", "NVIDIA A100-SXM4-80GB": "8.0",
+    "NVIDIA A40": "8.6",
+    "NVIDIA RTX A2000": "8.6", "NVIDIA RTX A4000": "8.6", "NVIDIA RTX A4500": "8.6", "NVIDIA RTX A5000": "8.6",
+    "NVIDIA RTX A6000": "8.6",
+    "NVIDIA GeForce RTX 3070": "8.6", "NVIDIA GeForce RTX 3080": "8.6", "NVIDIA GeForce RTX 3080 Ti": "8.6",
+    "NVIDIA GeForce RTX 3090": "8.6", "NVIDIA GeForce RTX 3090 Ti": "8.6",
+    "NVIDIA L4": "8.9", "NVIDIA L40": "8.9", "NVIDIA L40S": "8.9",
+    "NVIDIA RTX 2000 Ada Generation": "8.9", "NVIDIA RTX 4000 Ada Generation": "8.9",
+    "NVIDIA RTX 4000 SFF Ada Generation": "8.9", "NVIDIA RTX 5000 Ada Generation": "8.9",
+    "NVIDIA RTX 6000 Ada Generation": "8.9",
+    "NVIDIA GeForce RTX 4070 Ti": "8.9", "NVIDIA GeForce RTX 4080": "8.9", "NVIDIA GeForce RTX 4080 SUPER": "8.9",
+    "NVIDIA GeForce RTX 4090": "8.9",
+    "NVIDIA H100 80GB HBM3": "9.0", "NVIDIA H100 NVL": "9.0", "NVIDIA H100 PCIe": "9.0",
+    "NVIDIA H200": "9.0", "NVIDIA H200 NVL": "9.0",
+    "NVIDIA B200": "10.0",
+    "NVIDIA B300 SXM6 AC": "10.3",
+    "NVIDIA GeForce RTX 5080": "12.0", "NVIDIA GeForce RTX 5090": "12.0",
+    "NVIDIA RTX PRO 4000 Blackwell": "12.0", "NVIDIA RTX PRO 4500 Blackwell": "12.0",
+    "NVIDIA RTX PRO 4500 Blackwell Server Edition": "12.0", "NVIDIA RTX PRO 5000 Blackwell": "12.0",
+    "NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition": "12.0",
+    "NVIDIA RTX PRO 6000 Blackwell Server Edition": "12.0",
+    "NVIDIA RTX PRO 6000 Blackwell Workstation Edition": "12.0",
+}
+#: How the catalog names a slice of a card (NVIDIA's Multi-Instance GPU): the card's own id, then
+#: ` MIG ` and the slice's profile (`NVIDIA B300 SXM6 AC MIG 1g.34gb`).
+_MIG_SLICE = re.compile(r"\sMIG\s")
 #: RunPod runs the image as it is, and starts no SSH daemon of its own: the start-up script does.
 _SSH_DAEMON = SSH_DAEMON
 #: A 400 on create means either "this request breaks a rule" or "no capacity", told apart only by
@@ -110,6 +148,12 @@ def _version_at_least(version: Any, least: str) -> bool:
         return False
     width = max(len(got), len(want))
     return got + (0,) * (width - len(got)) >= want + (0,) * (width - len(want))
+
+
+def _compute_capability(gpu_id: str) -> Optional[str]:
+    """A GPU type's compute capability from NVIDIA's table (`_COMPUTE_CAPABILITY`), a slice's its
+    card's; None for a type not in it."""
+    return _COMPUTE_CAPABILITY.get(_MIG_SLICE.split(gpu_id, maxsplit=1)[0])
 
 
 def _problem(response: httpx.Response) -> str:
@@ -480,6 +524,10 @@ class RunPodProvider:
             cuda = self._least_cuda(row, query.min_cuda_version)
             if cuda is None:
                 return None  # none of this type free now on a host that new, or none said
+        capability = _compute_capability(gpu_id) if str(row.get("manufacturer") or "").upper() == "NVIDIA" else None
+        if query.min_compute_capability is not None and (
+                capability is None or _version_key(capability) < _version_key(query.min_compute_capability)):
+            return None  # below the floor, or not known to be at it: the pool would refuse it (D2cc)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
         all_in = price * gpus + storage
@@ -507,6 +555,8 @@ class RunPodProvider:
             # search asked for a least CUDA, the least the pod would be placed at (D2cc).
             driver_version=None,
             cuda_version=cuda,
+            # Not in the catalog: NVIDIA's own table, by the type's id (`_COMPUTE_CAPABILITY`).
+            compute_capability=capability,
             reliability=self.assumed_reliability,
             # Secure cloud is the provider's own data-centre hardware; community is hosted by
             # others. Read as "verified" — an interpretation, so it is said to be assumed.

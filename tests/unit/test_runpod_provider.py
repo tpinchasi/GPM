@@ -1228,3 +1228,38 @@ async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at
     api = Api()
     await provider(api).create(await an_offer(), SPEC, None)
     assert "minCudaVersion" not in api.body("POST", "/v2/pods")["gpu"]
+
+
+# --- a card's compute capability, from NVIDIA's table (D2cc) ---
+
+
+def test_every_nvidia_type_in_the_real_catalog_has_its_compute_capability():
+    """The catalog says no capability: every NVIDIA type it lists is in the table, a slice its card's."""
+    from gpm_server.providers.runpod import _compute_capability
+
+    nvidia = [r["id"] for r in CATALOG["gpus"] if r["manufacturer"] == "NVIDIA"]
+    assert nvidia and [t for t in nvidia if _compute_capability(t) is None] == []
+    assert _compute_capability("Tesla V100-SXM2-16GB") == "7.0"
+    assert _compute_capability("NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb") == "12.0"
+    assert _compute_capability("NVIDIA B300 SXM6 AC MIG 1g.34gb") == "10.3"
+    assert _compute_capability("NVIDIA Some Card Not Yet Listed") is None
+
+
+async def test_an_offer_says_its_cards_compute_capability_and_a_search_with_a_floor_keeps_only_those_at_it():
+    offers = {o.offer_id.split(":")[1]: o for o in await provider(catalog()).search_offers(ON_DEMAND)}
+    assert offers["NVIDIA GeForce RTX 4090"].compute_capability == "8.9"
+    assert all(o.compute_capability is None for t, o in offers.items() if "AMD" in t), "not NVIDIA's: no capability"
+    floored = await provider(catalog()).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_compute_capability="8.0"))
+    assert floored and all(tuple(map(int, o.compute_capability.split("."))) >= (8, 0) for o in floored)
+    assert not [o for o in floored if "V100" in o.offer_id], "Volta, 7.0, is below the floor"
+
+
+async def test_a_type_not_in_the_table_is_not_offered_where_a_capability_is_asked():
+    rows = [cuda_row("NVIDIA GeForce RTX 4090", [("13.0", True)]), cuda_row("NVIDIA Next Card", [("13.0", True)])]
+    asked = OfferQuery(on_demand=True, interruptible=False, min_compute_capability="7.5", min_cuda_version="13.0")
+    assert [o.offer_id.split(":")[1] for o in await provider(catalog(*rows)).search_offers(asked)] == [
+        "NVIDIA GeForce RTX 4090"]
+    unasked = await provider(catalog(*rows)).search_offers(ON_DEMAND)
+    assert {o.offer_id.split(":")[1]: o.compute_capability for o in unasked} == {
+        "NVIDIA GeForce RTX 4090": "8.9", "NVIDIA Next Card": None}

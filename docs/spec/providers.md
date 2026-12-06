@@ -450,8 +450,12 @@ hosted` host and catalog builds.
   `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
   (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at
   or above it is in stock — a type that lists none, as the catalog's AMD and `unknown` rows do, is
-  never offered at a CUDA, whatever its stock was scoped to — says the least in the offer (`cuda_version`), and creates the pod held to it
-  (`gpu.minCudaVersion`, from `InstanceSpec.min_cuda_version`). A provider whose offers say neither a
+  never offered at a CUDA, whatever its stock was scoped to — says the least in the offer
+  (`cuda_version`), and creates the pod held to it (`gpu.minCudaVersion`, from
+  `InstanceSpec.min_cuda_version`). Its catalog says no card's compute capability either: the
+  plug-in reads it from NVIDIA's published table by the GPU type's id, a slice's its card's, and a
+  type not in the table has none — not offered where a capability is asked, and refused by the pool
+  if it were. A provider whose offers say neither a
   driver nor a CUDA version — Verda's, whose machines boot an image of its own choosing — has every
   offer refused for these builds, in the same words each search.
 - **A container build** rents with `rented.engine: container` and its one model in `rented.models`
