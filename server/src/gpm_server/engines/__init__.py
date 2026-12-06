@@ -26,6 +26,7 @@ from .base import (
     kind_of_path,
     kinds_of,
     rewrite_of,
+    takes_models_by_restart,
 )
 from .multipart import BadUpload
 from .ollama import OllamaEngine
@@ -62,4 +63,5 @@ __all__ = [
     "kind_of_path",
     "kinds_of",
     "rewrite_of",
+    "takes_models_by_restart",
 ]

@@ -153,6 +153,8 @@ class OnnxEngine(TrainedModelEngine):
 
     name: ClassVar[str] = "onnx"
     default_port: ClassVar[int] = 8190
+    #: Its server holds the whole set, and its agent starts it again when a build joins (D277).
+    adds_model_by_restart: ClassVar[bool] = True
     builds_on_hub: ClassVar[bool] = True
     #: A rented machine starts from a plain Python, and its agent installs ONNX Runtime there from
     #: the locked set for the card it finds — CUDA's libraries come as wheels, so the image needs

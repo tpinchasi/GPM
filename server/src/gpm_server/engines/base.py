@@ -95,6 +95,11 @@ class Engine(Protocol):
     #: anything; on a host the pool created, the pool restarts it once the models are on disk.
     loads_by_restart: ClassVar[bool] = False
 
+    #: Whether a model joining the set restarts the one server that serves the others — ONNX's
+    #: holds its whole set and is started again on a new one. Such a host, like one that loads by
+    #: restart, joins routing only on its whole set (D277): a model landing would cut the others off.
+    adds_model_by_restart: ClassVar[bool] = False
+
     #: Whether this engine's start can split one model across a group of cards when told to
     #: (tensor parallelism, D114). Declared: `rented.split_across_cards` is refused at load for
     #: an engine that cannot, rather than searched for half a card per model and started whole.
@@ -278,6 +283,12 @@ class MediaNotInline(ValueError):
     def __init__(self, what: str):
         super().__init__(what)
         self.what = what
+
+
+def takes_models_by_restart(engine: Any) -> bool:
+    """Whether bringing one more model into this engine takes its other models down for a while
+    (`loads_by_restart`, `adds_model_by_restart`): a host of it serves only on its whole set (D277)."""
+    return bool(getattr(engine, "loads_by_restart", False) or getattr(engine, "adds_model_by_restart", False))
 
 
 def kinds_of(engine: Any) -> frozenset[str]:

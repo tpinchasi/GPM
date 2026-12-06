@@ -57,6 +57,15 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **A machine serves the models it has ready while another downloads or has failed, built against
+  fakes** (D277 — the main session numbers it — gpm-server 0.95.0, 2026-12-05, on the owner's "yes,
+  build it and merge when green"; committed locally in a worktree, not pushed): a configured host is
+  `ready` while any of its builds can be served under its own residency, each model routed only where
+  it can be; `models_not_ready` per host in the status, a line per model in the console, events
+  `model_not_servable` / `model_servable`. Rented hosts, and hosts whose engine takes a model only by
+  restarting (vLLM, ONNX), keep the whole-set rule; capacity counts a host only on its whole set.
+  Next: restart the pool on it once idle and check `mac-pytorch` serves voice and pictures while
+  `wan22-5b` downloads (see "Not yet run on real hardware").
 - **Per-model residency and room made across engines, built against fakes** (D272 to D274,
   gpm-server 0.93.0, gpm-agent 0.43.0, 2026-12-05, branch `feat/model-residency-make-room`,
   merged on the owner's "build it and merge when green"; owner: "pinned should be in the model level, not engine level", and the supervisor in
@@ -68,10 +77,11 @@ balance is counted down from (a typed balance can be older than the retention).
   Left for later: a per-model residency toggle on the console (it shows it; the toggle is still
   per host), per-model residency where every host holds the whole set, and `gpm hostcheck`'s
   residency check, still per host.
-- **S24's live check on the Mac — in progress** (2026-12-05): the VoxCPM2 speech build at the
-  repository's new commit holding `watermark/` and `hebrew/` (17deaafc…), voices on, through the
-  pool. Then **S25 stage 3**, the Mac test of Wan 2.2 5B through the pool (approved); then **the
-  chat app's "make a video" as S25's new stage 4**.
+- **S24's live check on the Mac — done** (2026-12-05): VoxCPM2 speaks through the pool, voices on,
+  and Hebrew with D275's romanization reads back through ivrit.ai's Whisper word for word (below).
+  **S25 stage 3 — done** (2026-12-05): Wan 2.2 TI2V-5B made a clip through the pool on the Mac
+  (below). **The chat app's "make a video" (S25 stage 4)** is on in gpm-chat with `wan22-5b`; a
+  clip of the pool's default 4 s on the Mac has not been timed yet.
 - **S24 stage 6, the console part, built against fakes** (D270, gpm-server 0.92.0, 2026-12-05,
   branch `feat/speech-console`, not pushed): Try a model speaks — the text, a voice by name (each
   build's `voices` now in the status: a `pytorch` speech build's from its task's packages, OpenAI's
@@ -309,14 +319,21 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D277 (a host serves its ready models while another downloads):** not yet run on the Mac. To
+  check, with the pool restarted on gpm-server 0.95.0 while idle: `mac-pytorch` is `ready` with
+  `last_error` empty while `wan22-5b` downloads; `GET /pool/status` shows `models_not_ready` with
+  *downloading N of 34.2 GB* and the Hosts screen a line under its state; a voice request (`voxcpm2`)
+  and a picture (`flux3-klein`) are served meanwhile; a `wan22-5b` request gets `503
+  no_eligible_host` naming `mac-pytorch`, and its agent's download is not disturbed (no request
+  pulls); when it lands, the event `model_servable` and the model routed. The agent's `pulling`
+  report through a real `pytorch` download (bytes moving) is what the words are read from.
 - **D272 to D274:** no room made on a real machine yet. To check on the Mac: `mac-gemma` on demand
   holding an idle model, a `pytorch` request refused `does_not_fit`, and the event
   `model_unloaded_for_room` followed by the request's retry succeeding. Ollama's deferral of a
   `keep_alive: 0` unload behind a running request is unverified (decisions, unverified table).
-- **D275 (Hebrew to the speech model as Latin letters, gpm-agent 0.44.0):** Phonikud's stress and
-  spoken-shva head and the Latin table have run only against fakes. The live check that chose it
-  used a hand-made romanization; the next one sends Hebrew through the pool, unpointed and pointed,
-  and transcribes each answer back with ivrit.ai's Whisper.
+- **D275 (Hebrew to the speech model as Latin letters, gpm-agent 0.44.0):** run once through the
+  pool (2026-12-05, below) on unpointed text; text an app pointed itself, acronyms and the
+  last-syllable fallback have not been heard yet.
 
 - **S24 stages 2 and 4 (D265 to D269):** no speech build has loaded through the pool. Outside it, on the processor: the server's own loaders accept the prepared `watermark/` and `hebrew/`, the converted generator is bit-identical to the package's own, the mark survives MP3 and Opus on one sample, and Phonikud points real text. A registered voice spoken through the pool has run against fakes only.
 - **S16:** a Windows PC with an NVIDIA card installing ONNX Runtime's CUDA set; renting a private
@@ -402,6 +419,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-05 | **Live on the Mac, through the pool (main e29c829: gpm-server 0.94.0, gpm-agent 0.44.0).** **S25 stage 3 passed**: `wan22-5b` (Wan 2.2 TI2V-5B, revision b8fff73…, 34.2 GB fetched by the agent in 11 min) made a 1 s clip at 832×480, 20 steps, seed 7 — 25 frames at 24 fps, H.264, 191 KB — of the prompt as asked, in 5 min 39 s (about 14 s a step) as a `/v1/videos` job; the machine's free memory fell from 82 % to 52 % at its lowest (about 14 GB of 48). While it was fetched, `mac-pytorch` served nothing, voice and pictures included: the fault D277 fixes. **D275 heard**: two unpointed Hebrew sentences spoken by `voxcpm2` (voice `default`) and transcribed back by `speech-he` — the first word for word, the second with one letter of a loanword's spelling — where pointed Hebrew had come back garbled. gpm-chat's `make_video` turned on with `wan22-5b` |
+| 2026-12-05 | **D277 built against fakes** (gpm-server 0.95.0, worktree branch, committed locally; the main session numbers, pushes and merges): seen live, `mac-pytorch` held `preparing` for the whole of `wan22-5b`'s 34 GB download with voice and pictures on disk. A configured host is now ready while any of its models can be served; the router routes per model (unchanged `Host.servable`), and the per-model checks that read "ready" as "serves all" (steady on owned machines, borrowing, the picture `400`) now ask per model. Shown per model in the status, host view, console and Providers card; events once per change. Kept whole-set: rented hosts (delivery, ready event, image trial, not-ready-in-time clock), vLLM and ONNX (a restart takes the others down), and capacity. An independent review found event repeats during an engine upgrade, ONNX's restarting server, and capacity/tear-down counting a partly ready host: all fixed, with tests. Amends D23, D39, D163, D272 |
 | 2026-12-05 | **D276 built** (gpm-server 0.94.0, branch `feat/provider-icons`): each provider's own mark on the Providers screen and in Add provider, bundled in `console/static/provider-icons.js` (Simple Icons, CC0, and the brands' press kits, unaltered; `NOTICE`), a lettermark where none was found (Verda, Groq, Fireworks AI, the fake); the console loads no `icon_url`. Supersedes D134's choice of loading logos from the providers' sites: the owner, asked, chose "Bundle them" |
 | 2026-12-05 | **D275 built against fakes** (branch `feat/hebrew-romanized-speech`, gpm-agent 0.44.0, gpm-server 0.93.1; merged on the owner's "push it and merge when green"): the speech task's Hebrew step reads Phonikud's third head (stress, spoken shva — label order and threshold read from Phonikud's own source) and hands the model the pointing as Latin letters with the stressed vowel accented, from one table; an app's own pointing is romanized the same way. Amends D267 on the owner's "build it in the pool" after a live check transcribed pointed Hebrew back garbled and a careful romanization word for word. gpm-agent 0.43.0, gpm-server 0.92.2 (task list copy). |
 | 2026-12-05 | **D272 to D274 built** in a worktree against fakes (no model, download or network): residency per model (`models` entries `{name, residency}`, the host's the default; `model_residency` in the host table; `residency_of` to the agent; the `pytorch` plan pins per build), the supervisor's room-making watcher (`supervisor/make_room.py`: refusals and their figures from the request log, siblings by the agents' `machine_id`, LRU of idle on-demand models, stop when covered, one round per refusal, 60 s cool-down, 120 s since load; events `model_unloaded_for_room` and `room_not_made`) and the eighth agent verb `POST /models/unload` (Ollama `keep_alive: 0`, the `pytorch` server's `/v1/unload`; whisper.cpp, ONNX, vLLM and containers refuse `cannot_unload_alone`). gpm-server 0.93.0, gpm-agent 0.43.0. Reviewed again after a rebase on #178 (D271) |

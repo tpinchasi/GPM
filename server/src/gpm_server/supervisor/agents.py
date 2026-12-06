@@ -400,6 +400,27 @@ def model_trouble(models: Optional[dict[str, Any]], tags: Iterable[str]) -> Opti
     return None
 
 
+def model_not_ready_words(models: Optional[dict[str, Any]], tag: str, *, on_disk: bool, on_demand: bool) -> str:
+    """Why one build of a host's set cannot be served there now, in a few words (D277): the
+    agent's failure, with its attempts; its download, how far; else not on disk, or on disk and
+    not loaded where it is held pinned. `on_disk` is what the probe found."""
+    trouble = model_trouble(models, (tag,))
+    if trouble:
+        return f"failed — {trouble.removeprefix(f'{tag}: ')}"
+    for model in (models or {}).get("models", []):
+        if not isinstance(model, dict) or model.get("tag") != tag:
+            continue
+        pulling = model.get("pulling")
+        if isinstance(pulling, dict):
+            done, total = pulling.get("completed_bytes"), pulling.get("total_bytes")
+            if isinstance(total, int) and total > 0:
+                return f"downloading {(done if isinstance(done, int) else 0) / 1e9:.1f} of {total / 1e9:.1f} GB"
+            return "downloading"
+    if not on_disk:
+        return "not on disk"
+    return "on disk, not loaded yet" if not on_demand else "on disk"
+
+
 def effective_capabilities(typed: Iterable[str], view: Optional[AgentView]) -> frozenset[str]:
     """What variants are resolved against. The operator's list always stands; where it names no
     platform at all, the platform the agent found fills the gap. Never an override: a list that

@@ -49,9 +49,11 @@ Any remote host is reached over one of three **transports** — a supervised SSH
 A host has as many workers as its hardware can usefully run for the pool's models (a laptop-class
 machine might have 3, an 80 GB datacentre card 6). Pool capacity is the workers on ready hosts.
 
-**Model set.** A pool declares the models it serves, and **every host keeps all of them loaded,
-all the time**. Nothing is loaded on demand, so nothing is ever swapped out; a host that cannot
-hold the whole set does not join.
+**Model set.** A pool declares the models it serves; each host holds all of them, or the ones it
+declares, pinned in memory or on disk to be loaded on first use. Nothing is ever downloaded because
+a request asked. A model is routed to a host only once it can be served there: a machine of the
+operator's own serves the models it has ready while another is still fetched, and a rented one
+joins only on its whole set (D277).
 
 **Logical model names.** An app asks for a model by one name; the pool serves the build of it
 that suits the host — for example an Apple-optimised build on Apple silicon and the standard

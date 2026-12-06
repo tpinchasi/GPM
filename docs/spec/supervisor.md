@@ -37,7 +37,9 @@ Windows keeps them the user's alone, since their permission bits mean nothing th
 
 **A host whose agent fails** (D163) says why for as long as it fails: its `last_error` is the
 agent's own reason, with how often it has tried and when it tries next, until the host is ready,
-when it is cleared — the same in `GET /pool/status`. The decision log says the failure once when it
+when it is cleared — the same in `GET /pool/status`. A configured host serving its other models is
+ready (D277): the failure is said on that model, in the status's `models_not_ready`, never as the
+host's `last_error`. The decision log says the failure once when it
 begins or what it says changes, again at its 5th, 10th, 20th, 30th and 50th attempt and every 25th
 after (`agent_model_still_failing`), and once when it works again (`agent_model_recovered`). A
 build the machine's memory cannot take now (D215: the `pytorch` server's `does_not_fit`, with its
@@ -608,7 +610,7 @@ ready from its download speed as measured (D208), or as advertised where nothing
 | Bid | Offer chosen, bid placed, won or lost; a lost bid retries within the caps |
 | Instance up | Image pulled, engine answering, dead-man timer armed. A host the provider reports as having come up **without its start-up material** is ended in the same pass and its machine avoided (D65): it has no timer and no way in |
 | Models | Per-model download progress, gigabytes so far, download cost so far against the estimate. **Each model is loaded and pinned as soon as its own download finishes, while the rest are still downloading** (D57), so the loading of one overlaps the download of the next |
-| Verify | Every model loads; all resident **together**; a short clean generation per model. Readiness is unchanged by D57: a host joins on the whole set, never on a partial one |
+| Verify | Every model loads; all resident **together**; a short clean generation per model. Readiness is unchanged by D57: a host joins on the whole set, never on a partial one — kept by D277 for the hosts the pool rents, while a machine of the operator's own serves what it can |
 | Size | Worker count for this hardware and model set; engine parallelism set to match |
 | Given up | A host whose engine never answers within `max_starting_minutes` is destroyed and its machine avoided; where the provider offers it, the event quotes what the machine's own boot output said (D78) — data, shown to the operator, never acted on |
 | Not ready in time | A host still `scheduling` or `preparing` after `max_preparing_minutes` is destroyed and its machine avoided. The clock starts each time the host enters those states — at rental, adoption (D50), a restart from parked, a resize that relaunches its engine, or a re-bid — never at creation, and a `draining` host is finishing its work and is never judged by it |

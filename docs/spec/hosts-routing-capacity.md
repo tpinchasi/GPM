@@ -145,7 +145,7 @@ stateDiagram-v2
     requested --> scheduling: bid placed
     scheduling --> released: bid lost
     scheduling --> preparing: instance running
-    preparing --> ready: whole model set verified — loaded (pinned) or on disk (on-demand)
+    preparing --> ready: a model it can serve — loaded (pinned) or on disk (on-demand); a rented host, its whole set
     ready --> unreachable: probe fails N times
     unreachable --> ready: probe recovers
     unreachable --> recovering: provider reports outbid / stopped
@@ -165,7 +165,8 @@ stateDiagram-v2
 ```
 
 `local` and `fixed-remote` hosts move only among `ready`, `unreachable`, `quarantined`,
-`draining` and `disabled`. Only `ready` hosts receive requests. `parked` means stopped by the
+`draining` and `disabled`. Only `ready` hosts receive requests, and each request only where its
+model can be served (§3, D277). `parked` means stopped by the
 pool with disk and models kept: not routable, billing storage only.
 
 ## 2. Workers
@@ -339,7 +340,7 @@ A pool declares **the set of models it serves**. How that set is spread over its
 
 | `models_per_host` | What each host holds | For |
 |---|---|---|
-| `all` (default) | The pool's whole set. Any ready host can serve any request | The original rule (D23). One engine process holding everything, nothing ever swapped |
+| `all` (default) | The pool's whole set. Any ready host serving a model can take its requests | The original rule (D23). One engine process holding everything, nothing ever swapped |
 | `declared` | The models that host declares — `models:` on a configured host, `rented.models` for hosts the pool buys. **A host may declare several**; absent, it holds the first model in the set it can serve | An engine that serves **one model per process**; and keeping a 0.3 GB embedding model off a card rented for a 26 B one |
 
 Both keep the property the original rule was bought for: **a host holds its models permanently
@@ -457,10 +458,10 @@ table, so a restarted supervisor asks it for exactly what it holds.
 
 How a host holds what it was given is its **residency** policy, set per host:
 
-| `residency` | `ready` means | A model found evicted | For |
+| `residency` | A model is servable when | A model found evicted | For |
 |---|---|---|---|
-| `pinned` (default) | The full set is **loaded together**, in one engine process, kept indefinitely | Takes the host out of `ready`; it is re-prepared and the event logged | A machine dedicated to serving: nothing is swapped, no request can evict a model another needs, no host thrashes |
-| `on_demand` | The full set is **on disk**; the engine loads a model on first use and may evict it when memory is wanted elsewhere | Nothing: the next request for it pays the load again | A machine also used for other work — a laptop — where keeping tens of gigabytes resident is not acceptable |
+| `pinned` (default) | Each model is **loaded**, in one engine process, kept indefinitely | Takes that model out of routing, the event logged; the host leaves `ready` only when it can serve none of its models (D277) | A machine dedicated to serving: nothing is swapped, no request can evict a model another needs, no host thrashes |
+| `on_demand` | Each model is **on disk**; the engine loads a model on first use and may evict it when memory is wanted elsewhere | Nothing: the next request for it pays the load again | A machine also used for other work — a laptop — where keeping tens of gigabytes resident is not acceptable |
 
 Hosts the pool creates are always `pinned`: it configures them, so it sets this at creation.
 On the others the policy is verified by test-connection and every probe.
@@ -479,9 +480,8 @@ of a host's models name, held two ways, is held pinned):
     - voxcpm2                   # on demand, as the host says
 ```
 
-Each build is then held, verified and routed by its own residency: the host is `ready` while every
-pinned build is loaded and every on-demand one is on disk; a request is routed to it for a pinned
-build only while that build is loaded, for an on-demand one while it is on disk; and the agent loads
+Each build is then held, verified and routed by its own residency: a request is routed to the host
+for a pinned build only while that build is loaded, for an on-demand one while it is on disk; and the agent loads
 and pins the pinned builds and leaves the others to the engine. The host table publishes, beside the
 host's `residency`, the builds held otherwise (`model_residency`, by tag), which the router reads. An
 engine that cannot load a model on first use (whisper.cpp, ONNX, a container — D148) takes no model
@@ -501,14 +501,23 @@ holds it, and the host answers only while every server does. Under `pinned` the 
 model on every server; under `on_demand` each server loads and unloads by itself.
 
 - The model set belongs to the pool, with its hosts, key and budget. **Leases do not name models.**
-- **A host that cannot hold what it was given does not join the pool**, whatever its kind — not
-  loaded on a pinned host, not on disk on an on-demand one. Under `all` that is the whole set;
-  under `declared` it is the models that host declares. The console says which host fails and by how
-  much. The set, the context length and the smallest host have to agree.
+- **A model a host cannot hold is not routed to it** — not loaded where it is pinned, not on disk
+  where it is on demand. Under `all` a host is asked for the whole set; under `declared`, for the
+  models it declares. **A machine of the operator's own is `ready` while any of its models can be
+  served** (D277): one still downloading, loading or failed leaves the others serving, and is said
+  per model — `models_not_ready` in the host's status, a line under its state in the console, an
+  event `model_not_servable` when it drops out and `model_servable` when it is back — while the
+  host's `last_error` stays clear. A host that can serve none of its models stays `preparing`. Two
+  kinds still join only on the whole set: **a host the pool rents** (it is delivered, and paid for,
+  as what it was bought for — supervisor §8), and **a host whose engine takes a model only by
+  restarting** what serves the others (vLLM, D160; ONNX, whose one server holds the whole set). The
+  pool's capacity — measured against a lease's demand, and read before a rented host is torn down as
+  surplus — counts a configured host only while it serves its whole set. The console says which
+  host fails and by how much. The set, the context length and the smallest host have to agree.
 - **A request for a model outside the set is refused** (`404 model_not_in_pool`), never loaded.
-  Adding a model is a configuration change applied by re-preparing hosts.
+  Adding a model is a configuration change: the hosts given it fetch it, and serve it once it is ready.
 - **Nothing is ever downloaded because a request asked**, on either policy. A tag that is not
-  on disk keeps the host out of routing until the operator pulls it. A load into memory on an
+  on disk keeps that model out of routing on the host until the operator pulls it. A load into memory on an
   on-demand host is the engine's own behaviour, for a tag the operator listed and put there;
   the request that finds a model cold pays its load time, and `X-GPM-Wait-S` does not include
   it — that is generation from the pool's point of view.

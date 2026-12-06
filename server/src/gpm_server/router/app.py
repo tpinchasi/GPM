@@ -622,6 +622,18 @@ def _ineligible_detail(
     return "hosts are ready but none holds a build of this model that satisfies the request"
 
 
+def _not_ready_on(state: RouterState, need: Need) -> list[str]:
+    """The ready machines of the operator's own that hold the request's model and cannot serve it
+    yet (D277) — a host is ready while any of its models is — for `no_eligible_host` to say so."""
+    return sorted(
+        host.host_id for host in state.hosts
+        if host.state is HostState.READY and not host.hosted and not host.kind.startswith("rented")
+        and host.workload is None and (need.workload is None or need.may_borrow)
+        and (not need.engines or host.engine in need.engines)
+        and host.holds_unready(need.model)
+    )
+
+
 def _unready_reason(state: RouterState) -> str:
     """Why the shared workload has no ready host. A workload's hosts coming up is not the
     shared workload preparing."""
@@ -2205,8 +2217,14 @@ def create_app(
                         f"no other host could take it after the hosted API {provider_said['host']!r} answered "
                         f"{provider_said['status']}: {provider_said['message']}", provider_said)
                 await record("rejected", status_code=503, reason="no_eligible_host")
+                # Only where nothing else explains it: a host this request already failed on may be
+                # the one that would serve it.
+                coming = [] if excluded else _not_ready_on(state, need)
                 return _no_capacity(
                     "no_eligible_host",
+                    f"{need.model!r} is not ready yet on {', '.join(coming)}, which serve their other models "
+                    "meanwhile: its build is still being fetched or loaded there, or failed — the host's status "
+                    "in the console says which" if coming else
                     _ineligible_detail(
                         path,
                         need.engines,

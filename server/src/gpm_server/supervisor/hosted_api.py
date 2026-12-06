@@ -200,6 +200,9 @@ def register(
             # "cannot be reached", until its first probe a few seconds on.
             "checked": bool(running and running.last_probe_at is not None),
             "offered": sorted(running.available) if running else [],
+            # Its models whose build the provider does not offer now (D277): it serves the rest.
+            "not_offered": sorted(name for name, variants in running.variants.items()
+                                  if variants and variants[0].tag in running.not_ready) if running else [],
             "out_of_funds": counter.out_of_funds if counter else None,
             "out_of_funds_at": counter.out_of_funds_at if counter else None,
             "models": models_of(host), "pinned_by": pin(host.id) in host.capabilities,

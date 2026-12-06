@@ -431,6 +431,8 @@ class RouterState:
             if host is None or host.state is not HostState.READY:
                 return False
             if holder.tag not in host.servable:
+                if any(group and group[0].tag == holder.tag for group in host.variants.values()):
+                    return False  # its build here is still coming, or failed (D277): it may take it once ready
                 continue  # not on this host, and nothing fetches it because a request asked (D39)
             seen = host.observed_inputs.get(holder.tag)
             if seen is None or need.inputs <= (seen if holder.accepts is None else holder.accepts & seen):

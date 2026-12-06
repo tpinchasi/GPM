@@ -40,7 +40,7 @@ from ..config import (
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
 from ..directory import Directory, build_memory_bytes, record_measurements
-from ..engines import Engine, get_engine
+from ..engines import Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
 from ..providers.base import ProviderAuthError, ProviderError, takes_credential
@@ -102,6 +102,13 @@ class SupervisedHost:
     agent_tunnel: Optional[SshTunnel] = None
     last_error: Optional[str] = None
     last_probe_at: Optional[float] = None
+    #: The builds of its set it could not serve at the last probe whose engine answered — still
+    #: being fetched or loaded, or failed (D277). A host serves its others meanwhile; said per model
+    #: in its status, never as its `last_error`. Empty while its engine does not answer.
+    not_ready: frozenset[str] = frozenset()
+    #: What of it the decision log was last told while the host was ready (D277); None where it was
+    #: not ready since, so each model is said again when it is.
+    not_ready_said: Optional[frozenset[str]] = None
     #: Where the engine versions its agent installs stand (S9, D153): `engine.install`.
     install: Optional[dict[str, Any]] = None
     #: Whether the engine answered at the last probe — what an upgrade's check reads.
@@ -164,6 +171,27 @@ class SupervisedHost:
         """Each build held otherwise than the host's `residency` says, by tag (D272) — what the
         router routes it by and what the agent is told."""
         return {tag: said for tag, said in self._residency_by_tag().items() if said != self.config.residency}
+
+    @property
+    def servable(self) -> frozenset[str]:
+        """The tags a request may be routed here for, as the router reads them (`Host.servable`):
+        a pinned build while loaded, an on-demand one while on disk (D272)."""
+        by_tag = self._residency_by_tag()
+        return self.resident | {tag for tag in self.available
+                                if by_tag.get(tag, self.config.residency) == "on_demand"}
+
+    @property
+    def covers_its_set(self) -> bool:
+        """Ready and serving every model it holds — what the pool's capacity counts (D277): a host
+        still fetching one of them is counted as before it served any, so the capacity measured
+        against a lease, and a rented host's tear-down as surplus, never lean on a model it lacks."""
+        return self.state is HostState.READY and not self.not_ready
+
+    def serves(self, model: str) -> bool:
+        """Whether a request for `model` may be routed here now (D277): a host is ready while any
+        of its models is, so being ready no longer says this one is."""
+        servable = self.servable
+        return any(variant.tag in servable for variant in self.variants.get(model, ()))
 
 
 class Supervisor:
@@ -854,6 +882,7 @@ class Supervisor:
                 )
                 if host_config.disabled and existing.state is not HostState.DISABLED:
                     existing.state = HostState.DISABLED
+                    existing.not_ready, existing.not_ready_said = frozenset(), None
                 elif not host_config.disabled and existing.state is HostState.DISABLED:
                     existing.state = HostState.UNREACHABLE
             forward = self._sync_agent_tunnel(self.hosts[host_id])
@@ -908,7 +937,7 @@ class Supervisor:
         return sum(
             host.config.workers
             for host in self.hosts.values()
-            if host.state is HostState.READY
+            if host.covers_its_set
         )
 
     def _worker_readings(self) -> list:
@@ -1092,7 +1121,7 @@ class Supervisor:
         busy = ready = 0
         if workload is None:
             for host in self.hosts.values():
-                if host.state is HostState.READY:
+                if host.covers_its_set:
                     ready += host.config.workers
                     busy += self._own_busy(counters.get(host.host_id))
         if self.fleet is not None:
@@ -1137,7 +1166,7 @@ class Supervisor:
         """
         counters = self.counters.all()
         ready: list[tuple[str, int]] = [
-            (host.host_id, host.config.workers) for host in self.hosts.values() if host.state is HostState.READY
+            (host.host_id, host.config.workers) for host in self.hosts.values() if host.covers_its_set
         ] if workload is None else []
         if self.fleet is not None:
             ready += [(h.host_id, h.workers) for h in self.fleet.hosts_of(workload, group) if h.state == "ready"]
@@ -1978,6 +2007,7 @@ class Supervisor:
         """The pool verifies a host's engine; it never configures it, and never triggers a
         pull or a load."""
         if host.state is HostState.DISABLED:
+            host.not_ready, host.not_ready_said = frozenset(), None
             return
 
         previous = host.state
@@ -1988,7 +2018,7 @@ class Supervisor:
             host.state = HostState.PREPARING
             host.last_error = unsettled
             host.engine_answers = False
-            host.resident = host.available = frozenset()
+            host.resident = host.available = host.not_ready = frozenset()
             host.last_probe_at = time.monotonic()
             return
         engine = self.engine_for(host)
@@ -1997,6 +2027,7 @@ class Supervisor:
         if not health.ok:
             host.resident = frozenset()
             host.available = frozenset()
+            host.not_ready = frozenset()
             # An engine that went away may come back another version, taking other inputs: its
             # builds are asked again on the first probe that finds it (D143).
             host.observed_for = frozenset()
@@ -2022,6 +2053,7 @@ class Supervisor:
                 host.last_error = str(exc)
                 host.resident = frozenset()
                 host.available = frozenset()
+                host.not_ready = frozenset()
                 host.observed_for = frozenset()
             else:
                 host.resident = resident
@@ -2033,7 +2065,12 @@ class Supervisor:
                 missing = (on_demand - available) | (host.required_tags - on_demand - resident)
                 what = ("not on disk" if missing <= on_demand else "not resident" if not missing & on_demand
                         else "not on disk or not resident")
-                if missing:
+                # Ready while any of its models can be served, each routed only while it can be
+                # (D277): one still downloading, or failed, no longer takes the others out. Not so
+                # where bringing a model in restarts what serves the others (vLLM, D160; ONNX's one
+                # server): that restart would cut off the others' requests.
+                host.not_ready = frozenset(missing)
+                if missing and (missing == host.required_tags or takes_models_by_restart(engine)):
                     host.state = HostState.PREPARING
                     # The agent's own words, while it fails to fetch or hold one — and how often it
                     # has tried — rather than only that something is missing.
@@ -2056,6 +2093,11 @@ class Supervisor:
             # An upgrade owns the host until it is done: the router must not send it work.
             host.state = HostState.PREPARING
             host.last_error = upgrade.reason(str((host.install or {}).get("engine") or "the engine"))
+        if host.state is HostState.READY:
+            # What was said is kept while the host is out of routing — a missed health check, an
+            # upgrade, its only model evicted and loaded again — so a model failed for days is not
+            # said again after each; only disabling or reconfiguring the host forgets it.
+            self._say_models_not_ready(host)
         host.last_probe_at = time.monotonic()
         if host.state is not previous:
             log.info(
@@ -2065,6 +2107,28 @@ class Supervisor:
                 host.state.value,
                 host.last_error or "ok",
             )
+
+    def _say_models_not_ready(self, host: SupervisedHost) -> None:
+        """A ready host's models, one by one (D277): an event when one cannot be served there — on
+        becoming ready without it, or dropping out while the host serves the rest — and when it can
+        again; once per change. What was said is kept while the host is out of routing (a missed health
+        check, an engine upgrade), which does not change its models. The agent's own events say how its
+        downloads and failures go."""
+        before = host.not_ready_said
+        host.not_ready_said = host.not_ready
+        said = host.agent.models if host.agent else None
+        for tag in sorted(host.not_ready - (before or frozenset())):
+            words = ("the provider does not offer it" if host.config.kind == "hosted" else agents.model_not_ready_words(
+                said, tag, on_disk=tag in host.available, on_demand=host.residency_of(tag) == "on_demand"))
+            self.events.record(
+                "model_not_servable",
+                f"host {host.host_id}: {tag} cannot be served there now ({words}); the host serves its other models",
+                host_id=host.host_id, numbers={"tag": tag},
+            )
+        for tag in sorted((before or frozenset()) - host.not_ready):
+            if tag in host.required_tags:
+                self.events.record("model_servable", f"host {host.host_id}: {tag} can be served there now",
+                                   host_id=host.host_id, numbers={"tag": tag})
 
     @staticmethod
     def _agent_models(host: SupervisedHost) -> list[dict[str, Any]]:

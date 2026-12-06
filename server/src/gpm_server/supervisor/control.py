@@ -203,6 +203,49 @@ def _model_states(
     return states
 
 
+def _not_ready_view(supervisor: Supervisor, host: Any) -> list[dict[str, Any]]:
+    """A configured host's builds that could not be served at its last probe (D277), each with the
+    models that name it and its state and words as the host's own view gives them (D105)."""
+    if not host.not_ready:
+        return []
+    try:
+        loads_by_restart = bool(getattr(supervisor.engine_for(host), "loads_by_restart", False))
+    except Exception:  # noqa: BLE001 - an engine that cannot be loaded is said elsewhere
+        loads_by_restart = False
+    states = _model_states(
+        set(host.not_ready), progress={}, agent_models=_agent_report(host),
+        resident=frozenset(host.resident), available=frozenset(host.available),
+        loads_by_restart=loads_by_restart, restart_asked=False,
+        on_demand=frozenset(tag for tag in host.not_ready if host.residency_of(tag) == "on_demand"),
+    )
+    names: dict[str, list[str]] = {}
+    for name, variants in host.variants.items():
+        if variants:
+            names.setdefault(variants[0].tag, []).append(name)
+    report = _agent_report(host)
+    own = {tag: said for tag, said in host.model_residency.items() if tag in host.not_ready}
+    unheard = agents.residency_unheard(report, own)
+    shown = []
+    for state in states:
+        tag = state["tag"]
+        if host.config.kind == "hosted":
+            # A provider's list, not a machine's disk.
+            state.update(state="not offered", detail="the provider does not offer it now")
+        elif state.get("state") == "loaded":
+            # The agent says loaded and the engine did not list it: not servable at the probe.
+            state.update(state="loading", detail="the agent reports it loaded; the engine does not list it yet")
+        elif state.get("state") == "failed":
+            # The agent's words with how often it has tried and when it tries next (D163).
+            trouble = agents.model_trouble(report, (tag,))
+            if trouble:
+                state["detail"] = trouble.removeprefix(f"{tag}: ")
+        if unheard and tag in own:
+            state["detail"] = (f"{state.get('detail', '')}; its agent does not take a model's own residency "
+                               "(gpm-agent older than 0.43.0, D272): upgrade gpm-agent on that machine")
+        shown.append(state | {"models": sorted(names.get(tag, []))})
+    return shown
+
+
 def _agent_report(host: Any) -> Optional[dict[str, Any]]:
     """What a configured host's agent last said about the models it was asked to hold, or None
     where it has no agent or did not answer."""
@@ -216,6 +259,15 @@ def _stage_of(detail: dict[str, Any]) -> str:
     Derived rather than stored, so it cannot drift from the facts it describes.
     """
     if detail.get("state") == "ready":
+        waiting = set(detail.get("not_ready") or ())
+        models = detail.get("models") or []
+        behind = [m for m in models if m.get("tag") in waiting]
+        if behind:
+            # A host serving some of its models while another is still coming, or failed (D277).
+            first = behind[0]
+            more = f" (and {len(behind) - 1} more)" if len(behind) > 1 else ""
+            return (f"ready — serving {len(models) - len(behind)} of {len(models)} models; "
+                    f"{first['tag']} not yet: {first.get('state', '')} — {first.get('detail', '')}{more}")
         return "ready — serving requests"
     if detail.get("state") == "parked":
         return "parked — stopped, disk kept, billing storage only"
@@ -759,6 +811,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "holds": supervisor.config.models_held_by(host.config),
                 "served": served_on(host.variants, host.resident, host.available),
                 "last_error": host.last_error,
+                # Its models that cannot be served now, one by one — downloading, loading, failed —
+                # while a ready host serves the rest (D277).
+                "models_not_ready": _not_ready_view(supervisor, host),
                 # A hosted API its provider said is out of money, as the router saw it (D164).
                 "out_of_funds": counter.out_of_funds if counter else None,
                 "out_of_funds_at": counter.out_of_funds_at if counter else None,
@@ -3271,6 +3326,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             detail.update(
                 kind=configured.config.kind, state=configured.state.value, workers=configured.config.workers,
                 residency=configured.config.residency, last_error=configured.last_error,
+                # What could not be served at its last probe (D277): a ready host serves the rest.
+                not_ready=sorted(configured.not_ready),
                 transport=configured.config.transport.type, dial_url=configured.dial_url,
                 tunnel=supervisor.tunnel_status(host_id),
             )

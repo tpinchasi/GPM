@@ -143,9 +143,18 @@ def test_one_model_pinned_and_another_on_demand_on_one_host():
         assert response.status_code == 200, response.text
         assert "b" in pool.engines["mac"].fake.resident, "the engine loaded it on its first request"
 
-        pool.engines["mac"].fake.resident.discard("a")  # the pinned one evicted: the host is out
+        pool.engines["mac"].fake.resident.discard("a")  # the pinned one evicted: it is out of routing
         pool.reprobe()
-        assert host.state.value == "preparing" and "not resident" in host.last_error
+        # The host keeps serving b, on demand and on disk; a alone is out (D277).
+        assert host.state.value == "ready" and host.last_error is None
+        assert host.not_ready == {"a"}
+        assert chat(pool, "a").status_code == 503
+        assert chat(pool, "b").status_code == 200
+
+        pool.engines["mac"].fake.resident.discard("b")
+        pool.engines["mac"].fake.available.discard("b")  # and b gone from disk: nothing left to serve
+        pool.reprobe()
+        assert host.state.value == "preparing" and "not on disk or not resident" in host.last_error
 
 
 # --- the agent: each build held as its own residency says, and the unload verb (D274) ---

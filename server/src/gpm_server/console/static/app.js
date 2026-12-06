@@ -413,7 +413,8 @@ screens.overview = (status) => {
         el("tbody", {}, hosts.map((host) =>
           el("tr", {},
             el("td", { class: "mono" }, hostLink(host.host_id)),
-            el("td", {}, pill(host.state), host.last_error ? el("div", { class: "muted" }, host.last_error) : null),
+            el("td", {}, pill(host.state), host.last_error ? el("div", { class: "muted" }, host.last_error) : null,
+              notReadyLines(host)),
             el("td", { class: "num" }, `${host.busy ?? 0} / ${host.workers ?? 0}`),
             el("td", { class: "muted mono" }, (host.resident || []).join(", ") || (host.rented ? host.hardware : "—")),
             el("td", { class: "num" }, host.rented ? `${rate(host.bid_hourly)} · ${money(host.estimated_spend)}` : "—"),
@@ -543,6 +544,21 @@ const feed = () => el("div", { class: "panel feed" }, state.events.slice(0, 40).
     el("span", { class: "k" }, `${clock(event.ts)}  ${event.kind}  `),
     event.summary)));
 
+// A host's models that cannot be served now, one line each (D277): a ready host serves the rest,
+// so the one still downloading, loading or failed is said by itself — "voice: downloading 7.0 of
+// 34.2 GB" — never as the host's error.
+function notReadyLines(host) {
+  const waiting = Array.isArray(host.models_not_ready) ? host.models_not_ready : [];
+  // A host not ready says why in its error; these lines are for one serving the rest.
+  if (!waiting.length || host.state !== "ready") return null;
+  return el("div", { class: "muted" }, ...waiting.map((m) => {
+    const name = (m.models && m.models.length ? m.models.join(", ") : m.tag);
+    const words = m.state === "downloading" ? `downloading ${m.detail || ""}`
+      : m.state === "failed" ? `failed — ${m.detail || ""}` : (m.detail || m.state);
+    return el("div", { class: m.state === "failed" ? "error" : null, title: m.tag }, `${name}: ${words}`);
+  }));
+}
+
 // Under `auto` its agent chose from the machine (D161): said, with why not vLLM. Read with care —
 // a choice missing or partial is said as such — and, while the agent is silent, the engine the
 // pool still takes this host to run.
@@ -576,12 +592,12 @@ screens.hosts = async (status) => [
         (host.holds || []).length ? el("div", { class: "muted" }, `holds ${host.holds.join(", ")}`) : null),
       el("td", {}, host.transport),
       el("td", {}, pill(host.state), host.last_error ? el("div", { class: "muted" }, host.last_error) : null,
-        host.out_of_funds ? outOfFundsLine(host) : null),
+        notReadyLines(host), host.out_of_funds ? outOfFundsLine(host) : null),
       el("td", { class: "num" }, host.workers),
       el("td", { class: "muted" }, (host.capabilities || []).join(", ") || "—"),
       el("td", { class: "muted", title: host.residency === "on_demand"
-          ? "routable once the model set is on disk; the engine loads a model on first use and may evict it"
-          : "routable only while the whole model set is loaded" },
+          ? "each model routable once it is on disk; the engine loads a model on first use and may evict it"
+          : "each model routable only while it is loaded" },
         host.residency === "on_demand" ? "on demand" : "pinned"),
       el("td", {}, host.tunnel ? pill(host.tunnel.up ? "up" : "down", host.tunnel.up ? "ok" : "bad") : "—",
         host.tunnel ? el("div", { class: "muted mono" }, `:${host.tunnel.local_port} · ${host.tunnel.restarts} restart(s)`) : null),
@@ -1954,6 +1970,9 @@ function hostedCard(h, data) {
       h.balance ? balanceLine(h.balance, name) : null,
       h.format === "Anthropic" ? el("div", { class: "k" }, "caching") : null,
       h.format === "Anthropic" ? el("div", {}, h.cache_prompts ? "prompts cached for 5 minutes unless a request says otherwise" : "requests sent as they came") : null,
+      // Serving, but not every model it was given: the provider does not offer these now (D277).
+      (h.not_offered || []).length && h.state === "ready" ? el("div", { class: "k" }, "not offered now") : null,
+      (h.not_offered || []).length && h.state === "ready" ? el("div", { class: "error mono" }, h.not_offered.join(", ")) : null,
       h.out_of_funds ? el("div", { class: "k" }, "provider said") : null,
       h.out_of_funds ? el("div", { class: "error" }, h.out_of_funds, " ", fundsRestoredButton(h.id)) : null,
       h.last_error && health.tone === "bad" && !h.out_of_funds ? el("div", { class: "k" }, "last error") : null,
@@ -3752,8 +3771,8 @@ function hostControls(host) {
 
 const MODEL_STATE_PILL = { loaded: "ok", "on disk": "ok", loading: "warn", downloading: "warn", failed: "bad", "not here yet": "warn", "no build": "bad" };
 const RESIDENCY_WORDS = {
-  pinned: "Pinned: routed to only while every model it holds is loaded, and kept loaded — for a machine that only serves.",
-  on_demand: "On demand: routed to once its models are on disk; the engine loads one on first use and may unload it when memory is wanted elsewhere — for a machine also used for other work.",
+  pinned: "Pinned: each model routed to only while it is loaded, and kept loaded — for a machine that only serves.",
+  on_demand: "On demand: each model routed to once it is on disk; the engine loads one on first use and may unload it when memory is wanted elsewhere — for a machine also used for other work.",
 };
 
 async function machineModelsPanels(status) {

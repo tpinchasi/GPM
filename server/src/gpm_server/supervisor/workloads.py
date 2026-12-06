@@ -884,7 +884,8 @@ class Workloads:
         if self.config.workloads.borrow_share <= 0:
             return False
         for host in self.supervisor.hosts.values():
-            if host.state.value == "ready" and model in self.config.models_held_by(host.config):
+            # Ready, and serving this model: a host is ready while any of its models is (D277).
+            if host.state.value == "ready" and model in self.config.models_held_by(host.config) and host.serves(model):
                 return True
         return any(
             h.state == "ready" and model in self.fleet.models_of(h) for h in self.fleet.hosts_of(None)
@@ -1533,11 +1534,12 @@ class Workloads:
             self.fleet.steady_serving = serving_on
 
     def _own_ready(self, workload: Workload, source: str) -> bool:
-        """Is a ready host of the operator's of this kind holding every model of the workload?"""
+        """Is a ready host of the operator's of this kind serving every model of the workload? Each
+        model's own readiness there (D277), since a host is ready while any of its models is."""
         from ..serving_plan import HOST_KINDS
 
         kinds = HOST_KINDS[source]
-        return all(any(h.config.kind in kinds and h.state.value == "ready" and t.model in h.variants
+        return all(any(h.config.kind in kinds and h.state.value == "ready" and h.serves(t.model)
                        for h in self.supervisor.hosts.values())
                    for t in workload.targets if t.on_machines)
 
