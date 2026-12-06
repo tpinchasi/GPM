@@ -289,10 +289,13 @@ an 8-bit weight (a transformers component that holds one is the build's fault), 
 model by its own concrete class from its `config.json` with no weights (on the meta device, by
 accelerate, which every set holds), replaces each linear layer its files hold 8-bit by its own layer
 (`Int8Linear`: the int8 weight and the float32 scale as buffers, the bias in the build's precision),
-and reads every tensor of the component's safetensors files one at a time onto the GPU — floating
+and reads every tensor of the component's weights one at a time onto the GPU — only the files diffusers
+would read (its index's shards, or `diffusion_pytorch_model.safetensors`; a variant's beside them never),
+a tensor in two of them refused — floating
 ones in the build's precision, or float32 for the modules the model keeps so
 (`_keep_in_fp32_modules`, as diffusers loads them), scales in float32, the rest as stored — refused
-where a tensor is not the model's or not its shape, where one of the model's is left out, or where an
+where a tensor is not the model's (unless its class tells diffusers to pass it over,
+`_keys_to_ignore_on_load_unexpected`) or not its shape, where one of the model's is left out, or where an
 8-bit weight is not one of its linear layers. That model is handed to the pipeline as a component,
 loaded otherwise as above; a build in turns loads it so at every turn. Each call of an 8-bit layer
 makes its weight the input's precision, multiplies it by the scales in place and frees it after the

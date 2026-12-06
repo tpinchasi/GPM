@@ -2484,3 +2484,29 @@ def test_the_server_counts_a_request_in_a_build_set_aside_by_a_new_plan():
     assert said["busy"] == 1
     build.busy -= 1
     assert made.describe()["busy"] == 0
+
+
+def test_an_8_bit_model_is_read_only_from_the_files_diffusers_would_read(tmp_path):
+    """Its index's shards, or its one file — a variant's shards beside them are never read, so their
+    full-precision tensors cannot take an 8-bit layer's place (D292)."""
+    folder = tmp_path / "transformer"
+    folder.mkdir()
+    for name in ("m-00001-of-00002.safetensors", "m-00002-of-00002.safetensors", "m-00001-of-00002.fp16.safetensors"):
+        (folder / name).write_bytes(b"")
+    index = folder / "diffusion_pytorch_model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"a.weight": "m-00002-of-00002.safetensors",
+                                                "b.weight": "m-00001-of-00002.safetensors"}}))
+    assert pytorch_server.diffusers_weight_files(str(folder)) == \
+        ["m-00001-of-00002.safetensors", "m-00002-of-00002.safetensors"]
+    for named in ({"a.weight": "absent.safetensors"}, {"a.weight": "../m-00001-of-00002.safetensors"}):
+        index.write_text(json.dumps({"weight_map": named}))
+        with pytest.raises(pytorch_server.ModelFault, match="names a file it does not hold"):
+            pytorch_server.diffusers_weight_files(str(folder))
+    index.write_text("{}")
+    with pytest.raises(pytorch_server.ModelFault, match="names no shards"):
+        pytorch_server.diffusers_weight_files(str(folder))
+    index.unlink()
+    with pytest.raises(pytorch_server.ModelFault, match="holds neither"):
+        pytorch_server.diffusers_weight_files(str(folder))
+    (folder / "diffusion_pytorch_model.safetensors").write_bytes(b"")
+    assert pytorch_server.diffusers_weight_files(str(folder)) == ["diffusion_pytorch_model.safetensors"]

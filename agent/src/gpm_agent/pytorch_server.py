@@ -68,7 +68,8 @@ them, or none: each is counted as the frames its pipeline draws it as, ahead of 
 GPM's own 8-bit format: each such model is built empty from its `config.json` by its own concrete
 class, its 8-bit linears replaced by this server's own layer (`Int8Linear`: an int8 weight and a
 float32 scale a row, the weight made the build's precision just before each matmul and freed after),
-and every tensor read from its safetensors files one at a time onto the device — never a quantiser's
+and every tensor read one at a time onto the device from the files diffusers would read (its index's
+shards, or its one file; never a variant's beside them) — never a quantiser's
 library, never a second copy of a layer in the build's precision. The pipeline is then loaded around
 it as any build is, so a build in turns loads it so at every turn.
 
@@ -218,6 +219,9 @@ INT8_WEIGHT_SUFFIX = ".weight"
 INT8_SCALE_SUFFIX = "_scale"
 #: The longest safetensors header the server reads for 8-bit weights, as the agent's check reads.
 MAX_HEADER_BYTES = 16 * 2**20
+#: A diffusers model's weights: one file, or the shards its index names (diffusers' own names).
+DIFFUSERS_WEIGHTS = "diffusion_pytorch_model.safetensors"
+DIFFUSERS_WEIGHTS_INDEX = "diffusion_pytorch_model.safetensors.index.json"
 
 
 #: Libraries no environment that runs a build may hold (D218): code fetched at run time, quantisers,
@@ -861,13 +865,14 @@ class TorchRuntime:
         return self.torch.inference_mode()
 
 
-def int8_layout_of(folder: str) -> dict[str, tuple[int, int]]:
+def int8_layout_of(folder: str, names: Optional[Collection[str]] = None) -> dict[str, tuple[int, int]]:
     """The 8-bit weights a component's folder holds in GPM's format (D292), by name, each with its
     rows and columns — read from its safetensors files' headers with the standard library alone. An
     I8 weight that is not two-dimensional, or whose float32 scale of one value a row is not beside
-    it in its file, is the build's fault; the agent refused such files before they loaded."""
+    it in its file, is the build's fault; the agent refused such files before they loaded. Every
+    safetensors file of the folder is read, or only those `names` names."""
     found: dict[str, tuple[int, int]] = {}
-    for name in sorted(os.listdir(folder)):
+    for name in sorted(os.listdir(folder) if names is None else names):
         path = os.path.join(folder, name)
         if not name.endswith(".safetensors") or not os.path.isfile(path):
             continue
@@ -893,6 +898,31 @@ def int8_layout_of(folder: str) -> dict[str, tuple[int, int]]:
     return found
 
 
+def diffusers_weight_files(folder: str) -> list[str]:
+    """The safetensors files a diffusers model of no variant loads from its folder, as diffusers
+    chooses them: the shards its index names, where it has one, or else its one file of weights. A
+    variant's files beside them (`*.fp16.safetensors`) are no part of it and are never read."""
+    index_path = os.path.join(folder, DIFFUSERS_WEIGHTS_INDEX)
+    what = os.path.basename(folder)
+    if os.path.isfile(index_path):
+        try:
+            with open(index_path, encoding="utf-8") as handle:
+                named = json.load(handle).get("weight_map")
+        except (OSError, ValueError, AttributeError, RecursionError):
+            named = None
+        if not isinstance(named, dict) or not named or not all(isinstance(v, str) for v in named.values()):
+            raise ModelFault(f"the shards' index of {what} names no shards")
+        files = sorted(set(named.values()))
+        for name in files:
+            if os.path.basename(name) != name or not name.endswith(".safetensors") \
+                    or not os.path.isfile(os.path.join(folder, name)):
+                raise ModelFault(f"the shards' index of {what} names a file it does not hold")
+        return files
+    if os.path.isfile(os.path.join(folder, DIFFUSERS_WEIGHTS)):
+        return [DIFFUSERS_WEIGHTS]
+    raise ModelFault(f"{what} holds neither {DIFFUSERS_WEIGHTS} nor its shards' index")
+
+
 def _int8_linear(torch: Any) -> Any:
     """GPM's 8-bit linear layer (D292), a class of this server's own code: its weight int8 and its
     scale float32, one value a row — both buffers, so nothing casts them as a model is moved — and
@@ -914,7 +944,8 @@ def _int8_linear(torch: Any) -> Any:
                 self.register_parameter("bias", None)
 
         def forward(self, x: Any) -> Any:
-            weight = self.weight.to(x.dtype)
+            # A copy always — never the layer's own weight scaled in place, whatever it holds.
+            weight = self.weight.to(x.dtype, copy=True)
             weight.mul_(self.weight_scale[:, None])
             return torch.nn.functional.linear(x, weight, self.bias)
 
@@ -929,16 +960,20 @@ def load_int8_model(model_class: Any, folder: str, dtype: Any, runtime: Any) -> 
     `config.json` read by its own class and the model built from it with no weights (on the meta
     device, by accelerate, which the engine's set holds), each linear layer its files hold 8-bit
     replaced by `Int8Linear`, and every tensor of its safetensors files read one at a time and put on
-    the device — floating ones in the build's precision, or in float32 where the model keeps a module
+    the device — only the files diffusers would read (`diffusers_weight_files`), a tensor in two of
+    them refused — floating ones in the build's precision, or in float32 where the model keeps a module
     so (its `_keep_in_fp32_modules`, as diffusers loads it); a scale in float32; anything else as
-    stored. Refused where a tensor in its files is not the model's or its shape, where one the model
-    has is left out, or where an 8-bit weight is not one of its linear layers."""
+    stored. A tensor in its files the model does not have is passed over where its class says to
+    pass it over (its `_keys_to_ignore_on_load_unexpected`, as diffusers loads it) and refused
+    otherwise; refused too where one is not its shape, where one the model has is left out, or where
+    an 8-bit weight is not one of its linear layers."""
     import accelerate
     import torch
     from safetensors import safe_open
 
     what = os.path.basename(folder)
-    layout = int8_layout_of(folder)
+    files = diffusers_weight_files(folder)
+    layout = int8_layout_of(folder, files)
     config = model_class.load_config(folder, local_files_only=True)
     if isinstance(config, tuple):
         config = config[0]
@@ -958,22 +993,28 @@ def load_int8_model(model_class: Any, folder: str, dtype: Any, runtime: Any) -> 
             raise ModelFault(f"the 8-bit weight {key[:100]} is not one of the model's linear layers")
         setattr(parent, child, linear(columns, rows, old.bias is not None, dtype))
     keep = list(getattr(model_class, "_keep_in_fp32_modules", None) or ())
+    ignored = [str(p) for p in getattr(model_class, "_keys_to_ignore_on_load_unexpected", None) or ()]
     own = model.state_dict(keep_vars=True)
     seen: set[str] = set()
     unexpected: list[str] = []
     with torch.no_grad():
-        for name in sorted(n for n in os.listdir(folder) if n.endswith(".safetensors")):
+        for name in files:
             with safe_open(os.path.join(folder, name), framework="pt", device="cpu") as handle:
                 for key in handle.keys():
+                    if key in seen:
+                        raise ModelFault(f"{what}'s weights hold {key[:100]} twice")
                     target = own.get(key)
                     if target is None:
-                        unexpected.append(key)
+                        if not any(re.search(pattern, key) for pattern in ignored):
+                            unexpected.append(key)
                         continue
                     tensor = handle.get_tensor(key)
                     if tuple(tensor.shape) != tuple(target.shape):
                         raise ModelFault(f"{what}'s weight {key[:100]} is not the shape the model's is")
                     if key in layout:
-                        made = tensor  # int8, as its layout says
+                        if tensor.dtype != torch.int8:
+                            raise ModelFault(f"{what}'s 8-bit weight {key[:100]} is not int8 in its file")
+                        made = tensor
                     elif key.endswith(INT8_SCALE_SUFFIX) and key[:-len(INT8_SCALE_SUFFIX)] in layout:
                         made = tensor.to(torch.float32)
                     elif torch.is_floating_point(tensor):

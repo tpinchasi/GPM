@@ -15,7 +15,8 @@ SOURCE is the repository at that commit on this machine (a snapshot, or the dire
 fetched it into). OUT must not exist yet. For each component named (by default `transformer`), a
 diffusers model, the tool builds the model with no weights from its `config.json` to find its
 repeated blocks (its class's `_no_split_modules`) and quantizes every linear layer inside them whose
-two sides are multiples of 32: symmetric, per row, the scale the row's largest magnitude over 127
+two sides are multiples of 32, but none inside a module the class keeps in float32
+(`_keep_in_fp32_modules`), of the shards its index names: symmetric, per row, the scale the row's largest magnitude over 127
 rounded up to a value bfloat16 holds exactly — so a scale read in bfloat16 is the same number and
 no integer is clipped by its rounding. Every other tensor of a rewritten shard is written again as
 it was; every other file is copied byte for byte (or hard-linked, `--link`), the shards and their
@@ -44,7 +45,8 @@ import numpy
 TOOL_VERSION = "1"
 #: The method, as the copy's README says it and D292 records it.
 METHOD = ("symmetric per-row int8: q = round(w / s), s = max|row| / 127 rounded up to a bfloat16-exact float32; "
-          "only the linear layers of the model's repeated blocks whose sides are multiples of 32")
+          "only the linear layers of the model's repeated blocks whose sides are multiples of 32, "
+          "none of a module the model keeps in float32")
 WEIGHT_SUFFIX = ".weight"
 SCALE_SUFFIX = "_scale"
 #: A linear layer's sides must be multiples of this to be quantized: what Metal's int8 matmul asks,
@@ -83,12 +85,35 @@ def quantize_rows(weight: Any) -> tuple[numpy.ndarray, numpy.ndarray]:
     return q, scale
 
 
-def selected(linears: Mapping[str, tuple[int, int]], blocks: Iterable[str]) -> list[str]:
+def selected(linears: Mapping[str, tuple[int, int]], blocks: Iterable[str], kept: Iterable[str] = ()) -> list[str]:
     """The weights to quantize: of the model's linear layers (`path: (out, in)`), those inside one of
-    its repeated blocks (by path) whose two sides are multiples of `SIDE_MULTIPLE`."""
+    its repeated blocks (by path) whose two sides are multiples of `SIDE_MULTIPLE` — and none inside
+    a module the model keeps in float32 (`kept`, its class's `_keep_in_fp32_modules`, matched on a
+    part of the path as diffusers matches it): what the library holds at full precision stays so."""
     prefixes = tuple(f"{block}." for block in blocks)
+    kept = set(kept)
     return sorted(f"{path}{WEIGHT_SUFFIX}" for path, (rows, columns) in linears.items()
-                  if path.startswith(prefixes) and rows % SIDE_MULTIPLE == 0 and columns % SIDE_MULTIPLE == 0)
+                  if path.startswith(prefixes) and rows % SIDE_MULTIPLE == 0 and columns % SIDE_MULTIPLE == 0
+                  and not kept & set(path.split(".")))
+
+
+def shards_of(names: Iterable[str], index: Optional[Mapping[str, Any]]) -> list[str]:
+    """The safetensors files of a component's weights, of the file names in its folder: those its
+    shards' index names, where it has one — a variant's shards beside them (`*.fp16.safetensors`)
+    are no part of the build and are copied as they are — or else its one file of weights."""
+    names = set(names)
+    if index is not None:
+        named = index.get("weight_map")
+        if not isinstance(named, dict) or not named or not all(isinstance(v, str) for v in named.values()):
+            raise ToolError("the shards' index names no shards")
+        listed = sorted(set(named.values()))
+        absent = [name for name in listed if name not in names]
+        if absent:
+            raise ToolError(f"the shards' index names {absent[0][:100]}, which is not in the folder")
+        return listed
+    if "diffusion_pytorch_model.safetensors" not in names:
+        raise ToolError("it holds neither a shards' index nor diffusion_pytorch_model.safetensors")
+    return ["diffusion_pytorch_model.safetensors"]
 
 
 def updated_index(index: Mapping[str, Any], scales: Mapping[str, str], total_size: int) -> dict[str, Any]:
@@ -125,9 +150,9 @@ def readme(source: Optional[str], repository: str, revision: str, counts: Mappin
 # --- reading, quantizing and writing, with torch ---
 
 
-def _model_linears(model_class: Any, folder: Path) -> tuple[dict[str, tuple[int, int]], list[str]]:
-    """The model's linear layers by path with their sides, and the paths of its repeated blocks —
-    the model built with no weights from its config."""
+def _model_linears(model_class: Any, folder: Path) -> tuple[dict[str, tuple[int, int]], list[str], list[str]]:
+    """The model's linear layers by path with their sides, the paths of its repeated blocks, and the
+    modules it keeps in float32 — the model built with no weights from its config."""
     import accelerate
     import torch
 
@@ -145,7 +170,7 @@ def _model_linears(model_class: Any, folder: Path) -> tuple[dict[str, tuple[int,
             blocks.append(path)
         if isinstance(module, torch.nn.Linear):
             linears[path] = (module.out_features, module.in_features)
-    return linears, blocks
+    return linears, blocks, list(getattr(model_class, "_keep_in_fp32_modules", None) or ())
 
 
 def _put(source: Path, target: Path, link: bool) -> None:
@@ -191,13 +216,18 @@ def quantize_component(source: Path, out: Path, name: str, link: bool) -> tuple[
     if not (isinstance(model_class, type) and issubclass(model_class, diffusers.ModelMixin)):
         raise ToolError(f"{said[1]} is not a model diffusers ships")
     folder = source / name
-    linears, blocks = _model_linears(model_class, folder)
-    chosen = set(selected(linears, blocks))
+    linears, blocks, kept = _model_linears(model_class, folder)
+    chosen = set(selected(linears, blocks, kept))
     if not chosen:
         raise ToolError(f"{name} has no linear layer the tool quantizes")
-    shards = sorted(folder.glob("*.safetensors"))
-    if not shards:
-        raise ToolError(f"{name} holds no safetensors weights")
+    indexes = sorted(folder.glob("*.safetensors.index.json"))
+    if len(indexes) > 1:
+        raise ToolError(f"{name} holds more than one shards' index")
+    source_index = json.loads(indexes[0].read_text(encoding="utf-8")) if indexes else None
+    try:
+        shards = [folder / shard for shard in shards_of((p.name for p in folder.glob("*.safetensors")), source_index)]
+    except ToolError as error:
+        raise ToolError(f"{name}: {error}") from None
     written: set[Path] = set()
     scales: dict[str, str] = {}
     found: set[str] = set()
@@ -234,16 +264,10 @@ def quantize_component(source: Path, out: Path, name: str, link: bool) -> tuple[
     missing = sorted(chosen - found)
     if missing:
         raise ToolError(f"{name}'s files leave out {len(missing)} of the weights chosen, {missing[0][:100]} first")
-    indexes = sorted(folder.glob("*.safetensors.index.json"))
-    if len(indexes) > 1:
-        raise ToolError(f"{name} holds more than one shards' index")
-    for path in indexes:
-        source_index = json.loads(path.read_text(encoding="utf-8"))
-        (out / name / path.name).write_text(json.dumps(updated_index(source_index, scales, total), indent=2) + "\n",
-                                            encoding="utf-8")
-        written.add(path)
-    if not indexes and len(shards) > 1:
-        raise ToolError(f"{name} has several shards and no index")
+    if indexes:
+        (out / name / indexes[0].name).write_text(
+            json.dumps(updated_index(source_index, scales, total), indent=2) + "\n", encoding="utf-8")
+        written.add(indexes[0])
     return len(found), written
 
 

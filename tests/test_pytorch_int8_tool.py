@@ -90,6 +90,28 @@ def test_only_the_linear_layers_inside_the_repeated_blocks_with_sides_multiples_
     assert TOOL.selected(linears, []) == []
 
 
+def test_no_linear_layer_inside_a_module_the_model_keeps_in_float32_is_chosen():
+    linears = {"blocks.0.attn1.to_q": (64, 64), "blocks.0.visual_modulation.out_layer": (64, 64),
+               "blocks.0.modulation_extra.proj": (64, 64)}
+    assert TOOL.selected(linears, ["blocks.0"], ["visual_modulation"]) == \
+        ["blocks.0.attn1.to_q.weight", "blocks.0.modulation_extra.proj.weight"], \
+        "a kept module is matched on a whole part of the path, as diffusers matches it"
+
+
+def test_the_shards_are_those_the_index_names_and_a_variants_beside_them_are_left_alone():
+    names = ["m-00001-of-00002.safetensors", "m-00002-of-00002.safetensors", "m-00001-of-00002.fp16.safetensors"]
+    index = {"weight_map": {"a.weight": "m-00001-of-00002.safetensors", "b.weight": "m-00002-of-00002.safetensors"}}
+    assert TOOL.shards_of(names, index) == ["m-00001-of-00002.safetensors", "m-00002-of-00002.safetensors"]
+    assert TOOL.shards_of(["diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.fp16.safetensors"],
+                          None) == ["diffusion_pytorch_model.safetensors"]
+    with pytest.raises(TOOL.ToolError, match="not in the folder"):
+        TOOL.shards_of(names[:1], index)
+    with pytest.raises(TOOL.ToolError, match="names no shards"):
+        TOOL.shards_of(names, {"weight_map": {}})
+    with pytest.raises(TOOL.ToolError, match="neither a shards' index"):
+        TOOL.shards_of(["diffusion_pytorch_model.fp16.safetensors"], None)
+
+
 def test_the_shards_index_names_each_scales_shard_and_the_size_the_tensors_now_take():
     index = {"metadata": {"total_size": 1000, "kept": "yes"}, "weight_map": {"b.weight": "two", "a.weight": "one"}}
     made = TOOL.updated_index(index, {"a.weight_scale": "one"}, 640)
