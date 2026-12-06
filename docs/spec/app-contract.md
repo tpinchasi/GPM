@@ -169,18 +169,22 @@ is unchanged). A `pytorch` text-to-speech build answers OpenAI's `POST /v1/audio
   app allows drops.
 - **Every answer carries an inaudible watermark** (AudioSeal, D266): a detector can tell it was made
   by a machine. No field or setting turns it off.
-- **Hebrew**, where the build has the Hebrew step, is read to the model as Latin letters with its
-  stress, word by word: a word the app wrote any Hebrew mark on is read from its own marks (its
-  ole, U+05AB, marking stress and its meteg, U+05BD, a spoken shva, where it writes them; D275);
-  every other word is given its vowels, stress and spoken shvas by the step, which reads the whole
-  text with the app's marks taken out (D267, D279). So an app may point only the words it must
-  decide — לָךְ (to a woman) where the step would guess לְךָ (to a man) — and leave the rest. What
-  the app sent is what the pool keys its answers on.
+- **Hebrew**, where the build has the Hebrew step, is read to the model as Latin letters with no
+  stress mark (D275, D291), word by word: a word the app wrote any Hebrew mark on is read from its
+  own marks (its meteg, U+05BD, marking a spoken shva where it writes one; an ole, U+05AB, is
+  accepted but no longer changes how its word is read — it is still a mark, so a word carrying it is
+  the app's); every other word is given its vowels and spoken
+  shvas by the step, which reads the whole text with the app's marks taken out (D267, D279). So an
+  app may point only the words it must decide — לָךְ (to a woman) where the step would guess לְךָ
+  (to a man) — and leave the rest. Latin letters the app writes itself are handed to the model as
+  written, accents and all: an app that wants a stress marked writes that word in Latin itself
+  ("bapárk"), and it reaches the model as written. What the app sent is what the pool keys its
+  answers on.
 - **`"read_as": true`** (a GPM field; D280) asks how the text would be read aloud instead of the
   speech: answered `200 application/json`
   `{"object": "speech.read_as", "model", "input", "read_as", "hebrew"}` — `input` the text as sent,
-  `read_as` the text the speech model is handed (Hebrew in Latin letters with its stress where the
-  build has the Hebrew step; any other text as sent, its runs of spaces made one), `hebrew` whether
+  `read_as` the text the speech model is handed (Hebrew in Latin letters with no stress mark where
+  the build has the Hebrew step, D291; any other text as sent, its runs of spaces made one), `hebrew` whether
   the step read it. Only the Hebrew step runs: no speech, no audio, no watermark. Asked of a build
   here, the request is held to the same rules as speech — its other fields, its voice (opened as
   above, its sample never sent), its 500 characters, a stream refused. `read_as` is `true` or

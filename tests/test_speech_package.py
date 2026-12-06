@@ -425,8 +425,23 @@ def test_a_samples_hebrew_transcript_is_read_to_the_model_in_latin_letters_as_th
     call = loaded.model.calls[-1]
     assert loaded.hebrew.calls == ["שלום", "עולם, hi"], "the step ran on the text and on the transcript"
     pointed = "".join(c + VOWEL if "א" <= c <= "ת" else c for c in "עולם, hi")
-    assert call["sample_text"] == pytorch_server.hebrew_in_latin(pointed, True) == "Avalamá, hi"
+    assert call["sample_text"] == "Avalama, hi", "the step's reading, with no stress mark (D291)"
+    assert pytorch_server.hebrew_in_latin(pointed, True) == "Avalamá, hi"
     assert not re.search("[\u0590-\u05ff]", call["sample_text"] + call["text"]), "no Hebrew reaches the model"
+
+
+def test_a_transcripts_hebrew_is_handed_over_with_no_stress_mark_and_its_latin_as_written(monkeypatch):
+    """D291 through D287: the transcript is read by the same `read_aloud` as the text, so its
+    Hebrew loses the marks the reading would write — an app's ole included — while Latin the app
+    wrote keeps its accents."""
+    stand_in_soundfile(monkeypatch)
+    loaded = speaking()
+    inputs = spoken({"text": f"עֶ{STRESS}רֶב טוֹב", "voice_sample": b64(wav()),
+                     "voice_sample_text": f" Café עֶ{STRESS}רֶב, עולם "})
+    pytorch_server.text_to_speech(loaded, inputs, None, lambda: None)
+    call = loaded.model.calls[-1]
+    assert loaded.hebrew.calls == ["Café ערב, עולם"], "the step ran on the transcript, the app's marks taken out"
+    assert call["sample_text"] == "Café erev, avalama" and call["text"] == "Erev tov"
 
 
 @pytest.mark.parametrize("transcript", [" Good morning ", "שָׁלוֹם"])
@@ -436,7 +451,7 @@ def test_a_transcript_with_no_unpointed_hebrew_does_not_run_the_step(monkeypatch
     inputs = spoken({"text": "Hello", "voice_sample": b64(wav()), "voice_sample_text": transcript})
     pytorch_server.text_to_speech(loaded, inputs, None, lambda: None)
     assert loaded.hebrew.calls == []
-    assert loaded.model.calls[-1]["sample_text"] == {" Good morning ": "Good morning", "שָׁלוֹם": "Shalóm"}[transcript]
+    assert loaded.model.calls[-1]["sample_text"] == {" Good morning ": "Good morning", "שָׁלוֹם": "Shalom"}[transcript]
 
 
 def test_a_hebrew_transcript_beside_english_text_leaves_the_answers_hebrew_about_the_text(monkeypatch):
@@ -486,14 +501,15 @@ def test_a_built_in_voice_is_its_seed_and_any_other_name_is_refused(monkeypatch)
 
 def test_hebrew_without_marks_is_given_its_vowels_and_read_to_the_model_in_latin_letters(monkeypatch):
     """The step points the text (D267), and what the model is handed is that pointing written in
-    Latin letters with its stress — never the pointed Hebrew (D275)."""
+    Latin letters — never the pointed Hebrew (D275) — with no stress mark (D291)."""
     stand_in_soundfile(monkeypatch)
     loaded = speaking()
     out = pytorch_server.text_to_speech(loaded, {"text": "שלום, עולם"}, None, lambda: None)
     assert loaded.hebrew.calls == ["שלום, עולם"] and out["hebrew"] is True
     pointed = "".join(c + VOWEL if "א" <= c <= "ת" else c for c in "שלום, עולם")
     said = loaded.model.calls[-1]["text"]
-    assert said == pytorch_server.hebrew_in_latin(pointed, True) == "Shalavamá, avalamá"
+    assert said == "Shalavama, avalama"
+    assert pytorch_server.hebrew_in_latin(pointed, True) == "Shalavamá, avalamá", "the reading itself has its stress"
     assert not re.search("[\u0590-\u05ff]", said), "no Hebrew letter or mark reaches the model"
 
 
@@ -506,14 +522,14 @@ def test_text_with_no_hebrew_letters_is_spoken_as_written(monkeypatch, text):
 
 
 @pytest.mark.parametrize(("text", "said"), [
-    ("שָׁלוֹם", "Shalóm"),
-    ("לְךָ, Dana", "Lekhá, Dana"),
-    (f"מָחָ{STRESS}ר", "Makhár"),
-    (f"עֶ{STRESS}רֶב טוֹב", "Érev tov"),
+    ("שָׁלוֹם", "Shalom"),
+    ("לְךָ, Dana", "Lekha, Dana"),
+    (f"מָחָ{STRESS}ר", "Makhar"),
+    (f"עֶ{STRESS}רֶב טוֹב", "Erev tov"),
 ])
 def test_text_the_app_pointed_is_read_from_its_own_marks_without_the_model(monkeypatch, text, said):
-    """An app's marks win (D267): the step's model is not run, and the app's own pointing — with
-    its ole for stress where it wrote one, else the last syllable — is what is written in Latin."""
+    """An app's marks win (D267): the step's model is not run, and the app's own pointing is what
+    is written in Latin — with no stress mark, its ole's included (D291)."""
     stand_in_soundfile(monkeypatch)
     loaded = speaking()
     out = pytorch_server.text_to_speech(loaded, {"text": text}, None, lambda: None)
@@ -525,11 +541,11 @@ GUESSED = {"תודה": f"תּוֹדָ{STRESS}ה", "לך": f"לְ{SPOKEN}ךָ{STR
 
 
 @pytest.mark.parametrize(("text", "said"), [
-    ("תודה לָךְ", "Todá lakh"),  # the app says it is to a woman; the step would have said "lekhá"
-    ("תודה רבה לָךְ!", "Todá rabá lakh!"),
-    ("לָךְ, תודה", "Lakh, todá"),
-    ("תודה לְךָ", "Todá lekhá"),
-    ("תודה לך", "Todá lekhá"),  # no marks: the step's pointing, as before
+    ("תודה לָךְ", "Toda lakh"),  # the app says it is to a woman; the step would have said "lekha"
+    ("תודה רבה לָךְ!", "Toda raba lakh!"),
+    ("לָךְ, תודה", "Lakh, toda"),
+    ("תודה לְךָ", "Toda lekha"),
+    ("תודה לך", "Toda lekha"),  # no marks: the step's pointing, as before
 ])
 def test_a_word_the_app_pointed_keeps_its_pointing_and_every_other_word_is_given_its_vowels(monkeypatch, text,
                                                                                           said):

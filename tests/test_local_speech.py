@@ -227,14 +227,15 @@ def test_hebrew_is_given_its_vowels_where_the_build_has_its_step(pool):
     assert speak(pool, input="שלום עולם").status_code == 200
     assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם"
     pointed = "ש" + VOWEL + "ל" + VOWEL + "ו" + VOWEL + "ם" + VOWEL + " ע" + VOWEL + "ו" + VOWEL + "ל" + VOWEL + "ם" + VOWEL
-    assert pool.machine.speaking.model.calls[-1]["text"] == pytorch_server.hebrew_in_latin(pointed, True), \
-        "the step's pointing, handed to the model in Latin letters (D275)"
+    assert pool.machine.speaking.model.calls[-1]["text"] == "Shalavama avalama", \
+        "the step's pointing, handed to the model in Latin letters (D275) with no stress mark (D291)"
+    assert pytorch_server.hebrew_in_latin(pointed, True) == "Shalavamá avalamá"
     assert speak(pool, input="שָׁלוֹם").status_code == 200
     assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם", "the step's model is not run on it"
-    assert pool.machine.speaking.model.calls[-1]["text"] == "Shalóm", "the app's own marks, read in Latin letters"
+    assert pool.machine.speaking.model.calls[-1]["text"] == "Shalom", "the app's own marks, read in Latin letters"
     assert speak(pool, input="עולם לָךְ").status_code == 200
     assert pool.machine.speaking.hebrew.calls[-1] == "עולם לך", "the whole text, the app's marks taken out (D279)"
-    assert pool.machine.speaking.model.calls[-1]["text"] == "Avalamá lakh", "the step's word, then the app's"
+    assert pool.machine.speaking.model.calls[-1]["text"] == "Avalama lakh", "the step's word, then the app's"
 
 
 @pytest.mark.parametrize("pool", [{"entry": {"parts": ["watermark"]}}], indirect=True)
@@ -421,7 +422,9 @@ def test_read_as_answers_the_latin_the_model_would_read_without_speaking(pool):
     assert answered.headers["x-gpm-host"] == "mac" and "x-gpm-cost-usd" not in answered.headers
     pointed = "ש" + VOWEL + "ל" + VOWEL + "ו" + VOWEL + "ם" + VOWEL + " ע" + VOWEL + "ו" + VOWEL + "ל" + VOWEL + "ם" + VOWEL
     assert answered.json() == {"object": "speech.read_as", "model": "voice", "input": "שלום   עולם",
-                               "read_as": pytorch_server.hebrew_in_latin(pointed, True), "hebrew": True}
+                               "read_as": "Shalavama avalama", "hebrew": True}
+    assert pytorch_server.hebrew_in_latin(pointed, True) == "Shalavamá avalamá", \
+        "the reading has its stress; the answer, as the model is handed it, has no mark (D291)"
     assert pool.machine.speaking.hebrew.calls[-1] == "שלום עולם"
     assert len(pool.machine.speaking.model.calls) == spoken, "the speech model is never run"
     assert pool.machine.speaking.watermark.marked == marked, "no audio, nothing marked"
@@ -435,11 +438,22 @@ def test_read_as_of_text_without_hebrew_and_of_an_apps_own_pointing(pool):
     assert english.json()["read_as"] == "Hello there" and english.json()["hebrew"] is False
     steps = len(pool.machine.speaking.hebrew.calls)
     pointed = read_as(pool, input="שָׁלוֹם")
-    assert pointed.json()["read_as"] == "Shalóm" and pointed.json()["hebrew"] is True
+    assert pointed.json()["read_as"] == "Shalom" and pointed.json()["hebrew"] is True
     assert len(pool.machine.speaking.hebrew.calls) == steps, "the app's own marks: the step's model is not run"
     # One word the app pointed, the rest the step's (D279): as speech reads it.
     mixed = read_as(pool, input="עולם לָךְ")
-    assert mixed.json()["read_as"] == "Avalamá lakh" and pool.machine.speaking.hebrew.calls[-1] == "עולם לך"
+    assert mixed.json()["read_as"] == "Avalama lakh" and pool.machine.speaking.hebrew.calls[-1] == "עולם לך"
+
+
+def test_read_as_answers_the_reading_with_no_stress_mark_and_the_apps_latin_as_sent(pool):
+    """D291: the answer is the text the model is handed — its Hebrew read with no stress mark, an
+    app's ole included — and Latin the app wrote keeps its accents; speech hands the model the same."""
+    text = "Café \u05e2\u05b6\u05ab\u05e8\u05b6\u05d1, \u05e2\u05d5\u05dc\u05dd"  # Café עֶ֫רֶב, עולם
+    answered = read_as(pool, input=text)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["read_as"] == "Café erev, avalama" and answered.json()["hebrew"] is True
+    assert speak(pool, input=text).status_code == 200
+    assert pool.machine.speaking.model.calls[-1]["text"] == answered.json()["read_as"]
 
 
 @pytest.mark.parametrize("pool", [{"entry": {"parts": ["watermark"]}}], indirect=True)
@@ -547,7 +561,7 @@ def test_the_build_is_loaded_only_for_text_its_hebrew_steps_model_must_read(pool
     english = read_as_directly(machine, {"text": "Hello"})
     assert english.status_code == 200 and english.json()["outputs"] == {"read_as": "Hello", "hebrew": False}
     pointed = read_as_directly(machine, {"text": "שָׁלוֹם"})
-    assert pointed.json()["outputs"] == {"read_as": "Shalóm", "hebrew": True}
+    assert pointed.json()["outputs"] == {"read_as": "Shalom", "hebrew": True}
     assert len(machine.loaded) == count and not machine.server.builds["speaker"].loaded
     hebrew = read_as_directly(machine, {"text": "שלום"})
     assert hebrew.status_code == 200 and hebrew.json()["outputs"]["hebrew"] is True
@@ -604,7 +618,7 @@ def test_a_pass_of_the_hebrew_step_counts_as_a_request_and_yields_to_a_clip_runn
     try:
         refused = read_as_directly(machine, {"text": "שלום"})
         assert refused.status_code == 503 and refused.json()["error"]["type"] == "does_not_fit"
-        assert read_as_directly(machine, {"text": "שָׁלוֹם"}).json()["outputs"]["read_as"] == "Shalóm", \
+        assert read_as_directly(machine, {"text": "שָׁלוֹם"}).json()["outputs"]["read_as"] == "Shalom", \
             "an app's own pointing needs no model, and runs beside it"
     finally:
         with server._state:
@@ -634,7 +648,7 @@ def test_the_sdk_asks_read_as_and_never_keeps_it_on_the_apps_machine(pool, tmp_p
     with PoolClient(base_url=pool.url, api_key=APP_KEY, cache_dir=tmp_path / "local") as client:
         first = client.read_as("voice", "שָׁלוֹם", voice="default")
         again = client.read_as("voice", "שָׁלוֹם", voice="default")
-    assert isinstance(first, ReadAs) and first.text == "Shalóm" and first.hebrew is True
+    assert isinstance(first, ReadAs) and first.text == "Shalom" and first.hebrew is True
     assert first.input == "שָׁלוֹם" and first.host == "mac"
     assert not again.cached_locally and not again.cached, "never kept on the app's machine"
 
