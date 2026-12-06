@@ -514,8 +514,10 @@ model set. **Parked hosts are tried first** (§8).
    estimate, or its stated `memory_in_turns_gb` for a build loaded in turns, D290). Its files' size
    is the same everywhere and is read from any platform's row. Every other engine's row has no
    platform and is read as before. A file from before is made again once, as it is opened, in one
-   transaction: its `pytorch` rows become `macos-aarch64-mps` rows (the engine ran on a Mac alone
-   before gpm-agent 0.55.0), every other row has none.
+   transaction: its `pytorch` rows are dropped, since where each was measured cannot be told (the
+   agent runs the engine on Linux too, and the old key kept the largest figure of any host), so
+   each build is sized as unmeasured until measured again; every other row is kept, with no
+   platform. A supervisor of an older release cannot write measurements to a converted file.
 
    **What the next host holds sets the least card and disk searched for (D111).** The pool
    decides what the next machine is bought as — which model profile, holding which builds —

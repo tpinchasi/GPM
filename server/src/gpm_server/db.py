@@ -535,16 +535,14 @@ def connect(path: str | Path) -> sqlite3.Connection:
     return conn
 
 
-#: Where every `pytorch` figure kept before measurements had a platform was measured (D2aa): the
-#: engine ran on an Apple-silicon Mac alone until gpm-agent 0.55.0, and no release carries a Linux one.
-MEASURED_ON_A_MAC = "macos-aarch64-mps"
-
-
 def _measurements_by_platform(conn: sqlite3.Connection) -> None:
     """`build_measurements` keyed by platform too (D2aa). A file from before has the old key, which a
     column added in place cannot widen, so the table is made again once: in one transaction taken
     before anything is read, so a router and a supervisor opening the file together make it once and
-    either finds it done. A `pytorch` row is a Mac's; every other engine's row has no platform."""
+    either finds it done. Every other engine's row is kept, with no platform. A `pytorch` row is
+    dropped: where it was measured cannot be told — gpm-agent 0.55.0 runs the engine on Linux with an
+    NVIDIA card too, and the old key kept the largest figure any host reported, a Mac's or a card's —
+    so each build is sized by its estimate until a host of each platform measures it again."""
     if "platform" in {row[1] for row in conn.execute("PRAGMA table_info(build_measurements)")}:
         return
     conn.execute("BEGIN IMMEDIATE")
@@ -557,9 +555,8 @@ def _measurements_by_platform(conn: sqlite3.Connection) -> None:
                 "PRIMARY KEY (engine, tag, digest, platform))")
             conn.execute(
                 "INSERT INTO build_measurements_by_platform (engine, tag, digest, platform, disk_gb, memory_gb, "
-                "context, host_id, measured_at) SELECT engine, tag, digest, "
-                "CASE WHEN engine = 'pytorch' THEN ? ELSE '' END, disk_gb, memory_gb, context, host_id, measured_at "
-                "FROM build_measurements", (MEASURED_ON_A_MAC,))
+                "context, host_id, measured_at) SELECT engine, tag, digest, '', disk_gb, memory_gb, context, "
+                "host_id, measured_at FROM build_measurements WHERE engine != 'pytorch'")
             conn.execute("DROP TABLE build_measurements")
             conn.execute("ALTER TABLE build_measurements_by_platform RENAME TO build_measurements")
         conn.execute("COMMIT")

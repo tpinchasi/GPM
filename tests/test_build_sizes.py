@@ -468,34 +468,39 @@ def a_file_from_before(path, *rows):
     path.chmod(0o600)
 
 
-def test_a_file_from_before_is_made_again_with_its_pytorch_rows_a_macs(tmp_path):
+def test_a_file_from_before_is_made_again_without_its_pytorch_rows(tmp_path):
+    """Where an old `pytorch` figure was measured cannot be told — the Linux agent shipped before the
+    key had a platform, and the old key kept the largest any host reported — so it is dropped, and
+    each build sized by its estimate until it is measured again. Other engines' rows are kept."""
     path = tmp_path / "gpm.sqlite3"
     a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0),
                        ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
 
     db = Database(path)
     rows = {row["engine"]: dict(row) for row in db.query("SELECT * FROM build_measurements")}
-    assert rows["pytorch"]["platform"] == "macos-aarch64-mps"
-    assert (rows["pytorch"]["memory_gb"], rows["pytorch"]["disk_gb"], rows["pytorch"]["host_id"]) == (8.2, 6.5, "mac")
+    assert set(rows) == {"ollama"}, "a pytorch figure from nowhere told is not kept"
     assert rows["ollama"]["platform"] == "", "an engine whose figures are not kept apart has no platform"
+    assert (rows["ollama"]["memory_gb"], rows["ollama"]["disk_gb"], rows["ollama"]["context"]) == (22.4, 19.9, 8192)
     assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}, "read as before, wherever sized"
-    assert build_memory_gb(db, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": None}, "a Mac's figure"
-    assert build_memory_gb(db, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
-    assert build_sizes_gb(db, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files are the same everywhere"
+    for platform in ("linux-x86_64-cuda", "macos-aarch64-mps"):
+        assert build_memory_gb(db, {"drawing": "drawer"}, platform) == {"drawing": None}, "estimated until measured"
     # Opened again — by the other process, or after a restart — nothing changes.
     again = Database(path)
-    assert len(again.query("SELECT * FROM build_measurements")) == 2
-    # The key holds the platform: a card's figure for the same commit is a row of its own.
+    assert len(again.query("SELECT * FROM build_measurements")) == 1
+    # Measured again, each platform's figure is a row of its own under the new key.
     assert record_measurements(again, pytorch_report(7_100_000_000), "rented-2", "linux-x86_64-cuda") == 1
+    assert record_measurements(again, pytorch_report(8_200_000_000), "mac", "macos-aarch64-mps") == 1
     assert build_memory_gb(again, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": 7.1}
     assert build_memory_gb(again, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
+    assert build_sizes_gb(again, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files are the same everywhere"
 
 
 def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
     import threading
 
     path = tmp_path / "gpm.sqlite3"
-    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0))
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0),
+                       ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
     opened, failed = [], []
 
     def open_it():
@@ -511,7 +516,7 @@ def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
         thread.join()
     assert not failed and len(opened) == 4
     rows = opened[0].query("SELECT engine, platform FROM build_measurements")
-    assert [tuple(r) for r in rows] == [("pytorch", "macos-aarch64-mps")]
+    assert [tuple(r) for r in rows] == [("ollama", "")]
 
 
 def test_ollamas_figures_are_not_kept_per_platform(tmp_path):
