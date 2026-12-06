@@ -322,6 +322,11 @@ class BuildWeights(BaseModel):
 
 #: A repository's commit, in full: what a `pytorch` build is pinned to (D216 (2)).
 HUB_REVISION = re.compile(r"^[0-9a-f]{40}$")
+#: What `memory_in_turns_gb` may say (D290): at least a megabyte, so its bytes are a whole number
+#: above 0; at most below the most memory its agent takes from the pool for a build
+#: (`pytorch_engine.MOST_MEMORY`, 2**50 bytes), so what the file takes the agent takes.
+LEAST_MEMORY_IN_TURNS_GB = 0.001
+MOST_MEMORY_IN_TURNS_GB = 1_000_000
 
 
 class PytorchWeights(BuildWeights):
@@ -388,11 +393,27 @@ class Variant(BaseModel):
     task: Optional[str] = None
     dtype: Optional[Literal["float16", "bfloat16", "float32"]] = None
     variant: Optional[Literal["fp16"]] = None
+    #: A `pytorch` build of a task whose builds may be loaded in turns (D235, D262): the memory it
+    #: needs loaded so, in GB — the half it holds and what a request takes beside it, its text turn
+    #: within it — stated by the operator in place of D207's estimate of that half and its margin
+    #: (D290). Sent to its agent in bytes; the agent never counts it below that half's weights as
+    #: they load, and raises it to what the machine measured the build to need in turns. Unset:
+    #: the estimate, as before. A build loaded whole is not counted by it.
+    memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
     #: build that cannot think — set it only where the build is known to take it.
     thinking: Optional[Literal["on", "off"]] = None
+
+    @field_validator("memory_in_turns_gb", mode="before")
+    @classmethod
+    def _a_number_of_gb(cls, value: Any) -> Any:
+        # A number written as one: `true` (1.0 to the parser) or a quoted string is a mistake, not a
+        # figure for the machine's memory to be counted by (D290).
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValueError("memory_in_turns_gb is a number of GB, written as a number")
+        return value
 
     @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
@@ -410,7 +431,8 @@ class Variant(BaseModel):
             if self.serves is not None and "predict" in self.serves:
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
-            given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant")
+            given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
+                                 "memory_in_turns_gb")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -430,7 +452,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant") if getattr(self, k) is not None]
+        given = [k for k in ("task", "dtype", "variant", "memory_in_turns_gb") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
         if isinstance(self.weights, (PytorchWeights, list)):
@@ -476,6 +498,9 @@ class Variant(BaseModel):
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
                              "its inputs from the task (D216)")
+        if self.memory_in_turns_gb is not None and not tasks[self.task].get("in_turns"):
+            raise ValueError(f"{self.tag!r}: `memory_in_turns_gb` is the memory a build needs loaded in turns (D290), "
+                             f"and a {self.task} build never is")
         repositories = self.repositories()
         if not repositories:
             raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
@@ -498,6 +523,11 @@ class Variant(BaseModel):
                     raise ValueError(f"{self.tag!r}: the include pattern {pattern!r} names files a pytorch build "
                                      "never fetches (pickles and code); `include` only narrows the task's files (D216)")
         return self
+
+    def memory_in_turns_bytes(self) -> Optional[int]:
+        """`memory_in_turns_gb` as a whole number of bytes (a GB is 10**9, as every figure the pool
+        sends), or None where the file does not state it (D290)."""
+        return None if self.memory_in_turns_gb is None else round(self.memory_in_turns_gb * 1e9)
 
     def weights_said(self) -> Any:
         """The weights as the agent is told them: a container build's one `{hub, include}`
@@ -3605,7 +3635,7 @@ class PoolConfig(BaseModel):
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
-                        variant.task, variant.dtype, variant.variant)
+                        variant.task, variant.dtype, variant.variant, variant.memory_in_turns_gb)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
@@ -3665,6 +3695,10 @@ class PoolConfig(BaseModel):
                 for key in ("task", "dtype", "variant"):  # a pytorch build's (D216)
                     if getattr(variant, key) is not None:
                         said[key] = getattr(variant, key)
+                if variant.memory_in_turns_gb is not None:
+                    # What it needs loaded in turns, as the file states it (D290), in bytes as the
+                    # pool's own figure is sent; only ever set on a build whose task may be.
+                    said["memory_in_turns_bytes"] = variant.memory_in_turns_bytes()
                 found[variant.tag] = said
         return found
 

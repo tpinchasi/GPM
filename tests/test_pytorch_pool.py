@@ -140,3 +140,40 @@ def test_the_plan_uses_the_pools_own_figure_where_a_host_measured_that_commit(da
     line = download_line(config({**DRAWER, "size_gb": 6.9}), mac_now(),
                          memory_figure=lambda *build: build_memory_bytes(database, *build))
     assert "drawer can never load there: it needs 31.0 GB" in line, "measured by its commit, not estimated"
+
+
+# --- the memory a build needs loaded in turns, as its entry states it (D290) ---
+
+#: The owner's Wan 2.1 VACE 14B as a catalog entry: 46.6 GB of files, its image half 35.2 GB as stored.
+VACE = {**DRAWER, "task": "text-to-video", "dtype": "bfloat16", "size_gb": 46.6}
+
+
+def test_a_figure_stated_in_turns_is_sent_beside_the_pools_whole_figure_and_the_agent_takes_it(database):
+    from gpm_agent.pytorch_engine import checked_spec
+
+    said = figures(database, config({**VACE, "memory_in_turns_gb": 37.5}))["drawer"]
+    assert said["memory_in_turns_bytes"] == 37_500_000_000
+    assert said["memory_bytes"] == memory_estimate_bytes(46.6e9), "the pool's figure is still the whole build's"
+    agent = checked_spec("drawer", said)
+    assert agent["memory_in_turns_bytes"] == 37_500_000_000 and agent["memory_bytes"] == said["memory_bytes"]
+
+
+def test_the_plan_says_a_build_can_never_load_by_its_figure_in_turns_where_its_entry_states_one():
+    """The owner's Mac: Metal's 40.2 GB working set, the pytorch agent's 2 GB reserve. Whole, the 14B
+    is about 54.5 GB; in turns, what its entry states."""
+    mac = mac_now(reserve=2_000_000_000)
+    line = download_line(config(VACE), mac)
+    assert "drawer can never load there: it needs 54.5 GB, the machine's budget less its reserve is 38.2 GB" in line
+    assert "never load" not in download_line(config({**VACE, "memory_in_turns_gb": 37.5}), mac), \
+        "it may load in turns: nothing to say"
+    line = download_line(config({**VACE, "memory_in_turns_gb": 38.5}), mac)
+    assert ("drawer can never load there: it needs 38.5 GB loaded in turns (its `memory_in_turns_gb`), the "
+            "machine's budget less its reserve is 38.2 GB") in line
+    line = download_line(config({**VACE, "size_gb": 24.2, "memory_in_turns_gb": 39}), mac)
+    assert "drawer can never load there: it needs 39.0 GB loaded in turns" in line, \
+        "a clip's build is always loaded in turns: its stated figure counts even where its whole one fits"
+    line = download_line(config({**DRAWER, "size_gb": 6.9, "memory_in_turns_gb": 28}), mac_now())
+    assert "never load" not in line, "a picture's build that fits whole is said as before"
+    line = download_line(config({**DRAWER, "memory_in_turns_gb": 31}), mac_now())
+    assert "drawer can never load there: it needs 31.0 GB loaded in turns" in line, \
+        "nothing knows its size, but its entry states what it needs in turns"
