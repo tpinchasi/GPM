@@ -499,7 +499,10 @@ wrote no mark on is pointed by Phonikud, with its stress and spoken shvas — ru
 text with the app's marks taken out, and not at all where the app pointed every word — while each
 word the app pointed keeps its pointing, D267, D279; all handed to the model as Latin letters with
 the stressed vowel accented, D275), `watermarked` (always true: the AudioSeal mark is applied after
-the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`.
+the speech and its speed, before it is encoded, and no input reaches it, D266) and `seconds`. Every
+silence *inside* the speech longer than 0.35 s is shortened to 0.35 s before its speed and its mark —
+its middle cut out, a 10 ms fade each side; the silence before the first sound and after the last, and
+every shorter pause, are left as they are, and an answer with no sound is left whole (D285).
 **Asked with `"read_as": true` among its inputs** (D280) it answers `{"read_as", "hebrew"}`
 instead — the text it would hand its model, decided by the same code as its speech, and whether the
 Hebrew step read it — its other inputs held to the same shape and its voice to the build's; nothing
