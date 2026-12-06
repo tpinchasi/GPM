@@ -106,6 +106,11 @@ class SupervisedHost:
     #: being fetched or loaded, or failed (D277). A host serves its others meanwhile; said per model
     #: in its status, never as its `last_error`. Empty while its engine does not answer.
     not_ready: frozenset[str] = frozenset()
+    #: Its pinned builds on disk and not loaded yet that it serves meanwhile (D283): its engine
+    #: loads a model on first use, and its agent's report lists them held pinned with no failure —
+    #: routed as on demand until loaded, the agent still told to pin them. Empty while its engine
+    #: does not answer.
+    pinned_loading: frozenset[str] = frozenset()
     #: What of it the decision log was last told while the host was ready (D277); None where it was
     #: not ready since, so each model is said again when it is.
     not_ready_said: Optional[frozenset[str]] = None
@@ -173,12 +178,21 @@ class SupervisedHost:
         return {tag: said for tag, said in self._residency_by_tag().items() if said != self.config.residency}
 
     @property
+    def routing_residency(self) -> dict[str, str]:
+        """`model_residency` as the router is to route by it: a pinned build its agent is loading
+        on an engine that loads on first use is routed as on demand until it is loaded (D283). The
+        agent is told `model_residency`, never this."""
+        by_tag = {**self._residency_by_tag(), **{tag: "on_demand" for tag in self.pinned_loading}}
+        return {tag: said for tag, said in by_tag.items() if said != self.config.residency}
+
+    @property
     def servable(self) -> frozenset[str]:
         """The tags a request may be routed here for, as the router reads them (`Host.servable`):
-        a pinned build while loaded, an on-demand one while on disk (D272)."""
+        a pinned build while loaded, an on-demand one while on disk (D272), a pinned one its agent
+        is loading while on disk too (D283)."""
         by_tag = self._residency_by_tag()
-        return self.resident | {tag for tag in self.available
-                                if by_tag.get(tag, self.config.residency) == "on_demand"}
+        return self.resident | self.pinned_loading | {tag for tag in self.available
+                                                      if by_tag.get(tag, self.config.residency) == "on_demand"}
 
     @property
     def covers_its_set(self) -> bool:
@@ -2018,7 +2032,7 @@ class Supervisor:
             host.state = HostState.PREPARING
             host.last_error = unsettled
             host.engine_answers = False
-            host.resident = host.available = host.not_ready = frozenset()
+            host.resident = host.available = host.not_ready = host.pinned_loading = frozenset()
             host.last_probe_at = time.monotonic()
             return
         engine = self.engine_for(host)
@@ -2027,7 +2041,7 @@ class Supervisor:
         if not health.ok:
             host.resident = frozenset()
             host.available = frozenset()
-            host.not_ready = frozenset()
+            host.not_ready = host.pinned_loading = frozenset()
             # An engine that went away may come back another version, taking other inputs: its
             # builds are asked again on the first probe that finds it (D143).
             host.observed_for = frozenset()
@@ -2053,7 +2067,7 @@ class Supervisor:
                 host.last_error = str(exc)
                 host.resident = frozenset()
                 host.available = frozenset()
-                host.not_ready = frozenset()
+                host.not_ready = host.pinned_loading = frozenset()
                 host.observed_for = frozenset()
             else:
                 host.resident = resident
@@ -2062,7 +2076,12 @@ class Supervisor:
                 # disk, and the engine loads it on first use — each as its own residency says
                 # (D272). Neither ever downloads.
                 on_demand = {tag for tag in host.required_tags if host.residency_of(tag) == "on_demand"}
-                missing = (on_demand - available) | (host.required_tags - on_demand - resident)
+                # A pinned build on disk that its agent is still loading is served meanwhile where
+                # the engine would load it on first use anyway (D283): the request that finds it
+                # cold pays the load, as an on-demand one's does. Not one the agent failed to load.
+                host.pinned_loading = self._pinned_loading(host, engine, host.required_tags - on_demand,
+                                                           resident, available)
+                missing = (on_demand - available) | (host.required_tags - on_demand - resident - host.pinned_loading)
                 what = ("not on disk" if missing <= on_demand else "not resident" if not missing & on_demand
                         else "not on disk or not resident")
                 # Ready while any of its models can be served, each routed only while it can be
@@ -2107,6 +2126,29 @@ class Supervisor:
                 host.state.value,
                 host.last_error or "ok",
             )
+
+    @staticmethod
+    def _pinned_loading(host: SupervisedHost, engine: Any, pinned: frozenset[str],
+                        resident: frozenset[str], available: frozenset[str]) -> frozenset[str]:
+        """The pinned builds served while their agent loads them (D283): on disk and not loaded, on
+        an engine that loads a model on first use — not one that takes a model only by restarting
+        (vLLM, ONNX), nor one whose server serves the one model it was started with (whisper.cpp,
+        a container) — and listed in the agent's own report on its models as held pinned, with no
+        failure. That report is the agent saying it holds them pinned: there is none where the agent
+        does not manage the host's models (`manage_models: false`), nor for a pass whose report did
+        not come, and an agent older than 0.43.0 does not say a model's own residency — none of
+        those has an agent loading the build, so it waits to be loaded, as before."""
+        if host.agent is None or not host.agent.reachable or takes_models_by_restart(engine):
+            return frozenset()
+        if getattr(engine, "residency_from_agent", False) and not getattr(engine, "loads_on_request", False):
+            return frozenset()
+        said = host.agent.models
+        if not isinstance(said, dict) or not isinstance(said.get("models"), list):
+            return frozenset()
+        held_pinned = {m["tag"] for m in said["models"]
+                       if isinstance(m, dict) and isinstance(m.get("tag"), str)
+                       and m.get("residency") == "pinned" and not m.get("error")}
+        return frozenset(((pinned & available) - resident) & held_pinned)
 
     def _say_models_not_ready(self, host: SupervisedHost) -> None:
         """A ready host's models, one by one (D277): an event when one cannot be served there — on
@@ -2234,7 +2276,7 @@ class Supervisor:
                     available=host.available,
                     observed={tag: tuple(sorted(found)) for tag, found in host.observed.items()},
                     residency=host.config.residency,
-                    model_residency=host.model_residency,
+                    model_residency=host.routing_residency,
                     engine=self.engine_name_of(host) or self.config.engine,
                     last_error=host.last_error,
                 )
