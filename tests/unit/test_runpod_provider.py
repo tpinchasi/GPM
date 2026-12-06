@@ -1177,15 +1177,16 @@ async def test_a_search_at_a_least_cuda_scopes_the_catalog_and_says_the_least_ea
     seen = []
     rows = [cuda_row("newer", [("12.8", True), ("13.0", False), ("13.2", True)]),
             cuda_row("older", [("12.4", True), ("13.0", False)]),
-            cuda_row("unlisted", [])]
+            cuda_row("unlisted", []),
+            {**cuda_row("other-maker", [("13.0", True)]), "manufacturer": "AMD"}]
     del rows[2]["cudaVersions"]
     offers = await provider(catalog(*rows, seen=seen)).search_offers(
         OfferQuery(on_demand=True, interruptible=False, min_cuda_version="13.0"))
     assert all(r.url.params["minCudaVersion"] == "13.0" for r in seen)
     found = {o.offer_id.split(":")[1]: o.cuda_version for o in offers}
-    # Free only on hosts older than asked: no offer. Listing none: taken at what the stock was
-    # scoped to, the pod being created held to it.
-    assert found == {"newer": "13.2", "unlisted": "13.0"}
+    # Free only on hosts older than asked: no offer. Listing none says nothing of CUDA: no offer,
+    # whatever the stock was scoped to. Another maker's card runs no CUDA: no offer.
+    assert found == {"newer": "13.2"}
     assert all(o.driver_version is None for o in offers)
 
 
@@ -1197,8 +1198,13 @@ async def test_the_real_catalogs_cuda_versions_are_read():
     assert all(tuple(map(int, v.split("."))) >= (13, 0) for v in found.values())
     rows = {r["id"]: r for r in CATALOG["gpus"]}
     for offer_id in found:
-        listed = rows[offer_id.split(":")[1]].get("cudaVersions")
-        assert listed is None or any(v["available"] and v["version"] == found[offer_id] for v in listed)
+        row = rows[offer_id.split(":")[1]]
+        assert row["manufacturer"] == "NVIDIA", offer_id
+        assert any(v["available"] and v["version"] == found[offer_id] for v in row["cudaVersions"]), offer_id
+    # The catalog's AMD rows and its `unknown` row list no CUDA versions: none is offered at a CUDA.
+    assert not [o for o in found if "AMD" in o or ":unknown:" in o]
+    everything = {o.offer_id for o in await provider(catalog()).search_offers(ON_DEMAND)}
+    assert any("AMD" in o for o in everything), "offered where no CUDA is asked, as before"
 
 
 async def test_a_search_without_a_least_cuda_asks_and_says_none():

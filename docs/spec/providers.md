@@ -448,8 +448,9 @@ hosted` host and catalog builds.
   each provider says its own way: **Vast** reports each machine's driver, which the pool judges, and
   its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
   `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
-  (`minCudaVersion`), keeps a GPU type only where one of its `cudaVersions` at or above it is in
-  stock, says the least in the offer (`cuda_version`), and creates the pod held to it
+  (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at
+  or above it is in stock — a type that lists none, as the catalog's AMD and `unknown` rows do, is
+  never offered at a CUDA, whatever its stock was scoped to — says the least in the offer (`cuda_version`), and creates the pod held to it
   (`gpu.minCudaVersion`, from `InstanceSpec.min_cuda_version`). A provider whose offers say neither a
   driver nor a CUDA version — Verda's, whose machines boot an image of its own choosing — has every
   offer refused for these builds, in the same words each search.

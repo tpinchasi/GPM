@@ -473,9 +473,13 @@ class RunPodProvider:
             return None
         cuda = None
         if query.min_cuda_version is not None:
+            # CUDA runs on NVIDIA's cards alone: another maker's — or the catalog's `UNKNOWN` — is
+            # never one, whatever its stock was scoped to.
+            if str(row.get("manufacturer") or "").upper() != "NVIDIA":
+                return None
             cuda = self._least_cuda(row, query.min_cuda_version)
             if cuda is None:
-                return None  # none of this type free now on a host that new
+                return None  # none of this type free now on a host that new, or none said
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
         all_in = price * gpus + storage
@@ -520,11 +524,11 @@ class RunPodProvider:
     def _least_cuda(row: dict[str, Any], least: str) -> Optional[str]:
         """The least CUDA version, `least` or later, this GPU type is free on now — from the catalog's
         `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D2cc). A row
-        that lists none is taken at `least`: its stock was scoped to it, and the pod is created held
-        to it, so it lands on such a host or not at all."""
+        that lists none says nothing of the CUDA its hosts run — the catalog's AMD and `unknown`
+        rows list none — and is None too: a scoped stock is no word that the type runs CUDA."""
         listed = row.get("cudaVersions")
         if not isinstance(listed, list):
-            return least
+            return None
         found = [str(v.get("version")) for v in listed
                  if isinstance(v, dict) and v.get("available") and _version_at_least(v.get("version"), least)]
         return min(found, key=_version_key) if found else None
