@@ -10,16 +10,26 @@ words. No engine runs: fakes answer for them, and nothing is fetched or installe
 
 from __future__ import annotations
 
+import asyncio
 import collections
+import dataclasses
 import json
+import logging
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
+import gpm_agent
 import httpx
 import pytest
-from gpm_agent import cli, ports
+from fakes.fake_ollama import FakeOllama
+from gpm_agent import cli, engine_state, ports
 from gpm_agent import facts as agent_facts
 from gpm_agent import settings as agent_settings
+from gpm_agent.app import CHOICE_FILE, create_app
 from gpm_agent.settings import Settings, SettingsError, fingerprint, load, save
+from gpm_server.config import AgentConfig
+from gpm_server.supervisor import agents as pool_agents
 
 AGENT_KEY = "gpmg_" + "a" * 64
 HEADERS = {"Authorization": f"Bearer {AGENT_KEY}"}
@@ -88,6 +98,70 @@ def test_a_settings_file_of_todays_shape_loads_as_it_did_and_is_written_back_as_
     # Written back — by `init --rotate`, say — it keeps its shape: no key it did not have.
     save(settings, path)
     assert json.loads(path.read_text()) == body
+
+
+async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before():
+    """The facts gpm-agent 0.55.0 gave for an Ollama over the fake engine, frozen: the same now,
+    with `protocols` and `id` beside `protocol` (D214 (4))."""
+    fake = FakeOllama(resident={"m1"}, available={"m2"})
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
+                     engine_transport=httpx.ASGITransport(app=fake.app))
+    async with asgi(app) as http:
+        body = (await http.get("/agent/v1/facts")).json()
+    unset = None
+    install = {"allowed": False, "engine": "ollama", "error": unset, "latest": unset, "latest_checked_at": unset,
+               "previous": unset, "running": unset, "signature": unset, "staged": unset,
+               "switch_bound_s": unset, "wanted": unset, "working": unset}
+    assert body == {
+        "accelerators": [], "arch": "x86_64", "capabilities": [], "cards_unread": False, "os": "Linux",
+        "agent": {"protocol": "1", "version": gpm_agent.__version__, "protocols": ["1", "2"], "id": None},
+        "allows": {"delete": True, "engine_settings": False, "restart": False},
+        "disk": {"free_bytes": 100000000000, "path": "~/.ollama/models", "total_bytes": 500000000000},
+        "engine": {
+            "answers": True, "install": install, "name": "ollama", "version": "0.0.0-fake",
+            "models_loaded": ["m1"],
+            "models_loaded_sizes": [{"context": None, "digest": None, "reported_bytes": 1, "size_bytes": 1,
+                                     "size_from": "engine", "tag": "m1", "vram_bytes": 1}],
+            "models_on_disk": [{"digest": None, "size_bytes": 1, "tag": "m1"},
+                               {"digest": None, "size_bytes": 1, "tag": "m2"}],
+        },
+        "engine_environment": None, "engine_settings": None, "machine_id": None,
+        "memory": {"available_bytes": 4096000000, "total_bytes": 8192000000},
+        "min_free_disk_bytes": 10000000000,
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(OWNERS_SHAPES))
+async def test_each_of_the_owners_shapes_is_served_on_protocol_1_as_its_one_engine(tmp_path, shape):
+    # Its engines directory a test's own, so nothing reads the machine's real one.
+    settings = dataclasses.replace(load(write(tmp_path / "agent.json", {**FIELDS_OF_0_55, **OWNERS_SHAPES[shape]})),
+                                   engines_path=str(tmp_path / "engines"))
+    silent = httpx.MockTransport(lambda request: httpx.Response(503))
+    app = create_app(settings, probes=LINUX, engine_transport=silent)
+    async with asgi(app) as http:
+        v1 = (await http.get("/agent/v1/facts")).json()
+        v2 = (await http.get("/agent/v2/facts")).json()
+    assert v1["agent"]["protocol"] == "1" and v1["agent"]["protocols"] == ["1", "2"]
+    assert v1["engine"]["name"] == settings.engine and v1["disk"]["path"] == settings.models_path
+    # The same engine on protocol 2, under its name; nothing else beside it.
+    assert v2["agent"]["protocol"] == "2" and list(v2["engines"]) == [settings.engine]
+    assert v2["engines"][settings.engine]["engine"]["name"] == settings.engine
+
+
+async def test_an_agent_of_one_engine_serves_its_verbs_on_both_protocols_alike():
+    fake = FakeOllama(available={"m1"})
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
+                     engine_transport=httpx.ASGITransport(app=fake.app))
+    async with asgi(app) as http:
+        first = await http.put("/agent/v1/models", json={"tags": ["m1"], "residency": "on_demand"})
+        second = await http.put("/agent/v2/engines/ollama/models", json={"tags": ["m1"], "residency": "on_demand"})
+        assert first.status_code == second.status_code == 200
+        assert first.json()["models"] == second.json()["models"]
+        # The engine's verbs, scoped: the closed list is the engines this agent runs.
+        refused = await http.put("/agent/v2/engines/pytorch/models", json={"tags": [], "residency": "on_demand"})
+        assert refused.status_code == 404 and refused.json()["error"] == "no_such_engine"
+        assert (await http.post("/agent/v2/heartbeat")).json()["error"] == "no_timer"
+        assert (await http.post("/agent/v1/heartbeat")).json()["error"] == "no_timer"
 
 
 # =====================================================================================
@@ -223,3 +297,476 @@ def test_init_mints_an_agent_id_and_rotate_keeps_it_or_mints_one_where_there_was
     assert cli.main(["-c", str(old), "init", "--rotate"]) == 0
     assert len(json.loads(old.read_text())["agent_id"]) == 32
     capsys.readouterr()
+
+
+async def test_the_agent_id_is_reported_in_its_facts():
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY), agent_id="ab" * 16), probes=LINUX,
+                     engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    async with asgi(app) as http:
+        assert (await http.get("/agent/v1/facts")).json()["agent"]["id"] == "ab" * 16
+        assert (await http.get("/agent/v2/facts")).json()["agent"]["id"] == "ab" * 16
+    with pytest.raises(SettingsError, match="agent_id"):
+        Settings(key_hash="x", agent_id="not-one").check()
+
+
+# =====================================================================================
+# Each engine's state file, and today's carried into it (D214 (5))
+# =====================================================================================
+
+OLD_STATE = b'{"pinned_by_agent": ["m1"], "fetched_by_agent": ["m1", "m2"], "cards_read": true}'
+
+
+def one_engine_app(state_path, fake=None):
+    fake = fake or FakeOllama(resident={"m1"}, available={"m2"})
+    return create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX, state_path=state_path,
+                      engine_transport=httpx.ASGITransport(app=fake.app))
+
+
+def test_todays_state_file_is_carried_into_its_engines_on_first_start_and_no_pin_is_forgotten(tmp_path):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+    app = one_engine_app(old)
+    new = tmp_path / "agent.state.ollama.json"
+    assert new.read_bytes() == OLD_STATE and not old.exists()
+    assert stat.S_IMODE(new.stat().st_mode) == 0o600
+    work = app.state.work
+    assert work.pinned_by_agent == {"m1"} and work.fetched_by_agent == {"m1", "m2"} and work.cards_read
+    # Again: nothing to carry, nothing changed.
+    one_engine_app(old)
+    assert new.read_bytes() == OLD_STATE and not old.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["agent.state.ollama.json"]
+
+
+def test_a_carry_over_stopped_while_it_writes_leaves_the_old_file_and_is_made_again(tmp_path, monkeypatch):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+
+    def stopped(*args, **kwargs):
+        raise OSError("the machine stopped here")
+
+    monkeypatch.setattr(engine_state.os, "replace", stopped)
+    with pytest.raises(SettingsError, match="could not be written"):
+        one_engine_app(old)
+    assert old.read_bytes() == OLD_STATE and not (tmp_path / "agent.state.ollama.json").exists()
+    (tmp_path / "agent.state.ollama.json.new").write_bytes(b'{"pinned_by')  # a draft cut short
+    monkeypatch.undo()
+
+    app = one_engine_app(old)
+    assert (tmp_path / "agent.state.ollama.json").read_bytes() == OLD_STATE and not old.exists()
+    assert app.state.work.pinned_by_agent == {"m1"}
+
+
+def test_a_carry_over_stopped_before_its_last_step_is_finished_on_the_next_start(tmp_path, monkeypatch):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+
+    def stopped(path):
+        raise OSError("the machine stopped here")
+
+    monkeypatch.setattr(engine_state, "_remove", stopped)
+    with pytest.raises(OSError):
+        one_engine_app(old)
+    new = tmp_path / "agent.state.ollama.json"
+    assert old.read_bytes() == new.read_bytes() == OLD_STATE  # both, alike: nothing lost
+    monkeypatch.undo()
+
+    one_engine_app(old)
+    assert new.read_bytes() == OLD_STATE and not old.exists()
+
+
+def test_an_old_file_written_again_since_the_carry_over_is_merged_into_the_engines_and_no_pin_is_lost(tmp_path, caplog):
+    """This agent never writes the old file: one found again beside the engine's was written by an agent
+    from before run since — rolled back to, or still running — and both hold pins (D2ee (3))."""
+    old, new = tmp_path / "agent.state.json", tmp_path / "agent.state.ollama.json"
+    old.write_bytes(OLD_STATE)
+    one_engine_app(old)  # carried
+    old.write_text('{"pinned_by_agent": ["m3"], "fetched_by_agent": ["m3"], "cards_read": false}')  # 0.55 ran again
+    with caplog.at_level(logging.WARNING, logger="gpm_agent"):
+        app = one_engine_app(old)
+    assert app.state.work.pinned_by_agent == {"m1", "m3"} and app.state.work.fetched_by_agent == {"m1", "m2", "m3"}
+    assert app.state.work.cards_read and not old.exists() and "written again since" in caplog.text
+    assert stat.S_IMODE(new.stat().st_mode) == 0o600
+
+    # Stopped after the merge was written and before the old file went: made again, the same.
+    merged = new.read_bytes()
+    old.write_text('{"pinned_by_agent": ["m3"]}')
+    assert engine_state.merged(merged, old.read_bytes()) == merged
+    one_engine_app(old)
+    assert new.read_bytes() == merged and not old.exists()
+
+    # A file that is not JSON holds nothing, as the agent reads it: the other's pins are kept.
+    old.write_text("not json")
+    one_engine_app(old)
+    assert json.loads(new.read_bytes())["pinned_by_agent"] == ["m1", "m3"] and not old.exists()
+
+
+def test_a_carry_over_that_cannot_write_says_so_and_leaves_the_old_file(tmp_path, monkeypatch):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(engine_state.os, "fsync", full)
+    with pytest.raises(SettingsError, match="agent.state.ollama.json could not be written.*No space left"):
+        one_engine_app(old)
+    assert old.read_bytes() == OLD_STATE and not (tmp_path / "agent.state.ollama.json").exists()
+
+
+def two_engines_settings(tmp_path, **machine) -> Settings:
+    return Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                    engines={"ollama": {}, "vllm": {}}, **machine)
+
+
+def test_settings_of_several_engines_never_guess_whose_the_old_state_file_is(tmp_path):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+    with pytest.raises(SettingsError, match="cannot be told") as refused:
+        create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
+    assert "agent.state.<engine>.json" in str(refused.value)
+    assert old.read_bytes() == OLD_STATE and sorted(p.name for p in tmp_path.iterdir()) == ["agent.state.json"]
+
+    # Its owner renames it to the engine it ran: carried, and nothing refused.
+    old.rename(tmp_path / "agent.state.ollama.json")
+    app = create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
+    assert app.state.engines["ollama"].work.pinned_by_agent == {"m1"}
+    assert app.state.engines["vllm"].work.pinned_by_agent == set()
+
+    # A leftover of a carry-over that stopped before its last step is known by its bytes.
+    old.write_bytes(OLD_STATE)
+    create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
+    assert not old.exists()
+
+
+def test_an_agent_of_auto_carries_the_old_file_into_the_engine_it_ran_before(tmp_path):
+    engines = tmp_path / "engines"
+    choice = engines / "auto" / "11434" / CHOICE_FILE
+    choice.parent.mkdir(parents=True)
+    choice.write_text(json.dumps({"engine": "vllm"}))  # vLLM, the last time it started
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), engine="auto", install_engines=True,
+                        engines_path=str(engines), models_path=str(tmp_path / "models"))
+    app = create_app(settings, probes=LINUX, state_path=old,
+                     engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    assert set(app.state.engines) == {"ollama"}  # no card here now: it chose Ollama
+    # The old file is the pins of the engine that ran — vLLM's — never handed to the one chosen now.
+    assert (tmp_path / "agent.state.vllm.json").read_bytes() == OLD_STATE
+    assert not old.exists() and not (tmp_path / "agent.state.ollama.json").exists()
+    assert app.state.work.pinned_by_agent == set()
+
+
+def test_serve_carries_the_state_file_beside_the_settings(tmp_path, monkeypatch, capsys):
+    import uvicorn
+
+    served = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(app))
+    path = write(tmp_path / "agent.json", {**FIELDS_OF_0_55, "engines_path": str(tmp_path / "engines")})
+    (tmp_path / "agent.state.json").write_bytes(OLD_STATE)
+    assert cli.main(["-c", str(path), "serve"]) == 0 and served
+    assert (tmp_path / "agent.state.ollama.json").read_bytes() == OLD_STATE
+
+    several = write(tmp_path / "two.json", {"key_hash": "x", "engines": {"ollama": {}, "vllm": {}}})
+    (tmp_path / "two.state.json").write_bytes(OLD_STATE)
+    assert cli.main(["-c", str(several), "serve"]) == 2
+    assert "cannot be told" in capsys.readouterr().err
+
+
+# =====================================================================================
+# Two engines in one agent (D214 (4), (5))
+# =====================================================================================
+
+
+def vllm_engine() -> httpx.MockTransport:
+    routes = {"/v1/models": {"data": []}, "/version": {"version": "0.0.0-fake"}}
+    return httpx.MockTransport(lambda request: httpx.Response(200, json=routes[request.url.path])
+                               if request.url.path in routes else httpx.Response(404))
+
+
+def landed(models_dir: Path, tag: str) -> None:
+    """A vLLM build the hub's fetch finished: its files, and the marker it writes last."""
+    from gpm_agent import modelhub
+
+    into = modelhub.directory_for(models_dir, tag)
+    into.mkdir(parents=True, exist_ok=True)
+    (into / "model.safetensors").write_bytes(b"w" * 16)
+    (into / modelhub.COMPLETE_MARKER).write_text("16\n")
+
+
+def two_engine_agent(tmp_path, **machine):
+    fake = FakeOllama(available={"chat:4b"})
+    app = create_app(two_engines_settings(tmp_path, **machine), probes=LINUX, state_path=tmp_path / "agent.state.json",
+                     engine_transport={"ollama": httpx.ASGITransport(app=fake.app), "vllm": vllm_engine()})
+    vllm = app.state.engines["vllm"]
+
+    async def from_the_hub(client, tag):
+        """In place of the hub: the build lands at once."""
+        landed(Path(vllm.settings.models_path), tag)
+        yield 16, 16
+
+    vllm.engine.pull = from_the_hub
+    return app, fake
+
+
+async def settle(app) -> None:
+    for unit in app.state.engines.values():
+        if unit.work._task is not None:
+            await unit.work._task
+
+
+async def test_two_engines_keep_their_own_desired_sets_and_their_own_pins(tmp_path):
+    app, fake = two_engine_agent(tmp_path)
+    async with asgi(app) as http:
+        ollama = await http.put("/agent/v2/engines/ollama/models", json={"tags": ["chat:4b"], "residency": "pinned"})
+        vllm = await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/model"], "residency": "pinned"})
+        assert ollama.status_code == vllm.status_code == 200
+        await settle(app)
+        ollama = (await http.put("/agent/v2/engines/ollama/models",
+                                 json={"tags": ["chat:4b"], "residency": "pinned"})).json()
+        vllm = (await http.put("/agent/v2/engines/vllm/models",
+                               json={"tags": ["org/model"], "residency": "pinned"})).json()
+    assert [m["tag"] for m in ollama["models"]] == ["chat:4b"] and ollama["models"][0]["loaded"]
+    assert [m["tag"] for m in vllm["models"]] == ["org/model"] and vllm["models"][0]["on_disk"]
+    assert vllm["loads_by_restart"] and not ollama["loads_by_restart"]
+    assert fake.pinned == {"chat:4b"}
+    # Each in its own file, beside the settings.
+    pins = json.loads((tmp_path / "agent.state.ollama.json").read_text())
+    fetched = json.loads((tmp_path / "agent.state.vllm.json").read_text())
+    assert pins["pinned_by_agent"] == ["chat:4b"] and "org/model" not in pins["fetched_by_agent"]
+    assert fetched["fetched_by_agent"] == ["org/model"] and fetched["pinned_by_agent"] == []
+    # And each engine's models where its own settings put them.
+    assert (tmp_path / "models" / "vllm" / "org__model").is_dir()
+
+
+async def test_one_pull_at_a_time_across_engines(tmp_path):
+    app, _ = two_engine_agent(tmp_path)
+    ollama, vllm = app.state.engines["ollama"], app.state.engines["vllm"]
+    running, most, release = [], [0], asyncio.Event()
+
+    def gated(name, then):
+        async def pull(client, tag):
+            running.append(name)
+            most[0] = max(most[0], len(running))
+            await release.wait()
+            async for progress in then(client, tag):
+                yield progress
+            running.remove(name)
+        return pull
+
+    ollama.engine.pull = gated("ollama", ollama.engine.pull)
+    vllm.engine.pull = gated("vllm", vllm.engine.pull)
+    async with asgi(app) as http:
+        await http.put("/agent/v2/engines/ollama/models", json={"tags": ["chat:12b"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/model"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        assert running == ["ollama"], "the second engine's pull waits for the first's"
+        waiting = (await http.put("/agent/v2/engines/vllm/models",
+                                  json={"tags": ["org/model"], "residency": "on_demand"})).json()
+        assert waiting["busy"] and waiting["models"][0]["pulling"] is None
+        release.set()
+        await settle(app)
+    assert most == [1] and running == []
+    assert ollama.work.pull_lock is vllm.work.pull_lock
+
+
+async def test_each_engine_finds_the_disk_floor_as_the_pull_before_left_it(tmp_path):
+    """The floor is the machine's: a pull of one engine that brings free disk under it stops the
+    next pull, whichever engine's, before it begins."""
+    free = [100 * 10**9]
+    probes = dataclasses.replace(LINUX, disk_usage=lambda path: Usage(500 * 10**9, 0, free[0]))
+    fake = FakeOllama()
+    app = create_app(two_engines_settings(tmp_path), probes=probes,
+                     engine_transport={"ollama": httpx.ASGITransport(app=fake.app), "vllm": vllm_engine()})
+    ollama, vllm = app.state.engines["ollama"], app.state.engines["vllm"]
+    vllm_pulled, lands = [], asyncio.Event()
+
+    async def fills_the_disk(client, tag):
+        await lands.wait()
+        free[0] = 5 * 10**9  # under the 10 GB floor once this lands
+        yield 1, 1
+
+    async def from_the_hub(client, tag):
+        vllm_pulled.append(tag)
+        yield 1, 1
+
+    ollama.engine.pull, vllm.engine.pull = fills_the_disk, from_the_hub
+    async with asgi(app) as http:
+        await http.put("/agent/v2/engines/ollama/models", json={"tags": ["big:1"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        # Asked while the first engine's pull runs, with the disk still above the floor.
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/model"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        lands.set()
+        await settle(app)
+        state = (await http.put("/agent/v2/engines/vllm/models",
+                                json={"tags": ["org/model"], "residency": "on_demand"})).json()
+    assert vllm_pulled == [] and "floor" in state["models"][0]["error"]
+
+
+async def test_an_agent_of_several_engines_speaks_protocol_2_and_refuses_protocol_1(tmp_path):
+    app, _ = two_engine_agent(tmp_path)
+    async with asgi(app) as http:
+        v1 = await http.get("/agent/v1/facts")
+        v2 = (await http.get("/agent/v2/facts")).json()
+        refused = [await http.put("/agent/v1/models", json={"tags": [], "residency": "on_demand"}),
+                   await http.post("/agent/v1/models/unload", json={"tag": "chat:4b"}),
+                   await http.post("/agent/v1/engine", json={"settings": None}),
+                   await http.put("/agent/v1/engine/version", json={"version": "latest", "switch": False}),
+                   await http.post("/agent/v1/heartbeat"),
+                   await http.request("DELETE", "/agent/v1/models", json={"tag": "chat:4b"})]
+        unknown = await http.put("/agent/v2/engines/pytorch/models", json={"tags": [], "residency": "on_demand"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent") as stranger:
+            unauthenticated = await stranger.put("/agent/v2/engines/pytorch/models", json={})
+    # Its facts still answer on protocol 1, saying 2 — what a pool of protocol 1 refuses it by.
+    assert v1.status_code == 200 and v1.json()["agent"]["protocol"] == "2" and v1.json()["agent"]["protocols"] == ["2"]
+    assert v1.json()["engines"].keys() == v2["engines"].keys()
+    assert all(answer.status_code == 404 and answer.json()["error"] == "several_engines" for answer in refused)
+    assert unknown.status_code == 404 and unknown.json()["error"] == "no_such_engine"
+    assert unauthenticated.status_code == 401  # which engines it runs is said only to its key
+    # The machine's once, each engine's under its name.
+    assert sorted(v2["engines"]) == ["ollama", "vllm"] and v2["allows"] == {"delete": True}
+    assert v2["engines"]["ollama"]["engine"]["name"] == "ollama" and v2["engines"]["vllm"]["engine"]["name"] == "vllm"
+    assert v2["engines"]["vllm"]["disk"]["path"] == str(tmp_path / "models" / "vllm")
+    assert {"os", "memory", "accelerators", "machine_id", "cards_unread", "min_free_disk_bytes"} <= set(v2)
+    assert "engine" not in v2 and "disk" not in v2
+
+
+async def test_each_engine_is_reached_on_its_own_port_in_its_band(tmp_path):
+    app, _ = two_engine_agent(tmp_path)
+    for name, unit in app.state.engines.items():
+        port = httpx.URL(str(unit.client.base_url)).port
+        assert port == ports.BANDS[name] and port in ports.band(name)
+
+
+class Keeper:
+    """An installer that installs nothing: each look at its engine counted."""
+
+    def __init__(self, closing_fails=False):
+        self.server = SimpleNamespace(engine=None, ours=lambda: True, pool_environment=lambda: None)
+        self.looks = 0
+        self.closing_fails = closing_fails
+        self.closed = False
+
+    async def ensure_running(self):
+        self.looks += 1
+
+    def state(self):
+        return {"allowed": True}
+
+    async def aclose(self):
+        self.closed = True
+        if self.closing_fails:
+            raise RuntimeError("this engine's installer could not close")
+
+
+async def test_each_engine_has_its_own_keeper_installer_and_restart_lock(tmp_path):
+    keepers = {"ollama": Keeper(), "vllm": Keeper()}
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"ollama": {"install_engines": True}, "vllm": {"install_engines": True}})
+    app = create_app(settings, probes=LINUX, installer=keepers,
+                     engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm_engine()})
+    units = app.state.engines
+    assert units["ollama"].installer is keepers["ollama"] and units["vllm"].installer is keepers["vllm"]
+    assert units["ollama"].control._lock is not units["vllm"].control._lock
+
+    await units["ollama"].look()
+    assert (keepers["ollama"].looks, keepers["vllm"].looks) == (1, 0)
+    async with app.router.lifespan_context(app):
+        for _ in range(50):
+            if keepers["vllm"].looks:
+                break
+            await asyncio.sleep(0.01)
+    assert keepers["vllm"].looks >= 1 and keepers["ollama"].looks >= 2
+
+
+async def test_every_engine_is_closed_when_the_agent_stops_whatever_another_raised(tmp_path):
+    keepers = {"ollama": Keeper(closing_fails=True), "vllm": Keeper()}
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"ollama": {"install_engines": True}, "vllm": {"install_engines": True}})
+    app = create_app(settings, probes=LINUX, installer=keepers,
+                     engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm_engine()})
+    with pytest.raises(RuntimeError, match="could not close"):
+        async with app.router.lifespan_context(app):
+            pass
+    assert keepers["ollama"].closed and keepers["vllm"].closed
+    assert app.state.engines["vllm"].client.is_closed
+
+
+# =====================================================================================
+# Today's pool against this agent, and a pool against an agent of before
+# =====================================================================================
+
+
+@pytest.fixture
+def pools_view(monkeypatch):
+    monkeypatch.setenv("STAGE3_AGENT_KEY", AGENT_KEY)
+    return AgentConfig(url="http://127.0.0.1:8095", bearer_env="STAGE3_AGENT_KEY")
+
+
+async def test_todays_pool_drives_an_agent_of_one_engine_as_it_always_did(pools_view):
+    fake = FakeOllama(resident={"m1"}, available={"m2"})
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
+                     engine_transport=httpx.ASGITransport(app=fake.app))
+    to_agent = httpx.ASGITransport(app=app)
+
+    view = await pool_agents.ask(pools_view, transport=to_agent)
+    assert view.reachable and view.facts["engine"]["models_loaded"] == ["m1"]
+    held = await pool_agents.hold(pools_view, ["m1", "m2"], "on_demand", transport=to_agent)
+    assert held is not None and [m["tag"] for m in held["models"]] == ["m1", "m2"]
+    await app.state.work._task
+    status, answer = await pool_agents.unload_model(pools_view, "m1", transport=to_agent)
+    assert status == 200 and answer["unloaded"]
+    status, answer = await pool_agents.delete_model(pools_view, "m2", transport=to_agent)
+    assert (status, answer["error"]) == (409, "model_required")
+    status, answer = await pool_agents.restart_engine(pools_view, None, transport=to_agent)
+    assert (status, answer["error"]) == (409, "owner_has_not_enabled_restart")
+    assert (await pool_agents.set_engine_version(pools_view, "latest", transport=to_agent))[0] == 403
+    assert "409" in await pool_agents.beat(pools_view, transport=to_agent)
+    refused = await pool_agents.send_file(pools_view, "0" * 64, 1, b"x", transport=to_agent)
+    assert refused == "the agent refused the file (409): ollama takes no files from the pool; its builds come from a hub"
+
+
+async def test_todays_pool_refuses_an_agent_of_several_engines_in_its_own_words(tmp_path, pools_view):
+    app, fake = two_engine_agent(tmp_path)
+    to_agent = httpx.ASGITransport(app=app)
+    view = await pool_agents.ask(pools_view, transport=to_agent)
+    assert not view.reachable and view.detail == "the agent speaks protocol 2; this pool speaks 1"
+    # And were it to send a set regardless, nothing is held.
+    assert await pool_agents.hold(pools_view, ["chat:4b"], "pinned", transport=to_agent) is None
+    assert all(unit.work.desired.tags == () for unit in app.state.engines.values()) and fake.pinned == set()
+
+
+async def test_a_pool_reads_an_agent_of_before_protocol_2_as_it_always_has(pools_view):
+    """An agent of 0.55.0 says no `protocols` and no `id`: read as the protocol 1 it speaks — what
+    the pool's side of protocol 2 keeps, choosing 2 only where an agent offers it (D214 (4))."""
+    fake = FakeOllama(resident={"m1"})
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
+                     engine_transport=httpx.ASGITransport(app=fake.app))
+
+    async def as_before(scope, receive, send):
+        if scope["type"] == "http" and scope["path"].startswith("/agent/v2/"):
+            await send({"type": "http.response.start", "status": 404, "headers": []})
+            await send({"type": "http.response.body", "body": b"Not Found"})
+            return
+        chunks = []
+
+        async def keep(message):
+            chunks.append(message)
+
+        await app(scope, receive, keep)
+        start, *bodies = chunks
+        body = b"".join(m.get("body", b"") for m in bodies)
+        if scope["path"].endswith("/facts"):
+            said = json.loads(body)
+            said["agent"] = {"version": "0.55.0", "protocol": "1"}
+            body = json.dumps(said).encode()
+            start = {**start, "headers": [(k, v) for k, v in start["headers"] if k != b"content-length"]
+                     + [(b"content-length", str(len(body)).encode())]}
+        await send(start)
+        await send({"type": "http.response.body", "body": body})
+
+    to_old_agent = httpx.ASGITransport(app=as_before)
+    view = await pool_agents.ask(pools_view, transport=to_old_agent)
+    assert view.reachable and "protocols" not in view.facts["agent"]
+    assert (await pool_agents.hold(pools_view, ["m1"], "on_demand", transport=to_old_agent)) is not None

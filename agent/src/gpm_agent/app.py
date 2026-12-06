@@ -1,11 +1,16 @@
 """The agent's HTTP surface: a closed list of verbs, every one behind the agent key.
 
-docs/spec/host-agent.md §4, §7. Seven verbs: report facts, hold this set of model tags, delete
-this model tag, restart the engine, postpone the dead-man timer, set the engine's version, and
-receive a model file the pool sends (D182). None takes a command, a path or a URL from the caller,
-and none ever will: the restart runs the owner's command or the agent's own server, its settings
-are bounded integers, a version is a version — the agent's own table says where it comes from
-(D151) — and a file is bytes kept by their own hash.
+docs/spec/host-agent.md §4, §7. Eight verbs: report facts, hold this set of model tags, delete
+this model tag, unload one idle model (D274), restart the engine, postpone the dead-man timer, set
+the engine's version, and receive a model file the pool sends (D182). None takes a command, a path
+or a URL from the caller, and none ever will: the restart runs the owner's command or the agent's
+own server, its settings are bounded integers, a version is a version — the agent's own table says
+where it comes from (D151) — and a file is bytes kept by their own hash.
+
+An agent runs one engine or several (D214). Protocol 2 serves the machine's verbs — facts and the
+heartbeat — at its root, and each engine's under `/agent/v2/engines/<engine>/`, the engine one of
+those its settings name. An agent of one engine also serves protocol 1, today's, for that engine,
+unchanged; an agent of several speaks 2 alone.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Mapping, Optional, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlsplit
 
 import httpx
@@ -30,8 +35,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import (
-    PROTOCOL_VERSION,
+    PROTOCOLS,
     __version__,
+    engine_state,
     installs,
     vllm_install,
     vllm_server,
@@ -317,56 +323,80 @@ class HandOver:
         return True
 
 
-def create_app(
-    settings: Settings,
-    *,
-    probes: Optional[Probes] = None,
-    engine_transport: Optional[httpx.AsyncBaseTransport] = None,
-    state_path: Optional[Path] = None,
-    installer: Optional[installs.Installer] = None,
-    vllm_sets: Optional[Sequence[vllm_install.LockedSet]] = None,
-    patient_probes: Optional[Probes] = None,
-) -> Starlette:
-    """The agent. `installer` replaces the one its settings would make, `vllm_sets` the locked
-    sets an agent of `auto` chooses by, and `patient_probes` what it asks again where the cards
-    could not be read (`choose_at_start`) — for a test, which points them at a fake repository,
-    fake programs and a machine of its own."""
-    probes = probes or Probes()
-    # Made here rather than at start-up so the app answers the same however it is served.
-    engine_client = httpx.AsyncClient(base_url=settings.engine_url, timeout=10, transport=engine_transport)
+# --- one engine this agent runs (D214 (5)) ---
 
-    choice: Optional[dict[str, Any]] = None
-    hand_over: Optional[HandOver] = None
-    if settings.engine == AUTO:
-        # Chosen once, as the agent starts, from the machine alone (D161); from then on this agent
-        # is exactly one configured with the engine it chose — its directory, facts and installer.
-        chosen_before = engine_dir_for(engines_dir_of(settings), settings) / CHOICE_FILE
-        choice = choose_at_start(probes, settings.models_path, recorded=recorded_choice(chosen_before),
-                                 sets=vllm_sets, patient=patient_probes)
-        settings = dataclasses.replace(settings, engine=choice["engine"])
-        other = next(name for name in AUTO_ENGINES if name != choice["engine"])
-        hand_over = HandOver(chosen_before, choice["engine"], server_for(other, settings, engine_client))
-        log.info("engine: auto chose %s%s", choice["engine"],
-                 f" ({'; '.join(choice['reasons'])})" if choice["reasons"] else "")
 
-    engine = engine_facts(settings.engine, settings)
-    if installer is not None and getattr(installer.server, "engine", None) is not None:
-        # A server the installer drives through the engine itself (whisper.cpp's): the same
-        # object, so the model work and the installer see one record of what runs.
-        engine = installer.server.engine
+class EngineUnit:
+    """One engine this agent runs, and everything it keeps of its own (D214 (5)): its settings — the
+    machine's beside its own (`Settings.for_engine`) — the client it is reached with, its installer
+    and the keeper that starts it again, the pool's desired set for it and the state file that set's
+    pins are remembered in, and the lock its restarts take. What the machine has is the app's: the
+    key, the listener, the disk floor and one pull at a time across engines, the memory."""
 
-    if engine is not None and installer is None:
-        installer = default_installer(settings, engine_client, engine)
-    if isinstance(engine, VllmFacts) and installer is not None:
-        engine.use_installer(installer)
-    runs_vllm = installer is not None and isinstance(installer.server, VllmServer)
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        probes: Probes,
+        transport: Optional[httpx.AsyncBaseTransport],
+        state_path: Optional[Path],
+        installer: Optional[installs.Installer],
+        pull_lock: asyncio.Lock,
+        choice: Optional[dict[str, Any]] = None,
+        chosen_before: Optional[Path] = None,
+    ) -> None:
+        self.name = settings.engine
+        self.settings = settings
+        self.probes = probes
+        # Made here rather than at start-up so the app answers the same however it is served.
+        self.client = httpx.AsyncClient(base_url=settings.engine_url, timeout=10, transport=transport)
+        #: Which engine an agent of `auto` chose, and every reason against vLLM (D161); else None.
+        self.choice = choice
+        self.hand_over: Optional[HandOver] = None
+        if choice is not None and chosen_before is not None:
+            other = next(name for name in AUTO_ENGINES if name != choice["engine"])
+            self.hand_over = HandOver(chosen_before, choice["engine"], server_for(other, settings, self.client))
 
-    async def keep() -> None:
+        engine = engine_facts(settings.engine, settings)
+        if installer is not None and getattr(installer.server, "engine", None) is not None:
+            # A server the installer drives through the engine itself (whisper.cpp's): the same
+            # object, so the model work and the installer see one record of what runs.
+            engine = installer.server.engine
+        if engine is not None and installer is None:
+            installer = default_installer(settings, self.client, engine)
+        if isinstance(engine, VllmFacts) and installer is not None:
+            engine.use_installer(installer)
+        self.engine, self.installer = engine, installer
+        self.runs_vllm = installer is not None and isinstance(installer.server, VllmServer)
+        #: The look in progress, if any: one at a time, whether the agent's own clock or a pass asked.
+        self.looking: Optional[asyncio.Task[None]] = None
+
+        self.work = (
+            ModelWork(
+                engine, self.client,
+                free_disk_bytes=lambda: disk(probes, settings.models_path)["free_bytes"],
+                min_free_disk_gb=settings.min_free_disk_gb,
+                allow_delete=settings.allow_delete,
+                state_path=state_path,
+                before_pass=self.before_pass if installer is not None else None,
+                pull_lock=pull_lock,
+            )
+            if engine is not None else None
+        )
+        if installer is not None and self.work is not None and hasattr(installer.server, "held"):
+            # What the pool told this engine to hold, once it has said: the model work starts blank,
+            # and the pool's first pass replaces that with its set.
+            work, untold = self.work, self.work.desired
+            installer.server.held = lambda: None if work.desired is untold else work.desired.tags
+        self.control = EngineControl(settings, engine, self.client, installer) if engine is not None else None
+
+    async def keep(self) -> None:
         """One look at the engine this agent runs: the engine an `auto` agent ran before handed
         over first, then started if it is not running — and started again when what it should run
         has changed: vLLM's models on disk (D159), or whether Ollama's models held fit one card (D191)."""
+        installer = self.installer
         try:
-            if hand_over is not None and not await hand_over.settle():
+            if self.hand_over is not None and not await self.hand_over.settle():
                 return
             await installer.ensure_running()
             wants_restart = getattr(installer.server, "wants_restart", None)
@@ -374,43 +404,136 @@ def create_app(
                 with contextlib.suppress(Refused):  # busy, or not installed yet: the next look
                     await installer.restart()
         except Exception:  # noqa: BLE001 - a bad look must never end the looking
-            log.exception("starting the engine again failed")
+            log.exception("starting %s again failed", self.name)
 
-    #: The look in progress, if any: one at a time, whether the agent's own clock or a pass asked.
-    looking: Optional[asyncio.Task[None]] = None
+    def look(self) -> asyncio.Task[None]:
+        if self.looking is None or self.looking.done():
+            self.looking = asyncio.create_task(self.keep(), name=f"gpm-agent:keep:{self.name}")
+        return self.looking
 
-    def look() -> asyncio.Task[None]:
-        nonlocal looking
-        if looking is None or looking.done():
-            looking = asyncio.create_task(keep(), name="gpm-agent:keep")
-        return looking
-
-    async def before_pass() -> None:
+    async def before_pass(self) -> None:
         """At the start of each of the pool's model passes. Ollama's and whisper.cpp's pass waits
         for the look, to find an engine to work with; vLLM's does not — its fetch needs no engine,
         and a start that takes minutes would hold up the fetch of every model meanwhile."""
-        task = look()
-        if not runs_vllm:
+        task = self.look()
+        if not self.runs_vllm:
             await asyncio.shield(task)
 
-    work = (
-        ModelWork(
-            engine, engine_client,
-            free_disk_bytes=lambda: disk(probes, settings.models_path)["free_bytes"],
-            min_free_disk_gb=settings.min_free_disk_gb,
-            allow_delete=settings.allow_delete,
-            state_path=state_path,
-            before_pass=before_pass if installer is not None else None,
-        )
-        if engine is not None else None
-    )
-    if installer is not None and work is not None and hasattr(installer.server, "held"):
-        # What the pool told this machine to hold, once it has said: the model work starts blank,
-        # and the pool's first pass replaces that with its set.
-        untold = work.desired
-        installer.server.held = lambda: None if work.desired is untold else work.desired.tags
+    async def keep_running(self) -> None:
+        """Start the engine this agent runs when the agent starts, and again whenever it stops."""
+        while True:
+            with contextlib.suppress(Exception):  # said by `keep`; a bad look never ends the looking
+                await asyncio.shield(self.look())
+            await asyncio.sleep(KEEP_EVERY_S)
 
-    control = EngineControl(settings, engine, engine_client, installer) if engine is not None else None
+    async def facts(self) -> dict[str, Any]:
+        """This engine's part of the facts: the engine as it answers it, where its versions stand,
+        what the machine's owner allows it, what it was last started with, and the disk under its
+        models."""
+        settings, engine, installer = self.settings, self.engine, self.installer
+        described = (
+            await engine.describe(self.client)
+            if engine is not None
+            else {"name": settings.engine, "answers": False, "detail": "this agent does not know that engine"}
+        )
+        if engine is not None and settings.engine in INSTALLABLE_ENGINES:
+            # Where the engine's versions stand (§2.3) — read from memory, so facts stay cheap.
+            described["install"] = installer.state() if installer is not None else installs.not_allowed(settings.engine)
+        if installer is not None:
+            # Something answering on the engine's port that this agent did not start: reported,
+            # and left alone (D150).
+            described["foreign"] = bool(described.get("answers")) and not installer.server.ours()
+        if self.choice is not None:
+            # Which engine an agent of `auto` chose, and every reason against vLLM (D161): the
+            # pool publishes the host's engine from this, and holds nothing there until it is said.
+            described["choice"] = {"engine": self.choice["engine"], "reasons": list(self.choice["reasons"])}
+        applied = self.control.applied() if self.control is not None else None
+        return {
+            "disk": disk(self.probes, settings.models_path),
+            "engine": described,
+            # What the machine's owner allows, so the console can say so before anyone asks.
+            "allows": {
+                "delete": settings.allow_delete,
+                "restart": bool(self.control and self.control.can_restart),
+                "engine_settings": bool(self.control and self.control.can_apply_settings),
+            },
+            # What the engine was last started with, as written here — None if never.
+            "engine_environment": applied,
+            "engine_settings": engine.settings_from_environment(applied) if engine else None,
+        }
+
+    async def aclose(self) -> None:
+        if self.looking is not None and not self.looking.done():
+            self.looking.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.looking
+        if self.installer is not None:
+            # The server is left running: it outlives the agent, which knows it again on return.
+            await self.installer.aclose()
+        if self.work is not None:
+            await self.work.aclose()
+        await self.client.aclose()
+
+
+def _of(given: Any, engine: str) -> Any:
+    """A test's stand-in for one engine: given by engine, or one for every engine."""
+    return given.get(engine) if isinstance(given, Mapping) else given
+
+
+def create_app(
+    settings: Settings,
+    *,
+    probes: Optional[Probes] = None,
+    engine_transport: Any = None,
+    state_path: Optional[Path] = None,
+    installer: Any = None,
+    vllm_sets: Optional[Sequence[vllm_install.LockedSet]] = None,
+    patient_probes: Optional[Probes] = None,
+) -> Starlette:
+    """The agent, running the one engine its settings name or each of several (D214).
+
+    `state_path` is `<settings>.state.json`: each engine's state file is named beside it
+    (`engine_state.path_for`), and that file — an earlier agent's — is carried into its engine's on
+    first start (`engine_state.carry_over`). `engine_transport` and `installer` stand in for an
+    engine's own, by engine or for every engine; `installer` replaces the one an engine's settings
+    would make, `vllm_sets` the locked sets an agent of `auto` chooses by, and `patient_probes` what
+    it asks again where the cards could not be read (`choose_at_start`) — for a test, which points
+    them at a fake repository, fake programs and a machine of its own."""
+    probes = probes or Probes()
+
+    choice: Optional[dict[str, Any]] = None
+    chosen_before: Optional[Path] = None
+    recorded: Optional[str] = None
+    if settings.engines is None and settings.engine == AUTO:
+        # Chosen once, as the agent starts, from the machine alone (D161); from then on this agent
+        # is exactly one configured with the engine it chose — its directory, facts and installer.
+        chosen_before = engine_dir_for(engines_dir_of(settings), settings) / CHOICE_FILE
+        recorded = recorded_choice(chosen_before)
+        choice = choose_at_start(probes, settings.models_path, recorded=recorded, sets=vllm_sets, patient=patient_probes)
+        settings = dataclasses.replace(settings, engine=choice["engine"])
+        log.info("engine: auto chose %s%s", choice["engine"],
+                 f" ({'; '.join(choice['reasons'])})" if choice["reasons"] else "")
+
+    names = settings.engine_names()
+    if state_path is not None:
+        # An earlier agent's one state file is its one engine's — for an agent of `auto`, the
+        # engine it ran before; with several engines, not to be told (D214 (5)).
+        engine_state.carry_over(state_path, names, (recorded or names[0]) if len(names) == 1 else None)
+
+    #: One pull at a time on the machine, whichever engine's (D214 (5)): the disk floor holds.
+    pull_lock = asyncio.Lock()
+    units: dict[str, EngineUnit] = {
+        name: EngineUnit(
+            settings.for_engine(name), probes=probes, transport=_of(engine_transport, name),
+            state_path=engine_state.path_for(state_path, name) if state_path is not None else None,
+            installer=_of(installer, name), pull_lock=pull_lock, choice=choice, chosen_before=chosen_before,
+        )
+        for name in names
+    }
+    #: The one engine, where the agent runs one: it speaks protocol 1 for it as it always did,
+    #: beside 2. An agent of several speaks 2 alone (D214 (4)).
+    only = next(iter(units.values())) if len(units) == 1 else None
+    protocols = PROTOCOLS if only is not None else ("2",)
 
     #: The machine's identity, kept once read: it does not change while this agent runs (D273).
     #: One not read is read again with the next facts — a probe may fail once.
@@ -424,40 +547,35 @@ def create_app(
             identity.append(found)
         return identity[0]
 
-    async def keep_running() -> None:
-        """Start the engine this agent runs when the agent starts, and again whenever it stops."""
-        while True:
-            with contextlib.suppress(Exception):  # said by `keep`; a bad look never ends the looking
-                await asyncio.shield(look())
-            await asyncio.sleep(KEEP_EVERY_S)
-
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        keeper = asyncio.create_task(keep_running(), name="gpm-agent:keeping") if installer is not None else None
+        keepers = [asyncio.create_task(unit.keep_running(), name=f"gpm-agent:keeping:{unit.name}")
+                   for unit in units.values() if unit.installer is not None]
         # What the machine's hub token may do, asked once as the agent starts (D216 (5)).
-        token_check = getattr(engine, "check_hub_token", None)
-        asking = asyncio.create_task(token_check(), name="gpm-agent:hub-token") if token_check is not None else None
+        asking = [asyncio.create_task(check(), name=f"gpm-agent:hub-token:{unit.name}")
+                  for unit in units.values() if (check := getattr(unit.engine, "check_hub_token", None)) is not None]
         try:
             yield
         finally:
-            if asking is not None and not asking.done():
-                asking.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await asking
-            if keeper is not None:
-                keeper.cancel()
+            for task in asking:
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+            for task in keepers:
+                task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
-                    await keeper
-            if looking is not None and not looking.done():
-                looking.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await looking
-            if installer is not None:
-                # The server is left running: it outlives the agent, which knows it again on return.
-                await installer.aclose()
-            if work is not None:
-                await work.aclose()
-            await engine_client.aclose()
+                    await task
+            # Every engine closed, whatever another's closing raised; the first such error is
+            # still raised, as an agent of one engine's always was.
+            failed: Optional[BaseException] = None
+            for unit in units.values():
+                try:
+                    await unit.aclose()
+                except Exception as problem:
+                    failed = failed or problem
+            if failed is not None:
+                raise failed
 
     def refusal(request: Request) -> Optional[JSONResponse]:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
@@ -472,64 +590,99 @@ def create_app(
             return _error(401, "unauthorized", "unknown agent key")
         return None
 
-    async def facts(request: Request) -> JSONResponse:
-        refused = refusal(request)
-        if refused is not None:
-            return refused
-        described = (
-            await engine.describe(engine_client)
-            if engine is not None
-            else {"name": settings.engine, "answers": False, "detail": "this agent does not know that engine"}
-        )
-        if engine is not None and settings.engine in INSTALLABLE_ENGINES:
-            # Where the engine's versions stand (§2.3) — read from memory, so facts stay cheap.
-            described["install"] = installer.state() if installer is not None else installs.not_allowed(settings.engine)
-        if installer is not None:
-            # Something answering on the engine's port that this agent did not start: reported,
-            # and left alone (D150).
-            described["foreign"] = bool(described.get("answers")) and not installer.server.ours()
-        if choice is not None:
-            # Which engine an agent of `auto` chose, and every reason against vLLM (D161): the
-            # pool publishes the host's engine from this, and holds nothing there until it is said.
-            described["choice"] = {"engine": choice["engine"], "reasons": list(choice["reasons"])}
-        applied = control.applied() if control is not None else None
-        gathered = gather(probes, settings.models_path)
-        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in gathered.get("accelerators") or [])
-        if cards_read and work is not None:
-            work.note_cards_read()
-        body: dict[str, Any] = {
-            "agent": {"version": __version__, "protocol": PROTOCOL_VERSION},
-            **gathered,
+    def machine_facts() -> dict[str, Any]:
+        """The machine's part of the facts, whatever engines it runs."""
+        found = facts_module.machine(probes)
+        works = [unit.work for unit in units.values() if unit.work is not None]
+        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in found.get("accelerators") or [])
+        if cards_read:
+            for work in works:
+                work.note_cards_read()
+        return {
+            **found,
             # An NVIDIA driver here whose cards this agent has read before and this look could not
             # (D289 (7)): "none" in `capabilities` is then a fault, not a machine with no card, and
             # the pool does not narrow this machine's set on it — the builds that need the cards
             # would be dropped and deleted. A driver whose cards were never read here (installed on
             # a machine without one) is not flagged: that machine is given the builds without a card.
-            "cards_unread": (not cards_read and work is not None and work.cards_read
-                             and _cards_unread(probes, gathered, shutil.which)),
+            "cards_unread": (not cards_read and any(work.cards_read for work in works)
+                             and _cards_unread(probes, found, shutil.which)),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),
-            "engine": described,
-            # What the machine's owner allows, so the console can say so before anyone asks.
-            "allows": {
-                "delete": settings.allow_delete,
-                "restart": bool(control and control.can_restart),
-                "engine_settings": bool(control and control.can_apply_settings),
-            },
-            # What the engine was last started with, as written here — None if never.
-            "engine_environment": applied,
-            "engine_settings": engine.settings_from_environment(applied) if engine else None,
             "min_free_disk_bytes": int(settings.min_free_disk_gb * 1e9),
         }
-        return JSONResponse(body)
 
-    async def _models(request: Request, act: str) -> JSONResponse:
+    async def facts_in(protocol: str) -> dict[str, Any]:
+        """The facts as `protocol` gives them. 1: today's — the machine and its one engine, side by
+        side. 2: the machine, and each engine by name under `engines`."""
+        body: dict[str, Any] = {
+            # The protocol of this answer, and every one this agent speaks (D214 (4)); its identity.
+            "agent": {"version": __version__, "protocol": protocol, "protocols": list(protocols),
+                      "id": settings.agent_id},
+            **machine_facts(),
+        }
+        parts = await asyncio.gather(*(unit.facts() for unit in units.values()))
+        if protocol == "1":
+            (part,) = parts
+            body.update(part)
+        else:
+            body["allows"] = {"delete": settings.allow_delete}
+            body["engines"] = dict(zip(units, parts, strict=True))
+        return body
+
+    async def facts_v1(request: Request) -> JSONResponse:
         refused = refusal(request)
         if refused is not None:
             return refused
+        # An agent of several engines answers here too, with protocol 2's facts: a pool that speaks
+        # only protocol 1 reads `agent.protocol` and refuses this agent in its own words (D214 (4)).
+        return JSONResponse(await facts_in("1" if only is not None else "2"))
+
+    async def facts_v2(request: Request) -> JSONResponse:
+        refused = refusal(request)
+        if refused is not None:
+            return refused
+        return JSONResponse(await facts_in("2"))
+
+    def one_engine(verb: Callable[[Request, EngineUnit], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
+        """A verb of protocol 1: its one engine's, as it always was. An agent of several engines
+        refuses it — it speaks protocol 2 alone (D214 (4))."""
+
+        async def answer(request: Request) -> JSONResponse:
+            refused = refusal(request)
+            if refused is not None:
+                return refused
+            if only is None:
+                return _error(
+                    404, "several_engines",
+                    f"this agent runs several engines ({', '.join(units)}) and speaks protocol 2 for them, "
+                    "under /agent/v2/engines/<engine>/; a pool that speaks only protocol 1 cannot drive it — "
+                    "upgrade the pool, or run an agent per engine",
+                )
+            return await verb(request, only)
+
+        return answer
+
+    def by_engine(verb: Callable[[Request, EngineUnit], Awaitable[JSONResponse]]) -> Callable[[Request], Awaitable[JSONResponse]]:
+        """A verb of protocol 2, for the engine its path names: one of those this agent runs — the
+        closed list its settings name — and nothing else (D214 (4))."""
+
+        async def answer(request: Request) -> JSONResponse:
+            refused = refusal(request)
+            if refused is not None:
+                return refused
+            unit = units.get(request.path_params["engine"])
+            if unit is None:
+                return _error(404, "no_such_engine", f"this agent runs {', '.join(units)} and no other engine")
+            return await verb(request, unit)
+
+        return answer
+
+    async def _models(request: Request, unit: EngineUnit, act: str) -> JSONResponse:
+        work = unit.work
         if work is None:
-            return _error(501, "unknown_engine", f"this agent does not know the engine {settings.engine!r}")
+            return _error(501, "unknown_engine", f"this agent does not know the engine {unit.name!r}")
         try:
             body = await request.json()
         except ValueError:
@@ -541,29 +694,23 @@ def create_app(
         except Refused as no:
             return _error(no.status, no.error, no.detail)
 
-    async def engine_restart(request: Request) -> JSONResponse:
-        refused = refusal(request)
-        if refused is not None:
-            return refused
-        if control is None:
-            return _error(501, "unknown_engine", f"this agent does not know the engine {settings.engine!r}")
+    async def engine_restart(request: Request, unit: EngineUnit) -> JSONResponse:
+        if unit.control is None:
+            return _error(501, "unknown_engine", f"this agent does not know the engine {unit.name!r}")
         try:
             body = await request.json()
         except ValueError:
             return _error(400, "bad_request", "the body must be JSON")
         try:
-            return JSONResponse(await control.act(body))
+            return JSONResponse(await unit.control.act(body))
         except Refused as no:
             return _error(no.status, no.error, no.detail)
 
-    async def engine_version(request: Request) -> JSONResponse:
+    async def engine_version(request: Request, unit: EngineUnit) -> JSONResponse:
         """Work toward an engine version, and switch to it when asked (D151). Answers at once."""
-        refused = refusal(request)
-        if refused is not None:
-            return refused
-        if engine is None:
-            return _error(501, "unknown_engine", f"this agent does not know the engine {settings.engine!r}")
-        if installer is None:
+        if unit.engine is None:
+            return _error(501, "unknown_engine", f"this agent does not know the engine {unit.name!r}")
+        if unit.installer is None:
             return _error(
                 403, "installs_not_allowed",
                 "this machine's owner has not set install_engines: true in the agent's settings "
@@ -575,20 +722,18 @@ def create_app(
             return _error(400, "bad_request", "the body must be JSON")
         try:
             version, switch = installs.validated(body)
-            return JSONResponse(await installer.want(version, switch))
+            return JSONResponse(await unit.installer.want(version, switch))
         except Refused as no:
             return _error(no.status, no.error, no.detail)
 
-    async def model_file(request: Request) -> JSONResponse:
-        """A file the pool sends this machine (S15, D182): its bytes, and one header — its sha256.
+    async def model_file(request: Request, unit: EngineUnit) -> JSONResponse:
+        """A file the pool sends this engine (S15, D182): its bytes, and one header — its sha256.
         Never a name, a path or a URL: it is kept by its hash, and only if the bytes match it and
         free disk stays above the owner's floor."""
-        refused = refusal(request)
-        if refused is not None:
-            return refused
+        engine, work = unit.engine, unit.work
         receive = getattr(engine, "receive_file", None)
         if receive is None:
-            return _error(409, "no_files", f"{settings.engine} takes no files from the pool; its builds come from a hub")
+            return _error(409, "no_files", f"{unit.name} takes no files from the pool; its builds come from a hub")
         digest = request.headers.get("x-gpm-sha256", "")
         if not re.fullmatch(r"[0-9a-f]{64}", digest):
             return _error(400, "bad_digest", "send the file's sha256, 64 lower-case hex digits, in X-GPM-SHA256")
@@ -596,13 +741,13 @@ def create_app(
             length = int(request.headers.get("content-length", ""))
         except ValueError:
             return _error(411, "length_required", "send the file's length")
-        free = disk(probes, settings.models_path)["free_bytes"]
+        free = disk(probes, unit.settings.models_path)["free_bytes"]
         floor = int(settings.min_free_disk_gb * 1e9)
         if free is not None and free - length < floor:
             return _error(507, "disk_floor", f"the file would leave less than the owner's floor of {settings.min_free_disk_gb} GB free")
         # What was on disk before: a file this agent writes now is one it fetched (D289); one
         # already here is not recorded by this call.
-        before = ({m.get("tag") for m in (await engine.describe(engine_client)).get("models_on_disk", [])
+        before = ({m.get("tag") for m in (await engine.describe(unit.client)).get("models_on_disk", [])
                    if isinstance(m, dict)} if work is not None else set())
         try:
             tag = await receive(digest, length, request.stream())
@@ -612,25 +757,22 @@ def create_app(
             work.note_received(tag)
         return JSONResponse({"tag": tag, "on_disk": True})
 
-    async def hold_models(request: Request) -> JSONResponse:
-        return await _models(request, "apply")
+    async def hold_models(request: Request, unit: EngineUnit) -> JSONResponse:
+        return await _models(request, unit, "apply")
 
-    async def delete_model(request: Request) -> JSONResponse:
-        return await _models(request, "delete")
+    async def delete_model(request: Request, unit: EngineUnit) -> JSONResponse:
+        return await _models(request, unit, "delete")
 
-    async def unload_model(request: Request) -> JSONResponse:
+    async def unload_model(request: Request, unit: EngineUnit) -> JSONResponse:
         """Unload one idle model the pool named, held on demand (D274): a tag, nothing else."""
-        return await _models(request, "unload")
+        return await _models(request, unit, "unload")
 
-    async def heartbeat(request: Request) -> JSONResponse:
+    async def beat(request: Request) -> JSONResponse:
         """Postpone the dead-man timer, on a host the pool created (D63).
 
         No body, and nothing to get wrong: it touches one file. A machine nobody rented has no
         timer, so there is nothing here to beat and the verb says so.
         """
-        refused = refusal(request)
-        if refused is not None:
-            return refused
         if not settings.heartbeat_file:
             return _error(409, "no_timer", "this machine carries no dead-man timer")
         path = Path(settings.heartbeat_file).expanduser()
@@ -641,29 +783,53 @@ def create_app(
             return _error(500, "heartbeat_failed", f"the timer's file could not be touched: {exc}")
         return JSONResponse({"beat": True, "at": time.time()})
 
-    base = f"/agent/v{PROTOCOL_VERSION}"
+    async def heartbeat_v1(request: Request, unit: EngineUnit) -> JSONResponse:
+        return await beat(request)
+
+    async def heartbeat_v2(request: Request) -> JSONResponse:
+        refused = refusal(request)
+        if refused is not None:
+            return refused
+        return await beat(request)
+
+    v1, v2 = "/agent/v1", "/agent/v2"
+    scoped = f"{v2}/engines/{{engine}}"
     app = Starlette(
         routes=[
-            Route(f"{base}/facts", facts, methods=["GET"]),
+            # Protocol 1: the machine and its one engine (§7).
+            Route(f"{v1}/facts", facts_v1, methods=["GET"]),
             # The tag travels in the body, never the path: tags contain ':' and '/'.
-            Route(f"{base}/models", hold_models, methods=["PUT"]),
-            Route(f"{base}/models", delete_model, methods=["DELETE"]),
+            Route(f"{v1}/models", one_engine(hold_models), methods=["PUT"]),
+            Route(f"{v1}/models", one_engine(delete_model), methods=["DELETE"]),
             # Unload one idle model held on demand, to give its memory back (D274); never a delete.
-            Route(f"{base}/models/unload", unload_model, methods=["POST"]),
+            Route(f"{v1}/models/unload", one_engine(unload_model), methods=["POST"]),
             # Restart the engine with the owner's command; optionally after writing settings.
-            Route(f"{base}/engine", engine_restart, methods=["POST"]),
+            Route(f"{v1}/engine", one_engine(engine_restart), methods=["POST"]),
             # Postpones a shutdown the pool could equally cause by going silent (D63).
-            Route(f"{base}/heartbeat", heartbeat, methods=["POST"]),
+            Route(f"{v1}/heartbeat", one_engine(heartbeat_v1), methods=["POST"]),
             # A version from the agent's own table, never a URL or a path (D151).
-            Route(f"{base}/engine/version", engine_version, methods=["PUT"]),
+            Route(f"{v1}/engine/version", one_engine(engine_version), methods=["PUT"]),
             # A file the pool sends, kept by its hash alone (S15, D182).
-            Route(f"{base}/model-file", model_file, methods=["PUT"]),
+            Route(f"{v1}/model-file", one_engine(model_file), methods=["PUT"]),
+            # Protocol 2 (D214 (4)): the same verbs, the machine's at its root and each engine's
+            # under its name — a name from the agent's own settings, never a path or a command.
+            Route(f"{v2}/facts", facts_v2, methods=["GET"]),
+            Route(f"{v2}/heartbeat", heartbeat_v2, methods=["POST"]),
+            Route(f"{scoped}/models", by_engine(hold_models), methods=["PUT"]),
+            Route(f"{scoped}/models", by_engine(delete_model), methods=["DELETE"]),
+            Route(f"{scoped}/models/unload", by_engine(unload_model), methods=["POST"]),
+            Route(f"{scoped}/engine", by_engine(engine_restart), methods=["POST"]),
+            Route(f"{scoped}/engine/version", by_engine(engine_version), methods=["PUT"]),
+            Route(f"{scoped}/model-file", by_engine(model_file), methods=["PUT"]),
         ],
         lifespan=lifespan,
     )
-    app.state.work = work
-    app.state.installer = installer
+    #: Each engine this agent runs, by name (D214 (5)).
+    app.state.engines = units
+    # The one engine's, where it runs one — what a test reaches for.
+    app.state.work = only.work if only is not None else None
+    app.state.installer = only.installer if only is not None else None
     #: One look at the engine this agent runs, as its own clock takes them — for a test, which
     #: serves the app without its lifespan.
-    app.state.look = look if installer is not None else None
+    app.state.look = only.look if only is not None and only.installer is not None else None
     return app

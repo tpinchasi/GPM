@@ -135,9 +135,11 @@ async def test_where_the_owner_forbids_deleting_nothing_is_deleted_and_the_answe
 
 async def test_the_record_survives_a_restart_and_nothing_is_deleted_before_the_pool_says_its_set(tmp_path):
     state_file = tmp_path / "agent.state.json"
+    # Kept per engine, beside the settings (D214 (5)).
+    engines_file = tmp_path / "agent.state.ollama.json"
     first = Machine(state_path=state_file)
     await first.hold(["chat:4b"])
-    assert json.loads(state_file.read_text())["fetched_by_agent"] == ["chat:4b"]
+    assert json.loads(engines_file.read_text())["fetched_by_agent"] == ["chat:4b"]
 
     restarted = Machine(engine=first.engine, state_path=state_file)  # a new agent process, same machine
     async with httpx.AsyncClient(transport=restarted.transport, base_url="http://agent") as http:
@@ -148,7 +150,7 @@ async def test_the_record_survives_a_restart_and_nothing_is_deleted_before_the_p
     await restarted.hold(["chat:12b"])
     await settle(restarted)
     assert "chat:4b" not in first.engine.available
-    assert json.loads(state_file.read_text())["fetched_by_agent"] == ["chat:12b"]
+    assert json.loads(engines_file.read_text())["fetched_by_agent"] == ["chat:12b"]
 
 
 async def test_a_model_pulled_before_the_record_existed_is_not_deleted(tmp_path):

@@ -92,8 +92,13 @@ class ModelWork:
         state_path: Optional[Path] = None,
         before_pass: Optional[Callable[[], Awaitable[None]]] = None,
         clock: Callable[[], float] = time.monotonic,
+        pull_lock: Optional[asyncio.Lock] = None,
     ):
         self.engine, self.client = engine, client
+        #: Held through each pull, from its look at the disk floor to its end: the machine's, shared
+        #: by every engine this agent runs, so one pull runs at a time on the machine and each finds
+        #: the floor as the one before left it (D214 (5)). Its own where nothing shares one.
+        self.pull_lock = pull_lock if pull_lock is not None else asyncio.Lock()
         #: When failures happened and their waits end — a test's own clock, never the loop's.
         self.clock = clock
         #: Run at the start of every pass: for an engine this agent runs itself (D150), starting
@@ -577,6 +582,10 @@ class ModelWork:
         self.errors[tag] = Failure(at=self.clock(), why=why, attempts=attempts, wait_s=wait_s)
 
     async def _pull(self, tag: str) -> bool:
+        async with self.pull_lock:
+            return await self._pull_now(tag)
+
+    async def _pull_now(self, tag: str) -> bool:
         free = self.free_disk_bytes()
         if free is not None and free < self.floor_bytes:
             self._fail(tag, f"not pulled: {free / 1e9:.1f} GB free is already under this machine's {self.floor_bytes / 1e9:.0f} GB floor")
