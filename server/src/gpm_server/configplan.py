@@ -66,6 +66,15 @@ class MachineNow:
     #: (`engine.memory`, D215 (5)): a build over the one less the other can never load there (D220).
     memory_budget_bytes: Optional[int] = None
     memory_reserve_bytes: Optional[int] = None
+    #: Where the machine stands against the set the pool last sent its agent — the agent's answer
+    #: to *set models*: each model's size on disk and whether the agent fetched it itself, and
+    #: whether it deletes such a model once the set no longer names it (D289). None where unknown.
+    models: Optional[Mapping[str, Any]] = None
+    #: Whether the machine's owner lets its agent delete models at all (`allows.delete`).
+    allows_delete: Optional[bool] = None
+    #: Whether its set is held back while its agent cannot read its cards (D289): sent no set, its
+    #: agent deletes nothing.
+    held_for_cards: bool = False
 
 
 #: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB) — or None where
@@ -495,9 +504,10 @@ def _takes_models_by_restart(config: PoolConfig, host: Any) -> bool:
 def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str], host: Any,
                        by_restart: bool = False) -> str:
     """What a host's own list of models changing means (D89, D260): what it is asked to hold from
-    now, and what it no longer is — whose files stay where they are, since an agent never deletes
-    what it was not asked to (host-agent spec). Its other models keep being served while a new one
-    comes (D277), except on an engine that takes a model only by restarting."""
+    now, and what it no longer is — whose files its agent deletes where it fetched them itself, and
+    keeps otherwise (D289; the machine's own line says which, with sizes). Its other models keep
+    being served while a new one comes (D277), except on an engine that takes a model only by
+    restarting."""
     if host.kind == "hosted":
         return f"hosted API {host_id!r} will serve {list(after)}"
     added = [m for m in after if m not in before]
@@ -514,8 +524,11 @@ def _host_models_words(host_id: str, before: Sequence[str], after: Sequence[str]
                        "stay in routing meanwhile" if before else ""))
     if dropped:
         said.append(f"{', '.join(dropped)} {'is' if len(dropped) == 1 else 'are'} no longer asked of it"
-                    + ("; its files stay on the machine until deleted under its agent on the Hosts screen"
-                       if agent is not None else ""))
+                    + ("; its agent deletes the files of one it downloaded itself once it is no longer loaded "
+                       "(gpm-agent 0.50.0 and later, where the machine's owner allows deleting), and leaves any "
+                       "other on the machine, to delete by hand under its agent on the Hosts screen"
+                       if agent is not None and agent.manage_models else
+                       "; its files stay on the machine" if agent is not None else ""))
     return "; ".join(said)
 
 
@@ -549,6 +562,53 @@ def _never_loads(missing: Sequence[Any], machine: MachineNow, memory_figure: Mem
             said.append(f"{variant.tag} can never load there: it needs {need / 1e9:.1f} GB, the machine's budget less "
                         f"its reserve is {max(budget - reserve, 0) / 1e9:.1f} GB")
     return said
+
+
+def _gigabytes(sizes: Sequence[Any]) -> str:
+    """How much a list of models takes on disk, in the words the download line uses."""
+    known = [size for size in sizes if isinstance(size, int) and not isinstance(size, bool) and size >= 0]
+    if len(known) == len(sizes):
+        return f"about {sum(known) / 1e9:.1f} GB"
+    return f"at least {sum(known) / 1e9:.1f} GB; some sizes are not known" if known else "sizes not known"
+
+
+def _agent_deletes(host_id: str, chose: str, machine: MachineNow, wanted: set[str]) -> Optional[Change]:
+    """What the machine's agent will delete once its set no longer names a model it holds on disk
+    now (D289) — only one it fetched itself, with its size — and what it keeps: one it did not
+    fetch, or all of them where the machine's owner forbids deletion, or its agent predates this."""
+    said = machine.models
+    if not isinstance(said, Mapping):
+        return None
+    rows = {m["tag"]: m for m in said.get("models") or [] if isinstance(m, Mapping) and isinstance(m.get("tag"), str)}
+    leaving = sorted(tag for tag, m in rows.items() if tag not in wanted and m.get("on_disk"))
+    if not leaving:
+        return None
+    one = len(leaving) == 1
+    head = f"host {host_id!r}{chose}: {leaving} {'leaves' if one else 'leave'} its set"
+    deletes = said.get("deletes_what_it_fetched")
+    if deletes is None:
+        return Change("agent_delete", f"{head}; its agent, older than gpm-agent 0.50.0, keeps {'its' if one else 'their'} "
+                      "files on the machine — delete them by hand under its agent on the Hosts screen")
+    if deletes is not True:
+        why = ("the machine's owner has switched deletion off in the agent's own settings (allow_delete: false)"
+               if machine.allows_delete is False else "its agent deletes no model of this engine on its own")
+        return Change("agent_delete", f"{head}; {'its' if one else 'their'} files stay on the machine: {why}")
+    fetched = [tag for tag in leaving if rows[tag].get("fetched_by_agent") is True]
+    kept = [tag for tag in leaving if tag not in fetched]
+    said_now = [head]
+    if fetched:
+        size = _gigabytes([rows[tag].get("size_bytes") for tag in fetched])
+        after = said.get("deletes_after_s")
+        when = (f"each once it has been out of its set for {after / 60:g} minutes and nothing holds it loaded"
+                if isinstance(after, (int, float)) and not isinstance(after, bool) and after > 0
+                else "each once nothing holds it loaded")
+        said_now.append(f"its agent will delete {fetched} ({size}) from the machine's disk, since it downloaded "
+                        f"{'it' if len(fetched) == 1 else 'them'} itself — {when}")
+    if kept:
+        said_now.append(f"{kept} {'was' if len(kept) == 1 else 'were'} not downloaded by its agent, so "
+                        f"{'it stays' if len(kept) == 1 else 'they stay'} on the machine, listed under its agent "
+                        "on the Hosts screen to delete by hand")
+    return Change("agent_delete", "; ".join(said_now))
 
 
 def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow],
@@ -591,7 +651,16 @@ def _machine_changes(candidate: PoolConfig, machines: Mapping[str, MachineNow],
         variants = variants_for_host(
             candidate.models_held_by(host), candidate.catalog, capabilities, engine,
         )
-        missing = sorted({group[0].tag for group in variants.values() if group} - machine.on_disk)
+        wanted = {group[0].tag for group in variants.values() if group}
+        # A machine out of service is sent no set, and neither is one whose agent runs another engine
+        # than the configuration names (it holds nothing until the two agree), nor one whose cards its
+        # agent cannot read: its agent deletes nothing meanwhile.
+        runs_another = not chose and machine.chosen_engine is not None and machine.chosen_engine != engine
+        if not host.disabled and not runs_another and not machine.held_for_cards:
+            deletes = _agent_deletes(host.id, chose, machine, wanted)
+            if deletes is not None:
+                changes.append(deletes)
+        missing = sorted(wanted - machine.on_disk)
         if not missing:
             continue
         known = [sizes[tag] for tag in missing if sizes.get(tag)]

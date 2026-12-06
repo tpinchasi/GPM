@@ -380,6 +380,9 @@ class WhisperCppFacts:
     #: One build at a time: the server serves the one file it was started with, so a desired set
     #: naming two would restart it with each in turn on every pass. Refused in the models verb.
     serves_one_model = True
+    #: A build this agent fetched is recorded, and removed once the pool's set no longer names it
+    #: and the server no longer runs it (D289).
+    records_what_it_fetched = True
     #: Why it unloads nothing for room (D274): its server holds the one file it was started with
     #: for the life of its process, and its host is always pinned (D148) — stopping it would take
     #: the host out of service, not free an idle model.
@@ -823,7 +826,7 @@ class WhisperCppFacts:
             if not directory.is_dir():
                 return
             try:
-                shutil.rmtree(directory)
+                modelhub.remove(directory)
             except OSError as exc:
                 raise _refused(f"could not remove {tag} from disk: {exc}") from exc
 

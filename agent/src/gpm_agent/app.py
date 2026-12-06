@@ -493,9 +493,20 @@ def create_app(
             # pool publishes the host's engine from this, and holds nothing there until it is said.
             described["choice"] = {"engine": choice["engine"], "reasons": list(choice["reasons"])}
         applied = control.applied() if control is not None else None
+        gathered = gather(probes, settings.models_path)
+        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in gathered.get("accelerators") or [])
+        if cards_read and work is not None:
+            work.note_cards_read()
         body: dict[str, Any] = {
             "agent": {"version": __version__, "protocol": PROTOCOL_VERSION},
-            **gather(probes, settings.models_path),
+            **gathered,
+            # An NVIDIA driver here whose cards this agent has read before and this look could not
+            # (D289 (7)): "none" in `capabilities` is then a fault, not a machine with no card, and
+            # the pool does not narrow this machine's set on it — the builds that need the cards
+            # would be dropped and deleted. A driver whose cards were never read here (installed on
+            # a machine without one) is not flagged: that machine is given the builds without a card.
+            "cards_unread": (not cards_read and work is not None and work.cards_read
+                             and _cards_unread(probes, gathered, shutil.which)),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),
@@ -589,10 +600,16 @@ def create_app(
         floor = int(settings.min_free_disk_gb * 1e9)
         if free is not None and free - length < floor:
             return _error(507, "disk_floor", f"the file would leave less than the owner's floor of {settings.min_free_disk_gb} GB free")
+        # What was on disk before: a file this agent writes now is one it fetched (D289); one
+        # already here is not recorded by this call.
+        before = ({m.get("tag") for m in (await engine.describe(engine_client)).get("models_on_disk", [])
+                   if isinstance(m, dict)} if work is not None else set())
         try:
             tag = await receive(digest, length, request.stream())
         except Refused as no:
             return _error(no.status, no.error, no.detail)
+        if work is not None and tag not in before:
+            work.note_received(tag)
         return JSONResponse({"tag": tag, "on_disk": True})
 
     async def hold_models(request: Request) -> JSONResponse:

@@ -2,11 +2,13 @@
 
 Level-triggered: the pool sends the whole desired state every pass, and this module works
 toward it in the background — one pull at a time — and answers at once with where things
-stand. Nothing here remembers the pool between restarts; the next pass says it all again.
+stand. Nothing here remembers the pool's set between restarts; the next pass says it all again.
+What it remembers is its own doing: the pins it set and the models it fetched.
 
 What it will not do is as much the design as what it will: pull anything but a syntactically
-plain tag, pull past the owner's free-disk floor, delete what the pool still requires, or
-delete at all where the machine's owner said no.
+plain tag, pull past the owner's free-disk floor, delete what the pool still requires, delete
+on its own anything but a model it fetched itself (D289), or delete at all where the machine's
+owner said no.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import logging
 import os
 import re
 import time
@@ -24,6 +27,8 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 from .engines import EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
+
+log = logging.getLogger("gpm_agent")
 
 #: A model tag: a name, optionally namespaced, optionally versioned. Never a URL, a path with
 #: dots leading out of anywhere, or anything with a scheme — those are refused before the
@@ -35,6 +40,11 @@ _TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*(:[
 #: disk freed, the network back — is found at the next attempt, with no restart of anything.
 RETRY_FIRST_S = 30.0
 RETRY_MOST_S = 600.0
+#: How long a model this agent fetched must have been out of every set the pool sent before it is
+#: deleted (D289): a set that shrinks for a while by no one's choice — a probe of the cards that
+#: failed during a driver fault, so a build for them was resolved away, or a change undone — deletes
+#: nothing. Counted afresh from each start of the agent, which only ever waits longer.
+DELETE_AFTER_S = 600.0
 
 
 @dataclasses.dataclass
@@ -97,22 +107,48 @@ class ModelWork:
         #: Tags this process pinned. Only these are ever released: a model the machine's owner
         #: pinned for their own reasons is not the pool's to unpin.
         #: Remembered across the agent's own restarts, in a file beside its settings — or the
-        #: agent would forget what it pinned and never release it. It is the one thing about a
-        #: pool this agent keeps; everything else is said again on the next pass.
+        #: agent would forget what it pinned and never release it.
         self.state_path = state_path
-        self.pinned_by_agent: set[str] = self._remembered()
+        remembered = self._read_state()
+        self.pinned_by_agent: set[str] = remembered.get("pinned_by_agent", set())
+        #: Tags this agent fetched onto this machine itself — pulled, or received from the pool —
+        #: for an engine that keeps the record (`records_what_it_fetched`, D289). Only these are
+        #: ever deleted without an operator asking, once the pool's set no longer names them: a
+        #: model already on disk when the pool first named it, or one the machine's owner fetched
+        #: by hand, is never in it. Remembered in the same file, so a restart forgets nothing; a
+        #: model fetched before this record existed (gpm-agent 0.50.0) is not in it either.
+        self.fetched_by_agent: set[str] = remembered.get("fetched_by_agent", set())
+        #: Whether this agent has read NVIDIA cards on this machine (D289 (7)): a look that finds the
+        #: driver and cannot read them is then a fault, said as `cards_unread` — not a machine with no
+        #: card, as one with the driver installed and no card ever read may be. Remembered too.
+        self.cards_read: bool = remembered.get("cards_read") is True
+        #: Why the last automatic deletion of a model failed, by tag: shown with it, and logged
+        #: once rather than on every pass that tries again.
+        self.delete_errors: dict[str, str] = {}
+        #: Since when each fetched model has been out of every set the pool sent, by this clock:
+        #: deleted only `DELETE_AFTER_S` later. Kept in memory alone — a restart starts the wait again.
+        self._out_of_set_since: dict[str, float] = {}
         self._task: Optional[asyncio.Task[None]] = None
         #: The one load allowed in flight, running beside the next download (D83).
         self._loading: Optional[asyncio.Task[None]] = None
 
-    def _remembered(self) -> set[str]:
+    def _read_state(self) -> dict[str, Any]:
+        """The pins this agent set, the models it fetched and whether it has read NVIDIA cards here,
+        as last written. Unreadable, or of the wrong shape: forgotten — which errs toward leaving
+        models loaded, and on disk."""
         if self.state_path is None:
-            return set()
+            return {}
         try:
-            pins = json.loads(self.state_path.read_text()).get("pinned_by_agent", [])
-        except (OSError, ValueError, AttributeError):
-            return set()  # unreadable: forget, and err toward leaving models loaded
-        return {tag for tag in pins if (getattr(self.engine, "valid_tag", None) or valid_tag)(tag)}
+            said = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        valid = getattr(self.engine, "valid_tag", None) or valid_tag
+        found: dict[str, Any] = {}
+        for key in ("pinned_by_agent", "fetched_by_agent"):
+            tags = said.get(key) if isinstance(said, dict) else None
+            found[key] = {tag for tag in tags if valid(tag)} if isinstance(tags, list) else set()
+        found["cards_read"] = isinstance(said, dict) and said.get("cards_read") is True
+        return found
 
     def _remember(self) -> None:
         if self.state_path is None:
@@ -120,8 +156,56 @@ class ModelWork:
         draft = self.state_path.with_name(self.state_path.name + ".new")
         descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w") as handle:
-            json.dump({"pinned_by_agent": sorted(self.pinned_by_agent)}, handle)
+            json.dump({"pinned_by_agent": sorted(self.pinned_by_agent),
+                       "fetched_by_agent": sorted(self.fetched_by_agent),
+                       "cards_read": self.cards_read}, handle)
         os.replace(draft, self.state_path)
+
+    def note_cards_read(self) -> None:
+        """This agent has read NVIDIA cards on this machine: remembered, once (D289 (7))."""
+        if not self.cards_read:
+            self.cards_read = True
+            self._remember()
+
+    def _keeps_record(self) -> bool:
+        """Whether this engine's models are recorded as fetched, and deleted from that record."""
+        return bool(getattr(self.engine, "records_what_it_fetched", False))
+
+    def _fetched(self, tag: str) -> Optional[bool]:
+        """Whether this agent fetched `tag` itself: by its record, or by the engine's own mark
+        (`made_here`: the `pytorch` engine's marker file, D216 (2)) — None for an engine that keeps
+        neither."""
+        if self._keeps_record():
+            return tag in self.fetched_by_agent
+        made_here = getattr(self.engine, "made_here", None)
+        return bool(made_here(tag)) if made_here is not None else None
+
+    def _deletes_what_it_fetched(self) -> bool:
+        """Whether a model this agent fetched is deleted once the pool's set no longer names it:
+        by this module from its record, or by the engine itself (`pytorch`, D216 (2)) — never where
+        the machine's owner set `allow_delete: false`."""
+        return self.allow_delete and (self._keeps_record() or bool(getattr(self.engine, "removes_its_own", False)))
+
+    def note_received(self, tag: str) -> None:
+        """A file the pool sent this agent (D182), kept as `tag`: fetched by this agent, as a pull is."""
+        if self._keeps_record() and tag not in self.fetched_by_agent:
+            self.fetched_by_agent.add(tag)
+            self._remember()
+            self._note_out_of_set()
+
+    def _note_out_of_set(self) -> None:
+        """Start the wait of each fetched model the set leaves out, and end it for each the set names
+        again — at every set the pool sends, so one that comes back between two passes is seen."""
+        now, wanted = self.clock(), set(self.desired.tags)
+        for tag in [t for t in self._out_of_set_since if t in wanted or t not in self.fetched_by_agent]:
+            del self._out_of_set_since[tag]
+        for tag in self.fetched_by_agent - wanted:
+            self._out_of_set_since.setdefault(tag, now)
+
+    def _delete_in(self, tag: str) -> Optional[int]:
+        """Seconds until a fetched model out of the set may be deleted — 0 once its wait is over."""
+        since = self._out_of_set_since.get(tag)
+        return None if since is None else max(0, int(since + DELETE_AFTER_S - self.clock()))
 
     # --- what the pool asks ---
 
@@ -168,6 +252,7 @@ class ModelWork:
                 raise Refused(400, "bad_specs", str(exc)) from exc
         self.desired = Desired(tuple(sorted(set(tags))), residency,
                                {tag: said for tag, said in residency_of.items() if said != residency})
+        self._note_out_of_set()
         told = getattr(self.engine, "set_residency", None)
         if told is not None:
             # An engine whose server loads on request serves under either (D216), each build as
@@ -195,6 +280,8 @@ class ModelWork:
         except (EngineRefused, httpx.HTTPError) as exc:
             raise Refused(502, "engine_refused", str(exc)) from exc
         self.pinned_by_agent.discard(tag)
+        self.fetched_by_agent.discard(tag)
+        self.delete_errors.pop(tag, None)
         self._remember()
         return await self.snapshot()
 
@@ -236,11 +323,23 @@ class ModelWork:
         # Started and still on its way (vLLM's start takes minutes): not waiting for a start.
         loading = set(state.get("models_loading") or [])
         restarts = bool(getattr(self.engine, "loads_by_restart", False))
+
+        def fetched(tag: str) -> dict[str, Any]:
+            known = self._fetched(tag)
+            return {} if known is None else {"fetched_by_agent": known}
+
         return {
             "engine_answers": bool(state.get("answers")),
             # An engine that serves only what it was started with picks up a downloaded model
             # when it is started again (D97). The pool reads this and asks for the restart.
             "loads_by_restart": restarts,
+            # Whether a model this agent fetched itself is deleted once the pool's set no longer
+            # names it (D289) — false where the machine's owner set `allow_delete: false`, or for an
+            # engine whose agent does not (a container build). A model it did not fetch never is.
+            "deletes_what_it_fetched": self._deletes_what_it_fetched(),
+            # How long such a model is out of every set before it is deleted: 0 where its engine
+            # removes its own at once (`pytorch`, D216 (2)).
+            "deletes_after_s": DELETE_AFTER_S if self._keeps_record() else 0,
             "residency": self.desired.residency,
             "residency_of": dict(self.desired.residency_of),
             "busy": any(
@@ -268,13 +367,21 @@ class ModelWork:
                     "attempts": self.errors[tag].attempts if tag in self.errors else 0,
                     "retry_in_s": self._retry_in(tag),
                     **({"inputs": takes[tag]} if tag in takes else {}),
+                    # Whether this agent fetched it itself: deleted once the pool's set no longer
+                    # names it, where `deletes_what_it_fetched` (D289).
+                    **fetched(tag),
                 }
                 for tag in self.desired.tags
             ],
-            # On disk, named by no pool configuration this agent has been sent. Listed, never
-            # touched: deleting one is an operator's explicit act.
+            # On disk, named by no pool configuration this agent has been sent. One this agent
+            # fetched itself is deleted once nothing holds it loaded (D289); any other is listed and
+            # never touched — deleting one is an operator's explicit act (D40).
             "surplus": [
-                {"tag": tag, "size_bytes": size, "loaded": tag in loaded}
+                {"tag": tag, "size_bytes": size, "loaded": tag in loaded, **fetched(tag),
+                 # Seconds until it may be deleted, while it waits out its time out of the set.
+                 **({"delete_in_s": self._delete_in(tag)}
+                    if self._deletes_what_it_fetched() and self._delete_in(tag) is not None else {}),
+                 **({"delete_error": self.delete_errors[tag]} if tag in self.delete_errors else {})}
                 for tag, size in sorted(on_disk.items())
                 if tag not in self.desired.tags
             ],
@@ -291,6 +398,8 @@ class ModelWork:
             return
         on_disk = {m["tag"] for m in state.get("models_on_disk", [])}
         loaded = set(state.get("models_loaded", []))
+        # First, so a model that left the set gives its disk back before the next is fetched.
+        await self._delete_what_left(state)
 
         if getattr(self.engine, "loads_by_restart", False):
             # Fetch, and nothing more (D97). Such an engine cannot be asked to load a model while
@@ -379,6 +488,74 @@ class ModelWork:
                                                    if serves_on_request or self.desired.pinned(tag)))
             except (EngineRefused, httpx.HTTPError, OSError):
                 pass  # still running, and listed as surplus and loaded; tried again next pass
+        # Again, now that what left the set was released and its server stopped: what is no longer
+        # loaded goes in this pass rather than the next.
+        await self._delete_what_left()
+
+    async def _delete_what_left(self, state: Optional[dict[str, Any]] = None) -> None:
+        """Delete each model this agent fetched itself that the pool's set no longer names (D289).
+
+        Never a model it did not fetch — one on disk before the pool named it, or one the machine's
+        owner fetched by hand: those are listed as surplus for an operator to delete (D40). Never
+        before the pool has said its set: this runs only in a pass the pool's set started. Never
+        before it has been out of every set the pool sent for `DELETE_AFTER_S`. Never one loaded —
+        serving a request, held by this agent, or held for ever by the machine's owner (Ollama's
+        `keep_alive: -1`) — on any of its servers, and nothing while one of those does not say what
+        it holds; nor one starting or being pulled. Never where the machine's owner set
+        `allow_delete: false`. Through the engine's own delete, as the operator's is: Ollama's keeps
+        the blobs another model still uses."""
+        if not self._keeps_record() or not self.fetched_by_agent - set(self.desired.tags):
+            return
+        if state is None:
+            state = await self.engine.describe(self.client)
+        if not state.get("answers") and not getattr(self.engine, "fetches_without_engine", False):
+            return  # an engine that does not answer says nothing of what is on its disk
+        on_disk = {m["tag"] for m in state.get("models_on_disk", []) if isinstance(m, dict)}
+        # One whose delete failed is kept for one more: a removal stopped halfway leaves files that
+        # no listing shows (an engine lists only a model all there), and the next try removes them.
+        gone = {tag for tag in self.fetched_by_agent - on_disk if tag not in self.delete_errors}
+        if gone:
+            # Gone already — deleted by hand, or from the console: forgotten, so a copy the machine's
+            # owner fetches again later is theirs, not this agent's.
+            self.fetched_by_agent -= gone
+            for tag in gone:
+                self.delete_errors.pop(tag, None)
+            self._remember()
+        self._note_out_of_set()  # a model recorded in this pass, out of the set already, starts its wait
+        if not self.allow_delete:
+            return
+        if any(isinstance(copy, dict) and copy.get("answers") is False for copy in state.get("copies") or []):
+            # One of the servers per card (D192) did not say what it holds: it may hold one of these.
+            return
+        busy = (set(state.get("models_loaded") or []) | set(state.get("models_loaded_anywhere") or [])
+                | set(state.get("models_loading") or []))
+        for tag in sorted(self.fetched_by_agent - set(self.desired.tags)):
+            # Each asked again just before its delete: the pool's next set may name it again meanwhile.
+            if (tag in self.desired.tags or tag in busy or tag in self.pinned_by_agent
+                    or (self.pulling is not None and self.pulling["tag"] == tag) or self._delete_in(tag) != 0):
+                continue
+            try:
+                await self.engine.delete(self.client, tag)
+            except (EngineRefused, httpx.HTTPError, OSError) as exc:
+                why = str(exc) or type(exc).__name__
+                if tag not in on_disk:
+                    # Failed again on what is no longer listed: forgotten, and said once.
+                    log.warning("could not finish deleting %s, which this machine no longer lists; forgotten — "
+                                "anything left of it is for its owner to remove by hand: %s", tag, why)
+                    self.fetched_by_agent.discard(tag)
+                    self.delete_errors.pop(tag, None)
+                    self._out_of_set_since.pop(tag, None)
+                    self._remember()
+                    continue
+                if self.delete_errors.get(tag) != why:
+                    log.warning("could not delete %s, which the pool no longer names here: %s", tag, why)
+                self.delete_errors[tag] = why
+                continue
+            log.info("deleted %s: this agent fetched it, and the pool no longer names it here", tag)
+            self.fetched_by_agent.discard(tag)
+            self.delete_errors.pop(tag, None)
+            self._out_of_set_since.pop(tag, None)
+            self._remember()
 
     def _may_retry(self, tag: str) -> bool:
         failed = self.errors.get(tag)
@@ -401,6 +578,11 @@ class ModelWork:
         if free is not None and free < self.floor_bytes:
             self._fail(tag, f"not pulled: {free / 1e9:.1f} GB free is already under this machine's {self.floor_bytes / 1e9:.0f} GB floor")
             return False
+        if self._keeps_record() and await self._on_disk_now(tag):
+            # Arrived since the pass began — the machine's owner fetched it meanwhile: it is theirs,
+            # not recorded as this agent's (D289), and nothing is pulled.
+            self.errors.pop(tag, None)
+            return True
         self.pulling = {"tag": tag, "completed_bytes": 0, "total_bytes": None}
         try:
             async for completed, total in self.engine.pull(self.client, tag):
@@ -418,7 +600,22 @@ class ModelWork:
         finally:
             self.pulling = None
         self.errors.pop(tag, None)
+        if self._keeps_record() and tag not in self.fetched_by_agent:
+            # Fetched by this agent: once the pool's set no longer names it, deleted (D289). Only a
+            # pull that finished — one stopped partway installed nothing.
+            self.fetched_by_agent.add(tag)
+            self._remember()
         return True
+
+    async def _on_disk_now(self, tag: str) -> bool:
+        """Whether `tag` is on disk now, as the engine says — False where it cannot say."""
+        try:
+            state = await self.engine.describe(self.client)
+        except (EngineRefused, httpx.HTTPError, OSError):
+            return False
+        if not state.get("answers") and not getattr(self.engine, "fetches_without_engine", False):
+            return False
+        return any(isinstance(m, dict) and m.get("tag") == tag for m in state.get("models_on_disk", []))
 
     async def _hold(self, tag: str, *, pinned: bool) -> None:
         try:

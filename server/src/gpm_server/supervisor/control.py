@@ -781,8 +781,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 continue
             engine = view.facts.get("engine") or {}
             memory = engine.get("memory") if isinstance(engine.get("memory"), dict) else {}
+            allows = view.facts.get("allows") if isinstance(view.facts.get("allows"), dict) else {}
             found[host.host_id] = MachineNow(
-                capabilities=view.derived_capabilities,
+                # The platform found before, where its answer now names none (D289).
+                capabilities=agents.platform_of(view, host.platform_found),
                 on_disk=frozenset(m["tag"] for m in engine.get("models_on_disk", [])),
                 free_disk_bytes=(view.facts.get("disk") or {}).get("free_bytes"),
                 chosen_engine=host.chosen_engine,
@@ -790,6 +792,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # can never load there to be said before it is downloaded (D220).
                 memory_budget_bytes=_whole(memory.get("budget_bytes")),
                 memory_reserve_bytes=_whole(memory.get("reserve_bytes"), 0),
+                # Where the machine stands against the set it holds now, for what it will delete once
+                # a model leaves that set to be said before it happens (D289).
+                models=view.models if isinstance(view.models, dict) else None,
+                allows_delete=allows.get("delete") if isinstance(allows.get("delete"), bool) else None,
+                held_for_cards=supervisor._held_for_cards(host) is not None,
             )
         return found
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Optional
@@ -55,6 +54,10 @@ class OllamaFacts:
     loads_by_restart = False
     #: Ollama places a model on the machine's cards itself; it cannot be told to split one (D114).
     splits_across_cards = False
+    #: A model this agent pulled is recorded, and deleted through Ollama's own delete once the
+    #: pool's set no longer names it (D289) — never one the machine's owner pulled into the same
+    #: store, which the record does not hold.
+    records_what_it_fetched = True
 
     def __init__(self, settings: Any = None) -> None:
         #: The engine answers every question about itself over its own API; the settings say where
@@ -452,6 +455,10 @@ class VllmFacts:
     #: A model may be split across a group of cards (tensor parallelism, D114); the launcher
     #: reads how many from the environment written here.
     splits_across_cards = True
+    #: A model this agent fetched is recorded, and its directory removed once the pool's set no
+    #: longer names it and no process serves it (D289) — a start of the engine would otherwise serve
+    #: what is left on disk.
+    records_what_it_fetched = True
 
     def __init__(self, settings: Any = None) -> None:
         self.settings = settings
@@ -653,7 +660,7 @@ class VllmFacts:
         if not directory.is_dir():
             return
         try:
-            shutil.rmtree(directory)
+            modelhub.remove(directory)
         except OSError as exc:
             raise EngineRefused(f"could not remove {tag} from disk: {exc}") from exc
 

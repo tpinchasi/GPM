@@ -436,13 +436,42 @@ def model_not_ready_words(models: Optional[dict[str, Any]], tag: str, *, on_disk
     return "on disk, not loaded yet" if not on_demand else "on disk"
 
 
-def effective_capabilities(typed: Iterable[str], view: Optional[AgentView]) -> frozenset[str]:
-    """What variants are resolved against. The operator's list always stands; where it names no
-    platform at all, the platform the agent found fills the gap. Never an override: a list that
-    names a platform is used as written, and a disagreement is reported (`capability_conflict`)
-    rather than settled silently in either direction."""
-    typed = frozenset(typed)
+def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozenset()) -> Optional[frozenset[str]]:
+    """The platform an answering agent's machine has: what it found now — or, where it now names
+    none, the one it found before (`found_before`), since a machine does not lose its cards between
+    two looks; an `nvidia-smi` that fails during a driver fault says "none" for as long as the fault
+    lasts, and taking that for a change would narrow the host's set and have its agent delete the
+    builds that need the cards (D289). None where the agent is silent or could not tell.
+
+    One answer of "none" is taken at its word: from Linux, after `cuda` alone, where the agent says
+    in so many words that no NVIDIA driver is left whose cards it read (`cards_unread: false`,
+    gpm-agent 0.50.0) — the driver was removed. A failed `nvidia-smi` with the driver still there
+    says `true`, and an older agent says neither."""
     derived = view.derived_capabilities if view else None
+    if not derived and found_before and view is not None and view.reachable:
+        facts = view.facts or {}
+        driver_gone = (derived == frozenset() and found_before == {"cuda"} and facts.get("os") == "Linux"
+                       and facts.get("cards_unread") is False)
+        return derived if driver_gone else found_before
+    return derived
+
+
+def cards_unread(view: Optional[AgentView]) -> bool:
+    """Whether an answering agent names no platform while it says it cannot read the NVIDIA cards
+    it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault, not none."""
+    facts = view.facts if view is not None and view.reachable else None
+    return bool(isinstance(facts, dict) and facts.get("cards_unread") is True and not view.derived_capabilities)
+
+
+def effective_capabilities(typed: Iterable[str], view: Optional[AgentView],
+                           found_before: frozenset[str] = frozenset()) -> frozenset[str]:
+    """What variants are resolved against. The operator's list always stands; where it names no
+    platform at all, the platform the agent found fills the gap — the one it found before, where
+    its answer now names none (`platform_of`). Never an override: a list that names a platform is
+    used as written, and a disagreement is reported (`capability_conflict`) rather than settled
+    silently in either direction."""
+    typed = frozenset(typed)
+    derived = platform_of(view, found_before)
     if derived and not typed & PLATFORM_CAPABILITIES:
         return typed | derived
     return typed

@@ -20,6 +20,7 @@ import contextlib
 import fnmatch
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import AsyncIterator, Collection, Optional
 from urllib.parse import urlsplit
@@ -71,6 +72,14 @@ def is_complete(directory: Path) -> bool:
         return False
     have = sum(f.stat().st_size for f in directory.rglob("*") if f.is_file() and not f.name.startswith(".gpm-"))
     return have >= expected
+
+
+def remove(directory: Path) -> None:
+    """Delete a model's directory, its complete marker first: whatever reads the directory while
+    the rest goes — an engine starting, the agent saying what is on disk — sees a model no longer
+    all here rather than one that looks whole with files missing (D289). Raises OSError."""
+    (directory / COMPLETE_MARKER).unlink(missing_ok=True)
+    shutil.rmtree(directory)
 
 
 class HubRefused(Exception):
