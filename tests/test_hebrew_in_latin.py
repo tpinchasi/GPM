@@ -34,14 +34,33 @@ S, V = "\u05ab", "\u05bd"
     (f"אוֹ{S}ר", "or"), (f"הוּ{S}א", "hu"), (f"מִצְוֹ{S}ת", "mitsvót"),
     # vocal shva e, silent shva nothing; a word's first vav under shva is "ve"
     (f"מְ{V}רַתֵּ{S}ק", "meraték"), (f"אֶתְמוֹ{S}ל", "etmól"), (f"וְשָׁלוֹ{S}ם", "veshalóm"),
+    # a shva is spoken under the first of two of the same letter (not vav or yud), and as the second
+    # of two after a hiriq written without a yud; not a loanword's cluster (its "i" written with a
+    # yud, its "a" with patah), nor a word's last, nor a first spoken already (D286) — as the step
+    # points them, unmarked
+    ("מְֽעַרְבְּבִים", "mearbevím"), ("הִתְפַּלְּלוּ", "hitpalelú"), ("מַלְכְּךָ", "malkekhá"),
+    ("תִּשְׁמְעִי", "tishmeí"), ("יִשְׁמְרוּ", "yishmerú"), ("שֶׁיִּכְתְּבוּ", "sheyikhtevú"), ("נִלְמְדָה", "nilmedá"),
+    ("סִפְרְךָ", "sifrekhá"), ("בְּסִפְרְךָ", "bsifrekhá"), ("כְּשֶׁתִּכְתְּבִי", "kshetikhteví"),
+    ("אַתְּ", "at"), ("אַנְגְּלִית", "anglít"), ("אַנְגְּלִי", "anglí"), ("סַנְדְּוִויץ", "sandvíts"),
+    ("פִּינְגְּוִוין", "pingvín"), ("מִשְׁתְּ", "misht"), (f"תִּשְׁ{V}מְעִי", "tishemí"),
+    # before a בגדכפ״ת with dagesh the shva closes a syllable, even before the same letter
+    ("מַתְתִּי", "mattí"), ("שַׁבַּתְתִּי", "shabattí"),
+    # a word's last vav, unmarked, after a letter with no vowel is "u"; after a vowel, "v" (D286)
+    ("הִתְפַּלְּלו", "hitpalelú"), ("יָשְׁבו", "yashvú"), ("תִּלְמְדו", "tilmedú"), ("בָּאו", "baú"),
+    ("קַו", "kav"), (f"עַכְשָׁ{S}יו", "akhsháv"), ("לָאו", "lav"), ("כְּתָבְו", "ktavv"),
     # patah genuvah at a word's end: its vowel before its consonant, never stressed
     (f"רוּ{S}חַ", "rúakh"), (f"שָׂמֵ{S}חַ", "saméakh"), (f"יָדֻ{S}עַ", "yadúa"),
     # א and ע carry only their vowel; a word's last ה is silent, with mapiq heard
     (f"עֶ{S}רֶב", "érev"), (f"אֲנִי{S}", "aní"), (f"הָיָ{S}ה", "hayá"), (f"שֶׁלָּ{S}הּ", "sheláh"),
     # yud: silent after hiriq, a diphthong after another vowel; the yud of -ָיו
     (f"שְׁנֵ{S}י", "shnei"), (f"חַ{S}י", "khai"), (f"עָלָ{S}יו", "aláv"), (f"אֵ{S}יךְ", "eikh"),
-    # a yud before a vav read as a vowel is "y"; the second yud of a pair is silent
+    # a yud before a vav read as a vowel is "y"; the second yud of a pair is silent inside a word,
+    # and at its end a diphthong with the first's vowel (D286)
     (f"הָיוּ{S}", "hayú"), (f"עֲשׂוּיוֹ{S}ת", "asuyót"), (f"עִנְיָ{S}ין", "inyán"), (f"חַיָּ{S}יב", "khayáv"),
+    (f"חַיַּ{S}י", "khayái"),
+    # a segol's yud before the endings -ךָ, -הָ, -הֶם is silent; a tsere's is still "ei" (D286)
+    (f"עָלֶ{S}יךָ", "alékha"), (f"עָלֶ{S}יהָ", "aléha"), (f"אֲלֵיהֶ{S}ם", "aleihém"), (f"אֵלֶ{S}יהֶם", "eléhem"),
+    (f"אֵלֶ{S}יהֶן", "eléhen"), (f"הֶיכָ{S}ן", "heikhán"), (f"סֶ{S}יפְטִי", "séifti"),
     # qamats qatan o, and qamats before hataf qamats
     (f"לְ{V}כׇ{S}ל", "lekhól"), (f"צָהֳרַ{S}יִם", "tsohoráyim"),
     # two vavs: one consonant; a geresh: j, zh, ch
@@ -193,3 +212,10 @@ def test_words_are_told_on_the_text_without_marks_so_the_apps_and_the_steps_are_
     vowels = step({})
     assert hebrew_words(text, vowels) == pieces
     assert vowels.calls == [handed]
+
+
+def test_an_owners_sentence_to_a_woman_reads_its_last_word_with_its_last_yud():
+    """D286: "אני מחכה לך בפארק אהבת חיי", pointed by an app for a woman addressed — חַיַּי was read
+    "khayá", its last yud dropped as the second of a pair."""
+    assert hebrew_in_latin("אֲנִי מְחַכֶּה לָךְ בַּפַּארְק, אַהֲבַת חַיַּי", False) == \
+        "Aní mekhaké lakh bapárk, ahavát khayái"
