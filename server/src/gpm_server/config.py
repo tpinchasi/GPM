@@ -405,6 +405,11 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
+    #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D2cc,
+    #: proposed) — a job for this model asks `seconds` × this many frames, and its clip is encoded
+    #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
+    #: pool's `videos.fps`, as before.
+    fps: Optional[int] = Field(default=None, ge=1, le=120)
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
@@ -418,6 +423,15 @@ class Variant(BaseModel):
         # figure for the machine's memory to be counted by (D290).
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise ValueError("memory_in_turns_gb is a number of GB, written as a number")
+        return value
+
+    @field_validator("fps", mode="before")
+    @classmethod
+    def _a_whole_number_of_frames(cls, value: Any) -> Any:
+        # A whole number written as one (D2cc): `true`, `24.5` or a quoted `"24"` is a mistake, not
+        # a frame rate a clip is asked and encoded at.
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError("fps is a whole number of frames a second, written as a number")
         return value
 
     @model_validator(mode="after")
@@ -437,7 +451,7 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "quantized", "memory_in_turns_gb")
+                                 "quantized", "memory_in_turns_gb", "fps")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -457,7 +471,8 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb") if getattr(self, k) is not None]
+        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps")
+                 if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
         if isinstance(self.weights, (PytorchWeights, list)):
@@ -517,6 +532,9 @@ class Variant(BaseModel):
         if self.memory_in_turns_gb is not None and not tasks[self.task].get("in_turns"):
             raise ValueError(f"{self.tag!r}: `memory_in_turns_gb` is the memory a build needs loaded in turns (D290), "
                              f"and a {self.task} build never is")
+        if self.fps is not None and self.task != TEXT_TO_VIDEO:
+            raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D2cc), and a {self.task} "
+                             "build makes no clip")
         repositories = self.repositories()
         if not repositories:
             raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
@@ -2407,6 +2425,7 @@ class PoolConfig(BaseModel):
         self._no_rented_machine_runs_pytorch_yet()
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
+        self._one_frame_rate_a_model()
         self._rented_images_carry_what_builds_need()
         # Declared models first: a host that declares one it cannot hold is refused naming it and
         # the build it lacks, not as a host with no usable build of anything.
@@ -3651,13 +3670,42 @@ class PoolConfig(BaseModel):
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
-                        variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb)
+                        variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb,
+                        variant.fps)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
                         "differently; a file is served one way — give both the same declarations, or one of them its own file"
                     )
                 seen.setdefault(variant.tag, (name, said))
+
+    def _one_frame_rate_a_model(self) -> None:
+        """A model's clips are asked at one frame rate (D2cc): a job's frames are counted from its
+        seconds when it is accepted, before any build is chosen, so every text-to-video build of a
+        model states the same `fps`, or none does — and the pool's default length at it is within
+        `videos.max_frames`, as the pool's own `fps` is held."""
+        videos = self.pool.videos
+        for name, entry in self.catalog.items():
+            stated = {v.fps for v in entry.variants if v.engine == PYTORCH_ENGINE and v.task == TEXT_TO_VIDEO}
+            if len(stated) > 1:
+                said = ", ".join("unset" if fps is None else str(fps) for fps in sorted(stated, key=lambda f: f or 0))
+                raise ValueError(
+                    f"{name!r}'s text-to-video builds state different `fps` ({said}); a job's frames are counted "
+                    "before a build is chosen — give every one the same, or none (the pool's videos.fps)")
+            fps = next(iter(stated), None)
+            if fps is not None and videos.default_seconds * fps > videos.max_frames:
+                raise ValueError(
+                    f"{name!r} makes clips at {fps} fps: videos.default_seconds ({videos.default_seconds}) at it is "
+                    f"{videos.default_seconds * fps} frames, past videos.max_frames ({videos.max_frames})")
+
+    def video_fps(self, name: str) -> int:
+        """The frames a second a clip of the model `name` is asked and encoded at (D2cc): what its
+        text-to-video builds state, else the pool's `videos.fps`."""
+        entry = self.catalog.get(name)
+        for variant in entry.variants if entry is not None else ():
+            if variant.engine == PYTORCH_ENGINE and variant.task == TEXT_TO_VIDEO and variant.fps is not None:
+                return variant.fps
+        return self.pool.videos.fps
 
     def _no_rented_machine_runs_pytorch_yet(self) -> None:
         """A configured host runs `pytorch` with its agent (D216: the agent's own server, held to

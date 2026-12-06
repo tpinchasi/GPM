@@ -135,6 +135,29 @@ def test_a_request_outside_the_pools_bounds_is_refused_by_name(body, reason):
     assert refused.value.reason == reason and refused.value.status == 400
 
 
+def test_a_jobs_frames_are_its_seconds_at_its_models_own_frame_rate():
+    """D2cc: the model's catalog entry may state its frame rate; the job asks its seconds at it, and
+    its engine encodes at it. A model that states none is asked at the pool's `videos.fps`."""
+    rates = {"wan-5b": 24, "vace": 16}
+    body = b'{"model": "%s", "prompt": "waves", "seconds": 5}'
+
+    def fps_of(model):
+        return rates.get(model, 12)
+
+    five_b = video_jobs.read_request("application/json", body % b"wan-5b", settings(fps=16), fps_of=fps_of)
+    assert (five_b.inputs["frames"], five_b.inputs["fps"], five_b.seconds) == (120, 24, 5)
+    vace = video_jobs.read_request("application/json", body % b"vace", settings(fps=24), fps_of=fps_of)
+    assert (vace.inputs["frames"], vace.inputs["fps"]) == (80, 16)
+    pools = video_jobs.read_request("application/json", body % b"vace", settings(fps=16))
+    assert (pools.inputs["frames"], pools.inputs["fps"]) == (80, 16), "without a model's own, the pool's"
+    with pytest.raises(VideoRefused, match="5 s at 24 frames a second, the rate this model's clips are made at, is "
+                                           "120 frames; this pool makes at most 100") as refused:
+        video_jobs.read_request("application/json", body % b"wan-5b", settings(fps=16, max_frames=100), fps_of=fps_of)
+    assert refused.value.reason == "invalid_field"
+    assert video_jobs.read_request("application/json", body % b"vace", settings(fps=24, max_frames=100),
+                                   fps_of=fps_of).inputs["frames"] == 80, "held to the most at its own rate"
+
+
 def test_frames_past_the_pools_most_are_refused_and_drops_are_said():
     with pytest.raises(VideoRefused, match="frames"):
         video_jobs.read_request("application/json", b'{"model": "m", "prompt": "p", "seconds": 10}',

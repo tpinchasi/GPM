@@ -224,7 +224,9 @@ by the pool), a container build (D180) receives them as sent. A picture is never
 a form as OpenAI's own client sends it — and optionally `input_reference` (one PNG, JPEG or WebP
 picture of at most 4 MB to bring to life: a form's file or a `data:` address, never a link), `seed`,
 `negative_prompt`, `steps` and `guidance`. What it does not name is the pool's default
-(`videos.default_seconds`, `videos.default_size`); a clip is asked at `videos.fps` frames a second.
+(`videos.default_seconds`, `videos.default_size`); a clip is asked at the frame rate its model's
+catalog entry states (`fps`, D2cc), else at `videos.fps` frames a second — `seconds` × that rate
+frames, within `videos.max_frames`.
 Everything is read and bounded before the job is written: a field no engine takes is `400
 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
 letters, digits and `_.-` counted there, not named); a length,

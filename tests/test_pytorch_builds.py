@@ -159,6 +159,76 @@ def test_two_names_for_one_pytorch_build_state_one_figure_in_turns():
         })
 
 
+# --- the frame rate a clip's model makes (D2cc) ---
+
+
+def clips_config(*variants, videos=None):
+    """A pool whose model `clips` has the text-to-video builds given."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter"], **({"videos": videos} if videos else {})},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"clips": {"variants": list(variants), "workloads_only": True},
+                    "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+    })
+
+
+def test_a_clips_model_states_its_own_frame_rate_and_one_that_states_none_takes_the_pools():
+    loaded = clips_config({**CLIP_BUILD, "fps": 24}, videos={"fps": 16})
+    assert loaded.video_fps("clips") == 24, "its own, past the pool's"
+    assert clips_config(CLIP_BUILD, videos={"fps": 16}).video_fps("clips") == 16, "none stated: the pool's"
+    assert loaded.video_fps("chatter") == 16 and loaded.video_fps("never-catalogued") == 16
+    assert "fps" not in loaded.trained_build_specs(["clipper"])["clipper"], \
+        "the agent is told nothing new: each job carries its frame rate in its inputs"
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"fps": 0}, "greater than or equal to 1"),
+    ({"fps": 121}, "less than or equal to 120"),
+    ({"fps": 24.5}, "a whole number of frames a second, written as a number"),
+    ({"fps": "24"}, "a whole number of frames a second, written as a number"),
+    ({"fps": True}, "a whole number of frames a second, written as a number"),
+    ({"task": "text-to-image", "dtype": "float16", "fps": 24}, "a text-to-image build makes no clip"),
+])
+def test_a_frame_rate_outside_its_shape_is_refused_in_words(change, said):
+    with pytest.raises(ValueError, match=said):
+        config({**CLIP_BUILD, **change})
+
+
+def test_a_frame_rate_is_a_pytorch_clip_builds_alone():
+    with pytest.raises(ValueError, match="trained model's build"):
+        config({"tag": "chatter:8b", "fps": 24})
+    with pytest.raises(ValueError, match="are a pytorch build's"):
+        config({"tag": "registry.example/me/drawer@sha256:" + "a" * 64, "engine": "container", "port": 8080,
+                "fps": 24}, containers={"enabled": True})
+
+
+def test_every_clip_build_of_a_model_states_one_frame_rate_or_none_does():
+    other = {**CLIP_BUILD, "tag": "clipper-8bit"}
+    assert clips_config({**CLIP_BUILD, "fps": 24}, {**other, "fps": 24}).video_fps("clips") == 24
+    with pytest.raises(ValueError, match=r"state different `fps` \(16, 24\)"):
+        clips_config({**CLIP_BUILD, "fps": 24}, {**other, "fps": 16})
+    with pytest.raises(ValueError, match=r"state different `fps` \(unset, 24\)"):
+        clips_config({**CLIP_BUILD, "fps": 24}, other)
+
+
+def test_a_models_frame_rate_holds_the_pools_default_length_within_its_most_frames():
+    with pytest.raises(ValueError, match=r"videos.default_seconds \(4\) at it is 480 frames, past videos.max_frames"):
+        clips_config({**CLIP_BUILD, "fps": 120})
+    assert clips_config({**CLIP_BUILD, "fps": 120}, videos={"default_seconds": 2}).video_fps("clips") == 120
+
+
+def test_two_names_for_one_clip_build_state_one_frame_rate():
+    with pytest.raises(ValueError, match="declare it differently"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chatter"]}, "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"a": {"variants": [{**CLIP_BUILD, "fps": 24}], "workloads_only": True},
+                        "b": {"variants": [{**CLIP_BUILD, "fps": 16}], "workloads_only": True},
+                        "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+            "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        })
+
+
 def test_two_names_for_one_pytorch_build_declare_it_alike():
     with pytest.raises(ValueError, match="declare it differently"):
         PoolConfig.model_validate({

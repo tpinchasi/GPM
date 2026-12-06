@@ -66,11 +66,11 @@ class ClipAgent:
                                          "models": [{"tag": "clipper", "on_disk": True, "loaded": True, **said}]})
 
 
-def clip_pool(monkeypatch, **videos_settings):
+def clip_pool(monkeypatch, clipper=CLIPPER, **videos_settings):
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
     return pool_harness(
         [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch"), EngineSpec(id="box", resident={"llama:7b"})],
-        model_set=["clips", "llama"], catalog={"clips": {"variants": [CLIPPER]}},
+        model_set=["clips", "llama"], catalog={"clips": {"variants": [clipper]}},
         pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, **videos_settings}},
         host_overrides={"mac": {"models": ["clips"], "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
                         "box": {"models": ["llama"]}},
@@ -148,6 +148,22 @@ def test_a_clip_is_started_followed_and_fetched_on_openais_video_paths(monkeypat
         log = [r for r in pool.request_log() if r["kind"] == "video"]
         assert log and log[0]["outcome"] == "ok" and log[0]["host_id"] == "mac" and log[0]["model_served"] == "clipper"
         assert pool.state.hosts and all(h.busy == 0 for h in pool.state.hosts), "its worker is given back"
+
+
+def test_a_job_for_a_model_that_states_its_frame_rate_asks_its_frames_at_it(monkeypatch):
+    """D2cc: the pool's `videos.fps` is 16 (a 16 fps model's); this model's entry says 24."""
+    with clip_pool(monkeypatch, clipper={**CLIPPER, "fps": 24}, fps=16, max_frames=200) as pool:
+        ready(pool)
+        job = start(pool, seconds="2").json()
+        assert job["seconds"] == "2", "what the app sees of its job is what it asked"
+        assert wait_for(pool, job["id"])["status"] == "completed"
+        _, sent = fake(pool).received[-1]
+        assert (sent["inputs"]["frames"], sent["inputs"]["fps"]) == (48, 24), "2 s at its own 24, not the pool's 16"
+        with pool.client() as client:
+            refused = client.post("/v1/videos", json={"model": "clips", "prompt": "p", "seconds": 10})
+        assert refused.status_code == 400 and refused.json()["reason"] == "invalid_field"
+        assert "10 s at 24 frames a second" in refused.json()["detail"], \
+            "held to the most at its own rate: 240 frames, where the pool's 16 would ask 160"
 
 
 def test_what_is_kept_is_sealed_and_what_the_app_sent_is_let_go(monkeypatch):

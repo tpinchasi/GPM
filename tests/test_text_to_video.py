@@ -1306,12 +1306,12 @@ def real_engine(monkeypatch):
     listening.shutdown()
 
 
-def engine_pool(monkeypatch, url):
+def engine_pool(monkeypatch, url, clipper=stage_one.CLIPPER):
     """Stage 1's pool, its `mac` host the real server rather than the fake predict server."""
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
     return pool_harness(
         [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch"), EngineSpec(id="box", resident={"llama:7b"})],
-        model_set=["clips", "llama"], catalog={"clips": {"variants": [stage_one.CLIPPER]}},
+        model_set=["clips", "llama"], catalog={"clips": {"variants": [clipper]}},
         pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, "fps": 8}},
         host_overrides={"mac": {"models": ["clips"], "transport": {"base_url": url},
                                 "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
@@ -1347,6 +1347,38 @@ def test_a_job_runs_on_the_real_server_its_steps_reach_the_job_and_its_clip_read
     call = pipeline.calls[-1]
     assert (call["width"], call["height"], call["frames"]) == (96, 64, 8)
     assert made.builds["clipper"].busy == 0 and made._alone is None
+
+
+def clip_rate(data: bytes) -> float:
+    """The frames a second a clip's video stream says it plays at."""
+    with av.open(io.BytesIO(data)) as container:
+        return float(container.streams.video[0].average_rate)
+
+
+def run_job(pool, **fields):
+    started = stage_one.start(pool, **fields)
+    assert started.status_code == 202, started.text
+    done = stage_one.wait_for(pool, started.json()["id"], timeout=60)
+    assert done["status"] == "completed", done
+    with pool.client() as client:
+        return client.get(f"/v1/videos/{done['id']}/content").content
+
+
+@pytest.mark.parametrize(("stated", "asked", "made", "rate"), [
+    (12, 12, 9, 12.0),      # its entry's 12 a second, past the pool's 8: Wan makes 9 of the 12 asked
+    (None, 8, 5, 8.0),      # none stated: the pool's videos.fps, as before
+])
+def test_a_models_own_frame_rate_reaches_the_pipeline_and_the_clip_plays_at_it(monkeypatch, real_engine, stated,
+                                                                               asked, made, rate):
+    """D2cc, end to end: the job's frames counted at the model's rate, the engine told it, and the
+    clip encoded at it — one rate from the catalog entry to the file."""
+    _, machine, url = real_engine
+    clipper = {**stage_one.CLIPPER, **({"fps": stated} if stated else {})}
+    with engine_pool(monkeypatch, url, clipper) as pool:
+        stage_one.ready(pool)
+        clip = run_job(pool, seconds="1", size="96x64")
+    assert machine.pipelines["/models/clipper"].calls[-1]["frames"] == asked
+    assert read_clip(clip)[0] == made and clip_rate(clip) == rate
 
 
 def test_a_job_deleted_while_it_runs_on_the_real_server_stops_it_between_steps(monkeypatch, real_engine):

@@ -837,6 +837,24 @@ catalog:
     quantized: int8                   # its transformer's block linears in 8-bit
     weights: { hub: owner/video-model-int8, revision: <the commit, 40 hex digits> }
   ```
+- **`fps`** is optional (D2cc, proposed): the frames a second the build's model makes clips at, a
+  whole number from 1 to 120 written as one (`true`, `24.5` or `"24"` is refused). Only on a
+  `pytorch` build of `text-to-video`; elsewhere it is refused. A job for the model asks its `seconds`
+  at this rate — held to `videos.max_frames` — and its clip is encoded at it; a model that states
+  none is asked at the pool's `videos.fps`. A job's frames are counted when it is accepted, before a
+  build is chosen, so every text-to-video build of one model states the same `fps` or none does (a
+  model whose builds differ is refused), two entries naming one build must state the same, and
+  `videos.default_seconds` at the model's rate must be within `videos.max_frames`. It is not sent to
+  the agent: each job carries its rate in its inputs (`fps`), so any agent takes the build.
+
+  ```yaml
+  - tag: clips-5b
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    fps: 24                           # a 24 fps model, in a pool whose videos.fps is another's
+    weights: { hub: owner/video-model, revision: <the commit, 40 hex digits> }
+  ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
   this release the pool does not call it yet: it is what the console's card (D217) will run when a
