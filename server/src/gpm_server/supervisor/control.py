@@ -61,7 +61,14 @@ from ..configplan import (
     set_values,
 )
 from ..contract import CONTRACT_VERSION
-from ..directory import HUB, DirectoryStore, build_memory_bytes, build_sizes_gb, read_directory
+from ..directory import (
+    HUB,
+    DirectoryStore,
+    build_memory_bytes,
+    build_sizes_gb,
+    machine_platform,
+    read_directory,
+)
 from ..engines import (
     DECLARED_INPUTS,
     KINDS,
@@ -75,7 +82,6 @@ from ..hubbuilds import HubUnavailable, valid_search
 from ..keys import verify
 from ..ledger import LeaseRefused
 from ..pytorch_builds import tasks as pytorch_tasks
-from ..sizing import needs_for
 from ..translate import OPENAI_VOICES
 from . import agents
 from .service import Supervisor
@@ -696,7 +702,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         for name, models in rented.model_profiles.items():
             sizes = fleet.build_sizes(list(models), models) if fleet is not None else {}
             cards = rented.cards_per_copy(name)
-            needs = needs_for(sizes, cards, fleet.build_memory(list(models), models)) if fleet is not None else None
+            # The rule of the engine the profile runs (D301): one card and its reserve for `pytorch`.
+            needs = fleet.needs_of(list(models), models, cards) if fleet is not None else None
             view.append({
                 "name": name,
                 "rented": name in rented.rent_profiles,
@@ -797,6 +804,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 models=view.models if isinstance(view.models, dict) else None,
                 allows_delete=allows.get("delete") if isinstance(allows.get("delete"), bool) else None,
                 held_for_cards=supervisor._held_for_cards(host) is not None,
+                # Which platform's figures size its builds (D299): a Mac's never an NVIDIA card's.
+                platform=machine_platform(view.facts),
             )
         return found
 
@@ -927,7 +936,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         # Which provider account, and how it is paid for: bid, spot or on demand (D129, D132).
                         "connection": host.connection_name,
                         "priced": _priced(host.offer),
-                        "storage_hourly": round(host.offer.storage_hourly, 5),
+                        # What its storage bills an hour now: a parked machine's as a stopped one is billed.
+                        "storage_hourly": round(host.offer.parked_hourly if host.state == "parked"
+                                                else host.offer.storage_hourly, 5),
                         "estimated_spend": round(host.estimate(), 4),
                         "reported_spend": round(host.reported_spend, 4),
                         "lease_id": host.lease_id,

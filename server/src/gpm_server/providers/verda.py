@@ -60,6 +60,7 @@ from .base import (
     ProviderUnavailable,
     SelfTerminateRequest,
     VolumeInfo,
+    accelerator_of,
     answer_of,
 )
 from .hostscript import SSH_DAEMON
@@ -465,6 +466,9 @@ class VerdaProvider:
             storage_per_gb_hourly=per_gb_hourly,
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
+            # The instance type's `manufacturer` — its cards' maker on a type with cards; a CPU
+            # type, whose maker is its processor's, never reaches here.
+            accelerator=accelerator_of(row.get("manufacturer")),
             driver_version=None,
             reliability=self.assumed_reliability,
             # The provider's own data centers: read as verified, an interpretation said to be assumed.

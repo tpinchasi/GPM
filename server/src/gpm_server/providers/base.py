@@ -66,6 +66,16 @@ def answer_of(response: Any, quiet: Any = None) -> Any:
     return clean(data)
 
 
+#: The accelerator platform a card maker's cards run (D301), by the maker as a provider names it —
+#: `Offer.accelerator`. A maker not here is not guessed.
+ACCELERATOR_OF_MAKER = {"nvidia": "cuda", "amd": "rocm"}
+
+
+def accelerator_of(maker: Any) -> Optional[str]:
+    """The accelerator platform of a card maker's name ("NVIDIA", "amd"), or None for one unknown."""
+    return ACCELERATOR_OF_MAKER.get(str(maker or "").strip().lower())
+
+
 #: Fields of a provider's answer that are credentials, by name. Anything the pool writes down
 #: from an answer — an event, a log line, a message — has these replaced first: an instance key
 #: was found live in the event log, inside the answer to a bid that did not take.
@@ -185,16 +195,51 @@ class Offer:
     #: What each gigabyte of disk costs per hour on this machine, where the provider says —
     #: so the offer can be priced for the disk the pool will actually rent (D108).
     storage_per_gb_hourly: float = 0.0
+    #: Disk the provider bills beside the disk asked for, in GB (D300): a part every machine is given
+    #: on top of it — RunPod's container disk, beside the volume the disk asked for becomes. Priced
+    #: with it, so the price compared is never below the price billed.
+    storage_beside_gb: float = 0.0
+    #: The least of the disk asked for the provider bills, in GB (D300): RunPod's volume floor.
+    storage_least_gb: float = 0.0
+    #: What each GB of the disk asked for costs an hour while the machine is stopped, where that is
+    #: not what it costs running (D300): RunPod bills a stopped pod's volume at twice the running
+    #: rate, and its container disk not at all. None: as it runs.
+    parked_storage_per_gb_hourly: Optional[float] = None
+    #: The storage a stopped machine bills an hour, for the disk priced; None: `storage_hourly`.
+    parked_storage_hourly: Optional[float] = None
     download_per_gb: float = 0.0
     download_mbps: float = 0.0
     #: The provider's own figure, where the pool judges the offer by a measured one instead (D208):
     #: `download_mbps` then holds what was measured, and `download_basis` says on what it rests.
     advertised_download_mbps: Optional[float] = None
     download_basis: str = ""
+    #: The accelerator platform its cards run (D301), in the words of the agent's facts and the
+    #: catalog's platforms: `cuda` for NVIDIA's, `rocm` for AMD's (`accelerator_of`). None where the
+    #: provider does not say who made them: refused wherever the pool asks for a platform.
+    accelerator: Optional[str] = None
+    #: Its card is a slice of a physical card (NVIDIA's Multi-Instance GPU), where the provider names
+    #: it so (D301): memory and compute fenced off on a card the machine's tools may still show
+    #: whole. Refused where whole cards are asked for (`OfferPolicy.whole_cards`).
+    card_slice: bool = False
     #: The machine's accelerator driver, as the provider reports it ("595.84"). None
     #: where a provider does not say. An engine image needs a floor, and a machine below
     #: it runs on the CPU instead of the accelerator being paid for (D81).
     driver_version: Optional[str] = None
+    #: A CUDA version the machine's driver is known to run, `major.minor`, where the provider says
+    #: (D301): the newest its driver runs (Vast's `cuda_max_good`), or — where the provider places a
+    #: machine by CUDA version and the search asked for one (`OfferQuery.min_cuda_version`) — the
+    #: least it would be placed at (RunPod's catalog, the pod created with `minCudaVersion`). None
+    #: where it says neither. What a machine whose driver is not reported is judged by.
+    cuda_version: Optional[str] = None
+    #: Its card's compute capability, `major.minor` ("8.6"), where the provider says it (Vast's
+    #: `compute_cap`) or its plug-in knows it by the card's name from NVIDIA's own table (RunPod's).
+    #: None where neither: refused wherever a capability floor applies (D301).
+    compute_capability: Optional[str] = None
+    #: The machine's own memory in GB, where the provider says (Vast's `cpu_ram`), or — where the
+    #: provider places a machine by its memory and the search asked for some (`OfferQuery.min_ram_gb`)
+    #: — the least it would be placed with (RunPod's catalog, the pod created with `minRamPerGpu`).
+    #: None where neither: refused wherever a floor on it applies (D301).
+    ram_gb: Optional[float] = None
     reliability: float = 0.0
     verified: bool = False
     #: A rough throughput proxy for ranking — never presented as a benchmark.
@@ -224,6 +269,11 @@ class Offer:
     volume_per_gb_hourly: Optional[float] = None
     raw: dict[str, Any] = dataclasses.field(default_factory=dict, repr=False)
 
+    @property
+    def parked_hourly(self) -> float:
+        """What the machine bills an hour while parked: its storage, as a stopped machine is billed."""
+        return self.storage_hourly if self.parked_storage_hourly is None else self.parked_storage_hourly
+
     def priced_for(self, disk_gb: float) -> "Offer":
         """This offer as it would be billed with `disk_gb` of disk (D108).
 
@@ -235,12 +285,15 @@ class Offer:
         """
         if not self.storage_per_gb_hourly:
             return self
-        storage = self.storage_per_gb_hourly * disk_gb
+        billed = max(disk_gb, self.storage_least_gb)
+        storage = self.storage_per_gb_hourly * (billed + self.storage_beside_gb)
         all_in = self.all_in_hourly - self.storage_hourly + storage
         return dataclasses.replace(
             self,
             all_in_hourly=all_in,
             storage_hourly=storage,
+            parked_storage_hourly=(self.parked_storage_hourly if self.parked_storage_per_gb_hourly is None
+                                   else self.parked_storage_per_gb_hourly * billed),
             # A fixed price has no floor apart from itself.
             min_bid_hourly=self.min_bid_hourly if self.interruptible else all_in,
         )
@@ -287,6 +340,19 @@ class InstanceSpec:
     ports: tuple[int, ...] = ()
     #: Only where `capabilities.volumes` is set (D116).
     volume: Optional[VolumeSpec] = None
+    #: The least CUDA version the machine's driver must run, `major.minor` (D301): a provider that
+    #: places a machine by CUDA version holds the create to it (RunPod's `gpu.minCudaVersion`); one
+    #: whose offers are single machines with their driver reported was chosen by that driver already.
+    min_cuda_version: Optional[str] = None
+    #: The least memory of the machine's own, in GB (D301): a provider that places a machine by its
+    #: memory holds the create to it (RunPod's `gpu.minRamPerGpu`, per card); one whose offers are
+    #: single machines with their memory reported was chosen by it already. 0: no floor.
+    min_ram_gb: float = 0.0
+    #: Of `disk_gb`, what the machine's agent installs outside the models directory — its engine's
+    #: environment (D300). A provider that splits the disk into a part a stop wipes and a kept
+    #: volume gives the former at least this and room for the image beside it, raising the total
+    #: where it must; one with a single disk has it counted in `disk_gb` already. 0: nothing.
+    install_disk_gb: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -407,6 +473,23 @@ class OfferQuery:
     #: substring match — and machines the operator listed to avoid.
     exclude_hardware: tuple[str, ...] = ()
     avoid_machines: tuple[str, ...] = ()
+    #: The most cards a machine may have (D301): one, for an engine that runs on one card.
+    max_gpus: Optional[int] = None
+    #: Whole cards only (D301): a provider that lists slices of cards leaves them out.
+    whole_cards: bool = False
+    #: The least compute capability, `major.minor` (D301): a provider that knows its cards' leaves
+    #: out those below it and those it does not know, which the pool would refuse.
+    min_compute_capability: Optional[str] = None
+    #: The least CUDA version the machine's driver must run, `major.minor` (D301). A provider that
+    #: places a machine by CUDA version scopes its offers to what it would place at this version or
+    #: later, and says so in each offer's `cuda_version`: without it, such an offer says nothing of
+    #: its driver and is refused. One that reports each machine's driver leaves it to the pool, which
+    #: judges the driver.
+    min_cuda_version: Optional[str] = None
+    #: The least machine memory in GB (D301). A provider that places a machine by its memory scopes
+    #: its offers to it and says so in each offer's `ram_gb`; one that reports each machine's leaves
+    #: out those below it. An offer that says no memory is refused where this is set.
+    min_ram_gb: float = 0.0
 
 
 @runtime_checkable

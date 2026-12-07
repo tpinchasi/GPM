@@ -16,7 +16,15 @@ import re
 import statistics
 from typing import Any, Optional, Sequence
 
-from .config import BiddingConfig, EngineImage, OfferPolicy, ScaleConfig, TeardownConfig
+from .config import (
+    CUDA_DRIVER_FLOORS,
+    BiddingConfig,
+    EngineImage,
+    OfferPolicy,
+    ScaleConfig,
+    TeardownConfig,
+    cuda_major,
+)
 from .providers.base import Offer
 
 
@@ -449,6 +457,27 @@ def image_for(offer: Offer, images: Sequence[EngineImage]) -> Optional[EngineIma
     return None
 
 
+def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
+    """Why this machine is not known to run CUDA `least`, in fixed words, or None (D301).
+
+    A driver the offer reports is held to the least driver of that CUDA major — NVIDIA's own
+    minor-version rule, the floor the agent's sets carry. A machine whose driver is not reported is
+    held to the CUDA version its offer says it runs. One that says neither is refused, as an unknown
+    driver is (D81): a card whose driver is older than its libraries sits idle at its price.
+    """
+    floor = CUDA_DRIVER_FLOORS[cuda_major(least)]
+    below = driver_below(offer.driver_version, floor)
+    if below is True:
+        return f"driver {offer.driver_version} runs no CUDA {least}, which needs {floor} or later"
+    if below is False:
+        return None
+    if offer.cuda_version is not None:
+        if driver_below(offer.cuda_version, least) is False:
+            return None
+        return f"this machine runs CUDA {offer.cuda_version}, below the {least} required"
+    return f"this machine says neither its driver nor the CUDA it runs, and CUDA {least} is required"
+
+
 def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0) -> list[str]:
     """Hard filters. **Never relaxed unattended** — an empty result means stay paused."""
     # Each reason is "<filter>: <what happened>". The filter name is stable, so the console
@@ -503,6 +532,57 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
             reasons.append(
                 f"driver: this machine does not say, and {policy.min_driver_version} is required"
             )
+    if policy.accelerators is not None:
+        # The platform the engine's libraries are built for (D301): another maker's card runs none
+        # of them, and one whose maker the provider does not say is not guessed. Said by the list
+        # applied — the operator's, or narrowed to the engine's — never as the engine's own.
+        applied = policy.accelerators
+        allowed = applied[0] if len(applied) == 1 else f"one of {', '.join(applied)}"
+        if not applied:
+            reasons.append("accelerator: none is allowed — the search's accelerators share none with the "
+                           "engine's platforms")
+        elif offer.accelerator is None:
+            reasons.append(
+                f"accelerator: this machine does not say who made its cards, and {allowed} is required"
+            )
+        elif offer.accelerator not in applied:
+            reasons.append(f"accelerator: {offer.accelerator}, not {allowed}")
+    if policy.min_cuda_version is not None:
+        refused = _cuda_refusal(offer, policy.min_cuda_version)
+        if refused:
+            reasons.append(f"cuda: {refused}")
+    if policy.min_compute_capability is not None:
+        # Unknown is refused as an unknown driver is (D81): a card below the floor has no kernels in
+        # the engine's libraries, and the agent refuses it only after the machine bills.
+        if offer.compute_capability is None:
+            reasons.append(
+                f"compute capability: this card does not say its compute capability, and "
+                f"{policy.min_compute_capability} is required"
+            )
+        elif driver_below(offer.compute_capability, policy.min_compute_capability) is not False:
+            reasons.append(
+                f"compute capability: {offer.compute_capability} below the {policy.min_compute_capability} "
+                "the engine's builds need"
+            )
+    if policy.whole_cards and offer.card_slice:
+        reasons.append(
+            "cards: a slice of a card (MIG), and the engine runs on a whole one — its memory read on "
+            "a slice is not known to be the slice's"
+        )
+    if policy.max_gpus is not None and offer.gpus > policy.max_gpus:
+        reasons.append(
+            f"cards: {offer.gpus}, more than the {policy.max_gpus} the engine runs on — the rest would be "
+            "paid for and never used"
+        )
+    if policy.min_ram_gb:
+        # Unknown is refused: a clip's frames are held in the machine's memory beside the card, and
+        # the server refuses a clip that does not fit only after the machine bills.
+        if offer.ram_gb is None:
+            reasons.append(
+                f"machine memory: this machine does not say its memory, and {policy.min_ram_gb:g}GB is required"
+            )
+        elif offer.ram_gb < policy.min_ram_gb:
+            reasons.append(f"machine memory: {offer.ram_gb:g}GB, below the {policy.min_ram_gb:g}GB minimum")
     if policy.verified_only and not offer.verified:
         reasons.append("verification: the provider has not verified this machine")
     if offer.machine_id in policy.avoid_machines:

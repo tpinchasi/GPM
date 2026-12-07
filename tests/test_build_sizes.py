@@ -33,6 +33,7 @@ from gpm_server.directory import (
     HUB_SIZE,
     OLLAMA_TAGS,
     Directory,
+    build_memory_bytes,
     build_memory_gb,
     build_sizes_gb,
     record_measurements,
@@ -386,7 +387,7 @@ def test_the_line_is_ollamas_alone_and_the_pools_copy_of_it_is_the_agents(tmp_pa
     db = Database(tmp_path / "gpm.sqlite3")
     pytorch = engine_report(disk=30_000_000_000, memory=12_000_000_000)  # a float32 file loaded in bfloat16
     pytorch["name"] = "pytorch"
-    record_measurements(db, pytorch, "mac")
+    record_measurements(db, pytorch, "mac", "macos-aarch64-mps")
     assert db.query("SELECT memory_gb FROM build_measurements")[0]["memory_gb"] == 12.0
 
 
@@ -435,3 +436,100 @@ def test_any_failure_waits_its_hours(sites, monkeypatch):
 def test_nothing_is_started_once_closed(sites):
     sites.loop.run(sites.directory.aclose())
     assert sites.directory.maybe_look_up_sizes() is False
+
+
+# --- figures kept per platform (D299) ---
+
+#: `build_measurements` as every release before D299 made it: no platform, keyed by build and digest.
+OLD_TABLE = """CREATE TABLE build_measurements (engine TEXT NOT NULL, tag TEXT NOT NULL, digest TEXT NOT NULL,
+    disk_gb REAL, memory_gb REAL, context INTEGER, host_id TEXT, measured_at REAL NOT NULL,
+    PRIMARY KEY (engine, tag, digest))"""
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def pytorch_report(memory: int, digest: str = COMMIT) -> dict:
+    return {"name": "pytorch", "answers": True,
+            "models_on_disk": [{"tag": "drawer", "size_bytes": 6_500_000_000, "digest": digest}],
+            "models_loaded_sizes": [{"tag": "drawer", "digest": digest, "size_bytes": memory}]}
+
+
+def a_file_from_before(path, *rows):
+    """A pool's file as the release before made it: every other table as now, this one keyed without
+    a platform."""
+    import sqlite3
+
+    Database(path)
+    old = sqlite3.connect(path)
+    old.execute("DROP TABLE build_measurements")
+    old.execute(OLD_TABLE)
+    for row in rows:
+        old.execute("INSERT INTO build_measurements VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
+    old.commit()
+    old.close()
+    path.chmod(0o600)
+
+
+def test_a_file_from_before_keeps_its_pytorch_rows_files_size_and_drops_their_figures(tmp_path):
+    """Where an old `pytorch` figure was measured cannot be told — the Linux agent shipped before the
+    key had a platform, and the old key kept the largest any host reported — so the figure is dropped,
+    and each build sized by its estimate until it is measured again; its files' size, the same
+    everywhere, is kept and still sizes the disk. Other engines' rows are kept whole."""
+    path = tmp_path / "gpm.sqlite3"
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, 1024, "mac", 1.0),
+                       ("pytorch", "sizeless", COMMIT, None, 4.0, None, "mac", 1.0),
+                       ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
+
+    db = Database(path)
+    rows = {row["tag"]: dict(row) for row in db.query("SELECT * FROM build_measurements")}
+    assert set(rows) == {"drawer", BIG}, "a pytorch row with neither a size nor a figure it may keep goes"
+    kept = rows["drawer"]
+    assert (kept["platform"], kept["disk_gb"], kept["memory_gb"], kept["context"]) == ("", 6.5, None, None)
+    assert rows[BIG]["platform"] == "", "an engine whose figures are not kept apart has no platform"
+    assert (rows[BIG]["memory_gb"], rows[BIG]["disk_gb"], rows[BIG]["context"]) == (22.4, 19.9, 8192)
+    assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}, "read as before, wherever sized"
+    for platform in ("linux-x86_64-cuda", "macos-aarch64-mps", None):
+        assert build_memory_gb(db, {"drawing": "drawer"}, platform) == {"drawing": None}, "no figure, anywhere"
+        assert build_memory_bytes(db, "pytorch", "drawer", COMMIT, None, platform) is None, "nor a stored size"
+    assert build_sizes_gb(db, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files' size sizes the disk"
+    # Opened again — by the other process, or after a restart — nothing changes.
+    again = Database(path)
+    assert len(again.query("SELECT * FROM build_measurements")) == 2
+    # Measured again, each platform's figure is a row of its own under the new key, read before the
+    # size-only row, which no measurement writes over.
+    assert record_measurements(again, pytorch_report(7_100_000_000), "rented-2", "linux-x86_64-cuda") == 1
+    assert record_measurements(again, pytorch_report(8_200_000_000), "mac", "macos-aarch64-mps") == 1
+    assert build_memory_gb(again, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": 7.1}
+    assert build_memory_gb(again, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
+    assert build_memory_bytes(again, "pytorch", "drawer", COMMIT, None, "linux-x86_64-cuda") == 7_100_000_000
+    assert len(again.query("SELECT * FROM build_measurements WHERE platform = ''")) == 2
+
+
+def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
+    import threading
+
+    path = tmp_path / "gpm.sqlite3"
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0),
+                       ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
+    opened, failed = [], []
+
+    def open_it():
+        try:
+            opened.append(Database(path))
+        except Exception as exc:  # noqa: BLE001 — what the test reports
+            failed.append(exc)
+
+    threads = [threading.Thread(target=open_it) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not failed and len(opened) == 4
+    rows = opened[0].query("SELECT engine, platform, memory_gb FROM build_measurements ORDER BY engine")
+    assert [tuple(r) for r in rows] == [("ollama", "", 22.4), ("pytorch", "", None)]
+
+
+def test_ollamas_figures_are_not_kept_per_platform(tmp_path):
+    db = Database(tmp_path / "gpm.sqlite3")
+    record_measurements(db, engine_report(), "laptop", "macos-aarch64-mps")
+    assert db.query("SELECT platform FROM build_measurements")[0]["platform"] == ""
+    assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}

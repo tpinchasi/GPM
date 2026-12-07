@@ -1111,6 +1111,15 @@ def test_the_preview_says_what_is_saved_so_the_form_is_the_pools_own(console):
 # --- how capacity is decided, edited where renting is watched (D74) ---
 
 
+def test_a_next_host_that_cannot_be_sized_is_said_on_the_market_screen():
+    """D301: where the preview says the next host cannot be sized, the market screen says nothing is
+    rented and why — whatever the minimums, so before the note that shows only when they were raised."""
+    source = (STATIC / "app.js").read_text()
+    note = source.split("function nextHostNote(")[1].split("\nfunction ")[0]
+    assert "if (next.cannot_size)" in note and "`Nothing is rented: ${next.cannot_size}.`" in note
+    assert note.index("next.cannot_size") < note.index("if (onlyWhenRaised && !raised) return null;")
+
+
 def test_the_allocation_panel_is_built_from_what_the_pool_reports():
     """Like the offer search before it, the fields are the pool's own values — never a copy in
     the page that can drift from the file."""

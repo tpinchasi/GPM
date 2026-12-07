@@ -4191,6 +4191,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   const next = market.next_host;
   if (!next || !next.needs) return null;
   const { searched, typed, needs } = next;
+  // A next host whose builds cannot be sized is not rented (D301): said whatever the minimums.
+  if (next.cannot_size) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.cannot_size}.`);
+  }
   const raised = searched.min_gpu_memory_gb > typed.min_gpu_memory_gb || searched.min_disk_gb > typed.min_disk_gb
     || (searched.gpus_multiple_of || 1) > (typed.gpus_multiple_of || 1);
   if (onlyWhenRaised && !raised) return null;
