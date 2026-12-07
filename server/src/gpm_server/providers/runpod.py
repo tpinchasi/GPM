@@ -439,6 +439,8 @@ class RunPodProvider:
         """
         if not query.on_demand:
             return []  # nothing here can be bid for
+        if query.accelerators is not None and not query.accelerators:
+            return []  # no cards' platform is allowed (D303): nothing could pass, so nothing is asked
         gpus = max(1, int(query.min_gpus))
         if query.max_gpus is not None and gpus > query.max_gpus:
             return []
@@ -541,6 +543,10 @@ class RunPodProvider:
             return None
         # Who made the cards, as the catalog says (`manufacturer`): `UNKNOWN` is not guessed.
         accelerator = accelerator_of(row.get("manufacturer"))
+        if query.accelerators is not None and accelerator not in query.accelerators:
+            # Another maker's cards, or a type whose maker the catalog does not say (D303): the
+            # pool would refuse it, so it is not offered.
+            return None
         cuda = None
         if query.min_cuda_version is not None:
             # CUDA runs on NVIDIA's cards alone: another maker's — or one unknown — is never one,

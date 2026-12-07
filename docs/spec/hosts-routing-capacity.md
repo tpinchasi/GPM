@@ -623,6 +623,17 @@ Capabilities are settled by the cheapest available evidence, in order, and the s
 | 3 | Inspected over an existing SSH connection, or locally | `tunnel` hosts, `local` | yes |
 | 4 | **Behavioural probe** — try the preferred variant with a short generation and a schema-constrained call; on success record the capability, on failure record its absence and never retry. Re-examined only when the engine version or host identity changes, or on operator request | hosts reachable only over `http` / `https` and still unknown | **post-v1** |
 
+**A rented host's accelerator platform is its offer's** (D303): `cuda` where the offer said
+NVIDIA's cards, `rocm` where it said AMD's — the offer the machine was bid on, fixed at the rent
+and kept with the host — and never a label typed for every rented machine alike. Its other labels are
+`rented.capabilities`, less any platform label there, which narrows the search instead
+(supervisor §6.1). The builds a rented host is given, the tags it must hold, its published
+capabilities and a capacity profile's `capability` all read that one set, so a build requiring
+`cuda` resolves on a rented machine whose offer said so, and its runtime class (§4.3) is
+`cuda-<engine>` where the catalog types none. A host rented before its platform was recorded
+keeps `rented.capabilities` exactly as typed — the builds it was rented with, and the runtime
+class it had — until it is replaced.
+
 Hosts the pool rents are **never probed by download**: pulling a multi-gigabyte variant onto a
 host that bills per gigabyte, to learn something the offer already stated, is pure cost. An
 unknown capability never blocks a request — the host serves its no-requirements variant.

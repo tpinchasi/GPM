@@ -886,17 +886,23 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
         rented = []
         if fleet is not None:
-            rented_variants = variants_for_host(
-                fleet.rented_models,
-                supervisor.config.catalog,
-                frozenset(fleet.rented.capabilities),
-                supervisor.config.rented_engine(),
-            )
+            shared_variants: dict[frozenset[str], dict] = {}
+
+            def rented_variants(capabilities: frozenset[str]) -> dict:
+                # The shared set on a machine of the pool's engine, by what the machine has (D303).
+                if capabilities not in shared_variants:
+                    shared_variants[capabilities] = variants_for_host(
+                        fleet.rented_models, supervisor.config.catalog, capabilities, supervisor.config.rented_engine())
+                return shared_variants[capabilities]
+
             for host in fleet.hosts.values():
                 counter = counters.get(host.host_id)
+                # Its own capabilities: its platform is its offer's, never the configuration's (D303).
+                has = fleet.capabilities_of(host)
                 rented.append(
                     {
                         "host_id": host.host_id,
+                        "capabilities": sorted(has),
                         "state": host.state,
                         "resident": sorted(getattr(host, "resident", frozenset())),
                         # The pool built this host and pinned the set on it; a loaded tag is
@@ -907,12 +913,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             # serves those, whether or not the shared set names them.
                             _pinned(
                                 variants_for_host(list(host.builds), supervisor.config.catalog,
-                                                  frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)
-                                if host.builds else (rented_variants if fleet.engine_of(host).name
-                                                      == supervisor.config.rented_engine() else {
+                                                  has, fleet.engine_of(host).name)
+                                if host.builds else (rented_variants(has) if fleet.engine_of(host).name
+                                                     == supervisor.config.rented_engine() else {
                                     model: group for model, group in variants_for_host(
                                         list(host.models) or fleet.rented_models, supervisor.config.catalog,
-                                        frozenset(fleet.rented.capabilities), fleet.engine_of(host).name).items()
+                                        has, fleet.engine_of(host).name).items()
                                     if group}),
                                 host.builds),
                             getattr(host, "resident", frozenset()),
@@ -1094,7 +1100,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "profiles": _profiles_view(),
                     # Every variant a profile can pick from, a model and its variant together.
                     "pool_variants": _pool_variants(),
-                    "rented_capabilities": list(supervisor.config.rented.capabilities) if supervisor.config.rented else [],
+                    # What a rented machine has, as its builds are resolved (D303): the list typed in
+                    # the file but for any platform in it, and the platform its engine's machines
+                    # are searched for — what the profile editor offers builds by.
+                    "rented_capabilities": sorted(supervisor.config.rented_capabilities()) if supervisor.config.rented else [],
                     "rent_profiles": list(supervisor.config.rented.rent_profiles) if supervisor.config.rented else [],
                     "engine_start": supervisor.config.rented.engine_start if supervisor.config.rented else None,
                     "image": supervisor.config.rented_image() if supervisor.config.rented else None,

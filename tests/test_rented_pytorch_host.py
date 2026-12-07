@@ -19,6 +19,7 @@ from fakes.harness import EngineSpec, pool_harness
 from gpm_server.config import CUDA_DRIVER_FLOORS, OfferPolicy, PoolConfig
 from gpm_server.db import Database
 from gpm_server.directory import record_measurements
+from gpm_server.engines.ollama import OllamaEngine
 from gpm_server.engines.trained import PytorchEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, default_offer
@@ -139,7 +140,7 @@ def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fle
     assert reject_reasons(card("any"), fleet.next_host_policy(other))[0].startswith("accelerator: none is allowed")
 
 
-def test_another_engines_search_is_left_as_it_was(make_fleet):
+def test_another_engines_search_takes_none_of_the_one_card_floors(make_fleet):
     cfg = PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
         "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
@@ -148,8 +149,11 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     })
     policy = make_fleet(cfg, []).next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb,
-            policy.accelerators, policy.whole_cards) == (None, None, None, 0, None, False)
-    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [], "another engine's search is unchanged"
+            policy.whole_cards) == (None, None, None, 0, False)
+    # The cards' maker is every engine's (D303): its image is NVIDIA's, so another's card is refused
+    # for it too — this once passed, and the machine billed for an engine that could not use it.
+    assert policy.accelerators == ["cuda"]
+    assert reject_reasons(card("amd", accelerator="rocm"), policy) == ["accelerator: rocm, not cuda"]
 
 
 @pytest.mark.parametrize(("offer", "filter_name"), [
@@ -200,13 +204,17 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
         config(search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}})
     assert config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm", "cuda"]})
-    # An engine that says no platform of its own takes the operator's list as it is.
-    PoolConfig.model_validate({
-        "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
-        "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
-        "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
-            "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
-    })
+    # Every engine says a platform (D303), so none takes the operator's list as it is: this file
+    # once loaded, and searched for AMD's cards for an image built for NVIDIA's.
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the ollama engine "
+                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
+            "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
+                "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
+        })
 
 
 def workloads_only_drawing(*accelerators):
@@ -252,11 +260,24 @@ def rented_side_by_side(rent):
 
 @pytest.mark.parametrize("build", [rented_side_by_side(("chat", "draw")), rented_side_by_side(("draw", "chat")),
                                    workloads_only_drawing, the_lease_engine_beside_its_profiles])
-def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build):
-    """Several engines rented at once, the one on CUDA alone named whichever comes first; and a
-    profile no shared machine is rented as, which a workload still rents under the same search."""
+def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build, monkeypatch):
+    """Several engines rented at once, each named by the list that leaves it no platform whichever
+    comes first; and a profile no shared machine is rented as, which a workload still rents under
+    the same search. Every engine says a platform (D303), so the one beside pytorch stands here
+    for an engine built for AMD's cards: a list either of them cannot pass is refused for it."""
+    monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
                                          r"runs only on \['cuda'\]"):
+        build("rocm")
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['cuda'\], and the ollama engine "
+                                         r"runs only on \['rocm'\]"):
+        build("cuda")
+    assert build("rocm", "cuda")
+    # As the engines are — every one on NVIDIA's cards — the list that names AMD's alone is
+    # refused for whichever is checked first, and one naming NVIDIA's loads.
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the (pytorch|ollama) "
+                                         r"engine runs only on \['cuda'\]"):
         build("rocm")
     assert build("cuda") and build("rocm", "cuda")
 

@@ -866,3 +866,43 @@ async def test_an_offer_says_the_platform_its_cards_run_by_the_maker_it_names():
         assert offer.accelerator == platform, said
     (unsaid,) = await provider(market()).search_offers(OfferQuery())
     assert unsaid.accelerator is None, "RTX 4090 in its name, and still not guessed"
+
+
+def listings(seen):
+    """A handler recording every search's body, answering a bid listing with one NVIDIA offer."""
+
+    def handler(request):
+        body = json.loads(request.read())
+        seen.append(body)
+        return httpx.Response(200, json={"offers": [{**OFFER, "gpu_arch": "nvidia"}] if body["type"] == "bid" else [ON_DEMAND]})
+
+    return handler
+
+
+async def test_a_search_for_one_makers_cards_asks_the_market_for_that_maker_alone():
+    """D303: every row a search returns is spent from the day's quota, so the cards' maker is asked
+    of the market by `gpu_arch` — the field an offer's platform is read from, so nothing the pool
+    would take is left out. A search that names no platform asks for none."""
+    seen = []
+    (offer,) = await provider(listings(seen)).search_offers(OfferQuery(accelerators=("cuda",)))
+    assert seen[0]["type"] == "bid" and seen[0]["gpu_arch"] == {"in": ["nvidia"]}
+    assert offer.accelerator == "cuda"
+    seen.clear()
+    await provider(listings(seen)).search_offers(OfferQuery(accelerators=("cuda", "rocm")))
+    assert seen[0]["gpu_arch"] == {"in": ["nvidia", "amd"]}
+    seen.clear()
+    await provider(listings(seen)).search_offers(OfferQuery())
+    assert "gpu_arch" not in seen[0], "the search for a machine already held is not narrowed"
+
+
+async def test_both_listings_are_asked_for_the_maker():
+    seen = []
+    await provider(listings(seen)).search_offers(OfferQuery(accelerators=("cuda",), interruptible=False, on_demand=True))
+    assert [(b["type"], b.get("gpu_arch")) for b in seen] == [("on-demand", {"in": ["nvidia"]})]
+
+
+async def test_a_search_no_cards_platform_could_pass_asks_nothing():
+    """D303: an empty list allows no platform. Nothing could pass, so no row is bought to refuse."""
+    seen = []
+    assert await provider(listings(seen)).search_offers(OfferQuery(accelerators=())) == []
+    assert seen == []

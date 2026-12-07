@@ -13,16 +13,16 @@ from typing import Any, Iterable, Optional
 
 import httpx
 
-from ..config import AgentConfig
+#: The capabilities a machine's hardware decides (`config.PLATFORM_CAPABILITIES`, one list for a
+#: configured host's agent and a rented host's offer, D303). Anything else in a host's list (a
+#: precision a card supports, say) is the operator's statement, and the agent has no opinion on it.
+from ..config import PLATFORM_CAPABILITIES, AgentConfig
 from ..engines import INPUTS
 from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound
 
 PROTOCOL = "1"
 #: Short on purpose: an agent that does not answer must not stretch the control pass.
 _TIMEOUT = httpx.Timeout(connect=2.0, read=4.0, write=4.0, pool=2.0)
-#: The capabilities a machine's hardware decides. Anything else in a host's list (a precision
-#: a card supports, say) is the operator's statement, and the agent has no opinion on it.
-PLATFORM_CAPABILITIES = frozenset({"apple-silicon", "cuda", "rocm"})
 
 
 @dataclasses.dataclass(frozen=True)

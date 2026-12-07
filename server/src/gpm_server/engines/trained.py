@@ -163,6 +163,10 @@ class OnnxEngine(TrainedModelEngine):
     image_words: ClassVar[tuple[str, ...]] = ("python", "onnx")
     #: The host's agent installs what runs this engine — on a rented machine too.
     installed_by_agent: ClassVar[bool] = True
+    #: The accelerator platforms a rented machine's cards may run (D303): the agent's locked sets
+    #: are CUDA's or the processor's, so on another maker's card it would install the processor's
+    #: and serve from the processor at the card's price.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: A `.onnx` file in a hub repository — at its root or in its folders, up to 8 deep (D205) —
     #: or a file uploaded to the pool (D182).
     build_tag: ClassVar[re.Pattern[str]] = re.compile(
@@ -217,6 +221,11 @@ class ContainerEngine(TrainedModelEngine):
     #: One image per machine, published at the agent's engine port: several images are several
     #: hosts, as for whisper.cpp (D180).
     serves_one_model: ClassVar[bool] = True
+    #: The accelerator platforms a rented machine's cards may run (D303). The image is the
+    #: operator's own and could be built for either maker's cards; until a build can say which,
+    #: it is taken to be for NVIDIA's, as every rented machine was taken to have (D147) — so a
+    #: build that requires `rocm` has no rented machine yet, refused when the file loads.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: An image by digest only — a registry path and `@sha256:` — never a tag that can move.
     build_tag: ClassVar[re.Pattern[str]] = re.compile(
         r"^(?!.*\.\.)[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?::[0-9]{1,5})?"
@@ -271,8 +280,8 @@ class PytorchEngine(TrainedModelEngine):
     min_cuda_version: ClassVar[str] = "13.0"
     min_compute_capability: ClassVar[str] = "7.5"
     bfloat16_compute_capability: ClassVar[str] = "8.0"
-    #: The accelerator platforms a rented machine's cards may run for its builds (D301): its Linux
-    #: sets are built for CUDA alone (D294). An engine that says none is rented on any card.
+    #: The accelerator platforms a rented machine's cards may run for its builds (D301, D303): its
+    #: Linux sets are built for CUDA alone (D294).
     accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: On a rented machine its agent fetches builds into the pool's models directory — the disk the
     #: machine was sized for, a provider's kept volume where it has one — not its own default (D301).

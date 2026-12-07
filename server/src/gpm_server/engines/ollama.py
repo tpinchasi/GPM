@@ -44,6 +44,10 @@ class OllamaEngine:
     image_words: ClassVar[tuple[str, ...]] = ("ollama",)
     #: The image a rented host starts from when the configuration names none. Pinned (T10).
     default_image: ClassVar[str] = "ollama/ollama:0.40.15"
+    #: The accelerator platforms a rented machine's cards may run (D303): the image above and the
+    #: release line the pool follows (D177) are the ones rented machines have run on NVIDIA's
+    #: cards (D147) — an image of Ollama for AMD's is one the pool neither ships nor follows yet.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     loads_by_restart: ClassVar[bool] = False
     #: Ollama's start takes no named options, and its builds are its own library's names.
     options: ClassVar[dict[str, EngineOption]] = {}

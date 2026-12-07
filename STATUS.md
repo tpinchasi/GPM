@@ -31,6 +31,12 @@ as a job #168, the `text-to-video` task #173); Models on this machine (D260, #17
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
+**AMD support, stage 1 built against fakes** (2026-12-07; branch `feat/rented-maker-match`, main
+merged into it after renting (#204) and again after the AMD card facts (#205, at 2b89732),
+committed locally, **not pushed**; **D303**, gpm-server **0.108.0**): a machine is rented only where its offer says its
+cards are the maker's its engine's image is built for — every engine, every image path — and a
+rented host's platform is its offer's. Nothing AMD is rented yet (below).
+
 **In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
 
 | Branch | What | Decisions |
@@ -58,6 +64,50 @@ balance is counted down from (a typed balance can be older than the retention).
   since 0.37.4.
 
 ## Next actions, in order
+
+- **AMD (ROCm) support, stage 1: the cards' maker is matched for every engine rented today** (D303,
+  built 2026-12-07 against fakes and the recorded catalogs; the owner: "we need to support AMD all
+  across. If AMD is supported, do we still have a gap; if so, close it"). The gap was that only a
+  `pytorch` machine was held to NVIDIA's cards (D301): Ollama, vLLM, `onnx` and `container` machines
+  were searched for with no maker, so RunPod's AMD type (in stock, on demand) could be rented and a
+  CUDA image started on it. Now every engine class says the platforms its rented image runs on
+  (`accelerators`; each `("cuda",)`, and `cuda` for a plug-in that says none), every search for a
+  new machine names one, an offer of another maker or of none is refused in D301's fixed words
+  (*accelerator: rocm, not cuda*), and the image choice refuses it again. D301's refusal at load
+  of an `offer_policy.accelerators` (or a search profile's) that leaves an engine no platform now
+  holds for every engine — a file whose list is `[rocm]` no longer loads for an Ollama, vLLM,
+  `onnx` or `container` pool, where D301 let it load — and a list sent with a preview request
+  (`POST /pool/market/preview`; the renting screen's form carries none), which that check never
+  sees, asks no market: with today's engines that refusal before the market is a backstop
+  nothing a loaded file reaches. `OfferQuery.accelerators` lets a provider leave the others out
+  (Vast by `gpu_arch`, RunPod and Verda in code). A rented host's capabilities are
+  `rented.capabilities` less any platform, plus its offer's, fixed at the rent (`platform` in its
+  record) — so a machine rented from here on has the by-platform runtime class `cuda-<engine>`
+  where it was `unknown-<engine>`; a host alive across the upgrade keeps the builds it has. No
+  schema change, nothing on the request path.
+  **Numbered at the merge of main into the branch** (2026-12-07, after renting merged as #204):
+  this is **D303** and gpm-server **0.108.0**; D302, gpm-agent 0.58.0 and gpm-server 0.107.0 are
+  the AMD card facts', merged first (#205) and merged into this branch at 2b89732. The two do not
+  meet in code: D302's platform is the one a configured host's agent finds (`platform_of`,
+  `platform_found`), this one a rented host's offer's (`RentedHost.platform`) — a rented
+  machine's agent may now list an AMD card beside its NVIDIA ones (a processor's graphics), and
+  the pool still resolves its builds by its offer and counts its `cuda` cards alone. The renting
+  decisions it amends are main's D299–D301 (numbered 296 to 298 when the
+  branch was written). **Vast, checked** (read-only searches by the main session, 2026-12-07,
+  through this branch's `VastProvider`; nothing rented): `gpu_arch: {"in": ["nvidia"]}` is
+  accepted, and at the floors Ollama machines are searched at (8 GB, 40 GB of disk; on demand and
+  interruptible) and vLLM's (24 GB, 60 GB; on demand), unverified machines included, 64 rows
+  each, 192 of 192 rows said `gpu_arch: nvidia` with no condition asked and the same counts came
+  back with it — no NVIDIA machine is passed over (decisions, Verified facts). A search for
+  `gpu_arch` `amd` answered 0 rows: Vast lists no AMD machine today or names them otherwise,
+  unverified, for the stage that first rents one. The tests still hold no recorded Vast catalog.
+  **Later stages, each on the owner's word**: an image and a container build saying a
+  platform of their own (`accelerator:` on an image entry; a build's `requires: [rocm]` choosing the
+  search); an image track per maker (`ollama/ollama:X.Y.Z-rocm`, vLLM's ROCm line) and a driver
+  floor per maker (Vast's `driver_version` is the maker's own numbering); the engines on an AMD card,
+  whose facts the agent gives since D302, read on no real card yet
+  (D152's card check, per-card sizing that counts only `cuda` cards today); RunPod's create for an
+  AMD type, never called.
 
 - **AMD cards, first stage — the facts (D302; gpm-agent 0.58.0, gpm-server 0.107.0): built against
   fakes** (2026-12-07), on branch `feat/amd-card-facts`, committed locally, **not pushed**, with
@@ -489,6 +539,28 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
+- **D303, the cards' maker matched for every rented engine** (asked 2026-12-07, with the build):
+  (a) a rented host's by-platform runtime class becomes `cuda-<engine>` where it was
+  `unknown-<engine>` — an app pinning `X-GPM-Runtime-Class: unknown-vllm` for a rented host must
+  change its pin; the alternative keeps the old name by leaving the offer's platform out of what
+  builds resolve against, which is the gap in another place. (b) A plug-in engine that says no
+  `accelerators` is taken to run on `cuda` — or it rents nothing until it says. (c) An operator's
+  own image built for AMD's cards has no rented machine until an image can say its platform — the
+  next stage, or now. (d) Vast's source filter (`gpu_arch` as `in`) stays: checked live on
+  2026-12-07, accepted, and every row seen says its maker — without it the day's search quota is
+  spent on rows the pool refuses, and they show in the rejected counts. (e)
+  `rented.capabilities: [rocm]` is refused at load for today's engines (none runs on it) rather than
+  loading and renting nothing. (f) A host alive across the upgrade keeps the builds it was rented
+  with (its record names no platform) — or every host is resolved by its offer at once, one rule,
+  at the price of a ready host re-preparing where the file typed no `cuda` and the catalog lists a
+  build requiring it first. (g) Raised by the merge with D301 (2026-12-07): D301 let an
+  `offer_policy.accelerators` of `[rocm]` load for an engine that said no platform (Ollama, vLLM,
+  `onnx`, `container`) and took the list as it was; with every engine saying one, that file is now
+  refused at load, in D301's words — or it loads and the pool rents nothing, saying why before
+  any market is asked, which is how this was first built. As D301's check does, it holds whether
+  or not renting is set up (D172): a pool that names no `rented.engine` and is not set up is
+  refused for `[rocm]` naming `vllm`, the default it never wrote — or the check waits for
+  set-up, as the one on `rented.capabilities` does, which would loosen D301's for `pytorch`.
 - **AMD cards in the facts (D302, asked 2026-12-07)** — three choices made in the build, kept as
   built when the branch was prepared for merging and stated in D302; the owner may reverse any.
   (1) **A processor's own AMD graphics is listed as a card**, so outside a
@@ -563,6 +635,11 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D303 (the cards' maker matched for every rented engine):** tested against the fake provider and
+  the recorded RunPod and Verda catalogs; Vast's `gpu_arch` condition and its rows' maker checked
+  by read-only searches on 2026-12-07 (above; nothing rented). Not seen: an AMD row on Vast, so
+  the value Vast names AMD's cards by is unverified. Never started: any shipped engine's image on an
+  AMD card — the reason each says `cuda` alone.
 - **D302 (AMD cards in the agent's facts):** tested only against made-up kernel files and made-up
   `amd-smi` and `rocm-smi` output, written from the kernel's and AMD's documentation and the tools'
   source; no machine with an AMD card was at hand. First run: `gpm-agent`'s facts on any Linux
@@ -733,6 +810,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-07 | **AMD support, stage 1 built against fakes: the cards' maker matched for every rented engine** (D303, gpm-server 0.108.0; worktree branch `feat/rented-maker-match`, built on the renting branch at faee7c3 and merged with main at 4d79668 after renting landed as #204; committed locally, not pushed). The owner asked that AMD be supported all across and any gap that leaves be closed. The gap: only `pytorch` machines were held to NVIDIA's cards, so an AMD machine could be rented for Ollama, vLLM, `onnx` or `container` and a CUDA image started on it. Built: `accelerators` on every engine class (each `("cuda",)`), one platform named by every search for a new machine (`Fleet.accelerators_for` through `policy_for`), the refusal words in one function (`strategies.accelerator_refusal`), the image choice refusing again, a search no platform could pass asking no provider (`no_platform`), `OfferQuery.accelerators` (Vast `gpu_arch`, RunPod and Verda in code), and a rented host's capabilities from its offer, fixed at the rent (`RentedHost.platform`, `Fleet.capabilities_of`; a host rented before keeps `rented.capabilities` as typed). An independent review found that hosts alive across the upgrade would have switched builds, that the Vast half of the proof rests on 8 live rows and no recorded catalog, and that a two-platform engine could be searched for on one platform and sized for the other; the first and third are fixed, the second is said. Proved from the recorded catalogs that no NVIDIA machine loses its maker: RunPod 47 of 47 NVIDIA types say `cuda` (36 of 37 one-card offers; the other is the AMD type), Verda 6 of 6. Two existing tests changed: the pytorch one that asserted another engine's search names no maker, and the vLLM one that pinned `unknown-vllm`. Vast checked the same day by the main session's read-only searches: the `gpu_arch` condition accepted, 192 of 192 rows at the Ollama and vLLM floors `nvidia`, 0 rows for `amd` — the two Vast assumptions moved to the verified facts, the AMD value listed as unverified. **Main merged into the branch** (one merge commit; main at 4d79668: renting as D299–D301, gpm-server 0.106.0), and the branch numbered D303 and 0.108.0 (D302 and 0.107.0 are the AMD card-facts branch's); its references to the renting decisions renumbered on the lines it adds only. Where the two met, main's rules stand and this branch's extend them: the refusal's words are D301's (*accelerator: rocm, not cuda*), an empty list is refused by the policy itself, the offer's maker is kept beside the offer (`offer_beside`), and D301's refusal at load of a list that leaves an engine no platform now holds for every engine and against the platform searched for — so the refusal before the market is left for a list sent with a preview request and a build requiring another platform (a backstop: nothing a file that loads reaches it), is written once as `rent_refused`, and a profile it holds for is passed over as an unsized one is. Three of main's tests changed with it (the words; an Ollama pool with `accelerators: [rocm]`, which loaded and is now refused; the several-engines check, which named the pytorch engine because Ollama said nothing). **A second review's five items, one commit**: a test that a workload's build and the router's list of what rented hosts may hold are resolved as on the machine searched for (reverting `workload_build` to the capabilities typed had left every test green); the image choice refuses by the one platform searched for, in the search's words, where it checked against every platform the engine names; `rented.capabilities` is judged for every engine a machine may be rented for — `rented.engine`'s beside rented profiles and a profile only a workload rents as — as the searches are; the text says the platform searched for is the first in the engine's order among those `rented.capabilities` names; the specification quotes the refusal of an unsaid maker as the code says it. Each of the three code changes fails its test when reverted. **Main merged again** (one merge commit; main at 2b89732: the AMD card facts, D302, gpm-agent 0.58.0, gpm-server 0.107.0, #205): both sides kept in the decisions, the specification and this file, this branch's row above 0.107.0 in the changelog, the server left at 0.108.0; nothing of D302's meets the offer's platform in code. Only the related test files were run, four at a time, the full suite left to the main session. Left for later stages: an image's own platform, image tracks and driver floors per maker, the agent on AMD cards. |
 | 2026-12-07 | **AMD cards in the agent's facts built against fakes** (D302; gpm-agent 0.58.0, gpm-server 0.107.0; branch `feat/amd-card-facts`, committed locally, not pushed; `main` merged into it twice — at 22e55f9, where the memory of the cards read went into every engine's state file as the machine's, carried over and merged with `cards_read`, and at 4d79668 after renting for `pytorch` builds landed, D299–D301). The first stage of AMD support, at the owner's "all AMD cards, not only the data-center line": the facts list every AMD card the `amdgpu` driver holds and the agent was given — kind, name, memory and memory in use from the kernel's files, PCI address, device id, the packaged driver's version, the LLVM target — in PCI-address order, with `amd-smi` and `rocm-smi` asked only for the name and the target, their answer kept and parsed as another program's output. D289 (7) amended for cards of two makes (a flag for each make, `capabilities: null` where one make is unread beside another read, the supervisor never narrowing on such an answer), found necessary once a processor's AMD graphics is listed beside an NVIDIA card. `ROCR_*` added to the settings passed on to an engine (a fix). Reviewed independently twice. The first review's findings fixed (which devices count as a card on the bus, `rocm-smi`'s names by device id and revision, the cards a container was given, asking a silent tool less often, the older agent on a machine of two makes), one left as a named limit for the stage that runs engines on AMD (a processor's graphics makes a machine `rocm`). The second, on the merged branch, found no fault in the probe on 40,000 mutated tool outputs and odd trees of files, and four things fixed after it: a driver there with no card ever read is said `null`, not `false`, so an agent just upgraded is not taken for a driver removed; a whole answer of AMD's tools is kept for good and what was learned is not lost to a failed asking (up to an hour between askings, not five minutes); the hold's words name the way out for an AMD card left unused on purpose; the tests' stand-ins for `which` take its arguments. Left, and named: the supervisor started after an upgrade, the tools run within the facts call, a probe's output read without a limit. A third review found the pool's rule for a platform found before held only where the answer named none: it is now one rule for every answer — each platform judged on its own, given up only where its driver is said gone (D289 amended again) — and the note of a card read is copied to every engine's file at every look; a partition's render node below a platform device is a named limit, unverified. Nothing was rented and no pool or agent on the laptop was touched. |
 | 2026-12-07 | **S20 stage 3 built on `feat/agent-several-engines`** (local commits, not pushed): one agent may run several engines (D214 (1), (4), (5); gpm-agent 0.57.0). Settings may name `engines:`; a file of today's shape is read and written as before and serves protocol 1 unchanged (its facts gain `agent.protocols` and `agent.id`); each engine keeps its own desired set, pins file, keeper, installer and restart lock; one pull at a time across engines; ports in bands; v2 routes by engine; an agent of several engines reports protocol 2, which today's pool refuses in its words. The old pins file is carried into its engine's on first start, the new one synced before the old goes. Open questions recorded as D298. Separate agents per engine stay first-class, said in host-agent §2.1. The pool's side is stage 4. A second review's fixes, the same day: a transfer that sends nothing for 5 minutes (Ollama's pull 15) ends, so no stalled download holds every engine's turn; installs and files the pool sends take the same turn (a file refused `busy` after 2 s); a tag dropped while its pull waited is not pulled; an engine whose models were kept elsewhere is refused until its owner names where; links and case told apart in the shared-directory check; plainer carry-over words. Then, at the coordinator's word: an agent of one engine installs and takes files beside its pulls exactly as on main (the turn for installs and uploads only with several engines), and one engine whose facts fail says so in its own section while the others answer. A third review's fixes: a moved store is told by the `models_path` each state file records, so an agent of several engines running `container` (whose builds are images, its directory never made) or with a models directory deleted is no longer refused at every restart; Ollama's pull is stopped when its bytes and steps stop moving, not its lines (repeated every 60 ms), and its silent digest check has 30 s more per GB; the hub's deadline is per read, not per 1 MiB; tests for a transport's read timeout, Ollama's own store, a sender gone mid-upload and a null `engine_env_file`. A fourth review's: an Ollama that takes a pull and never answers is stopped too (round 4's regression); the record of where an engine's models are is written at every start, one engine or several, and compared through links and case; the hub's progress is said each 1 MiB; what Ollama does that this rests on is in the tables, its status text as unverified for other versions. |
 | 2026-12-07 | **D296 and D297 built against fakes** (gpm-server 0.105.0, gpm-agent 0.56.0; worktree branch `feat/video-sound`, two local commits, not pushed; numbers and versions to be settled at merge). A frame rate per model (`fps` in a text-to-video build's entry), and sound in clips: Kandinsky 6's TI2VA pipeline on the task — in turns, a picture or none, distilled builds unguided — its sound muxed by PyAV as AAC (Opus in WebM), interleaved with the frames. diffusers 0.43.0's Kandinsky 6 and LTX-2 pipelines read; the published weights' headers checked against the stock classes on the meta device; a tiny random pipeline run through the server on the CPU. After review: a job naming a build by its tag is asked at that build's `fps`; the test fakes round frames as the real pipelines do (8 asked, 9 made), and a clip's frames in the server's memory are counted at one more than asked; the pool's not knowing a build is unguided stated as a limit. |

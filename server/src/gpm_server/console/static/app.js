@@ -4205,7 +4205,9 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
     `The next host is ${what}: it needs ${cards} and ${needs.disk_gb} GB of disk`,
     needs.unknown.length ? ` (${needs.unknown.join(", ")} not measured, not counted)` : "",
     raised ? ` — so the search asks for ≥ ${searched.min_gpu_memory_gb} GB of card and ${searched.min_disk_gb} GB of disk, above the ${typed.min_gpu_memory_gb} and ${typed.min_disk_gb} set here.`
-      : " — within the minimums set here.");
+      : " — within the minimums set here.",
+    // The cards' platform its engine's image runs on (D303): asked for whatever is set here.
+    (searched.accelerators || []).length ? ` Only ${searched.accelerators.join(", ")} cards are searched for: the platform its engine's image runs on.` : "");
 }
 
 function searchSection(market) {
@@ -4537,6 +4539,8 @@ function stampMarket() {
   if (!marketView.stamp) return;
   marketView.stamp.textContent = marketView.busy
     ? " asking the provider…"
+    // No platform left to search for (D303): the press asked no provider, and says so.
+    : marketView.at && marketView.last && marketView.last.no_platform ? " no provider asked"
     : marketView.at ? ` searched at ${new Date(marketView.at).toLocaleTimeString()}` : " not searched yet";
 }
 
@@ -4601,6 +4605,13 @@ function hostLimitControl(current) {
 
 const marketPanel = (market) => {
   if (market.error) return el("p", { class: "error" }, market.error);
+  // No accelerator platform is left to search for (D303): the engine's, the policy's list and
+  // the builds' do not agree on one, so no offer could pass and no provider was asked.
+  if (market.no_platform) {
+    return el("div", { class: "panel" },
+      el("p", { class: "error" }, "No provider was asked: no offer could pass this search."),
+      el("p", { class: "mono" }, market.no_platform));
+  }
   if (market.searched === false) {
     return el("div", { class: "panel" },
       el("p", {}, "The market has not been searched from this page."),
