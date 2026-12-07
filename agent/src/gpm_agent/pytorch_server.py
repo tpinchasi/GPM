@@ -42,7 +42,7 @@ fit, the least recently used builds not pinned and not serving a request are unl
 it is refused as `does_not_fit`, with the numbers. On a Mac the kernel's count may already take an
 idle build's memory as free, or — once macOS has compressed it — as used, so an unload gives back
 from nothing to all it holds: builds are unloaded where the load would fit were all of it given
-back, and the figure is read again after each (D2jj). Nothing is ever offloaded to the processor: on
+back, and the figure is read again after each (D305). Nothing is ever offloaded to the processor: on
 shared memory an offload keeps a second copy. PyTorch itself is held to the same working set, so a
 load past it fails rather than swaps.
 
@@ -785,7 +785,7 @@ def read_available(held: Callable[[], int] = lambda: 0) -> tuple[Optional[int], 
     that memory for free — ordinary memory to it, compressed or swapped when needed — though
     compressing weights is unlikely to give much back and a build in use cannot give it up; so it is
     counted less that (D251). The level counts a build just loaded largely free, and one macOS has
-    since compressed as used (D2jj): taken off again, such a build is counted twice, which errs
+    since compressed as used (D305): taken off again, such a build is counted twice, which errs
     toward refusing; what an unload gives back is then read, not assumed (`Server._make_room`).
     `vm_stat`'s pages and Linux's `MemAvailable` already leave this server's memory out."""
     if sys.platform == "darwin":
@@ -841,7 +841,7 @@ def fit_problem(need: int, budget: Optional[int], counted: int, available: Optio
                         f"({gb(available)} available, {gb(reserve)} reserved{kept})")
         if now < need:
             # The request's own need, and the whole figure the budget is checked at where it is short
-            # too (D2jj): the larger alone hid what this picture needs of the machine.
+            # too (D305): the larger alone hid what this picture needs of the machine.
             needs = (f"needs {gb(now)} for this picture ({gb(need)} for the largest"
                      + (", which the budget is checked at)" if over_budget else ")"))
     if not problems:
@@ -3492,7 +3492,7 @@ class Server:
         #: process holds there already; on shared memory what the machine has beyond what this
         #: server's builds hold (D251). And the device's whole memory: the card's, or the machine's.
         #: `_reading` says beside it whether what this server's builds hold was taken off it — only
-        #: from the kernel's level, which may already count it used (D2jj).
+        #: from the kernel's level, which may already count it used (D305).
         read = available or (runtime.available if self.own_memory else None)
         self._reading: Callable[[], tuple[Optional[int], bool]] = (
             (lambda: (read(), False)) if read is not None else (lambda: read_available(self._in_memory)))
@@ -3840,7 +3840,7 @@ class Server:
         first; `DoesNotFit` or `ModelFault` otherwise, said in the build's error too. A build
         already loaded is served at once, never behind another's load; `wait_s` bounds the wait
         for another load to end (`Cancelled` past it, or when the caller goes), and for the
-        machine's figure to show what an unload gave back (D2jj)."""
+        machine's figure to show what an unload gave back (D305)."""
         if build.loaded:
             return
         until = None if wait_s is None else self.clock() + wait_s
@@ -3903,7 +3903,7 @@ class Server:
                 raise
             except Exception as exc:  # noqa: BLE001 — one build that will not load is that build's failure
                 if began is None and isinstance(exc, Cancelled):
-                    raise  # the caller went while an unload's room was awaited (D2jj): nothing of it loaded
+                    raise  # the caller went while an unload's room was awaited (D305): nothing of it loaded
                 if began is not None:
                     self._end(began)
                 del pipeline
@@ -3925,7 +3925,7 @@ class Server:
         (3), D220 (3)). Where what is available is the kernel's level less what this server's builds
         hold (D251), an unload gives back from nothing to all a build holds beyond the level as read:
         the level counts a build just loaded largely free, and one macOS has compressed as used
-        (D2jj). So builds are unloaded where the build would fit were all of what they hold given
+        (D305). So builds are unloaded where the build would fit were all of what they hold given
         back, and after each the figure is read again each second, for up to `settle_s`, until it
         fits — never past `until`, after which nothing more is unloaded and it is refused, nor once
         the caller goes (`Cancelled`)."""
@@ -3939,7 +3939,7 @@ class Server:
             read, held_taken_off = self._reading()
             if held_taken_off:
                 # The level less what this server's builds hold: an unload shows at once in what is
-                # taken off, and what the level gives back beyond it is read, never assumed (D2jj) —
+                # taken off, and what the level gives back beyond it is read, never assumed (D305) —
                 # a figure kept from before a wait would hide memory something else took meanwhile.
                 available = read
             else:
@@ -3961,7 +3961,7 @@ class Server:
                     figures, holds = sum(b.figure for b in yielding), sum(b.held for b in yielding)
                     # Each one gone gives back its figure to the budget, its requests' share of what is
                     # available, and what it holds to the machine — twice that where the level may count
-                    # it used (D2jj). Nothing is unloaded for a build that would not fit even so.
+                    # it used (D305). Nothing is unloaded for a build that would not fit even so.
                     gives = holds * 2 if held_taken_off else holds
                     # Past the request's deadline nothing more is unloaded: it is refused as it stands.
                     late = until is not None and self.clock() >= until
@@ -3988,7 +3988,7 @@ class Server:
     def _yield_words(self, count: int, figures: int, holds: int, held_taken_off: bool, unloaded: int,
                      late: bool = False) -> str:
         """What unloading this server's idle builds would give back, by the reading the fit check
-        used, as a refusal says it (D2jj) — and how many were unloaded for it before it was refused,
+        used, as a refusal says it (D305) — and how many were unloaded for it before it was refused,
         and whether the request's deadline came first."""
         words = f"; {unloaded} idle build{'s' if unloaded != 1 else ''} unloaded for it first" if unloaded else ""
         if late:
@@ -4005,7 +4005,7 @@ class Server:
     def _refused_figures(self, need: int, need_now: int, budget: Optional[int], counted: int, figures: int,
                          available: Optional[int], working: int) -> dict[str, Optional[int]]:
         """A load's refusal in numbers (D261): what it needs — the whole figure where the budget would
-        not have it even with this server's idle builds gone, else what its picture needs (D2jj) — and
+        not have it even with this server's idle builds gone, else what its picture needs (D305) — and
         what of `counted` those idle builds would give back (D273), which the pool nets out."""
         binding = budget is not None and need > budget - self.reserve - (counted - figures)
         return {"need_bytes": need if binding else min(need, need_now), "available_bytes": available,

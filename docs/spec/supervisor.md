@@ -254,7 +254,7 @@ supervisor — never the router — frees the room:
   for other requests`, D261). The shortfall is what the request needs less what was free of the
   reserve and of what was kept, and less what the engine's own idle builds would give back (the
   `pytorch` server's `of which idle builds could yield`: their figures, which it unloads itself once
-  the rest is there; D2jj); a refusal with no figures, or none short of free memory once that is
+  the rest is there; D305); a refusal with no figures, or none short of free memory once that is
   counted, starts nothing — nor one whose engine's own budget would not have the request even with
   that engine's idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and
   `of which idle builds could yield`), since no other engine's memory counts in it.

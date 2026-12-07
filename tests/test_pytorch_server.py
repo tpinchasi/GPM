@@ -741,7 +741,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
     assert pytorch_server.available_memory(lambda: 20 * GB) == 48 * GB * 78 // 100 - 20 * GB
     assert pytorch_server.available_memory(lambda: 48 * GB) == 0
     assert pytorch_server.read_available(lambda: 20 * GB) == (48 * GB * 78 // 100 - 20 * GB, True), \
-        "said to be the level less what the builds hold: an unload's room is read, not assumed (D2jj)"
+        "said to be the level less what the builds hold: an unload's room is read, not assumed (D305)"
     # ... and the server reads it so unless it was given a reading of its own.
     made = Server(str(tmp_path / "plan.json"), runtime=Runtime(40 * GB), loader=None)
     made.held = lambda: 15 * GB
@@ -781,7 +781,7 @@ def test_a_build_loading_and_a_build_loaded_are_not_counted_free(monkeypatch, tm
     assert made._loading_need == 0
 
 
-# --- an unload's room on a Mac is read, not assumed (D2jj) ---
+# --- an unload's room on a Mac is read, not assumed (D305) ---
 
 #: The checked Mac's memory (48 GiB), and its figures on 2026-12-07: an idle build of 12.7 GB, a
 #: picture build holding 21.1 GB, whose 1024x1024 load needs 29.4 GB and whose whole figure is
@@ -795,7 +795,7 @@ MAC_BUDGET = 38_600_000_000
 class Kernel:
     """`kern.memorystatus_level` as macOS answers it (D251): the share of memory the kernel counts
     free. What of each build it counts as used — once it has compressed it — comes back to the level
-    when the build is unloaded; what it still counts free comes back as nothing (D2jj). `lag` reads
+    when the build is unloaded; what it still counts free comes back as nothing (D305). `lag` reads
     pass after an unload before the level shows it."""
 
     def __init__(self, level, lag=0):

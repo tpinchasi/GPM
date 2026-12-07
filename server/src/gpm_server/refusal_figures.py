@@ -42,7 +42,7 @@ def read(detail: Any) -> dict[str, int]:
 def shortfall(figures: dict[str, int]) -> Optional[int]:
     """How much more the machine must have available for the refused request to fit (D273): what
     it needs, less what is available beyond the reserve and what other requests keep, and less
-    what the engine's own idle builds would give back once gone (`yielding_bytes`, D2jj: each its
+    what the engine's own idle builds would give back once gone (`yielding_bytes`, D305: each its
     figure — what it holds, to what is available, and its requests' share, from what is kept; an
     engine that does not say is taken to have none), which it unloads itself once the rest is
     there. None where the figures do not say; 0 where memory was not what refused it — the engine's

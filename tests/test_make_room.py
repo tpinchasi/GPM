@@ -589,7 +589,7 @@ def test_the_shortfall_is_memory_alone_and_none_where_the_budget_refused_even_wi
 
 
 def test_the_shortfall_nets_out_what_the_engines_own_idle_builds_give_back():
-    """D2jj: a `pytorch` refusal whose own idle builds may yield is short only of what they would not
+    """D305: a `pytorch` refusal whose own idle builds may yield is short only of what they would not
     give back; the engine unloads them itself once the rest is there. Netted out at their figures —
     what they hold and their requests' share — not at what the kernel may also count used."""
     refused = {"need_bytes": 29_400_000_000, "available_bytes": 2_760_000_000, "reserve_bytes": 2 * GB,

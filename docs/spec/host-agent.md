@@ -710,7 +710,7 @@ and what the machine has available now (on macOS, the share of memory the kernel
 `kern.memorystatus_level`, of the machine's total — what macOS can give by dropping its file cache
 and compressing — less what this server's loaded builds hold idle and what a build loading now was
 let in at, memory the kernel may take for free: it counts a build just loaded largely free, and one
-it has compressed as used, which is then taken off twice — erring toward refusing (D2jj);
+it has compressed as used, which is then taken off twice — erring toward refusing (D305);
 free, inactive and purgeable pages from `vm_stat` only where the level cannot be read (D251); the
 facts read the same figures, nothing taken off) less the reserve and the working memory of the loaded
 builds. **Each loaded build is counted at its figure, not at what it holds idle**, since any of them
@@ -725,7 +725,7 @@ Where what is available leaves this server's memory out — a card's free memory
 — what it holds is counted given back at once, before the system shows it. Where it is the
 kernel's level less what this server's builds hold, an unload gives back from nothing to all a
 build holds beyond the level as read, since the level counts a build just loaded largely free and
-one macOS has compressed as used (D2jj): builds are unloaded only where the build would fit were all
+one macOS has compressed as used (D305): builds are unloaded only where the build would fit were all
 of what they hold given back beyond the level as read, one at a time, and after each the figure is
 read again each second for up to 30 s (D222's wait; ended, `504 cancelled`, when its caller goes)
 until the build fits — read afresh each time, never kept from before the wait; the next is unloaded
