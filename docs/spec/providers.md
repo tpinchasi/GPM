@@ -443,7 +443,10 @@ hosted` host and catalog builds.
 - **A `pytorch` build** (D2bb, D2cc) rents the same way from the same plain Python image, by default:
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
-  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds. The machine is
+  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
+  container disk, which for such a machine is never below `container_disk_gb` (20 GB) nor below the
+  13 GB the pool counts for the environment and 2 GB of room for the image, the total raised
+  rather than that disk shrunk (`InstanceSpec.install_disk_gb`). The machine is
   searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
   (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
   run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's

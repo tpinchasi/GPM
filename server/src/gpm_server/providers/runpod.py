@@ -79,6 +79,11 @@ _HOURS_PER_MONTH = 720.0
 #: The provider's own floor on a persistent volume (`PersistentMount.size`), and a network
 #: volume's (`CreateNetworkVolumeRequest.size`).
 _MIN_VOLUME_GB = 10
+#: Room on the container disk beside an environment the agent installs there (D2bb): the image's
+#: own files, the SSH daemon the start-up script adds, the agent and its logs. A plain Python image
+#: is a fraction of a GB; this is a margin, not a measurement, and `container_disk_gb` (20 by
+#: default) stays the floor above it.
+_IMAGE_ROOM_GB = 2
 #: The most a network volume may be (`CreateNetworkVolumeRequest.size`).
 _MAX_NETWORK_VOLUME_GB = 4096
 #: A network volume, per GB per month, billed whether or not anything has it mounted (pricing
@@ -614,11 +619,21 @@ class RunPodProvider:
 
     # --- creating ---
 
-    def _split_disk(self, disk_gb: float) -> tuple[int, Optional[int]]:
-        """The disk asked for, as (container disk, persistent volume) in whole GB."""
+    def _split_disk(self, disk_gb: float, install_gb: float = 0.0) -> tuple[int, Optional[int]]:
+        """The disk asked for, as (container disk, persistent volume) in whole GB.
+
+        Where the machine's agent installs its engine's environment on the container disk
+        (`install_gb`, D2bb), that disk is never shrunk to make the total: it keeps at least
+        `container_disk_gb` and at least the environment and the image's room, and the volume its
+        own floor, the total raised where it must be — a 23 GB machine for small weights once left
+        13 GB beside the image for an installer that asks 12.9 GB free."""
         total = max(1, math.ceil(disk_gb))
+        least_container = math.ceil(install_gb + _IMAGE_ROOM_GB) if install_gb > 0 else 1
         if self.volume_path is None:
-            return total, None
+            return max(total, least_container), None
+        if install_gb > 0:
+            container = max(math.ceil(self.container_disk_gb), least_container)
+            return container, max(_MIN_VOLUME_GB, total - container)
         volume = max(_MIN_VOLUME_GB, total - math.ceil(self.container_disk_gb))
         return max(1, total - volume), volume
 
@@ -753,8 +768,10 @@ class RunPodProvider:
             # The volume holds what is kept; the pod has no persistent volume of its own (the two
             # are exclusive), so all of the disk asked for is container disk.
             container_gb, volume_gb = max(1, math.ceil(spec.disk_gb)), None
+            if spec.install_disk_gb > 0:
+                container_gb = max(container_gb, math.ceil(spec.install_disk_gb + _IMAGE_ROOM_GB))
         else:
-            container_gb, volume_gb = self._split_disk(spec.disk_gb)
+            container_gb, volume_gb = self._split_disk(spec.disk_gb, spec.install_disk_gb)
         ports = [f"{int(p)}/tcp" for p in spec.ports]
         if "22/tcp" not in ports:
             ports.append("22/tcp")  # the pool reaches the host over SSH

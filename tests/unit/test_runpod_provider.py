@@ -342,6 +342,33 @@ async def test_a_small_disk_still_gets_the_providers_smallest_volume():
     assert seen[0]["ports"] == ["22/tcp"] and "env" not in seen[0] and "cmd" not in seen[0]
 
 
+async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container_disk():
+    """D2bb: the agent's PyTorch environment goes on the container disk. However small the weights,
+    that disk keeps the 20 GB floor — at least the environment and the image's room — and the
+    volume its own; the total is raised, never the container disk shrunk to make it."""
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    small = InstanceSpec(label="l", image="i", disk_gb=23, install_disk_gb=13.0)
+    await provider(handler).create(await an_offer(), small, None)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 10), "once 13 GB beside the image"
+    seen.clear()
+    await provider(handler).create(await an_offer(), dataclasses.replace(small, disk_gb=100), None)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 80)
+    seen.clear()
+    await provider(handler, container_disk_gb=10).create(await an_offer(), small, None)
+    assert seen[0]["disk"] == 15, "never below the environment and the image's room, whatever the setting"
+    seen.clear()
+    await provider(handler, volume_path=None).create(await an_offer(), dataclasses.replace(small, disk_gb=5), None)
+    assert seen[0]["disk"] == 15 and "mounts" not in seen[0]
+    seen.clear()
+    await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=23), None)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (13, 10), "another engine's as before"
+
+
 async def test_without_a_volume_path_everything_is_container_disk_and_nothing_parks():
     seen = []
 

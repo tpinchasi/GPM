@@ -228,6 +228,7 @@ async def test_the_machine_rented_is_the_one_that_can_run_it_and_placed_at_cuda_
     assert spec.image == IMAGE
     assert spec.min_cuda_version == "13.0", "a provider that places by CUDA is held to it"
     assert spec.disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+    assert spec.install_disk_gb == PYTORCH_ENVIRONMENT_GB, "a split disk keeps the environment's room"
 
 
 async def test_a_build_nothing_sizes_rents_nothing_and_says_why(make_fleet):

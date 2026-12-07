@@ -64,7 +64,7 @@ from ..providers.base import (
     VolumeSpec,
     redacted,
 )
-from ..sizing import Needs, clip_memory_gb, needs_for, pytorch_needs_for
+from ..sizing import PYTORCH_ENVIRONMENT_GB, Needs, clip_memory_gb, needs_for, pytorch_needs_for
 from ..stats import MEASURED_ROWS
 from ..strategies import (
     Demand,
@@ -5173,6 +5173,10 @@ class Fleet:
                 # where the provider places by them: the offer said them on that word.
                 min_cuda_version=policy.min_cuda_version,
                 min_ram_gb=policy.min_ram_gb,
+                # The agent's PyTorch environment, installed outside the models directory: counted
+                # on the disk by `pytorch_needs_for`, and kept on a split disk's container part (D2bb).
+                install_disk_gb=(PYTORCH_ENVIRONMENT_GB if getattr(
+                    self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False) else 0.0),
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).
