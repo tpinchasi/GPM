@@ -30,7 +30,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 from .engines import SIZE_FROM as FREED_FROM
-from .engines import EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
+from .engines import EngineBusy, EngineRefused, OllamaFacts, UnloadRefused, cloud_tag
 
 log = logging.getLogger("gpm_agent")
 
@@ -157,6 +157,10 @@ class ModelWork:
         #: Why each model of the set still loaded could not be unloaded, while out of service: held
         #: for ever by the machine's owner, an engine its owner runs, a failure.
         self.left_loaded: dict[str, str] = {}
+        #: Whether a give-back has run to its end since the host was taken out of service: until it
+        #: has, nothing loaded is not memory given back — a server still starting holds the card
+        #: before it says it serves anything.
+        self._given_back = False
         told = getattr(engine, "set_out_of_service", None)
         if told is not None:
             told(self.out_of_service)
@@ -165,6 +169,8 @@ class ModelWork:
         self._loading: Optional[asyncio.Task[None]] = None
         #: Giving the memory back, out of service: beside a download in flight, never behind it.
         self._giving_back: Optional[asyncio.Task[None]] = None
+        #: Taking it again, returned to service: beside a download in flight, never behind it.
+        self._returning: Optional[asyncio.Task[None]] = None
 
     def _read_state(self) -> dict[str, Any]:
         """The pins this agent set, the models it fetched and whether it has read NVIDIA cards here,
@@ -308,17 +314,23 @@ class ModelWork:
                 raise Refused(400, "bad_specs", str(exc)) from exc
         self.desired = Desired(tuple(sorted(set(tags))), residency,
                                {tag: said for tag, said in residency_of.items() if said != residency})
+        returned = False
         if out_of_service != self.out_of_service:
             self.out_of_service = out_of_service
             try:
                 self._remember()
-            except OSError:
-                # Not written: not taken either, so the pool's next set makes the change again.
+            except OSError as exc:
+                # Not written: not taken either, so the pool's next set makes the change again — and
+                # the pool is told why, rather than left to guess.
                 self.out_of_service = not out_of_service
-                raise
+                raise Refused(500, "state_not_written", "this agent could not write its state file, so it has not "
+                              f"taken the host {'out of' if out_of_service else 'back into'} service: "
+                              f"{str(exc) or type(exc).__name__}") from exc
             log.info("the pool %s", "took this host out of service: every model of its set is unloaded and kept on "
                      "disk until it returns" if out_of_service else "returned this host to service")
             self.left_loaded = {}
+            self._given_back = False
+            returned = not out_of_service
             if not out_of_service:
                 # Returned: an operator's act, so the set is held again at once — every wait an
                 # earlier failure left starts afresh, and the engine's server, stopped or gone for
@@ -338,9 +350,16 @@ class ModelWork:
         if out_of_service:
             # The memory back at once — beside a download in flight, which is left to finish.
             if self._giving_back is None or self._giving_back.done():
-                self._giving_back = asyncio.create_task(self._give_back(), name="gpm-agent:out-of-service")
-        elif self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._work(), name="gpm-agent:models")
+                self._giving_back = asyncio.create_task(self._give_back(self._returning),
+                                                        name="gpm-agent:out-of-service")
+        else:
+            if returned:
+                # The engine and what is on disk taken again at once — beside a pass of before
+                # still fetching, which may take hours, never behind it (D306).
+                self._returning = asyncio.create_task(self._bring_back(self._giving_back, self._returning),
+                                                      name="gpm-agent:return")
+            if self._task is None or self._task.done():
+                self._task = asyncio.create_task(self._work(), name="gpm-agent:models")
         return await self.snapshot()
 
     async def delete(self, body: Any) -> dict[str, Any]:
@@ -416,6 +435,9 @@ class ModelWork:
             # Said back, so the pool tells an agent that gives memory back out of service (D2ii) from
             # one older, which keeps its models loaded.
             "out_of_service": self.out_of_service,
+            # Out of service, whether its memory has been given back once since: until then, a model
+            # not loaded may be one whose server is still starting.
+            **({"given_back": self._given_back} if self.out_of_service else {}),
             # Why a model of the set is still loaded out of service, where it could not be unloaded.
             **({"left_loaded": dict(self.left_loaded)} if self.out_of_service and self.left_loaded else {}),
             # An engine that serves only what it was started with picks up a downloaded model
@@ -431,7 +453,8 @@ class ModelWork:
             "residency": self.desired.residency,
             "residency_of": dict(self.desired.residency_of),
             "busy": any(
-                task is not None and not task.done() for task in (self._task, self._loading, self._giving_back)
+                task is not None and not task.done()
+                for task in (self._task, self._loading, self._giving_back, self._returning)
             ),
             "free_disk_bytes": self.free_disk_bytes(),
             "min_free_disk_bytes": self.floor_bytes,
@@ -480,9 +503,10 @@ class ModelWork:
     async def _work(self) -> None:
         if self._giving_back is not None and not self._giving_back.done():
             # Returned to service while its memory was still being given back: that ends first, so
-            # nothing it stops is what this pass starts.
+            # nothing it stops is what this pass starts. A return's own loads run beside this pass,
+            # one at a time with its own (`_load`), so its downloads do not wait for them (D83).
             with contextlib.suppress(Exception):
-                await self._giving_back
+                await asyncio.shield(self._giving_back)
         if self.before_pass is not None:
             await self.before_pass()
         state = await self.engine.describe(self.client)
@@ -508,13 +532,7 @@ class ModelWork:
             return
 
         def wants_loading(tag: str) -> bool:
-            return (
-                not self.out_of_service  # taken out of service meanwhile (D2ii): nothing is loaded
-                and self.desired.pinned(tag)
-                and tag in on_disk
-                and not (tag in loaded and tag in self.pinned_by_agent)
-                and self._may_retry(tag)
-            )
+            return self._wants_loading(tag, on_disk, loaded)
 
         # Loaded the moment its own download finishes, **while the next one downloads** (D57,
         # completed by D83). Awaiting the load inline was the half that was missing: the
@@ -547,7 +565,7 @@ class ModelWork:
             await self._loading
         for tag in self.desired.tags:
             if wants_loading(tag) and tag not in self.pinned_by_agent:
-                await self._hold(tag, pinned=True)
+                await self._load(tag)
         if self.out_of_service:
             return  # what is loaded is given back by `_give_back`, beside this (D2ii)
         # What is loaded now, not at the start of the pass: the loads above changed it, and the
@@ -570,29 +588,91 @@ class ModelWork:
         # Release what this agent pinned and should no longer hold: every build held on demand
         # (D272), and anything that left the set. Only if loaded — releasing loads.
         for tag in sorted(self.pinned_by_agent):
+            if self.out_of_service:
+                return  # taken out of service meanwhile: `_give_back` has it
             if not self.desired.pinned(tag) or tag not in self.desired.tags:
                 if tag in held_anywhere:
                     await self._hold(tag, pinned=False)
                 self.pinned_by_agent.discard(tag)
                 self._remember()
-        # An engine whose server this agent starts (D148) is held to the set by what it runs,
-        # not by the pins above: a server still starting, or left running silent, is pinned by
-        # no one, and would otherwise keep running once its model left the set.
-        keep_only = getattr(self.engine, "keep_only", None)
-        if keep_only is not None:
-            # One whose server loads a model on its first request (`loads_on_request`, D216) keeps
-            # serving the set under `on_demand` too; any other serves nothing it was not told to hold.
-            serves_on_request = bool(getattr(self.engine, "loads_on_request", False))
-            try:
-                await keep_only(self.client, tuple(tag for tag in self.desired.tags
-                                                   if serves_on_request or self.desired.pinned(tag)))
-            except (EngineRefused, httpx.HTTPError, OSError):
-                pass  # still running, and listed as surplus and loaded; tried again next pass
+        await self._keep_only_the_set()
         # Again, now that what left the set was released and its server stopped: what is no longer
         # loaded goes in this pass rather than the next.
         await self._delete_what_left()
 
-    async def _give_back(self) -> None:
+    def _wants_loading(self, tag: str, on_disk: set[str], loaded: set[str]) -> bool:
+        """Whether `tag` is to be loaded now: held pinned, on disk, not loaded under this agent's pin,
+        not waiting out a failure — and never out of service (D306)."""
+        return (
+            not self.out_of_service
+            and self.desired.pinned(tag)
+            and tag in on_disk
+            and not (tag in loaded and tag in self.pinned_by_agent)
+            and self._may_retry(tag)
+        )
+
+    async def _keep_only_the_set(self) -> None:
+        """An engine whose server this agent starts (D148) is held to the set by what it runs, not
+        by this agent's pins: a server still starting, or left running silent, is pinned by no one,
+        and would otherwise keep running once its model left the set."""
+        keep_only = getattr(self.engine, "keep_only", None)
+        if keep_only is None or self.out_of_service:
+            return  # out of service, `_give_back` holds it to none
+        # One whose server loads a model on its first request (`loads_on_request`, D216) keeps
+        # serving the set under `on_demand` too; any other serves nothing it was not told to hold.
+        serves_on_request = bool(getattr(self.engine, "loads_on_request", False))
+        try:
+            await keep_only(self.client, tuple(tag for tag in self.desired.tags
+                                               if serves_on_request or self.desired.pinned(tag)))
+        except (EngineRefused, httpx.HTTPError, OSError):
+            pass  # still running, and listed as surplus and loaded; tried again next pass
+
+    async def _load(self, tag: str) -> None:
+        """Hold `tag` pinned as the one load in flight (D83), after the one before it — so a give-back
+        waits for it, and none starts once the host is out of service (D306)."""
+        pinned_before = tag in self.pinned_by_agent
+        while self._loading is not None and not self._loading.done():
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._loading)
+        if self.out_of_service or (tag in self.pinned_by_agent and not pinned_before):
+            return  # out of service meanwhile; or loaded meanwhile by the load it waited for
+        self._loading = asyncio.create_task(self._hold(tag, pinned=True), name=f"gpm-agent:load:{tag}")
+        await self._loading
+
+    async def _bring_back(self, after: Optional[asyncio.Task[None]], previous: Optional[asyncio.Task[None]]) -> None:
+        """Returned to service (D306): the engine's server started again by its keeper, and each build
+        held pinned that is on disk loaded again, at once — beside a pass of before still fetching,
+        never behind it: a download may take hours, and the host serves what it has meanwhile. What
+        is still to fetch is that pass's, or the next one's, as ever."""
+        if previous is not None and not previous.done():
+            # An earlier return still at work — out and back again meanwhile — ends first: one at a
+            # time. Not shielded, so closing this one ends that one too.
+            with contextlib.suppress(Exception):
+                await previous
+        if after is not None and not after.done():
+            # What the give-back stops is not what this starts.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(after)
+        if self.out_of_service:
+            return
+        try:
+            if self.before_pass is not None:
+                await self.before_pass()  # its keeper: the server started, whatever stopped it
+            state = await self.engine.describe(self.client)
+            if getattr(self.engine, "loads_by_restart", False) or not (
+                    state.get("answers") or getattr(self.engine, "fetches_without_engine", False)):
+                return  # started by its keeper with the set on disk (D97); or no engine to hold with yet
+            on_disk = {m["tag"] for m in state.get("models_on_disk", [])}
+            loaded = set(state.get("models_loaded", []))
+            for tag in self.desired.tags:
+                if self._wants_loading(tag, on_disk, loaded):
+                    await self._load(tag)
+            await self._keep_only_the_set()
+        except (EngineRefused, httpx.HTTPError, OSError) as exc:
+            log.warning("could not take this host's models again on its return to service; the pool's next pass "
+                        "does: %s", str(exc) or type(exc).__name__)
+
+    async def _give_back(self, after: Optional[asyncio.Task[None]] = None) -> None:
         """Out of service (D2ii): give back the memory every model the pool put here holds — each of
         its set, and each this agent pinned or fetched that has left it since — and keep each on disk. Run at every set the pool sends while the host is out — level-triggered,
         as holding is — so a model loaded again meanwhile, or one whose engine was busy, goes at the
@@ -608,13 +688,20 @@ class ModelWork:
         `keep_alive: -1`), said with why in `left_loaded`, nor one of the owner's own. Nothing
         is deleted, and the pool's set is unchanged, so no model is taken for one that left it
         (D289)."""
+        if after is not None and not after.done():
+            # A return still taking the set again stops at the word, and ends first.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(after)
         if self._loading is not None and not self._loading.done():
-            # A load this agent began finishes first, and is given back with the rest.
+            # A load this agent began finishes first, and is given back with the rest — none starts
+            # after the word (`_load`, `_wants_loading`).
             with contextlib.suppress(Exception):
                 await asyncio.shield(self._loading)
         if not self.out_of_service:
             return
         why: dict[str, str] = {}
+        # Whether an engine refused only for now — a server still starting — so the give-back has not run.
+        not_yet = False
         # The pool's: its set, and what this agent pinned or fetched for it (D289) — never the owner's own.
         ours = set(self.desired.tags) | self.pinned_by_agent | self.fetched_by_agent
         keep_only = getattr(self.engine, "keep_only", None)
@@ -626,6 +713,7 @@ class ModelWork:
                 except (EngineRefused, httpx.HTTPError, OSError) as exc:
                     stopped = str(exc) or type(exc).__name__
                     why.update({tag: stopped for tag in self.desired.tags})
+                    not_yet = isinstance(exc, EngineBusy)
                 else:
                     if self.pinned_by_agent:
                         # Every server that held them stopped: no pin of this agent's outlives it.
@@ -670,6 +758,8 @@ class ModelWork:
             # One whose engine could not be stopped is said too, loaded or not yet: a server still
             # starting holds the card before it says it serves.
             self.left_loaded = {tag: why.get(tag) or "still loaded" for tag in sorted((still & ours) | set(why))}
+            # One refused only for now is tried again at the pool's next set: not given back yet.
+            self._given_back = not not_yet
 
     async def _delete_what_left(self, state: Optional[dict[str, Any]] = None) -> None:
         """Delete each model this agent fetched itself that the pool's set no longer names (D289).
@@ -819,7 +909,7 @@ class ModelWork:
             self._remember()
 
     async def aclose(self) -> None:
-        for task in (self._loading, self._task, self._giving_back):
+        for task in (self._loading, self._task, self._giving_back, self._returning):
             if task is not None and not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):

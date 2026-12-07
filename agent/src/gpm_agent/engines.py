@@ -536,6 +536,11 @@ class EngineRefused(Exception):
     """The engine said no. The message is the engine's, passed on to the operator."""
 
 
+class EngineBusy(EngineRefused):
+    """A refusal that ends by itself — a server still being started or switched — said as any, and
+    asked again at the next pass rather than taken for one that stands."""
+
+
 class UnloadRefused(EngineRefused):
     """An unload the engine will not make (D274), by its code — `model_pinned`, `model_busy` —
     and its words."""
@@ -796,7 +801,7 @@ class VllmFacts:
         try:
             await self.installer.stop()
         except Refused as no:
-            raise EngineRefused(no.detail) from no
+            raise (EngineBusy if no.error == "busy" else EngineRefused)(no.detail) from no
 
     async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
         """Serving a model here is a property of how the engine was started, not something that

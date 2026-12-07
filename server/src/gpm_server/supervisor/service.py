@@ -145,8 +145,9 @@ class SupervisedHost:
     memory: Optional[dict[str, Any]] = None
     #: What of that the decision log was last told, so each change is said once, never each pass.
     memory_said: Optional[str] = None
-    #: Whether its agent's last answer to a set said it out of service (D2ii): a host returned
-    #: whose agent is not sent its set again says so, since its agent keeps its engine stopped.
+    #: Whether its agent last said it keeps its models unloaded as out of service — in its facts at
+    #: every look, or its answer to a set (D306): a host returned whose agent has not taken its set
+    #: again says so, since its agent keeps its engine stopped. Kept only while the agent is silent.
     agent_left_out: bool = False
 
     @property
@@ -1293,10 +1294,18 @@ class Supervisor:
             if held is not None:
                 self.events.record("set_held_for_cards", f"host {host.host_id}: {held}", host_id=host.host_id)
         out = host.config.disabled
+        if host.agent.reachable and isinstance(host.agent.facts, dict) and "out_of_service" in host.agent.facts:
+            # Whether it keeps its models unloaded as out of service, as it says at every look (D306):
+            # an agent left so after its host returned is seen from its answer, a supervisor
+            # restarted meanwhile too.
+            host.agent_left_out = host.agent.facts["out_of_service"] is True
         # Out of service, the requests on it finish first: told once the router routes none there (D2ii).
         waiting = self._still_routed(host) if out else None
         if (host.agent.reachable and host.config.agent.manage_models and self._engine_unsettled(host) is None
-                and held is None and waiting is None):
+                and held is None and waiting is None
+                # An agent older than the word would take the set for one in service — loading,
+                # fetching and deleting by it — so it is sent none while out, as before (D306).
+                and not (out and agents.older_than_out_of_service(host.agent))):
             # Never before an `auto` host's engine is known: its set would be empty, and an agent
             # told to hold nothing may remove what it has. Nor while the machine runs another
             # engine than the configuration names: those builds would be the wrong engine's. Nor
@@ -1304,14 +1313,14 @@ class Supervisor:
             # After the platform is known, so the machine is asked for the right builds. Out of
             # service, the same set, said out of service: its agent unloads it and keeps it on disk —
             # a set the pool shrank instead would have its agent delete what left it (D289).
-            models = await agents.hold(
+            models, refused = await agents.hold_answer(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
                 specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags)),
                                                machine_platform(host.agent.facts)),
                 residency_of={tag: said for tag, said in host.model_residency.items() if tag in host.required_tags},
                 out_of_service=out,
             )
-            host.agent = dataclasses.replace(host.agent, models=models)
+            host.agent = dataclasses.replace(host.agent, models=models, refused=refused)
             if isinstance(models, dict):
                 host.agent_left_out = models.get("out_of_service") is True
             if not out:
@@ -1321,19 +1330,23 @@ class Supervisor:
         elif host.agent.reachable is False and models_before is not None:
             host.agent = dataclasses.replace(host.agent, models=None)
         elif out and host.agent.reachable and models_before is not None:
-            # Out of service and not told yet, a request still on it: it holds what it last said it
-            # did, which make-room counts (D273) until its agent has unloaded it.
+            # Out of service and not told — a request still on it, or an agent older than the word:
+            # it holds what it last said it did, which make-room counts (D273) until its agent has
+            # unloaded it.
             host.agent = dataclasses.replace(host.agent, models=models_before)
         if out:
             # Nothing more is asked of a host out of service: no engine version, no file sent.
             self._say_memory(host, waiting)
             return
         if host.agent_left_out:
-            # Returned, and its agent not sent its set since: it keeps its models unloaded and its
-            # engine stopped until it is — said, with why, rather than taken for an engine down.
+            # Returned, and its agent not sent its set since, or refusing it: it keeps its models
+            # unloaded and its engine stopped until it takes it — said, with why, rather than taken
+            # for an engine down.
             why = ("its agent does not answer" if not host.agent.reachable
                    else "its agent does not manage its models (manage_models: false)" if not host.config.agent.manage_models
-                   else self._engine_unsettled(host) or held or "its set is not sent yet")
+                   else self._engine_unsettled(host) or held
+                   or (f"its agent refused it: {host.agent.refused}" if host.agent.refused
+                       else "its agent did not answer it"))
             host.memory = {"memory": "left_out", "loaded": [],
                            "detail": "its agent still keeps its models unloaded and its engine stopped, as out of "
                                      f"service, until it is sent its set again: {why}"}

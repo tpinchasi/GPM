@@ -539,7 +539,14 @@ class EngineUnit:
             # What the engine was last started with, as written here — None if never.
             "engine_environment": applied,
             "engine_settings": engine.settings_from_environment(applied) if engine else None,
+            # Whether it keeps its models unloaded as out of service (D306) — said at every look, so
+            # the pool tells an agent that knows the word from an older one before it sends a set,
+            # and an agent still out of service after its host returned, from its answer alone.
+            "out_of_service": self.out_of_service(),
         }
+
+    def out_of_service(self) -> bool:
+        return self.work is not None and self.work.out_of_service
 
     async def facts_or_failure(self) -> dict[str, Any]:
         """This engine's facts — or, where they cannot be read, its section saying so: the engine
@@ -563,6 +570,7 @@ class EngineUnit:
                 },
                 "engine_environment": None,
                 "engine_settings": None,
+                "out_of_service": self.out_of_service(),
                 "error": said,
             }
         self.facts_failing = False

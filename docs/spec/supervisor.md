@@ -306,10 +306,13 @@ same whole set it holds in service, said `out_of_service` (host-agent §7): the 
 model the pool put there and keeps each on disk, deletes nothing, fetches nothing, and keeps its
 engine from loading one — after its own restart too — until a set comes without the word. Never a
 smaller set: an agent deletes what it fetched once a set leaves it out (D289). Nothing else is asked
-of the host meanwhile: no engine version, no upload, no restart.
+of the host meanwhile: no engine version, no upload, no restart. An agent older than the word —
+its facts do not say `out_of_service` — would take such a set for one in service, so it is sent
+nothing while its host is out, as before the word, and said `kept`.
 
 **Said.** Each host out of service has `memory_out_of_service` in `/pool/status` — `given_back`
-(none of its models loaded; its engine's server stopped, where it was), `giving_back`, `waiting`
+(none of its models loaded, once a give-back has run; its engine's server stopped, where it was),
+`giving_back`, `waiting`
 (the router, or the requests on it), `unknown` (its agent does not answer: told once it does, with
 how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-agent startup add`,
 D154), `kept` (no agent, `manage_models: false`, an agent older than this, a set held back for its
@@ -319,10 +322,12 @@ the Hosts screen. An event, `out_of_service_memory`, says each time it comes to 
 being given back or kept; never once per pass, nor again after an agent that stopped answering
 for a while. With the router's counts older than its looks would make them, the wait says the
 router may not be running. **Returned**, the pass sends the set as before; the agent loads its
-pinned models again and starts its engine at once, whatever stopped it. A host returned whose
-agent is not sent its set — its engine unsettled, its cards unread, `manage_models` switched off
-— says `left_out`, with why: its agent keeps its models unloaded and its engine stopped until it
-is. The plan of removing a host out of service, or its agent, or switching `manage_models` off
+pinned models again and starts its engine at once, whatever stopped it — beside a download from
+before, never behind it. A host returned whose agent has not taken its set — not sent it (its
+engine unsettled, its cards unread, `manage_models` switched off) or refusing it (its state file
+cannot be written) — says `left_out`, with why: its agent keeps its models unloaded and its engine
+stopped until it takes it. The agent says so at every look (`out_of_service` in its facts), so a
+supervisor restarted meanwhile says it too. The plan of removing a host out of service, or its agent, or switching `manage_models` off
 while it is out, says the same: its agent will not be told it is back.
 
 ## 4. Cost controls

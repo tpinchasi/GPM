@@ -270,6 +270,40 @@ def test_out_of_service_the_server_is_stopped_its_builds_kept_and_served_again_o
     asyncio.run(scenario())
 
 
+def test_out_of_service_a_server_that_dies_before_the_give_back_is_not_started_again_by_its_keeper(machine, tmp_path):
+    """Between the word and the give-back, the builds the server was held with are still wanted: a
+    server that dies then is not started again with them by its keeper, which starts it from its plan."""
+    from gpm_agent.onnx_engine import InstalledServer
+    from gpm_agent.platform import Ran
+
+    # An installed version's interpreter: this test's own Python, which has ONNX Runtime.
+    program = onnx_install.program_in(tmp_path / "versions" / "1.0")
+    program.parent.mkdir(parents=True)
+    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    program.chmod(0o755)
+
+    async def imports(argv, **_):
+        return Ran(0, "")
+
+    async def scenario():
+        await fetched(machine, DOUBLER)
+        machine.set_specs({DOUBLER: OnnxFacts.checked_spec(DOUBLER, SPEC)})
+        async with client(machine) as c:
+            await machine.hold(c, DOUBLER, pinned=True)
+            pid = machine._current()["pid"]
+            machine.set_out_of_service(True)  # the word, as the model work tells the engine when it arrives
+            machine._process.kill()
+            machine._process.wait()
+
+            said = await InstalledServer(machine, c, run=imports).start(program, "1.0", 30)
+
+            assert machine._current()["pid"] == pid and not (await machine.describe(c))["answers"], "nothing started"
+            assert said is None, said
+            assert machine._wanted == {DOUBLER}, "still wanted: the give-back has not run"
+
+    asyncio.run(scenario())
+
+
 def test_a_file_in_a_folder_of_its_repository_is_fetched_and_served(machine):
     """Most ONNX exports on the hub keep the file under `onnx/` (D205)."""
     tag = "owner/nested/onnx/model.onnx"
