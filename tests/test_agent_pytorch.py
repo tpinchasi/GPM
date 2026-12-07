@@ -1802,7 +1802,7 @@ def test_a_clips_build_is_planned_in_turns_even_where_it_fits_whole_with_its_own
 
 
 def test_a_clips_build_that_takes_a_picture_by_its_own_pipeline_or_draws_unguided_is_planned_so(tmp_path, monkeypatch):
-    """D2dd: a build whose own pipeline starts a clip from a picture or none, where its files are of
+    """D297: a build whose own pipeline starts a clip from a picture or none, where its files are of
     a model that takes one, is planned `start_picture` with no pipeline built from it; one whose
     model_index.json names a scheduler on the task's `unguided` list is planned `unguided`. Both its
     text encoders are its text half."""

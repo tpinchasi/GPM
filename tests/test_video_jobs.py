@@ -151,7 +151,7 @@ def test_a_clip_is_started_followed_and_fetched_on_openais_video_paths(monkeypat
 
 
 def test_a_job_for_a_model_that_states_its_frame_rate_asks_its_frames_at_it(monkeypatch):
-    """D2cc: the pool's `videos.fps` is 16 (a 16 fps model's); this model's entry says 24."""
+    """D296: the pool's `videos.fps` is 16 (a 16 fps model's); this model's entry says 24."""
     with clip_pool(monkeypatch, clipper={**CLIPPER, "fps": 24}, fps=16, max_frames=200) as pool:
         ready(pool)
         job = start(pool, seconds="2").json()

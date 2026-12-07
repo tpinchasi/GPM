@@ -136,7 +136,7 @@ def test_a_request_outside_the_pools_bounds_is_refused_by_name(body, reason):
 
 
 def test_a_jobs_frames_are_its_seconds_at_its_models_own_frame_rate():
-    """D2cc: the model's catalog entry may state its frame rate; the job asks its seconds at it, and
+    """D296: the model's catalog entry may state its frame rate; the job asks its seconds at it, and
     its engine encodes at it. A model that states none is asked at the pool's `videos.fps`."""
     rates = {"wan-5b": 24, "vace": 16}
     body = b'{"model": "%s", "prompt": "waves", "seconds": 5}'

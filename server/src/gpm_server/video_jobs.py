@@ -354,7 +354,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     one. Every value is held to the pool's bounds here, before anything is written; a field no
     engine takes is refused by name, or dropped where the app sent `X-GPM-Unsupported: drop` —
     never a picture. Its frames are its seconds at its model's frame rate, `fps_of(model)` — what
-    the model's catalog entry states, else the pool's `videos.fps` (D2cc)."""
+    the model's catalog entry states, else the pool's `videos.fps` (D296)."""
     kind = content_type.split(";")[0].strip().lower()
     fields = _from_form(content_type, body) if kind == "multipart/form-data" else _from_json(body)
     unknown = sorted(k for k in fields if k not in FIELDS)

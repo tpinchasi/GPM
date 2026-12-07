@@ -58,11 +58,11 @@
         "encoders": ["UMT5EncoderModel", "Qwen2_5_VLForConditionalGeneration", "CLIPTextModel"]
       },
       "sound": {
-        "about": "Pipelines that make a clip's sound with its frames (D2dd): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound.",
+        "about": "Pipelines that make a clip's sound with its frames (D297): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound.",
         "pipelines": {"Kandinsky6TI2VAPipeline": {"components": ["audio_vae", "vocoder"]}}
       },
       "unguided": {
-        "about": "Schedulers of builds distilled to draw without guidance (D2dd): read in the library's own source, each a decision. A build whose model_index.json names one draws every clip at a guidance of 1, and refuses more, or a negative prompt, which it would never use, before it is loaded.",
+        "about": "Schedulers of builds distilled to draw without guidance (D297): read in the library's own source, each a decision. A build whose model_index.json names one draws every clip at a guidance of 1, and refuses more, or a negative prompt, which it would never use, before it is loaded.",
         "schedulers": ["PiflowScheduler"]
       },
       "reference_pictures": {
@@ -73,7 +73,7 @@
         "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `optional` or `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
         "pipelines": ["WanImageToVideoPipeline"],
         "optional": {
-          "about": "Pipelines whose own call starts a clip from a picture or from none (D2dd): a build of one takes a picture or none where each named component's config.json holds each `configs` setting (a setting left out read as null) — what makes its model take the picture as its first frame — and refuses one otherwise. Each read in the library's own source, each a decision.",
+          "about": "Pipelines whose own call starts a clip from a picture or from none (D297): a build of one takes a picture or none where each named component's config.json holds each `configs` setting (a setting left out read as null) — what makes its model take the picture as its first frame — and refuses one otherwise. Each read in the library's own source, each a decision.",
           "pipelines": {
             "Kandinsky6TI2VAPipeline": {"configs": {"transformer": {"visual_cond": true, "visual_token_type_num_embeddings": 2}}}
           }
@@ -112,7 +112,7 @@
           "seed": "integer",
           "steps": "integer",
           "seconds": "number",
-          "audio_rate": "integer: the samples a second of the clip's sound, only where it has sound (D2dd)",
+          "audio_rate": "integer: the samples a second of the clip's sound, only where it has sound (D297)",
           "audio_channels": "integer: 1 or 2, only where the clip has sound"
         }
       }

@@ -1175,7 +1175,7 @@ def test_every_pipeline_a_task_may_load_in_turns_has_its_encoding_here():
         assert set(task.get("in_turns", {}).get("pipelines", ())) <= set(pytorch_server.ENCODERS), name
 
 
-# --- a clip's sound, a picture or none, and a build that draws unguided (D2dd) ---
+# --- a clip's sound, a picture or none, and a build that draws unguided (D297) ---
 
 
 def kandinsky_entry(name="sound", **extra):
@@ -1413,7 +1413,7 @@ class Kandinsky6Drawing(WanDrawing):
 
 def test_kandinsky6_in_turns_hands_its_image_half_the_prompts_own_tokens_its_pooled_embedding_and_frame_rate(tmp_path):
     """Its call takes no padding mask with embeddings handed to it: each is cut to the prompt's own
-    tokens, which is what the mask would have hidden (D2dd)."""
+    tokens, which is what the mask would have hidden (D297)."""
     (tmp_path / "model_index.json").write_text(json.dumps(K6_INDEX))
     loads, text = [], Kandinsky6Text()
 
@@ -1673,7 +1673,7 @@ def run_job(pool, **fields):
 ])
 def test_a_models_own_frame_rate_reaches_the_pipeline_and_the_clip_plays_at_it(monkeypatch, real_engine, stated,
                                                                                asked, made, rate):
-    """D2cc, end to end: the job's frames counted at the model's rate, the engine told it, and the
+    """D296, end to end: the job's frames counted at the model's rate, the engine told it, and the
     clip encoded at it — one rate from the catalog entry to the file."""
     _, machine, url = real_engine
     clipper = {**stage_one.CLIPPER, **({"fps": stated} if stated else {})}
@@ -1697,7 +1697,7 @@ def real_sound_engine(monkeypatch):
 
 
 def test_a_job_on_a_build_that_makes_sound_hands_the_app_a_clip_that_carries_it(monkeypatch, real_sound_engine):
-    """D2dd with D2cc, end to end: the model's own rate reaches the pipeline as the rate its sound is
+    """D297 with D296, end to end: the model's own rate reaches the pipeline as the rate its sound is
     made at, and the app's mp4 carries the sound beside the frames — nothing new in the job."""
     _, machine, url = real_sound_engine
     with engine_pool(monkeypatch, url, {**stage_one.CLIPPER, "fps": 12}) as pool:

@@ -59,17 +59,17 @@ balance is counted down from (a typed balance can be older than the retention).
 ## Next actions, in order
 
 - **A frame rate per model, and sound in clips — built against fakes** (2026-12-07; worktree branch
-  `feat/video-sound`, two local commits, not pushed). **D2cc** (proposed; the owner's "yes" to a
+  `feat/video-sound`, two local commits, not pushed). **D296** (the owner's "yes" to a
   frame rate per model): a `pytorch` text-to-video build's catalog entry may state `fps`; a job for
-  that model asks its seconds at it and its clip is encoded at it (gpm-server 0.105.0). **D2dd**
-  (proposed): `Kandinsky6TI2VAPipeline` on the task's list — in turns (Qwen2.5-VL and CLIP its text
+  that model asks its seconds at it and its clip is encoded at it (gpm-server 0.105.0). **D297**
+  (the owner's "lets go with what you propose"): `Kandinsky6TI2VAPipeline` on the task's list — in turns (Qwen2.5-VL and CLIP its text
   half, each prompt cut to its own tokens), a picture or none by its own call (`start_picture.optional`),
   its distilled builds drawn at a guidance of 1 (`unguided`), and its sound put in the clip as AAC
   (Opus in a WebM), cut to the frames and fed after each frame so the file interleaves them; a build
   without its `audio_vae` or `vocoder` refused at the check (gpm-agent 0.56.0). Nothing new in the API. Checked on the
   CPU with stock diffusers 0.43.0: every class matches the published weights' headers (the audio
   VAE's file carries an unused copy of the vocoder), the mask cut draws as the mask does, and a tiny
-  random pipeline made an MP4 with sound through the server's own code. Next: renumber D2cc/D2dd
+  random pipeline made an MP4 with sound through the server's own code. Next: renumber D296/D297
   (another branch holds D2aa/D2bb) and bump versions at merge; then, at the owner's word, the
   catalog entry (`kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers` @ `4c487e8…`, 26.7 GB,
   `fps: 24`; in turns about 21.7 GB, its text half the larger) and a first 1 s clip on the Mac.
@@ -464,7 +464,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **Kandinsky 6 and sound** (2026-12-07, D2dd proposed): whether to add the Lite distilled build
+- **Kandinsky 6 and sound** (2026-12-07, D297): whether to add the Lite distilled build
   (26.7 GB download); its steps — its pipeline's own default is 50, its card says 10, and an app
   that sends none (gpm-chat) gets 50: a per-model `steps` default beside `fps` would fix that, or
   apps send 10; whether a distilled build should refuse a `negative_prompt` (as built) or ignore it;
@@ -506,7 +506,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
-- **D2cc and D2dd (a frame rate per model; sound in clips, Kandinsky 6):** against fakes, and D2dd on
+- **D296 and D297 (a frame rate per model; sound in clips, Kandinsky 6):** against fakes, and D297 on
   the CPU with tiny random weights of the stock classes; never on Kandinsky 6's real weights. Unverified:
   its quality, its Hebrew speech, its memory on MPS, and its processor's load (decisions.md).
 - **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** tested only against a fake
@@ -664,7 +664,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
-| 2026-12-07 | **D2cc and D2dd built against fakes** (gpm-server 0.105.0, gpm-agent 0.56.0; worktree branch `feat/video-sound`, two local commits, not pushed; numbers and versions to be settled at merge). A frame rate per model (`fps` in a text-to-video build's entry), and sound in clips: Kandinsky 6's TI2VA pipeline on the task — in turns, a picture or none, distilled builds unguided — its sound muxed by PyAV as AAC (Opus in WebM), interleaved with the frames. diffusers 0.43.0's Kandinsky 6 and LTX-2 pipelines read; the published weights' headers checked against the stock classes on the meta device; a tiny random pipeline run through the server on the CPU. After review: a job naming a build by its tag is asked at that build's `fps`; the test fakes round frames as the real pipelines do (8 asked, 9 made), and a clip's frames in the server's memory are counted at one more than asked; the pool's not knowing a build is unguided stated as a limit. |
+| 2026-12-07 | **D296 and D297 built against fakes** (gpm-server 0.105.0, gpm-agent 0.56.0; worktree branch `feat/video-sound`, two local commits, not pushed; numbers and versions to be settled at merge). A frame rate per model (`fps` in a text-to-video build's entry), and sound in clips: Kandinsky 6's TI2VA pipeline on the task — in turns, a picture or none, distilled builds unguided — its sound muxed by PyAV as AAC (Opus in WebM), interleaved with the frames. diffusers 0.43.0's Kandinsky 6 and LTX-2 pipelines read; the published weights' headers checked against the stock classes on the meta device; a tiny random pipeline run through the server on the CPU. After review: a job naming a build by its tag is asked at that build's `fps`; the test fakes round frames as the real pipelines do (8 asked, 9 made), and a clip's frames in the server's memory are counted at one more than asked; the pool's not knowing a build is unguided stated as a limit. |
 | 2026-12-06 | **Deployed, VACE in 8 bits run, #200 merged.** At the owner's "deploy" the pool moved to abda605 (gpm-server 0.104.0, gpm-agent 0.54.0) and the 8-bit VACE entry went in with `videos: { fps: 16, max_run_s: 43200 }`. VACE 14B in 8 bits ran on the Mac through the pool: 1 s at 4 steps (682 s, 18.34 GB held, 31 GB peak footprint), 5 s at 2 steps (1,876 s, 32 GB peak, free memory ≥ 19%; the clip sent), and 5 s at 20 steps started 22:39. In parallel, S20 stage 8's first part — the `pytorch` engine on Linux with an NVIDIA card — was planned, built by an agent, and reviewed independently twice (round 1: floor per processor, one qualifying card, a kernel check after install, Linux revisions' own pins, sets missing fields refused; round 2: `CUDA_VISIBLE_DEVICES` read as CUDA reads it, pinning only in PCI order, the true peak on a card, the Mac not reading Linux sets); numbered D294 and D295; full suite 5107 passed, 2 skipped; **#200 merged** on green CI at the owner's "go" (gpm-agent 0.55.0). The owner has no Linux machine: the owned-machine check is dropped and the first live run is the rented one after the renting stage. |
 | 2026-12-06 | **#199 merged** (D292 `quantized: int8`, D293 a clip's 24-hour deadline; gpm-agent 0.54.0, gpm-server 0.104.0; CI green), at the owner's "push and merge when review passes, then convert". **VACE 14B converted to 8 bits** on the Mac (`tools/pytorch-int8`, 46 s, 4 GB peak; 489 layers; transformer 34.68 → 17.65 GB; checked tensor by tensor against the source and by the agent's own check) and uploaded, at the owner's "go", to the private `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…`. **The bfloat16 build removed** ("cleanup the old model that we cant use"): out of `pool.yaml` by `gpm config apply`, its 46.6 GB deleted by its agent, the conversion's source copy deleted; 83 GiB free after. The hub's bfloat16 repository kept, its deletion asked. Not deployed; nothing run on the GPU. |
 | 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |

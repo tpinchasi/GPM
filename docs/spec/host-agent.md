@@ -448,7 +448,7 @@ The server's `/v1/models` says on its row `inputs` `["reference_images"]` (after
 also takes a picture to start from), and the pool sends a job with reference pictures only to a
 build that says so.
 
-**A text-to-video build that makes sound** (D2dd). A pipeline on the task's `sound` list makes the
+**A text-to-video build that makes sound** (D297). A pipeline on the task's `sound` list makes the
 clip's sound with its frames, by the `components` the list names for it — which its library holds
 optional, so the check refuses a build whose `model_index.json` leaves one out (for
 `Kandinsky6TI2VAPipeline`, `audio_vae` and `vocoder`). The server's table `CLIP_SOUND` (held equal
@@ -512,7 +512,7 @@ minutes later on a slow machine.
 runs, the machine must have available, beyond the reserve and the working memory of other builds' running
 requests, what the clip takes on the GPU and what its frames take in the server's own memory — 32 bytes
 for each pixel of each frame, the most the frames take as the pipeline hands them back and as they are
-encoded, which Metal's figure does not see, counted at one frame more than asked (D2dd): each pipeline
+encoded, which Metal's figure does not see, counted at one frame more than asked (D297): each pipeline
 on the task's list rounds the count asked to one more than a multiple of its VAE's temporal factor from
 below (`frames // 4 * 4 + 1`: 80 asked, 81 made), so it hands back at most one more. The clip, its
 `frames` and its sound are what it handed back. What it takes on the GPU is kept by **pixels and frames**
@@ -527,7 +527,7 @@ queued, and another build's clip, loaded or not, waits for it up to its own dead
 build's whole working memory and its frames, and what it took is then that size's figure, kept across
 a restart in the sizes file (`by_clip`, keyed `pixels:frames`) under the same rules as a picture's —
 what the process grew by from just before the run, kept whether or not the build's load was measured. A
-clip that ran unguided — unless its build never draws with guidance (`unguided`, D2dd) — failed or was
+clip that ran unguided — unless its build never draws with guidance (`unguided`, D297) — failed or was
 cancelled is kept nowhere. A clip's build is always loaded in
 turns (`in_turns.always`) where its halves fit, whichever is the larger — counted at the larger half's
 figure, the half it holds at what its catalog entry states where it states one (D290) — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
@@ -538,7 +538,7 @@ the encoder freed, and the frames drawn from the embeddings — so a Wan build i
 engine's locked set carries, one frame at a time, to H.264 (`libx264`, quality 18, `yuv420p`) in an MP4
 whose index is at its front, written to a temporary file of the server's own and read back; the codec
 is one named constant (`CLIP_CODEC`; `libvpx-vp9` in WebM and `libsvtav1` in MP4 are the others it
-knows), each with its sound encoder beside it for a build that makes sound (D2dd: AAC, or Opus in a
+knows), each with its sound encoder beside it for a build that makes sound (D297: AAC, or Opus in a
 WebM). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
 owner's own Python — makes every clip build that build's error, before it is loaded.
 

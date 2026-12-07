@@ -109,7 +109,7 @@ class Checked:
     #: pipeline built from the loaded build for such a clip, where its files are of a model that
     #: takes one. None for every other build.
     picture_pipeline: Optional[str] = None
-    #: For a text-to-video pipeline whose own call starts a clip from a picture or from none (D2dd):
+    #: For a text-to-video pipeline whose own call starts a clip from a picture or from none (D297):
     #: whether its files are of a model that takes one. False for every other build.
     optional_picture: bool = False
 
@@ -197,7 +197,7 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
     heard = ((spec.get("sound") or {}).get("pipelines") or {}).get(class_name) if modular is None else None
     missing = [name for name in (heard or {}).get("components", ()) if name not in components]
     if missing:
-        # A pipeline that makes sound with components its library holds optional (D2dd).
+        # A pipeline that makes sound with components its library holds optional (D297).
         raise Refused(f"the pipeline makes a clip's sound with its {', '.join(missing)}, which model_index.json "
                       "leaves out")
 
@@ -270,7 +270,7 @@ def _picture_pipeline(spec: dict[str, Any], class_name: str, index: dict[str, An
 
 def _optional_picture(spec: dict[str, Any], class_name: str, index: dict[str, Any], components: set[str],
                       chosen: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> bool:
-    """Whether a build's own pipeline starts a clip from a picture or from none (D2dd): the task's
+    """Whether a build's own pipeline starts a clip from a picture or from none (D297): the task's
     `start_picture.optional` names it and its files say each setting that list asks."""
     rule = ((spec.get("start_picture") or {}).get("optional") or {}).get("pipelines", {}).get(class_name)
     return bool(rule) and _settings_hold(rule, index, components, chosen, json_texts)
@@ -278,7 +278,7 @@ def _optional_picture(spec: dict[str, Any], class_name: str, index: dict[str, An
 
 def _settings_hold(rule: dict[str, Any], index: dict[str, Any], components: set[str], chosen: Mapping[str, int],
                    json_texts: Mapping[str, str | bytes]) -> bool:
-    """Whether a build's files say each setting a `start_picture` rule asks (D282, D2dd): in
+    """Whether a build's files say each setting a `start_picture` rule asks (D282, D297): in
     model_index.json (`index`), and in each named component's config.json (`configs`), which must
     be among the files chosen. A setting a file leaves out is read as null."""
     if any(index.get(key) != value for key, value in rule.get("index", {}).items()):

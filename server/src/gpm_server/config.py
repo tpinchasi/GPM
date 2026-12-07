@@ -405,7 +405,7 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
-    #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D2cc,
+    #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D296,
     #: proposed) — a job for this model asks `seconds` × this many frames, and its clip is encoded
     #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
     #: pool's `videos.fps`, as before.
@@ -428,7 +428,7 @@ class Variant(BaseModel):
     @field_validator("fps", mode="before")
     @classmethod
     def _a_whole_number_of_frames(cls, value: Any) -> Any:
-        # A whole number written as one (D2cc): `true`, `24.5` or a quoted `"24"` is a mistake, not
+        # A whole number written as one (D296): `true`, `24.5` or a quoted `"24"` is a mistake, not
         # a frame rate a clip is asked and encoded at.
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise ValueError("fps is a whole number of frames a second, written as a number")
@@ -533,7 +533,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `memory_in_turns_gb` is the memory a build needs loaded in turns (D290), "
                              f"and a {self.task} build never is")
         if self.fps is not None and self.task != TEXT_TO_VIDEO:
-            raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D2cc), and a {self.task} "
+            raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D296), and a {self.task} "
                              "build makes no clip")
         repositories = self.repositories()
         if not repositories:
@@ -3680,7 +3680,7 @@ class PoolConfig(BaseModel):
                 seen.setdefault(variant.tag, (name, said))
 
     def _one_frame_rate_a_model(self) -> None:
-        """A model's clips are asked at one frame rate (D2cc): a job's frames are counted from its
+        """A model's clips are asked at one frame rate (D296): a job's frames are counted from its
         seconds when it is accepted, before any build is chosen, so every text-to-video build of a
         model states the same `fps`, or none does — and the pool's default length at it is within
         `videos.max_frames`, as the pool's own `fps` is held."""
@@ -3699,7 +3699,7 @@ class PoolConfig(BaseModel):
                     f"{videos.default_seconds * fps} frames, past videos.max_frames ({videos.max_frames})")
 
     def video_fps(self, name: str) -> int:
-        """The frames a second a clip asked of `name` is asked and encoded at (D2cc): what the
+        """The frames a second a clip asked of `name` is asked and encoded at (D296): what the
         text-to-video builds a request naming it is served by state, else the pool's `videos.fps`.
         Those builds are found in the order dispatch resolves a name (`Dispatcher.variant_for`):
         a catalogued name's own builds; else the one build a tag names — each build of one tag

@@ -159,7 +159,7 @@ def test_two_names_for_one_pytorch_build_state_one_figure_in_turns():
         })
 
 
-# --- the frame rate a clip's model makes (D2cc) ---
+# --- the frame rate a clip's model makes (D296) ---
 
 
 def clips_config(*variants, videos=None):
@@ -757,7 +757,7 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
 
 
 def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds():
-    """D262: `text-to-video` names its pipelines — Wan's, and Kandinsky 6's (D2dd); diffusers
+    """D262: `text-to-video` names its pipelines — Wan's, and Kandinsky 6's (D297); diffusers
     registers no video pipelines — its own deadline, the pipelines that start from a picture, and
     every input bounded."""
     task = pytorch_builds.tasks()["text-to-video"]
@@ -894,7 +894,7 @@ def kandinsky6_pipeline(transformer=None):
 
 
 def test_a_clip_build_that_makes_sound_is_checked_with_both_its_text_encoders_and_its_picture_its_own():
-    """D2dd: a Kandinsky 6 TI2VA repository is a text-to-video build by its pipeline's name, every
+    """D297: a Kandinsky 6 TI2VA repository is a text-to-video build by its pipeline's name, every
     class it names on the libraries' lists; both its text encoders are its text half; its own pipeline
     takes a picture or none where its transformer takes the picture as its first frame."""
     files, texts = kandinsky6_pipeline()
