@@ -229,6 +229,7 @@ def test_on_a_card_the_budget_is_the_cards_memory_and_what_is_available_its_free
     # it again (D251's subtraction is a Mac's).
     assert memory["held_bytes"] == 9 * GB and memory["available_bytes"] == 15 * GB
     assert ("mem_get_info", 0) in runtime.torch.cuda.calls
+    assert made._reading() == (15 * GB, False), "an unload gives back what a build holds, once (D2jj)"
 
 
 def test_what_a_build_held_is_read_after_a_synchronize_its_cache_included_then_given_back():

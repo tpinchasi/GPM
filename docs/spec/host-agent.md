@@ -727,15 +727,16 @@ kernel's level less what this server's builds hold, an unload gives back from no
 build holds beyond the level as read, since the level counts a build just loaded largely free and
 one macOS has compressed as used (D2jj): builds are unloaded only where the build would fit were all
 of what they hold given back beyond the level as read, one at a time, and after each the figure is
-read again each second for up to 30 s (D222's wait; never past the request's deadline, and ended,
-`504 cancelled`, when its caller goes) until the build fits; the next is unloaded only once that wait
-ends. Nothing is unloaded for a build that would not fit even with every such build gone so
+read again each second for up to 30 s (D222's wait; ended, `504 cancelled`, when its caller goes)
+until the build fits — read afresh each time, never kept from before the wait; the next is unloaded
+only once that wait ends, and none past the request's deadline. Meanwhile every other load waits. Nothing is unloaded for a build that would not fit even with every such build gone so
 counted. Then, if it still does not fit, it is refused as `does_not_fit`, with the numbers — what
 it needs (for a load sized by its picture, that picture's need, and the build's whole figure where
 the budget, which is checked at it, is short too), what the budget has left, what is available
 beyond the reserve and the loaded builds' working memory, what unloading the builds that may yield
 would give back (their figure to the budget; their figure to what is available beyond the reserve,
-up to what they hold more where the level is read), and how many were unloaded for it first — as
+up to what they hold more where the level is read), how many were unloaded for it first, and whether
+the request's deadline came before more could be — as
 the build's error, never loaded. Its `need_bytes` is that picture's need unless the budget would not
 have the whole figure even with those builds gone, and `yielding_bytes` their figures (D273). PyTorch itself is held to
 the same working set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass

@@ -740,6 +740,8 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
     # The kernel takes what this server's builds hold for free; it is counted less that (D251) ...
     assert pytorch_server.available_memory(lambda: 20 * GB) == 48 * GB * 78 // 100 - 20 * GB
     assert pytorch_server.available_memory(lambda: 48 * GB) == 0
+    assert pytorch_server.read_available(lambda: 20 * GB) == (48 * GB * 78 // 100 - 20 * GB, True), \
+        "said to be the level less what the builds hold: an unload's room is read, not assumed (D2jj)"
     # ... and the server reads it so unless it was given a reading of its own.
     made = Server(str(tmp_path / "plan.json"), runtime=Runtime(40 * GB), loader=None)
     made.held = lambda: 15 * GB
@@ -750,6 +752,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
         ran.clear()
         assert pytorch_server.available_memory(lambda: 20 * GB) == 330000 * 16384
         assert ran == [["sysctl", "-n", "kern.memorystatus_level"], ["vm_stat"]]
+        assert pytorch_server.read_available(lambda: 20 * GB) == (330000 * 16384, False)
 
 
 
@@ -943,6 +946,58 @@ def test_a_pinned_build_or_one_serving_a_request_is_never_unloaded_for_a_load(mo
     assert picture.loaded and not idle.loaded
 
 
+def two_idle_and_picture(made, kernel, points):
+    """Two idle builds of 6 GB, `a` the least recently used, each compressed to `points` of the level."""
+    made.apply_plan(plan(reserve=2 * GB, a=entry("a", 6 * GB), b=entry("b", 6 * GB),
+                         picture=entry("picture", PICTURE_WHOLE, size=PICTURE_HOLDS)))
+    made.predict("a", {"prompt": "x", "steps": 1}, never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    picture = made.builds["picture"]
+    picture.known_held = picture.known_load = PICTURE_HOLDS
+    picture.by_pixels = {1024 * 1024: PICTURE_1024 - PICTURE_HOLDS}
+    for tag in ("a", "b"):
+        kernel.compressed(tag, points)
+    return made.builds["a"], made.builds["b"], picture
+
+
+def test_idle_builds_are_unloaded_least_recently_used_first_and_only_until_the_load_fits(monkeypatch):
+    clock = Clock()
+    kernel = Kernel(86)
+    made = on_a_mac(monkeypatch, kernel, clock=clock, budget=40 * GB)
+    a, b, picture = two_idle_and_picture(made, kernel, 12)
+    assert kernel.level == 62
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded and not a.loaded and b.loaded, "a, the least recently used, was enough"
+
+
+def test_memory_something_else_took_during_the_wait_is_not_counted_as_still_there(monkeypatch):
+    """From review: a figure kept from before an unload's wait let a second build be unloaded and the
+    load start on memory another process had taken meanwhile."""
+    kernel = Kernel(78)
+    made = on_a_mac(monkeypatch, kernel)
+    a, b, picture = two_idle_and_picture(made, kernel, 6)
+    assert kernel.level == 66
+    kernel.used["a"] = -20  # as a is unloaded, something else on the machine takes 10 GB
+    with pytest.raises(DoesNotFit, match="1 idle build unloaded for it first") as refused:
+        made.predict("picture", BIG, never_gone)
+    assert not a.loaded and b.loaded and not picture.loaded, "b is not unloaded for a load that cannot fit"
+    assert refused.value.figures["available_bytes"] == MAC_TOTAL * 46 // 100 - 6 * GB
+
+
+def test_past_the_requests_deadline_nothing_more_is_unloaded(monkeypatch):
+    """From review: once the deadline cut a wait short, the rest were unloaded back to back."""
+    settling = Settling(types.SimpleNamespace(free=0), back_after=0, to=0)
+    kernel = Kernel(78, lag=10**6)
+    made = on_a_mac(monkeypatch, kernel, settle_s=30.0, clock=settling.clock, sleep=settling.sleep)
+    made.deadline_s = 5.0
+    a, b, picture = two_idle_and_picture(made, kernel, 6)
+    with pytest.raises(DoesNotFit, match="1 idle build unloaded for it first; the request's deadline came before "
+                                         "more could be unloaded; unloading the idle build that may yield"):
+        made.predict("picture", BIG, never_gone)
+    assert not a.loaded and b.loaded and not picture.loaded
+    assert settling.now <= 5.0, "never past the request's deadline"
+
+
 def test_a_request_is_still_let_in_by_the_level_less_what_the_builds_hold(monkeypatch):
     """The request's check is unchanged (D251): a build the level counts used is still taken off it,
     which errs toward refusing — and nothing is unloaded for a request (D220)."""
@@ -970,8 +1025,8 @@ def test_a_load_refused_says_what_its_picture_needs_and_what_unloading_would_giv
         "does_not_fit: needs 29.4 GB for this picture (31.1 GB for the largest, which the budget is checked at); "
         "the budget has 23.9 GB left (38.6 GB, less the 2.0 GB reserve and the 12.7 GB this server's loaded builds "
         "may use); the machine has 0.8 GB available beyond its reserve (2.8 GB available, 2.0 GB reserved); "
-        "unloading the 1 idle build that may yield would give back 12.7 GB of the budget and 12.7 GB of what the "
-        "machine has beyond its reserve, up to 25.4 GB where the kernel counts the 12.7 GB they hold as used")
+        "unloading the idle build that may yield would give back 12.7 GB to the budget and 12.7 GB to what the "
+        "machine has beyond its reserve, up to 25.4 GB where the kernel counts the 12.7 GB it holds as used")
     assert idle.loaded, "not unloaded for nothing"
     figures = refused.value.figures
     assert figures["need_bytes"] == PICTURE_1024, "the budget would have the whole figure with the idle build gone"
@@ -996,8 +1051,8 @@ def test_where_the_reading_leaves_this_servers_memory_out_an_unload_gives_back_w
     with pytest.raises(DoesNotFit) as refused:
         made.predict("new", {"prompt": "x", "steps": 1}, never_gone)
     assert made.builds["a"].loaded
-    assert str(refused.value).endswith("; unloading the 1 idle build that may yield would give back 10.0 GB of the "
-                                       "budget and 10.0 GB of what the machine has beyond its reserve")
+    assert str(refused.value).endswith("; unloading the idle build that may yield would give back 10.0 GB to the "
+                                       "budget and 10.0 GB to what the machine has beyond its reserve")
 
 
 # --- over HTTP, on loopback ---

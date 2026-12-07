@@ -3926,8 +3926,9 @@ class Server:
         hold (D251), an unload gives back from nothing to all a build holds beyond the level as read:
         the level counts a build just loaded largely free, and one macOS has compressed as used
         (D2jj). So builds are unloaded where the build would fit were all of what they hold given
-        back, and after each the figure is read again each second, for up to `settle_s` — never past
-        `until`, nor once the caller goes (`Cancelled`) — until it fits."""
+        back, and after each the figure is read again each second, for up to `settle_s`, until it
+        fits — never past `until`, after which nothing more is unloaded and it is refused, nor once
+        the caller goes (`Cancelled`)."""
         # The most it was seen to need in this process counts too, before the agent's plan says it;
         # against what is available, what this load needs for its picture (D234).
         need, base, freed = max(build.need, build.peak), None, 0
@@ -3936,10 +3937,15 @@ class Server:
         while True:
             budget, _ = self.budget()
             read, held_taken_off = self._reading()
-            base = read if base is None else base
-            # What the system says is available may lag what an unload here just gave back: at least
-            # what it holds, beyond the level as read where that was taken off.
-            available = None if read is None else max(read, base + freed) if base is not None else read
+            if held_taken_off:
+                # The level less what this server's builds hold: an unload shows at once in what is
+                # taken off, and what the level gives back beyond it is read, never assumed (D2jj) —
+                # a figure kept from before a wait would hide memory something else took meanwhile.
+                available = read
+            else:
+                base = read if base is None else base
+                # What the system says is available may lag what an unload here just gave back.
+                available = None if read is None else max(read, base + freed) if base is not None else read
             with self._state:
                 # Each loaded build at its figure, and its requests' share of what is available (D220).
                 counted, working = self.counted(), self.working()
@@ -3957,11 +3963,13 @@ class Server:
                     # available, and what it holds to the machine — twice that where the level may count
                     # it used (D2jj). Nothing is unloaded for a build that would not fit even so.
                     gives = holds * 2 if held_taken_off else holds
-                    if not yielding or fit_problem(
+                    # Past the request's deadline nothing more is unloaded: it is refused as it stands.
+                    late = until is not None and self.clock() >= until
+                    if not yielding or late or fit_problem(
                             need, budget, counted - figures, None if available is None else available + gives,
                             self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
                         raise DoesNotFit(problem + self._yield_words(len(yielding), figures, holds, held_taken_off,
-                                                                     unloaded),
+                                                                     unloaded, late),
                                          self._refused_figures(need, need_now, budget, counted, figures, available,
                                                                working))
                     log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
@@ -3977,17 +3985,22 @@ class Server:
                 raise Cancelled("the caller went")
             self.sleep(SETTLE_POLL_S)
 
-    def _yield_words(self, count: int, figures: int, holds: int, held_taken_off: bool, unloaded: int) -> str:
+    def _yield_words(self, count: int, figures: int, holds: int, held_taken_off: bool, unloaded: int,
+                     late: bool = False) -> str:
         """What unloading this server's idle builds would give back, by the reading the fit check
-        used, as a refusal says it (D2jj) — and how many were unloaded for it before it was refused."""
+        used, as a refusal says it (D2jj) — and how many were unloaded for it before it was refused,
+        and whether the request's deadline came first."""
         words = f"; {unloaded} idle build{'s' if unloaded != 1 else ''} unloaded for it first" if unloaded else ""
+        if late:
+            words += "; the request's deadline came before more could be unloaded"
         if not count:
             return words
-        gives = (f"{gb(figures)} of what {self._where()} has beyond its reserve, up to {gb(figures + holds)} where "
-                 f"the kernel counts the {gb(holds)} they hold as used") if held_taken_off else \
-            f"{gb(figures)} of what {self._where()} has beyond its reserve"
-        return (f"{words}; unloading the {count} idle build{'s' if count != 1 else ''} that may yield would give back "
-                f"{gb(figures)} of the budget and {gives}")
+        builds, hold = ("build", "it holds") if count == 1 else (f"{count} builds", "they hold")
+        gives = f"{gb(figures)} to what {self._where()} has beyond its reserve"
+        if held_taken_off:
+            gives += f", up to {gb(figures + holds)} where the kernel counts the {gb(holds)} {hold} as used"
+        return (f"{words}; unloading the idle {builds} that may yield would give back {gb(figures)} to the budget "
+                f"and {gives}")
 
     def _refused_figures(self, need: int, need_now: int, budget: Optional[int], counted: int, figures: int,
                          available: Optional[int], working: int) -> dict[str, Optional[int]]:
