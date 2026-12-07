@@ -1247,8 +1247,9 @@ class Supervisor:
         models_before = host.agent.models if host.agent else None
         host.agent = await agents.ask(host.agent_endpoint, transport=self._agent_transport)
         if host.agent.derived_capabilities:
-            # Kept while its answers name none (D289), or part of it from an agent that says it
-            # cannot read its cards (D302): see `agents.platform_of`.
+            # Kept while its answers name none (D289), and each platform of it kept beside what
+            # an answer names until that answer says its driver is gone (D302): see
+            # `agents.platform_of`.
             host.platform_found = agents.platform_of(host.agent, host.platform_found) or host.platform_found
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)

@@ -276,15 +276,19 @@ def _unread_by_kind(
       be a driver installed on a machine with no card, or cards an agent from before this record
       read and this one cannot: not told apart, so never said as the driver gone.
 
-    The cards are the machine's, not an engine's: a kind this look did read is remembered as read
-    in every engine's state file (`works`, each engine's `ModelWork`), and one is read before where
-    any engine's file says so — so an engine added to the agent later, or one whose file was
-    carried over from an agent of one engine, does not make the machine forget its cards."""
+    The cards are the machine's, not an engine's: a kind is read before where this look read it or
+    any engine's state file says so (`works`, each engine's `ModelWork`), and is then written in
+    every engine's file — at every look, not only one that reads a card. So an engine added to the
+    agent later, even while its cards cannot be read, or one whose file was carried over from an
+    agent of one engine, does not make the machine forget its cards, nor does taking out the
+    engine that first read them."""
     kinds = {card.get("kind") for card in machine.get("accelerators") or [] if isinstance(card, dict)}
+    nvidia_read = "cuda" in kinds or any(work.cards_read for work in works)
+    amd_read = "rocm" in kinds or any(work.amd_cards_read for work in works)
     for work in works:
-        if "cuda" in kinds:
+        if nvidia_read:
             work.note_cards_read()
-        if "rocm" in kinds:
+        if amd_read:
             work.note_amd_cards_read()
     if probes.system() != "Linux":
         return {}
@@ -295,8 +299,8 @@ def _unread_by_kind(
         return True if read_before else None
 
     return {
-        "cuda": unread("cuda", any(work.cards_read for work in works), _cards_unread(probes, machine, which)),
-        "rocm": unread("rocm", any(work.amd_cards_read for work in works), _amd_cards_unread(probes, machine, which)),
+        "cuda": unread("cuda", nvidia_read, _cards_unread(probes, machine, which)),
+        "rocm": unread("rocm", amd_read, _amd_cards_unread(probes, machine, which)),
     }
 
 

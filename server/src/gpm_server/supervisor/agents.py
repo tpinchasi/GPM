@@ -437,31 +437,32 @@ def model_not_ready_words(models: Optional[dict[str, Any]], tag: str, *, on_disk
 
 
 def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozenset()) -> Optional[frozenset[str]]:
-    """The platform an answering agent's machine has: what it found now — or, where it now names
-    none, the one it found before (`found_before`), since a machine does not lose its cards between
-    two looks; an `nvidia-smi` that fails during a driver fault says "none" for as long as the fault
-    lasts, and taking that for a change would narrow the host's set and have its agent delete the
-    builds that need the cards (D289). None where the agent is silent or could not tell.
+    """The platform an answering agent's machine has: what it found now, and with it each platform
+    it found before (`found_before`) that its answer does not say is gone — a machine does not
+    lose its cards between two looks; an `nvidia-smi` that fails during a driver fault leaves its
+    cards out for as long as the fault lasts, and taking that for a change would narrow the host's
+    set and have its agent delete the builds that need the cards (D289). None where the agent is
+    silent, and what was found before where it could not tell.
 
-    One answer of "none" is taken at its word: from Linux, where the agent says in so many words
-    that no driver is left whose cards it read (`cards_unread: false`, gpm-agent 0.50.0), after
-    platforms whose drivers that agent tells from none (`_drivers_not_here`) — the driver was
-    removed. A failed `nvidia-smi` with the driver still there says `true`, and an older agent
-    says neither.
-
-    And an agent that says it cannot read its cards (`cards_unread: true`) while it names part of
-    what it found before has not lost the rest: an agent before D302, on a machine with cards of
-    two makes, names the make it could still read (one since says it could not tell)."""
+    Each platform found before is judged on its own, whatever else the answer names (D302). One
+    not named now is given up on one answer only: from Linux, where the agent says in so many
+    words that no driver is left whose cards it read and cannot now (`cards_unread: false`,
+    gpm-agent 0.50.0), and that platform's driver is one the agent tells from none and does not
+    give as there (`_drivers_not_here`) — the driver was removed. Any other answer keeps it: a
+    failed `nvidia-smi` with the driver still there says `true`; an agent that never noted the
+    card says `null` of its make, beside whatever else it names; an agent from before D302 whose
+    `rocm-smi` fails does not tell that from no card; and an older agent still says nothing of
+    the kind."""
     derived = view.derived_capabilities if view else None
-    if found_before and view is not None and view.reachable:
-        facts = view.facts or {}
-        if not derived:
-            driver_gone = (derived == frozenset() and facts.get("os") == "Linux" and facts.get("cards_unread") is False
-                           and found_before <= _drivers_not_here(facts))
-            return derived if driver_gone else found_before
-        if facts.get("cards_unread") is True and derived < found_before:
-            return found_before
-    return derived
+    if not found_before or view is None or not view.reachable:
+        return derived
+    if derived is None:
+        return found_before
+    facts = view.facts or {}
+    gone: frozenset[str] = frozenset()
+    if facts.get("os") == "Linux" and facts.get("cards_unread") is False:
+        gone = _drivers_not_here(facts)
+    return derived | (found_before - gone)
 
 
 #: Whose cards each platform's are, as an operator knows them.
@@ -474,7 +475,9 @@ def _drivers_not_here(facts: dict[str, Any]) -> frozenset[str]:
     or, from an agent that says `cards_unread` alone, NVIDIA's, the one driver such an agent tells
     from none: its "none" after an AMD card may be a `rocm-smi` that failed. A kind given as null
     is not one of them: its driver is there, and the agent has never read a card of it — after an
-    upgrade, cards the agent before it read and this one cannot."""
+    upgrade, cards the agent before it read and this one cannot. A kind whose cards the look read
+    is given as false too, and is among what the answer names: `platform_of` asks this only of a
+    platform the answer does not name."""
     by_kind = facts.get("cards_unread_by_kind")
     if isinstance(by_kind, dict):
         return frozenset(kind for kind, unread in by_kind.items() if unread is False)

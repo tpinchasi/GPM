@@ -835,9 +835,10 @@ def test_none_after_an_amd_card_is_taken_at_its_word_only_from_an_agent_that_tel
     assert platform_of(said([], True, {"cuda": True, "rocm": False}), both) == both
 
     # An agent that says `cards_unread` alone found its AMD card through `rocm-smi`, which may
-    # have failed: its "none" after `rocm` is not taken, as before. After `cuda` alone it is.
+    # have failed: its "none" is not taken of `rocm`, as before. Of `cuda` it is — after both
+    # makes too, where each is judged on its own: NVIDIA's driver is gone, AMD's is not known to be.
     assert platform_of(said([], False), rocm) == rocm
-    assert platform_of(said([], False), both) == both
+    assert platform_of(said([], False), both) == rocm
     assert platform_of(said([], False), frozenset({"cuda"})) == frozenset()
     # A kind the agent does not speak of is not told from none; nor is any, away from Linux.
     assert platform_of(said([], False, {"cuda": False}), rocm) == rocm
@@ -847,29 +848,58 @@ def test_none_after_an_amd_card_is_taken_at_its_word_only_from_an_agent_that_tel
     # Nor is a kind given as null — its driver there, and no card of it ever read by this agent:
     # one just upgraded, say, whose own look reads less than the agent before it did.
     assert platform_of(said([], False, {"cuda": False, "rocm": None}), rocm) == rocm
-    assert platform_of(said([], False, {"cuda": False, "rocm": None}), both) == both
+    assert platform_of(said([], False, {"cuda": False, "rocm": None}), both) == rocm, "NVIDIA's is gone, AMD's kept"
     assert platform_of(said([], False, {"cuda": None, "rocm": False}), frozenset({"cuda"})) == frozenset({"cuda"})
     assert platform_of(said([], False, {"cuda": None, "rocm": False}), rocm) == frozenset(), "AMD's is gone all the same"
 
-    # Another platform named is still a change, and an answer that could not tell changes nothing.
+    # Another platform named, where the one found is said gone, takes its place; and an answer
+    # that could not tell changes nothing.
     assert platform_of(said(["rocm"], False, here), frozenset({"cuda"})) == rocm
     assert platform_of(said(None, True, {"cuda": True, "rocm": False}), both) == both
 
 
-def test_part_of_what_was_found_from_an_agent_that_cannot_read_its_cards_is_not_a_change():
-    """An agent before this one, on a machine with cards of both makes, names the make it could
-    still read while it says NVIDIA's cards are unread. The rest is not gone."""
+def test_a_platform_found_is_judged_on_its_own_whatever_else_the_answer_names():
+    """The rule is one for every answer (D302 (6)(d)): a platform found before and not named now
+    is given up only where the answer is from Linux, says `cards_unread: false`, and gives that
+    platform's driver as not there. What else the answer names decides nothing about it."""
     cuda, rocm, both = frozenset({"cuda"}), frozenset({"rocm"}), frozenset({"cuda", "rocm"})
+
+    # An NVIDIA card beside a processor's AMD graphics, on an agent that never noted the NVIDIA
+    # card — one whose state file was lost, or upgraded from an agent that kept no such note —
+    # while `nvidia-smi` fails: it says `null` of NVIDIA's, flags nothing, and names `rocm`.
+    never_noted = said(["rocm"], False, {"cuda": None, "rocm": False})
+    assert platform_of(never_noted, both) == both, "null beside another platform named is still not the driver gone"
+    assert effective_capabilities([], never_noted, both) == both
+    assert platform_of(never_noted, cuda) == both, "and what it names is added to what was found"
+    # The mirror: AMD's never noted, NVIDIA's read.
+    assert platform_of(said(["cuda"], False, {"cuda": False, "rocm": None}), both) == both
+
+    # An agent from before the map, whose `rocm-smi` fails while `nvidia-smi` answers: it names
+    # `cuda`, and says no cards are unread — it speaks of NVIDIA's alone. `rocm` is not gone.
+    before_the_map = said(["cuda"], False)
+    assert platform_of(before_the_map, both) == both
+    assert effective_capabilities([], before_the_map, both) == both
+    # The same agent does tell NVIDIA's driver from none: `cuda` not named is `cuda` gone.
+    assert platform_of(said(["rocm"], False), both) == rocm
+    assert platform_of(said(["rocm"], False), cuda) == rocm
+
+    # A platform said gone is given up beside one named, by an agent that says so of each.
+    assert platform_of(said(["rocm"], False, {"cuda": False, "rocm": False}), both) == rocm
+    assert platform_of(said(["cuda"], False, {"cuda": False, "rocm": False}), both) == cuda
+    assert platform_of(said(["cuda", "rocm"], False, {"cuda": False, "rocm": False}), cuda) == both
+
+    # No answer but that one gives a platform up: a fault said, an agent that says nothing of
+    # unread cards (one before gpm-agent 0.50.0), a machine that is not Linux.
     assert platform_of(said(["rocm"], True), both) == both
     assert effective_capabilities([], said(["rocm"], True), both) == both
-    # With no fault said, part of what was found is a change: the other make's driver was removed.
-    assert platform_of(said(["rocm"], False), both) == rocm
-    assert platform_of(said(["rocm"]), both) == rocm
-    # Another platform named is a change whatever is said of unread cards, and so is more than before.
-    assert platform_of(said(["rocm"], True), cuda) == rocm
-    assert platform_of(said(["cuda", "rocm"], True), cuda) == both
+    assert platform_of(said(["rocm"], True), cuda) == both
+    assert platform_of(said(["rocm"]), both) == both
+    assert platform_of(said(["rocm"]), cuda) == both
+    assert platform_of(said(["rocm"], False, {"cuda": False, "rocm": False}, system="Windows"), cuda) == both
     assert platform_of(said(["cuda"], True), cuda) == cuda
     assert platform_of(said(["rocm"], True)) == rocm, "nothing found before: what it names"
+    assert platform_of(said(["rocm"], False, {"cuda": None, "rocm": False})) == rocm
+    assert platform_of(AgentView(False, "silent"), both) is None, "a silent agent is as before"
 
 
 def test_the_pool_says_whose_cards_an_agent_cannot_read():
@@ -1026,6 +1056,90 @@ def test_an_older_agent_naming_the_make_it_could_still_read_does_not_lose_the_ot
         assert host.platform_found == {"cuda", "rocm"} and host.capabilities == {"cuda", "rocm"}
         assert host.required_tags == {"chat-cuda:8b"}
         assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
+    finally:
+        pool.close()
+
+
+def test_an_nvidia_fault_on_an_agent_that_never_noted_the_card_keeps_its_builds_beside_amd_graphics(
+        tmp_path, monkeypatch, kernel):
+    """The same machine and the same fault, on an agent with no note of the NVIDIA card it read —
+    its state file lost, or an agent that kept no such note just replaced. It flags nothing: of
+    NVIDIA's it says `null`, and it names `rocm`, which it read. The pool found `cuda` before and
+    keeps it beside `rocm`: null is not the driver gone, whatever else the answer names."""
+    kernel.module()
+    kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
+    outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
+    pool = AmdPool(tmp_path, monkeypatch, kernel, outputs=outputs, files=files)
+    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    try:
+        host = pool.passes()
+        assert host.capabilities == {"cuda", "rocm"} and host.required_tags == {"chat-cuda:8b"}
+        pulls = pool.pulls()
+
+        del outputs["nvidia-smi"]  # the driver fault
+        pool.agent.state.work.cards_read = False  # and the agent's note of the card, lost
+        host = pool.passes(3)
+        facts = host.agent.facts
+        assert facts["capabilities"] == ["rocm"] and facts["cards_unread"] is False
+        assert facts["cards_unread_by_kind"] == {"cuda": None, "rocm": False}
+        assert host.platform_found == {"cuda", "rocm"} and host.capabilities == {"cuda", "rocm"}
+        assert host.required_tags == {"chat-cuda:8b"} and not host.held_for_cards
+        assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
+
+        # NVIDIA's driver removed: now said in so many words, and taken — the build for AMD's.
+        del files[DRIVER_FILE]
+        monkeypatch.setattr("gpm_agent.app.shutil.which", no_tools)
+        gone = pool.passes()
+        assert gone.agent.facts["capabilities"] == ["rocm"]
+        assert gone.agent.facts["cards_unread_by_kind"] == {"cuda": False, "rocm": False}
+        assert gone.platform_found == {"rocm"} and gone.capabilities == {"rocm"}
+        assert gone.required_tags == {"chat-rocm:8b"}
+    finally:
+        pool.close()
+
+
+def test_an_older_agent_whose_rocm_smi_fails_beside_an_nvidia_card_it_reads_does_not_lose_rocm(
+        tmp_path, monkeypatch, kernel):
+    """An agent from before this found its AMD card through `rocm-smi`, and says `cards_unread`
+    of NVIDIA's alone. Where `rocm-smi` fails while `nvidia-smi` answers, it names `cuda` and
+    flags nothing — it does not tell that failure from no AMD card. The pool keeps `rocm`."""
+    from gpm_server.supervisor import agents as supervisor_agents
+
+    kernel.module()
+    kernel.device("0000:03:00.0", **RX_7900_XTX)
+    outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
+    pool = AmdPool(tmp_path, monkeypatch, kernel, outputs=outputs, files=files)
+    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    ask, rocm_smi_fails = supervisor_agents.ask, [False]
+
+    async def as_an_older_agent(*args, **kwargs):
+        view = await ask(*args, **kwargs)
+        if view.facts is not None:
+            view.facts.pop("cards_unread_by_kind", None)
+            cards = [card for card in view.facts.get("accelerators") or []
+                     if not (rocm_smi_fails[0] and card["kind"] == "rocm")]
+            view.facts["accelerators"] = cards
+            view.facts["capabilities"] = sorted({card["kind"] for card in cards})
+        return view
+
+    monkeypatch.setattr(supervisor_agents, "ask", as_an_older_agent)
+    try:
+        host = pool.passes()
+        assert host.platform_found == {"cuda", "rocm"} and host.capabilities == {"cuda", "rocm"}
+
+        rocm_smi_fails[0] = True
+        host = pool.passes(3)
+        assert host.agent.facts["capabilities"] == ["cuda"] and host.agent.facts["cards_unread"] is False
+        assert host.platform_found == {"cuda", "rocm"} and host.capabilities == {"cuda", "rocm"}
+
+        # NVIDIA's driver that agent does tell from none: removed, `cuda` is given up, `rocm` kept.
+        rocm_smi_fails[0] = False
+        del outputs["nvidia-smi"], files[DRIVER_FILE]
+        monkeypatch.setattr("gpm_agent.app.shutil.which", no_tools)
+        host = pool.passes()
+        assert host.agent.facts["capabilities"] == ["rocm"] and host.agent.facts["cards_unread"] is False
+        assert host.platform_found == {"rocm"} and host.capabilities == {"rocm"}
+        assert host.required_tags == {"chat-rocm:8b"}
     finally:
         pool.close()
 
@@ -1273,7 +1387,18 @@ async def test_an_agent_of_several_engines_says_the_cards_once_and_remembers_the
     assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": True} and answer["capabilities"] is None
     assert [card["kind"] for card in answer["accelerators"]] == ["cuda"]
     added = json.loads(files["vllm"].read_text())
-    assert added["cards_read"] is True and added["amd_cards_read"] is False, "what this look read, and no more"
+    assert added["cards_read"] is True, "what this look read"
+    assert added["amd_cards_read"] is True, "and what the other engine's file remembers, though this look read none"
+
+    # So the engine that read the AMD card can be taken out during the same fault — its file no
+    # longer read — and the machine still remembers the card by the engine added since.
+    files["ollama"].unlink()
+    app = agent_of_two(probes, tmp_path)
+    assert app.state.engines["ollama"].work.amd_cards_read is False
+    assert app.state.engines["vllm"].work.amd_cards_read is True
+    answer = await asked_of(app, "/agent/v2/facts")
+    assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": True} and answer["capabilities"] is None
+    assert json.loads(files["ollama"].read_text())["amd_cards_read"] is True
 
     # No engine's file remembers an AMD card: its driver here with no card read is no fault — and
     # not said as a driver that is not here either. What the machine did read stands as read.
