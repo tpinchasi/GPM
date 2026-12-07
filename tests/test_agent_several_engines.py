@@ -847,10 +847,21 @@ class OllamaWhosePullsStall(httpx.AsyncBaseTransport):
         return await self.fake.handle_async_request(request)
 
 
-async def test_a_pull_that_stalls_is_stopped_and_the_next_engines_pull_then_runs(tmp_path, monkeypatch):
+class OllamaThatNeverAnswersPulls(OllamaWhosePullsStall):
+    """The fake Ollama, but a pull is taken and never answered — not even its headers."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/pull":
+            await asyncio.Event().wait()
+        return await self.fake.handle_async_request(request)
+
+
+@pytest.mark.parametrize("ollama, said", [(OllamaWhosePullsStall, "moved no further for"),
+                                          (OllamaThatNeverAnswersPulls, "did not answer the pull of chat:12b")])
+async def test_a_pull_that_stalls_is_stopped_and_the_next_engines_pull_then_runs(tmp_path, monkeypatch, ollama, said):
     monkeypatch.setattr(agent_engines, "OLLAMA_PULL_STALL_S", 0.3)
     app = create_app(two_engines_settings(tmp_path), probes=LINUX,
-                     engine_transport={"ollama": OllamaWhosePullsStall(FakeOllama()), "vllm": vllm_engine()})
+                     engine_transport={"ollama": ollama(FakeOllama()), "vllm": vllm_engine()})
     vllm = app.state.engines["vllm"]
 
     async def from_the_hub(client, tag):
@@ -868,7 +879,7 @@ async def test_a_pull_that_stalls_is_stopped_and_the_next_engines_pull_then_runs
                                        json={"tags": ["chat:12b"], "residency": "on_demand"})).json()
         vllm_state = (await http.put("/agent/v2/engines/vllm/models",
                                      json={"tags": ["org/model"], "residency": "on_demand"})).json()
-    assert "moved no further for" in ollama_state["models"][0]["error"]
+    assert said in ollama_state["models"][0]["error"]
     assert ollama_state["models"][0]["retry_in_s"] is not None, "a failure, tried again later"
     assert vllm_state["models"][0]["on_disk"] and not app.state.engines["vllm"].work.pull_lock.locked()
 

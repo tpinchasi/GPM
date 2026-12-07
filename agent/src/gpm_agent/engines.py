@@ -8,6 +8,7 @@ the agent's settings name which.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -300,8 +301,18 @@ class OllamaFacts:
         # No limit on the whole pull, which may take hours: a limit on how long it may go without
         # moving. Ollama sends a line every 60 ms while it downloads, whether bytes come or not, so
         # a line is no sign of life; a new status, or more bytes, is (`OLLAMA_PULL_STALL_S`).
-        async with client.stream("POST", f"{first}/api/pull", json={"model": tag, "stream": True},
-                                 timeout=None) as response:
+        request = client.build_request("POST", f"{first}/api/pull", json={"model": tag, "stream": True}, timeout=None)
+        try:
+            # Its answer is waited for no longer than any step: an Ollama that takes the pull and
+            # never answers would hold the machine's turn for ever.
+            async with asyncio.timeout(OLLAMA_PULL_STALL_S):
+                response = await client.send(request, stream=True)
+        except TimeoutError:
+            raise EngineRefused(
+                f"Ollama did not answer the pull of {tag} within {OLLAMA_PULL_STALL_S:.0f} s, so it was stopped; it is "
+                "tried again later"
+            ) from None
+        async with contextlib.aclosing(response):
             if response.status_code != 200:
                 raise EngineRefused(f"pull returned {response.status_code}")
             lines = response.aiter_lines()
