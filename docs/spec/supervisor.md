@@ -535,9 +535,9 @@ model set. **Parked hosts are tried first** (§8).
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — each engine
    rented today says `cuda` alone, and one that says none is taken to. Every search that leads
    to a rental names **one** platform in `accelerators` (rejection reason `accelerator`), never
-   left unset: the first its engine's machines may be — the first the engine says, or the first
-   of those `rented.capabilities` names where it names any — which is the one the machine's
-   builds, disk and card were chosen for. The operator's own `offer_policy.accelerators`, where
+   left unset: the first its engine's machines may be — the first the engine says, or, where
+   `rented.capabilities` names any, the first in the engine's order among those it names —
+   which is the one the machine's builds, disk and card were chosen for. The operator's own `offer_policy.accelerators`, where
    there is one, narrows and never widens, and never picks another of the engine's —
    `rented.capabilities` is where another is named. An operator's list names one platform at
    least, and one that leaves out the platform an engine's machines are searched for on — the
@@ -546,9 +546,10 @@ model set. **Parked hosts are tried first** (§8).
    and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
    driver, a container build's own), an offer of another maker's card is refused by the list
    applied — *accelerator: rocm, not cuda* — and so is one whose provider does not say who made
-   its cards (`Offer.accelerator`): *this machine does not say who made its cards, and cuda is
-   required*. The same refusal, in the same words, stands where the machine's image is chosen,
-   before any way of choosing one. It holds for the shared pool's machines, a profile's (by its
+   its cards (`Offer.accelerator`): *accelerator: this machine does not say who made its cards,
+   and cuda is required*. The same refusal, in the same words — by the one platform the machine
+   was searched for on, never another its engine also runs on — stands where the machine's image
+   is chosen, before any way of choosing one. It holds for the shared pool's machines, a profile's (by its
    own engine), a workload's and its plan, a second machine, a replacement and an offer an
    operator names. A resume and a re-bid build no search — they are for the machine a host is
    on — and ask the market broadly, as before. The provider is asked for the platform too
@@ -582,7 +583,9 @@ model set. **Parked hosts are tried first** (§8).
    platform typed in `rented.capabilities`
    makes no machine one: `cuda` or `rocm` there holds the search to it, `apple-silicon` is
    refused when the file loads, and a list that holds an engine's machines to a platform they
-   never run on is refused at load once renting is set up.
+   never run on is refused at load once renting is set up — for every engine a machine may be
+   rented for: the shared pool's, `rented.engine`'s beside rented profiles, and a profile only
+   a workload rents as.
 
    **A machine for `pytorch` builds is searched for and sized by its one card (D301).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a

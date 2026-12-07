@@ -2102,10 +2102,12 @@ class Fleet:
         """
         engine = self.engine_name_for(builds)
         # Whichever way its image is chosen below — a container build's own, the pool's only one,
-        # a listed one, a followed line's — the machine's cards are of a platform its engine's
-        # image runs on (D303). The search refused every other already; this holds it here too,
-        # where the image is chosen, so no path to an image goes round it.
-        wrong_maker = accelerator_refusal(offer, self.accelerators_of(engine))
+        # a listed one, a followed line's — the machine's cards are of the platform it was
+        # searched for on (D303): the first its engine's machines may be, which its builds were
+        # chosen for — never another the engine also runs on. The search refused every other
+        # already; this holds it here too, in the same words, where the image is chosen, so no
+        # path to an image goes round it.
+        wrong_maker = accelerator_refusal(offer, self.accelerators_of(engine)[:1])
         if wrong_maker is not None:
             return None, wrong_maker
         container = self.container_build_for(builds) if builds else None

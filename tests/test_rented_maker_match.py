@@ -16,6 +16,7 @@ import types
 
 import httpx
 import pytest
+from gpm_server.catalog import workload_build
 from gpm_server.config import (
     OfferPolicy,
     PoolConfig,
@@ -28,6 +29,7 @@ from gpm_server.engines import get_engine
 from gpm_server.engines.ollama import OllamaEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, OfferQuery, default_offer
+from gpm_server.state import RouterState
 from gpm_server.strategies import accelerator_refusal, rank_offers, reject_reasons
 from gpm_server.supervisor import Supervisor
 from gpm_server.supervisor.control import create_control_app
@@ -395,10 +397,62 @@ async def test_an_engine_of_two_platforms_is_searched_for_on_its_first_unless_th
         "to rocm, one is searched for on rocm, `offer_policy.accelerators` allows cuda, a build of chat requires rocm "
         "— no accelerator platform is left to search for, and nothing is rented until they agree")
 
+    # Where the image is chosen the refusal is the search's, word for word: by the one platform
+    # searched for, never "one of" the two the engine runs on — and never letting the other through.
+    for offer in (card("amd", "rocm"), card("unsaid", None)):
+        (said_by_the_search,) = reject_reasons(offer, fleet.next_host_policy())
+        assert fleet.image_for(offer, ["chat:cuda"]) == (None, said_by_the_search)
+    assert fleet.image_for(card("amd", "rocm"), ["chat:cuda"]) == (None, WRONG_MAKER)
+    assert fleet.image_for(card("unsaid", None), ["chat:cuda"]) == (None, NO_MAKER)
+    assert fleet.image_for(card("nvidia"), ["chat:cuda"])[0]
+
     named = make_fleet(config("ollama", catalog=catalog, capabilities=["rocm"]), mixed())
+    assert named.image_for(card("nvidia"), ["chat:rocm"]) == (None, "accelerator: cuda, not rocm")
     assert named.builds_of([MODEL]) == {MODEL: "chat:rocm"} and named.next_host_policy().accelerators == ["rocm"]
     host = await named.rent_one(open_lease(named), [])
     assert (host.offer.offer_id, host.platform, named.tags_for(host)) == ("amd", "rocm", {"chat:rocm"})
+
+
+# --- before there is an offer: the platform searched for ---
+
+
+async def test_a_workloads_build_and_the_routers_list_are_resolved_as_on_the_machine_searched_for(
+        monkeypatch, tmp_path, make_supervisor):
+    """A workload without a profile rents the catalog's first build a rented machine can run (D98),
+    and the router counts that same build as one a rented host could hold (D211). Both are
+    resolved as on a machine of the platform searched for: a build that requires NVIDIA's card is
+    the one, though `rented.capabilities` never typed `cuda` — and is not, for an engine whose
+    machines are AMD's."""
+    extra = {"workloads_only": True, "variants": [{"tag": "extra:fast", "requires": ["cuda"], "size_gb": 5.0},
+                                                   {"tag": "extra:any", "size_gb": 5.0}]}
+    catalog = {MODEL: {"variants": [BUILDS["ollama"]]}, "extra": extra}
+
+    def pool():
+        return config("ollama", catalog=catalog, models=None, model_profiles={"chat": [MODEL]}, rent_profiles=["chat"])
+
+    def routers_list(cfg):
+        database = Database(tmp_path / f"router-{len(list(tmp_path.iterdir()))}.sqlite3")
+        try:
+            return RouterState(cfg, database)._rented_pairs
+        finally:
+            database.close()
+
+    cfg = pool()
+    assert cfg.rented.capabilities == [] and cfg.rented_capabilities() == {"cuda"}
+    assert workload_build(cfg, "extra").tag == "extra:fast"
+    pairs = routers_list(cfg)
+    assert ("extra", "extra:fast") in pairs and ("extra", "extra:any") not in pairs
+    supervisor = make_supervisor(cfg, mixed())
+    plan = await supervisor.workloads.plan(WorkloadRequest.of("research", [ModelTarget("extra", 30, 1)], 1, max_spend=5.0))
+    assert plan["refused"] is None and plan["builds"] == {"extra": "extra:fast"}, plan
+
+    # The same rule from the other side: on AMD's cards the build for NVIDIA's is passed by.
+    monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
+    amd = pool()
+    assert amd.rented_capabilities() == {"rocm"}
+    assert workload_build(amd, "extra").tag == "extra:any"
+    pairs = routers_list(amd)
+    assert ("extra", "extra:any") in pairs and ("extra", "extra:fast") not in pairs
 
 
 # --- the host's platform is its offer's ---
@@ -527,6 +581,43 @@ def test_an_engine_naming_no_platform_an_offer_says_is_refused_in_its_own_words(
     with pytest.raises(ValueError, match=refusal):
         not_set_up(accelerators=["rocm"])
     assert not not_set_up().rented.set_up
+
+
+@pytest.mark.parametrize("lease_engine", ["vllm", "ollama"])
+def test_rented_capabilities_are_judged_for_every_engine_a_machine_may_be_rented_for(monkeypatch, lease_engine):
+    """Not only the engines rented for the shared pool: `rented.engine`'s beside its rented
+    profiles, and a profile only a workload rents as, rent under the same `rented.capabilities` —
+    as they are searched under the same `offer_policy`. Ollama stands in for an engine built for
+    AMD's cards, the one profile rented; vLLM, on NVIDIA's, is `rented.engine` or the profile
+    left for workloads."""
+    monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
+    images = {"vllm": "vastai/vllm:v0.29.0-cuda-12.9", "ollama": "ollama/ollama:0.40.15"}
+    other = "ollama" if lease_engine == "vllm" else "vllm"
+
+    def build(**rented):
+        return PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": [MODEL, "big"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {MODEL: {"variants": [{"tag": "chat:7b", "engine": "ollama", "size_gb": 5.0}]},
+                        "big": {"variants": [{"tag": "org/Big-26B", "engine": "vllm", "size_gb": 17.0}]}},
+            # `big` is held by an owned machine, so no shared machine is rented as its profile.
+            "hosts": [{"id": "box", "kind": "local", "engine": "vllm", "models": ["big"],
+                       "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
+            "rented": {"provider": "fake", "engine": lease_engine, "image": images[lease_engine], "workers": 2,
+                       "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00},
+                       "engine_setup": {other: {"image": images[other]}},
+                       "model_profiles": {MODEL: [MODEL], "big": ["big"]}, "rent_profiles": [MODEL], **rented},
+        })
+
+    cfg = build()
+    assert cfg.rented_engines() == ["ollama"], "the one engine rented for the shared pool"
+    assert (cfg.rented_accelerators("ollama"), cfg.rented_accelerators("vllm")) == (("rocm",), ("cuda",))
+    with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['rocm'\], and machines "
+                                         "rented for vllm run on cuda: no machine could be rented for it"):
+        build(capabilities=["rocm"])
+    with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['cuda'\], and machines "
+                                         "rented for ollama run on rocm: no machine could be rented for it"):
+        build(capabilities=["cuda"])
 
 
 def test_a_platform_typed_in_rented_capabilities_narrows_the_search_and_makes_no_machine_one():

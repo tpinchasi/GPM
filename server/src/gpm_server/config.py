@@ -3070,10 +3070,20 @@ class PoolConfig(BaseModel):
         platform = accelerator or next(iter(self.rented_accelerators(engine)), None)
         return rented_capabilities_of(self.rented.capabilities, platform)
 
+    def _engines_a_machine_may_be_rented_for(self) -> list[str]:
+        """Every engine a machine may be rented for: those rented for the shared pool, and — where
+        profiles are rented — `rented.engine`'s and every profile's, rented or not: a workload on
+        a profile, or on none, rents under the same search and the same `rented.capabilities`."""
+        if self.rented is None:
+            return []
+        return list(dict.fromkeys([*self.rented_engines(), self.rented_engine(),
+                                   *(self.profile_engine(name) for name in self.rented.model_profiles)]))
+
     def _rented_machines_have_a_platform(self) -> None:
         """A rented machine's platform is its offer's (D303): `rented.capabilities` cannot name one
         no offer says, nor hold the search to one none of an engine's machines run on — either
-        would rent nothing, or resolve builds on a machine as what it is not."""
+        would rent nothing, or resolve builds on a machine as what it is not. Judged for every
+        engine a machine may be rented for, a workload's included, as the searches are."""
         if self.rented is None:
             return
         named = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
@@ -3087,7 +3097,7 @@ class PoolConfig(BaseModel):
             return  # judged once renting is set up (D172): an account added first rents nothing
         from .engines import EngineNotFound, get_engine
 
-        for engine in self.rented_engines():
+        for engine in self._engines_a_machine_may_be_rented_for():
             if self.rented_accelerators(engine):
                 continue
             try:
@@ -3134,11 +3144,7 @@ class PoolConfig(BaseModel):
 
         policies = {"offer_policy": self.rented.offer_policy,
                     **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
-        # Every profile's engine, not only those rented for the shared pool, and `rented.engine`'s
-        # where profiles are rented: a workload on a profile, or on none, rents under the same search.
-        engines = [*self.rented_engines(), self.rented_engine(),
-                   *(self.profile_engine(name) for name in self.rented.model_profiles)]
-        for engine in dict.fromkeys(engines):
+        for engine in self._engines_a_machine_may_be_rented_for():
             try:
                 runs_on = engine_accelerators(get_engine(engine))
             except EngineNotFound:
