@@ -117,7 +117,9 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     public half kept."""
     settings = state.config.pool.videos
     try:
-        asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient)
+        # Its frames at its model's own frame rate, where its catalog entry states one (D296).
+        asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient,
+                                        fps_of=state.config.video_fps)
     except video_jobs.VideoRefused as refused:
         return _error(refused.status, "bad_request", refused.reason, refused.detail)
     if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):

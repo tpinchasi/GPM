@@ -379,8 +379,9 @@ fields that decide how it is loaded and of no other, so a new ability never forg
 **A clip, for a video job** (D257, D262). The router's job runner asks one run of a job as
 `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`. The `text-to-video`
 task's pipelines are named on its list — `WanPipeline`, `WanImageToVideoPipeline`, the one that
-starts from a picture (`start_picture`), and `WanVACEPipeline`, which draws from reference pictures
-(`reference_pictures`, below); diffusers keeps no list of its video pipelines, so the task names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
+starts from a picture (`start_picture`), `WanVACEPipeline`, which draws from reference pictures
+(`reference_pictures`, below), and `Kandinsky6TI2VAPipeline`, which makes the clip's sound with its
+frames and starts from a picture or none (below); diffusers keeps no list of its video pipelines, so the task names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
 `negative_prompt`, `width` and `height` (64 to 1,920, multiples of 16), `frames` (1 to 241), `fps`
 (1 to 120; 24 unsaid), `steps` (1 to 100), `guidance` (0 to 50), `seed`, and `image` — one picture,
 read as a reference picture is (D242: at most 4 MB of base64, 16 megapixels declared, scaled down to a
@@ -389,7 +390,8 @@ picture answers `400` `this build takes no picture to start from`, and one whose
 from a picture answers `400` to a request without one (it is warmed up with a plain picture); and
 `images`, the reference pictures a build that draws from them takes (below). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
-one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds`.
+one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds` — and, only
+for a clip with sound, `audio_rate` and `audio_channels`.
 
 **A text-to-video build that also starts from a picture** (D282). Some text-to-video pipelines belong
 to a family whose picture pipeline works with the very same components, where the model takes the
@@ -446,6 +448,49 @@ The server's `/v1/models` says on its row `inputs` `["reference_images"]` (after
 also takes a picture to start from), and the pool sends a job with reference pictures only to a
 build that says so.
 
+**A text-to-video build that makes sound** (D297). A pipeline on the task's `sound` list makes the
+clip's sound with its frames, by the `components` the list names for it — which its library holds
+optional, so the check refuses a build whose `model_index.json` leaves one out (for
+`Kandinsky6TI2VAPipeline`, `audio_vae` and `vocoder`). The server's table `CLIP_SOUND` (held equal
+to the list by a test) names, for each, the attribute of the loaded pipeline that says the rate of the sound it hands back — each
+pipeline's own decision, since a pipeline may name another rate than its vocoder makes. Such a build is
+given the clip's `fps` as `frame_rate`, which sets its sound's length; the first clip's `audio` is
+read — one waveform, or one or two channels, every sample a number, clipped to −1 to 1, at a rate from
+8 to 192 kHz, or the build's fault (`model_fault`, nothing handed back) — and encoded into the same
+file as a stream of its own, by the sound encoder beside `CLIP_CODEC` (`CLIP_ENCODERS`' `audio`: AAC
+in an MP4, Opus in a WebM, at its own rate where the encoder takes it, else the next it takes up —
+Opus's 48 kHz — 128 kb/s a channel), cut to the frames' length (`frames × rate / fps` samples, the
+tail a pipeline makes past its frames dropped) and never lengthened. It is fed to its encoder after
+each frame, as far as the frames so far last, each piece stamped at its own sample, so the file holds
+sound and frames side by side however long the clip — a muxer holds packets for a stream only up to
+10 s, past which all the sound after all the frames would lie seconds apart. Any other build is never given a
+frame rate nor read for sound, and its clip is as it was. **Its picture**: the task's
+`start_picture.optional` names pipelines whose own call starts a clip from a picture or from none,
+where each named component's `config.json` holds each `configs` setting (a setting left out read as
+null) — for `Kandinsky6TI2VAPipeline`, a transformer with `visual_cond: true` and
+`visual_token_type_num_embeddings: 2`, what its call requires of a picture. The check says so per
+build (`optional_picture`) and the agent plans it `start_picture: true` with no `picture_pipeline`;
+the server (its table `PICTURE_OR_NONE`, held equal to the list) takes a picture or none by the build's
+own pipeline, warms it up from words, and counts and measures a clip from a picture as a clip of 4
+frames more — the picture is drawn as one latent frame after the clip's. A build whose files say
+otherwise refuses a picture before it is loaded. **Its prompts in turns**: Qwen2.5-VL and CLIP are its
+text half (`in_turns.encoders`), loaded with their processor and tokenizer for each clip; the drawing
+half holds the transformer, both VAEs and the vocoder. Its own encoding runs at its own longest
+sequence; its call takes no padding mask with embeddings, so each is cut to its prompt's own tokens —
+what the mask would have hidden from every attention — and a mask other than one prompt's tokens
+first, then padding, is the build's fault. **A build distilled to draw without guidance**: the task's
+`unguided.schedulers` lists the schedulers of such builds (`PiflowScheduler`); the agent plans a build
+whose `model_index.json` names one `unguided: true`, and the server draws each of its clips at a
+guidance of 1 — its warm-up too — answers `400` to a `guidance` over 1 (`this build is distilled to
+draw without guidance`) or a `negative_prompt` before it is loaded, and measures its clips though
+they run unguided. A plan saying `unguided` of anything but a clip's build, or as anything but true,
+is the build's fault. **The pool is not told**: `unguided` stays between the agent's plan and its
+server — the agent's report and the server's `/v1/models` say nothing of it — so the router neither
+refuses such a job when it is created nor steers it to another build of the model; a job asking a
+`guidance` over 1 or a `negative_prompt` of a distilled build is sent, refused here, and fails
+`engine_refused`, not run again (the engine's refusal the backstop, as for a picture sent to a build
+the catalog says nothing of, D143).
+
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of
 `videos.max_run_s` and that deadline, and waits a minute longer, so the engine's own is said. Asked with `progress`, it is answered
@@ -467,7 +512,11 @@ minutes later on a slow machine.
 runs, the machine must have available, beyond the reserve and the working memory of other builds' running
 requests, what the clip takes on the GPU and what its frames take in the server's own memory — 32 bytes
 for each pixel of each frame, the most the frames take as the pipeline hands them back and as they are
-encoded, which Metal's figure does not see. What it takes on the GPU is kept by **pixels and frames**:
+encoded, which Metal's figure does not see, counted at one frame more than asked (D297): each pipeline
+on the task's list rounds the count asked to one more than a multiple of its VAE's temporal factor from
+below (`frames // 4 * 4 + 1`: 80 asked, 81 made), so it hands back at most one more. The clip, its
+`frames` and its sound are what it handed back. What it takes on the GPU is kept by **pixels and frames**
+— the frames asked, each size measured from what that count drew:
 a size measured, at what it took; one with no more pixels and no more frames than a size measured, the
 nearest such size's figure scaled down by pixels alone (not by frames), never below what a smaller clip
 took, never above the build's working memory or the most a clip was measured to take. **A size never
@@ -478,7 +527,8 @@ queued, and another build's clip, loaded or not, waits for it up to its own dead
 build's whole working memory and its frames, and what it took is then that size's figure, kept across
 a restart in the sizes file (`by_clip`, keyed `pixels:frames`) under the same rules as a picture's —
 what the process grew by from just before the run, kept whether or not the build's load was measured. A
-clip that ran unguided, failed or was cancelled is kept nowhere. A clip's build is always loaded in
+clip that ran unguided — unless its build never draws with guidance (`unguided`, D297) — failed or was
+cancelled is kept nowhere. A clip's build is always loaded in
 turns (`in_turns.always`) where its halves fit, whichever is the larger — counted at the larger half's
 figure, the half it holds at what its catalog entry states where it states one (D290) — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
 the encoder freed, and the frames drawn from the embeddings — so a Wan build in turns takes a
@@ -488,7 +538,8 @@ the encoder freed, and the frames drawn from the embeddings — so a Wan build i
 engine's locked set carries, one frame at a time, to H.264 (`libx264`, quality 18, `yuv420p`) in an MP4
 whose index is at its front, written to a temporary file of the server's own and read back; the codec
 is one named constant (`CLIP_CODEC`; `libvpx-vp9` in WebM and `libsvtav1` in MP4 are the others it
-knows). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
+knows), each with its sound encoder beside it for a build that makes sound (D297: AAC, or Opus in a
+WebM). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
 owner's own Python — makes every clip build that build's error, before it is loaded.
 
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
