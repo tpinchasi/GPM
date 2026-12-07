@@ -503,7 +503,9 @@ VOLUME_LISTING_GRACE_S = 600.0
 
 #: Offer fields a host's record keeps beside its offer, not in it: a release from before them
 #: builds the offer from that dict and refuses a field it does not know (D129).
-_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis")
+_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis",
+                        "accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
+                        "storage_beside_gb")
 
 
 def _offer_beside(saved: Any) -> dict:
@@ -521,6 +523,15 @@ def _offer_beside(saved: Any) -> dict:
         out["advertised_download_mbps"] = float(saved["advertised_download_mbps"])
     if isinstance(saved.get("download_basis"), str):
         out["download_basis"] = saved["download_basis"]
+    # D298: what a machine for an engine on one card is searched by.
+    for key in ("accelerator", "cuda_version", "compute_capability"):
+        if isinstance(saved.get(key), str):
+            out[key] = saved[key]
+    if isinstance(saved.get("card_slice"), bool):
+        out["card_slice"] = saved["card_slice"]
+    for key in ("ram_gb", "storage_beside_gb"):
+        if isinstance(saved.get(key), (int, float)) and not isinstance(saved.get(key), bool):
+            out[key] = float(saved[key])
     return out
 
 
@@ -672,6 +683,9 @@ class Fleet:
         #: The last "nothing passed the policy" written down, so a market that has not changed
         #: is not written down again on every pass (D82).
         self._said_nothing_passed: Optional[tuple] = None
+        #: The last "cannot be sized" written down (D298), for the same reason, by the machine asked
+        #: for: (workload, its group) or (None, the shared lease's profile).
+        self._said_unsized: dict[tuple, str] = {}
         #: What the provider was last asked to filter (D123), in words, for what a search says.
         self.last_query_filters: list[str] = []
         #: Why the last attempt to rent rented nothing — for whoever asked, in their words.
@@ -1651,15 +1665,18 @@ class Fleet:
 
     def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                         cards_per_copy: int = 1) -> Optional[str]:
-        """Why no machine is rented for these builds, where one of them has no figure at all to size
-        the one card its engine's server runs on (D298) — or None. A card sized as if that build took
-        nothing would be refused by its agent once the machine bills."""
+        """Why no machine is rented for these builds, where the files' size of one of them is not
+        known, for an engine whose machine is sized by its one card (D298) — or None. Its disk would
+        hold no weights, and its card, with no figure, any card: the machine would bill until its
+        weights or its load failed."""
         unsized = self.needs_of(models, builds, cards_per_copy).unsized
         if not unsized:
             return None
-        return (f"the card for {', '.join(unsized)} cannot be sized: no figure measured on {RENTED_PLATFORM}, no "
-                "`memory_in_turns_gb` and no `size_gb` in the catalog — nothing is rented for "
-                f"{'it' if len(unsized) == 1 else 'them'} until one is known")
+        named, them = ", ".join(unsized), "it" if len(unsized) == 1 else "them"
+        return (f"the machine for {named} cannot be sized: the files' size is not known — no `size_gb` in the "
+                f"catalog, and no host has held {them} — so neither the disk the weights land on nor, without a "
+                f"figure measured on {RENTED_PLATFORM} or a stated `memory_in_turns_gb`, the card can be; nothing "
+                f"is rented for {them} until a `size_gb` is written or a host holds {them}")
 
     def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
         """What each build was measured to take loaded on a machine of the platform rented (D296), in
@@ -1806,7 +1823,8 @@ class Fleet:
         only for profiles with a machine on their way: a machine nobody asks for is not bought
         instead, and the choice is the profile waited for, whose machine the pass then waits for.
         With every profile's machine on its way, the choice is made over all of them, and nothing is
-        rented until one lands.
+        rented until one lands. A profile whose builds cannot be sized (D298) is passed over the same
+        way, whatever the one-at-a-time rule: it would rent nothing, and the others would wait on it.
 
         With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
         shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
@@ -1816,6 +1834,11 @@ class Fleet:
         if not profiles:
             return None
         names = every = list(profiles)
+        # A profile whose builds cannot be sized (D298) is passed over while another can be, the way
+        # one with a machine on its way is: nothing is rented as it, and choosing it would stop the
+        # other profiles' rentals with it. Requests waiting for it alone still choose it below, so a
+        # machine nobody asks for is not bought instead and the refusal says why.
+        names = [name for name in names if not self._profile_cannot_be_sized(name, profiles[name])] or names
         live = self.hosts_of(None)
         if self.one_at_a_time_per_profile:
             coming = {host.profile for host in live if host.state in ("scheduling", "preparing")}
@@ -1844,6 +1867,13 @@ class Fleet:
 
         count = {name: sum(1 for host in live if host.profile == name) for name in names}
         return min(names, key=lambda name: (count[name], names.index(name)))
+
+    def _profile_cannot_be_sized(self, name: str, builds: Mapping[str, str]) -> bool:
+        """Is a machine of this profile one no machine is rented as, its builds' size not known (D298)?
+        Only an engine whose machine is sized by its one card ever refuses so."""
+        if not getattr(self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False):
+            return False
+        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name)) is not None
 
     #: How long a given-up host's profile is held for its replacement (D211): long enough for the
     #: next rounds to rent it, short enough that a lease that stopped wanting it moves on.
@@ -2636,6 +2666,9 @@ class Fleet:
         next_cards = self.cards_per_copy_for_new_host
         policy = self.policy_for(next_models, next_builds, typed, next_cards)
         needs = self.needs_of(next_models, next_builds, next_cards)
+        # A next host that cannot be sized is not rented (D298): the market is still shown, and no
+        # row is the one the pool would rent.
+        unsized = self.unsized_refusal(next_models, next_builds, next_cards)
 
         if kinds is not None and kinds not in self._KINDS:
             raise ValueError(f"kinds must be one of {sorted(self._KINDS)}")
@@ -2677,7 +2710,7 @@ class Fleet:
         # was asked, not the pool's pick.
         bids_ok, fixed_ok = self._KINDS[self.rented.mode]
         pick = None
-        if connections is None or set(chosen) == set(searchable):
+        if unsized is None and (connections is None or set(chosen) == set(searchable)):
             pick = next(((o.connection, o.offer_id, o.interruptible) for o, _ in ranked
                          if (bids_ok if o.interruptible else fixed_ok)), None)
         accepted = []
@@ -2777,6 +2810,8 @@ class Fleet:
                 "models": list(next_models),
                 "builds": self.builds_of(next_models, next_builds),
                 "needs": needs.as_dict(),
+                # Why nothing is rented for it, where its builds cannot be sized (D298); else None.
+                "cannot_size": unsized,
                 "searched": {"min_gpu_memory_gb": policy.min_gpu_memory_gb, "min_disk_gb": policy.min_disk_gb,
                              "gpus_multiple_of": policy.gpus_multiple_of},
                 "typed": {"min_gpu_memory_gb": typed.min_gpu_memory_gb, "min_disk_gb": typed.min_disk_gb,
@@ -4942,11 +4977,23 @@ class Fleet:
                 for_this_host, builds = self.models_for_new_host(), {}
             cards_per_copy = self.rented.cards_per_copy(profile)
         unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
+        # Said per machine asked for — a workload's group, or the shared lease's profile — so one
+        # that cannot be sized is not written down again because another's rental went ahead.
+        subject = (workload, chosen_group.key if chosen_group is not None else profile)
         if unsized is not None:
-            # Stay paused, before any market is asked (D298): no card size to search for.
+            # Stay paused, before any market is asked (D298): no card size to search for. Written
+            # down when it changes, like "nothing passed the policy" (D82): the pass asks again
+            # every few seconds, and the same line each time is one nobody reads.
             self.last_refusal = unsized
             reasons.append(unsized)
+            if self._said_unsized.get(subject) != unsized:
+                self._said_unsized[subject] = unsized
+                self.events.record("rent_refused", unsized,
+                                   numbers={"cannot_size": list(for_this_host), "workload": workload,
+                                            "profile": profile},
+                                   lease_id=lease.lease_id)
             return None
+        self._said_unsized.pop(subject, None)
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
             policy = policy.model_copy(

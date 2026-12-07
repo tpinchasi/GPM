@@ -33,6 +33,7 @@ from gpm_server.directory import (
     HUB_SIZE,
     OLLAMA_TAGS,
     Directory,
+    build_memory_bytes,
     build_memory_gb,
     build_sizes_gb,
     record_measurements,
@@ -468,31 +469,39 @@ def a_file_from_before(path, *rows):
     path.chmod(0o600)
 
 
-def test_a_file_from_before_is_made_again_without_its_pytorch_rows(tmp_path):
+def test_a_file_from_before_keeps_its_pytorch_rows_files_size_and_drops_their_figures(tmp_path):
     """Where an old `pytorch` figure was measured cannot be told — the Linux agent shipped before the
-    key had a platform, and the old key kept the largest any host reported — so it is dropped, and
-    each build sized by its estimate until it is measured again. Other engines' rows are kept."""
+    key had a platform, and the old key kept the largest any host reported — so the figure is dropped,
+    and each build sized by its estimate until it is measured again; its files' size, the same
+    everywhere, is kept and still sizes the disk. Other engines' rows are kept whole."""
     path = tmp_path / "gpm.sqlite3"
-    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, None, "mac", 1.0),
+    a_file_from_before(path, ("pytorch", "drawer", COMMIT, 6.5, 8.2, 1024, "mac", 1.0),
+                       ("pytorch", "sizeless", COMMIT, None, 4.0, None, "mac", 1.0),
                        ("ollama", BIG, DIGEST, 19.9, 22.4, 8192, "rented-1", 2.0))
 
     db = Database(path)
-    rows = {row["engine"]: dict(row) for row in db.query("SELECT * FROM build_measurements")}
-    assert set(rows) == {"ollama"}, "a pytorch figure from nowhere told is not kept"
-    assert rows["ollama"]["platform"] == "", "an engine whose figures are not kept apart has no platform"
-    assert (rows["ollama"]["memory_gb"], rows["ollama"]["disk_gb"], rows["ollama"]["context"]) == (22.4, 19.9, 8192)
+    rows = {row["tag"]: dict(row) for row in db.query("SELECT * FROM build_measurements")}
+    assert set(rows) == {"drawer", BIG}, "a pytorch row with neither a size nor a figure it may keep goes"
+    kept = rows["drawer"]
+    assert (kept["platform"], kept["disk_gb"], kept["memory_gb"], kept["context"]) == ("", 6.5, None, None)
+    assert rows[BIG]["platform"] == "", "an engine whose figures are not kept apart has no platform"
+    assert (rows[BIG]["memory_gb"], rows[BIG]["disk_gb"], rows[BIG]["context"]) == (22.4, 19.9, 8192)
     assert build_memory_gb(db, {BIG: BIG}, "linux-x86_64-cuda") == {BIG: 22.4}, "read as before, wherever sized"
-    for platform in ("linux-x86_64-cuda", "macos-aarch64-mps"):
-        assert build_memory_gb(db, {"drawing": "drawer"}, platform) == {"drawing": None}, "estimated until measured"
+    for platform in ("linux-x86_64-cuda", "macos-aarch64-mps", None):
+        assert build_memory_gb(db, {"drawing": "drawer"}, platform) == {"drawing": None}, "no figure, anywhere"
+        assert build_memory_bytes(db, "pytorch", "drawer", COMMIT, None, platform) is None, "nor a stored size"
+    assert build_sizes_gb(db, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files' size sizes the disk"
     # Opened again — by the other process, or after a restart — nothing changes.
     again = Database(path)
-    assert len(again.query("SELECT * FROM build_measurements")) == 1
-    # Measured again, each platform's figure is a row of its own under the new key.
+    assert len(again.query("SELECT * FROM build_measurements")) == 2
+    # Measured again, each platform's figure is a row of its own under the new key, read before the
+    # size-only row, which no measurement writes over.
     assert record_measurements(again, pytorch_report(7_100_000_000), "rented-2", "linux-x86_64-cuda") == 1
     assert record_measurements(again, pytorch_report(8_200_000_000), "mac", "macos-aarch64-mps") == 1
     assert build_memory_gb(again, {"drawing": "drawer"}, "linux-x86_64-cuda") == {"drawing": 7.1}
     assert build_memory_gb(again, {"drawing": "drawer"}, "macos-aarch64-mps") == {"drawing": 8.2}
-    assert build_sizes_gb(again, {"drawing": "drawer"}) == {"drawing": 6.5}, "its files are the same everywhere"
+    assert build_memory_bytes(again, "pytorch", "drawer", COMMIT, None, "linux-x86_64-cuda") == 7_100_000_000
+    assert len(again.query("SELECT * FROM build_measurements WHERE platform = ''")) == 2
 
 
 def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
@@ -515,8 +524,8 @@ def test_two_processes_opening_a_file_from_before_make_it_again_once(tmp_path):
     for thread in threads:
         thread.join()
     assert not failed and len(opened) == 4
-    rows = opened[0].query("SELECT engine, platform FROM build_measurements")
-    assert [tuple(r) for r in rows] == [("ollama", "")]
+    rows = opened[0].query("SELECT engine, platform, memory_gb FROM build_measurements ORDER BY engine")
+    assert [tuple(r) for r in rows] == [("ollama", "", 22.4), ("pytorch", "", None)]
 
 
 def test_ollamas_figures_are_not_kept_per_platform(tmp_path):

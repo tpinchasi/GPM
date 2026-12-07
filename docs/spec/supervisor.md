@@ -514,9 +514,10 @@ model set. **Parked hosts are tried first** (§8).
    estimate, or its stated `memory_in_turns_gb` for a build loaded in turns, D290). Its files' size
    is the same everywhere and is read from any platform's row. Every other engine's row has no
    platform and is read as before. A file from before is made again once, as it is opened, in one
-   transaction: its `pytorch` rows are dropped, since where each was measured cannot be told (the
-   agent runs the engine on Linux too, and the old key kept the largest figure of any host), so
-   each build is sized as unmeasured until measured again; every other row is kept, with no
+   transaction: its `pytorch` rows lose their figures, since where each was measured cannot be told
+   (the agent runs the engine on Linux too, and the old key kept the largest figure of any host), so
+   each build is sized as unmeasured until measured again; each keeps its files' size, with no
+   platform and no figure, and one with no size either is dropped; every other row is kept, with no
    platform. A supervisor of an older release cannot write measurements to a converted file.
 
    **What the next host holds sets the least card and disk searched for (D111).** The pool
@@ -534,8 +535,11 @@ model set. **Parked hosts are tried first** (§8).
    `accelerators` `[cuda]` (`accelerator`) — the platforms the engine's class says it runs on
    (`accelerators`), the operator's list narrowed to them, never widened; an offer whose provider
    does not say who made its cards (`Offer.accelerator`) refused: *this machine does not say who
-   made its cards, and cuda is required*; an engine that says none, every engine but `pytorch` for
-   now, leaves the list unset; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
+   made its cards, and cuda is required*; another maker's refused by the list applied: *rocm, not
+   cuda*; an engine that says none, every engine but `pytorch` for now, leaves the list unset. An
+   operator's list names one platform at least, and one sharing none with the platforms of an engine
+   a machine is rented for (`rented.offer_policy`, a search profile) is refused at load, naming the
+   list and the engine; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
    (MIG, `Offer.card_slice`), on which the card's memory the agent reads is not known to be the
    slice's; `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
    reports one, against the least driver of that CUDA major (580.65.06 for 13, NVIDIA's
@@ -550,10 +554,14 @@ model set. **Parked hosts are tried first** (§8).
    and N GB is required*.
    Card memory is one card holding every build at once, each at its figure — measured on
    `linux-x86_64-cuda` at its commit (D296), else its stated `memory_in_turns_gb`, else D207's
-   estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build with none of those
-   figures and no size leaves the card unsized: nothing is rented for it, and the refusal and the
-   plan (`cannot_size`) say *the card for X cannot be sized: …*, before any market is asked, until
-   one is known; disk adds 13 GB
+   estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build whose files'
+   size is not known — no `size_gb`, and no host has held it; a `pytorch` build's size is never read
+   from the hub — leaves its disk unsized (and, with no figure, its card): nothing is rented for it,
+   and the refusal, the plan (`cannot_size`), a workload's plan (`refused`) and the market preview
+   say *the machine for X cannot be sized: …*, before any market is asked, until a `size_gb` is
+   written or a host holds it; the event log says it (`rent_refused`) once for each machine asked
+   for until it changes. The next machine's profile passes over such a profile while another can be
+   sized, unless requests wait for it alone. Disk adds 13 GB
    for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed

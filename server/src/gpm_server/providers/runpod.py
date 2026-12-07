@@ -16,7 +16,9 @@ is said where it is decided:
   catalog price, and `create` takes no price.
 - **The container disk is wiped when a pod stops** (pricing and storage pages). What must survive
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
-  the pool asks for is split between the two, so the storage billed is the storage priced.
+  the pool asks for becomes the volume, less an environment the machine's agent installs on the
+  container disk (D297), and the container disk is given on top of it; an offer is priced with
+  both (`Offer.storage_beside_gb`), so the price compared is never below the storage billed.
 - **The balance is not in v2.** It is read from the provider's GraphQL API (`myself {
   clientBalance }`), only there, and a failure to read it never marks the credential invalid.
 - **A model volume is a network volume** (D139): it belongs to one data center, mounts only on a
@@ -550,7 +552,10 @@ class RunPodProvider:
             return None  # below the floor, or not known to be at it: the pool would refuse it (D298)
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
-        storage = per_gb_hourly * float(query.min_disk_gb or 0)
+        # The container disk on top of the volume (`_split_disk`): the most a pod is given beside the
+        # disk asked for — an environment on that disk only takes from the volume.
+        beside = float(math.ceil(self.container_disk_gb)) if self.volume_path is not None else 0.0
+        storage = per_gb_hourly * (float(query.min_disk_gb or 0) + beside)
         all_in = price * gpus + storage
         if query.max_all_in_hourly is not None and all_in > query.max_all_in_hourly:
             return None
@@ -569,6 +574,7 @@ class RunPodProvider:
             on_demand_hourly=all_in,
             storage_hourly=storage,
             storage_per_gb_hourly=per_gb_hourly,
+            storage_beside_gb=beside,
             # "No fees for data ingress or egress" (pricing and billing pages).
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
@@ -622,20 +628,18 @@ class RunPodProvider:
     def _split_disk(self, disk_gb: float, install_gb: float = 0.0) -> tuple[int, Optional[int]]:
         """The disk asked for, as (container disk, persistent volume) in whole GB.
 
-        Where the machine's agent installs its engine's environment on the container disk
-        (`install_gb`, D297), that disk is never shrunk to make the total: it keeps at least
-        `container_disk_gb` and at least the environment and the image's room, and the volume its
-        own floor, the total raised where it must be — a 23 GB machine for small weights once left
-        13 GB beside the image for an installer that asks 12.9 GB free."""
+        The volume, at `volume_path` — where the pool's models directory is — is the disk asked for:
+        the weights and their headroom, as the pool sized it. Less, where the machine's agent installs
+        its engine's environment on the container disk (`install_gb`, D297), which that disk then
+        holds. The container disk is given on top: `container_disk_gb`, and at least the environment
+        and the image's room — never taken from the volume. The volume once got the disk asked for
+        less the container's 20 GB, smaller than the weights it was sized to hold."""
         total = max(1, math.ceil(disk_gb))
         least_container = math.ceil(install_gb + _IMAGE_ROOM_GB) if install_gb > 0 else 1
         if self.volume_path is None:
             return max(total, least_container), None
-        if install_gb > 0:
-            container = max(math.ceil(self.container_disk_gb), least_container)
-            return container, max(_MIN_VOLUME_GB, total - container)
-        volume = max(_MIN_VOLUME_GB, total - math.ceil(self.container_disk_gb))
-        return max(1, total - volume), volume
+        container = max(math.ceil(self.container_disk_gb), least_container)
+        return container, max(_MIN_VOLUME_GB, total - math.ceil(install_gb))
 
     async def create(self, offer: Offer, spec: InstanceSpec, bid: Optional[float], *,
                      registry_login: Any = None) -> Instance:

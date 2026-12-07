@@ -534,14 +534,19 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
             )
     if policy.accelerators is not None:
         # The platform the engine's libraries are built for (D298): another maker's card runs none
-        # of them, and one whose maker the provider does not say is not guessed.
-        allowed = ", ".join(policy.accelerators) or "none"
-        if offer.accelerator is None:
+        # of them, and one whose maker the provider does not say is not guessed. Said by the list
+        # applied — the operator's, or narrowed to the engine's — never as the engine's own.
+        applied = policy.accelerators
+        allowed = applied[0] if len(applied) == 1 else f"one of {', '.join(applied)}"
+        if not applied:
+            reasons.append("accelerator: none is allowed — the search's accelerators share none with the "
+                           "engine's platforms")
+        elif offer.accelerator is None:
             reasons.append(
                 f"accelerator: this machine does not say who made its cards, and {allowed} is required"
             )
-        elif offer.accelerator not in policy.accelerators:
-            reasons.append(f"accelerator: {offer.accelerator}, not {allowed}, which the engine runs on")
+        elif offer.accelerator not in applied:
+            reasons.append(f"accelerator: {offer.accelerator}, not {allowed}")
     if policy.min_cuda_version is not None:
         refused = _cuda_refusal(offer, policy.min_cuda_version)
         if refused:

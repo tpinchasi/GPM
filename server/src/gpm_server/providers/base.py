@@ -195,6 +195,10 @@ class Offer:
     #: What each gigabyte of disk costs per hour on this machine, where the provider says —
     #: so the offer can be priced for the disk the pool will actually rent (D108).
     storage_per_gb_hourly: float = 0.0
+    #: Disk the provider bills beside the disk asked for, in GB (D297): a part every machine is given
+    #: on top of it — RunPod's container disk, beside the volume the disk asked for becomes. Priced
+    #: with it, so the price compared is the price billed.
+    storage_beside_gb: float = 0.0
     download_per_gb: float = 0.0
     download_mbps: float = 0.0
     #: The provider's own figure, where the pool judges the offer by a measured one instead (D208):
@@ -268,7 +272,7 @@ class Offer:
         """
         if not self.storage_per_gb_hourly:
             return self
-        storage = self.storage_per_gb_hourly * disk_gb
+        storage = self.storage_per_gb_hourly * (disk_gb + self.storage_beside_gb)
         all_in = self.all_in_hourly - self.storage_hourly + storage
         return dataclasses.replace(
             self,

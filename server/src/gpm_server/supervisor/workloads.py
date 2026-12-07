@@ -639,7 +639,10 @@ class Workloads:
             "min_gpu_memory_gb": min(p.min_gpu_memory_gb for p in needs),
             "min_disk_gb": min(p.min_disk_gb for p in needs),
         })
-        offers = await fleet._offers(search, kinds)
+        # A build whose machine cannot be sized rents nothing (D298), and every placement holds
+        # each build: the plan is refused, and the market not asked.
+        unsized = fleet.unsized_refusal(models, builds, cards)
+        offers = await fleet._offers(search, kinds) if unsized is None else []
         # Priced only on what it could rent: a provider with no dead-man timer serves no lease
         # longer than it may run, so its offers would quote a price the workload never pays (D129).
         short = [o for o in offers if (fleet.lease_hours_on(o.connection) or float("inf")) < req.hours]
@@ -650,6 +653,9 @@ class Workloads:
             "models": [t.as_dict() for t in targets], "builds": builds,
             "offers_seen": len(offers), "refused": None, "reasons": [],
         }
+        if unsized is not None:
+            plan["refused"], plan["offers_passed"] = unsized, 0
+            return plan
         if short and not offers:
             limit = min(fleet.lease_hours_on(o.connection) for o in short)
             # Said to applications too: how long, never where the pool rents.

@@ -146,8 +146,9 @@ async def test_an_offer_maps_on_to_what_ranking_and_the_ceilings_need():
     assert secure.offer_id == secure.machine_id == "SECURE:NVIDIA Test 1:2"
     assert secure.hardware == "2x Test 1"  # Vast's "N x card" form
     assert secure.gpus == 2 and secure.gpu_memory_gb == 24  # per card
-    storage = 150 * 0.10 / 720
-    assert secure.storage_hourly == pytest.approx(storage)
+    # The disk asked for, and the 20 GB container disk every pod is given on top of it.
+    storage = (150 + 20) * 0.10 / 720
+    assert secure.storage_hourly == pytest.approx(storage) and secure.storage_beside_gb == 20
     assert secure.all_in_hourly == pytest.approx(0.5 * 2 + storage)
     assert secure.min_bid_hourly == secure.on_demand_hourly == secure.all_in_hourly
     assert secure.interruptible is False and secure.bidding is False
@@ -161,8 +162,11 @@ async def test_an_offer_is_repriced_for_the_disk_the_pool_rents():
     (offer, *_) = await provider(catalog(row(community=False))).search_offers(
         OfferQuery(on_demand=True, interruptible=False, min_disk_gb=10))
     priced = offer.priced_for(200)
-    assert priced.all_in_hourly == pytest.approx(0.5 + 200 * 0.10 / 720)
+    assert priced.all_in_hourly == pytest.approx(0.5 + (200 + 20) * 0.10 / 720), "the container disk on top"
     assert priced.min_bid_hourly == priced.all_in_hourly, "a fixed price has no floor apart from itself"
+    (alone,) = await provider(catalog(row(community=False)), volume_path=None).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_disk_gb=10))
+    assert alone.storage_beside_gb == 0 and alone.priced_for(200).all_in_hourly == pytest.approx(0.5 + 200 * 0.10 / 720)
 
 
 async def test_what_the_provider_does_not_report_is_said_to_be_assumed():
@@ -314,9 +318,10 @@ async def test_creating_asks_for_the_pod_the_offer_and_the_spec_describe():
     assert body["image"] == "ollama/ollama:0.12.0"
     assert body["cloud"] == "SECURE"
     assert body["gpu"] == {"id": "NVIDIA Test 1", "count": 2}
-    # The container disk is wiped at every stop; the rest of the disk is the volume a park keeps.
+    # The container disk is wiped at every stop, and given on top of the disk asked for, which is
+    # the volume a park keeps: the weights and their headroom, where the models directory is.
     assert body["disk"] == 20
-    assert body["mounts"] == {"persistent": {"size": 130, "path": "/opt/gpm/models"}}
+    assert body["mounts"] == {"persistent": {"size": 150, "path": "/opt/gpm/models"}}
     assert body["ports"] == ["11434/tcp", "22/tcp"]
     assert body["env"] == {"OLLAMA_NUM_PARALLEL": "2"}
     assert body["entrypoint"] == ["/bin/sh", "-c"]
@@ -338,7 +343,10 @@ async def test_a_small_disk_still_gets_the_providers_smallest_volume():
         return httpx.Response(201, json=pod())
 
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=15), None)
-    assert seen[0]["mounts"]["persistent"]["size"] == 10 and seen[0]["disk"] == 5
+    assert seen[0]["mounts"]["persistent"]["size"] == 15 and seen[0]["disk"] == 20
+    seen.clear()
+    await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=4), None)
+    assert seen[0]["mounts"]["persistent"]["size"] == 10, "never below the provider's floor"
     assert seen[0]["ports"] == ["22/tcp"] and "env" not in seen[0] and "cmd" not in seen[0]
 
 
@@ -357,7 +365,7 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
     assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 10), "once 13 GB beside the image"
     seen.clear()
     await provider(handler).create(await an_offer(), dataclasses.replace(small, disk_gb=100), None)
-    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 80)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 87), "the weights' part, whole"
     seen.clear()
     await provider(handler, container_disk_gb=10).create(await an_offer(), small, None)
     assert seen[0]["disk"] == 15, "never below the environment and the image's room, whatever the setting"
@@ -366,7 +374,24 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
     assert seen[0]["disk"] == 15 and "mounts" not in seen[0]
     seen.clear()
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=23), None)
-    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (13, 10), "another engine's as before"
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 23), "another engine's: all of it"
+
+
+async def test_the_volume_holds_the_weights_it_was_sized_for_with_the_container_disk_on_top():
+    """A machine sized for 50 GB of weights asks for 65 GB of disk (the weights, a tenth and 10 GB).
+    Its volume, where the models directory is, once got 65 less the container's 20: 45 GB, smaller
+    than the weights. It gets the 65, and the container its 20 beside them — priced so."""
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    offer = await an_offer(min_disk_gb=65)
+    await provider(handler).create(offer, InstanceSpec(label="l", image="i", disk_gb=65), None)
+    assert (seen[0]["mounts"]["persistent"]["size"], seen[0]["disk"]) == (65, 20)
+    billed = seen[0]["mounts"]["persistent"]["size"] + seen[0]["disk"]
+    assert offer.storage_hourly == pytest.approx(billed * 0.10 / 720), "the storage priced is the storage billed"
 
 
 async def test_without_a_volume_path_everything_is_container_disk_and_nothing_parks():
@@ -1288,6 +1313,21 @@ def test_every_nvidia_type_in_the_real_catalog_has_its_compute_capability():
     assert _compute_capability("NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb") == "12.0"
     assert _compute_capability("NVIDIA B300 SXM6 AC MIG 1g.34gb") == "10.3"
     assert _compute_capability("NVIDIA Some Card Not Yet Listed") is None
+
+
+#: One type of each generation the table names, with its capability as NVIDIA's own pages give it
+#: (developer.nvidia.com/cuda-gpus): an edit that moves a generation is caught, and a generation
+#: added to the table without one here fails the test below.
+ONE_OF_EACH = {"Tesla V100-PCIE-16GB": "7.0", "NVIDIA A100-SXM4-80GB": "8.0", "NVIDIA A40": "8.6",
+               "NVIDIA RTX 6000 Ada Generation": "8.9", "NVIDIA H100 80GB HBM3": "9.0", "NVIDIA B200": "10.0",
+               "NVIDIA B300 SXM6 AC": "10.3", "NVIDIA GeForce RTX 5090": "12.0"}
+
+
+def test_each_capability_the_table_names_is_pinned_by_one_type_of_its_generation():
+    from gpm_server.providers.runpod import _COMPUTE_CAPABILITY, _compute_capability
+
+    assert {gpu: _compute_capability(gpu) for gpu in ONE_OF_EACH} == ONE_OF_EACH
+    assert set(_COMPUTE_CAPABILITY.values()) == set(ONE_OF_EACH.values()), "a capability with no type pinned"
 
 
 async def test_an_offer_says_its_cards_compute_capability_and_a_search_with_a_floor_keeps_only_those_at_it():

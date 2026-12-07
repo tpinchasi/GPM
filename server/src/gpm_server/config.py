@@ -1662,7 +1662,7 @@ class OfferPolicy(BaseModel):
     #: `cuda` (NVIDIA's), `rocm` (AMD's). None: any, as before. An offer whose provider does not
     #: say its cards' maker is refused wherever a list applies. Narrowed, never widened, to what
     #: the engine runs on for a machine bought for its builds (`cuda` for `pytorch`).
-    accelerators: Optional[list[Literal["cuda", "rocm"]]] = None
+    accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
     #: Whole cards only, never a slice of one (NVIDIA's MIG) (D298). Set for a machine bought for
     #: `pytorch` builds: the agent sizes the server by the card's memory as `nvidia-smi` reads it,
     #: and on a slice that reading is not known to be the slice's.
@@ -2440,6 +2440,7 @@ class PoolConfig(BaseModel):
         self._rented_engine_is_said_where_the_default_moved()
         self._each_profile_runs_one_engine()
         self._rented_engine_is_one_a_rented_host_can_run()
+        self._searches_leave_each_engine_a_platform()
         self._rented_container_builds_can_start()
         self._engine_can_hold_what_the_pool_asks()
         self._rented_hosts_have_a_build_of_what_they_rent_for()
@@ -2992,6 +2993,31 @@ class PoolConfig(BaseModel):
                 and found.name not in TRAINED_ENGINES:
             return "its server is started by the agent of a machine its owner set up (D148)"
         return None
+
+    def _searches_leave_each_engine_a_platform(self) -> None:
+        """A search's accelerator platforms (D298) share one with each engine a machine is rented
+        for, where its class says what it runs on: narrowed to none, no machine bought for its
+        builds could pass, and the pool would search for ever and rent nothing."""
+        if self.rented is None:
+            return
+        from .engines import EngineNotFound, get_engine
+
+        policies = {"offer_policy": self.rented.offer_policy,
+                    **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
+        for engine in self.rented_engines():
+            try:
+                runs_on = getattr(get_engine(engine), "accelerators", None)
+            except EngineNotFound:
+                continue
+            if not runs_on:
+                continue
+            for where, policy in policies.items():
+                if policy.accelerators is not None and not set(policy.accelerators) & set(runs_on):
+                    raise ValueError(
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and the {engine} engine runs "
+                        f"only on {list(runs_on)}: no machine bought for its builds could pass — add "
+                        f"{' or '.join(runs_on)} to the list, or remove it"
+                    )
 
     def _profile_variant(self, model: str, build: str) -> Optional[Variant]:
         """The catalog's variant a profile names, or None where the catalog does not list it."""
