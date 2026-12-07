@@ -458,7 +458,7 @@ def image_for(offer: Offer, images: Sequence[EngineImage]) -> Optional[EngineIma
 
 
 def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
-    """Why this machine is not known to run CUDA `least`, in fixed words, or None (D2cc).
+    """Why this machine is not known to run CUDA `least`, in fixed words, or None (D298).
 
     A driver the offer reports is held to the least driver of that CUDA major — NVIDIA's own
     minor-version rule, the floor the agent's sets carry. A machine whose driver is not reported is
@@ -533,7 +533,7 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
                 f"driver: this machine does not say, and {policy.min_driver_version} is required"
             )
     if policy.accelerators is not None:
-        # The platform the engine's libraries are built for (D2cc): another maker's card runs none
+        # The platform the engine's libraries are built for (D298): another maker's card runs none
         # of them, and one whose maker the provider does not say is not guessed.
         allowed = ", ".join(policy.accelerators) or "none"
         if offer.accelerator is None:

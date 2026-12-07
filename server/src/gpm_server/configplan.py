@@ -76,13 +76,13 @@ class MachineNow:
     #: agent deletes nothing.
     held_for_cards: bool = False
     #: Where a `pytorch` figure for this machine was measured, from its agent's facts
-    #: (`directory.machine_platform`, D2aa); None where they do not say: no measured figure is read then.
+    #: (`directory.machine_platform`, D296); None where they do not say: no measured figure is read then.
     platform: Optional[str] = None
 
 
 #: What a build needs loaded, in bytes, by (engine, tag, commit, catalog size in GB, the machine's
 #: platform) — or None where nothing says. The supervisor passes the pool's own figure
-#: (`directory.build_memory_bytes`, a `pytorch` build's as measured on that platform, D2aa); the
+#: (`directory.build_memory_bytes`, a `pytorch` build's as measured on that platform, D296); the
 #: default is D207's estimate from the catalog's size alone.
 MemoryFigure = Callable[[str, str, Optional[str], Optional[float], Optional[str]], Optional[int]]
 

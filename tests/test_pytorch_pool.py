@@ -146,7 +146,7 @@ def test_the_plan_uses_the_pools_own_figure_where_a_host_measured_that_commit(da
     assert "drawer can never load there: it needs 31.0 GB" in line, "measured by its commit, not estimated"
 
 
-# --- a figure is kept and read by the platform it was measured on (D2aa) ---
+# --- a figure is kept and read by the platform it was measured on (D296) ---
 
 
 def test_a_macs_figure_is_never_sent_to_an_nvidia_machine_nor_the_reverse(database):

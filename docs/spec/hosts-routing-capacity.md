@@ -899,13 +899,13 @@ catalog:
   NVIDIA card its set runs on (host-agent §2.3, D294); on any other machine it says why in its facts
   and the host never becomes ready. **A machine is rented for it** as for any engine — a shared
   lease, an engine's setup or a model profile on `pytorch` — from a plain Python image its agent
-  installs the locked CUDA set on (D2bb), searched for and sized by the one card its server runs on
-  (D2cc, supervisor §6.1). The console's **Add model** takes ONNX and container builds; a `pytorch`
+  installs the locked CUDA set on (D297), searched for and sized by the one card its server runs on
+  (D298, supervisor §6.1). The console's **Add model** takes ONNX and container builds; a `pytorch`
   build is written in the file.
 - **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
   number of bytes (`memory_bytes` in the *set models* body): what a host of the same platform as
   the machine told — a Mac's (`macos-aarch64-mps`) or Linux with an NVIDIA card's
-  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D2aa) — measured that
+  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D296) — measured that
   very build — its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
   from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held

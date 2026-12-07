@@ -1231,7 +1231,7 @@ class Supervisor:
     def _keep_measurements(self, host_id: str, facts: Optional[dict]) -> None:
         """What the host's engine says each build it holds takes, kept by digest (D207) — what
         the next machine for that build is sized from — and a `pytorch` build's by the machine's
-        platform too, read from the same facts (D2aa)."""
+        platform too, read from the same facts (D296)."""
         try:
             record_measurements(self.db, (facts or {}).get("engine"), host_id, machine_platform(facts))
         except Exception:  # noqa: BLE001 — what a host says must never stop a pass
@@ -1296,7 +1296,7 @@ class Supervisor:
     def with_memory_figures(self, specs: dict[str, dict[str, Any]],
                             platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
         """Each `pytorch` build's declarations with the memory it needs loaded (D215 (2)), for a
-        machine of `platform` (D2aa): `directory.with_memory_figures`."""
+        machine of `platform` (D296): `directory.with_memory_figures`."""
         sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
         return with_memory_figures(self.db, specs, sizes, platform)
 

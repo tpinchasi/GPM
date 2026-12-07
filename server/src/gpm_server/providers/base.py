@@ -66,7 +66,7 @@ def answer_of(response: Any, quiet: Any = None) -> Any:
     return clean(data)
 
 
-#: The accelerator platform a card maker's cards run (D2cc), by the maker as a provider names it —
+#: The accelerator platform a card maker's cards run (D298), by the maker as a provider names it —
 #: `Offer.accelerator`. A maker not here is not guessed.
 ACCELERATOR_OF_MAKER = {"nvidia": "cuda", "amd": "rocm"}
 
@@ -201,12 +201,12 @@ class Offer:
     #: `download_mbps` then holds what was measured, and `download_basis` says on what it rests.
     advertised_download_mbps: Optional[float] = None
     download_basis: str = ""
-    #: The accelerator platform its cards run (D2cc), in the words of the agent's facts and the
+    #: The accelerator platform its cards run (D298), in the words of the agent's facts and the
     #: catalog's platforms: `cuda` for NVIDIA's, `rocm` for AMD's (`accelerator_of`). None where the
     #: provider does not say who made them: refused wherever the pool asks for a platform.
     accelerator: Optional[str] = None
     #: Its card is a slice of a physical card (NVIDIA's Multi-Instance GPU), where the provider names
-    #: it so (D2cc): memory and compute fenced off on a card the machine's tools may still show
+    #: it so (D298): memory and compute fenced off on a card the machine's tools may still show
     #: whole. Refused where whole cards are asked for (`OfferPolicy.whole_cards`).
     card_slice: bool = False
     #: The machine's accelerator driver, as the provider reports it ("595.84"). None
@@ -214,19 +214,19 @@ class Offer:
     #: it runs on the CPU instead of the accelerator being paid for (D81).
     driver_version: Optional[str] = None
     #: A CUDA version the machine's driver is known to run, `major.minor`, where the provider says
-    #: (D2cc): the newest its driver runs (Vast's `cuda_max_good`), or — where the provider places a
+    #: (D298): the newest its driver runs (Vast's `cuda_max_good`), or — where the provider places a
     #: machine by CUDA version and the search asked for one (`OfferQuery.min_cuda_version`) — the
     #: least it would be placed at (RunPod's catalog, the pod created with `minCudaVersion`). None
     #: where it says neither. What a machine whose driver is not reported is judged by.
     cuda_version: Optional[str] = None
     #: Its card's compute capability, `major.minor` ("8.6"), where the provider says it (Vast's
     #: `compute_cap`) or its plug-in knows it by the card's name from NVIDIA's own table (RunPod's).
-    #: None where neither: refused wherever a capability floor applies (D2cc).
+    #: None where neither: refused wherever a capability floor applies (D298).
     compute_capability: Optional[str] = None
     #: The machine's own memory in GB, where the provider says (Vast's `cpu_ram`), or — where the
     #: provider places a machine by its memory and the search asked for some (`OfferQuery.min_ram_gb`)
     #: — the least it would be placed with (RunPod's catalog, the pod created with `minRamPerGpu`).
-    #: None where neither: refused wherever a floor on it applies (D2cc).
+    #: None where neither: refused wherever a floor on it applies (D298).
     ram_gb: Optional[float] = None
     reliability: float = 0.0
     verified: bool = False
@@ -320,16 +320,16 @@ class InstanceSpec:
     ports: tuple[int, ...] = ()
     #: Only where `capabilities.volumes` is set (D116).
     volume: Optional[VolumeSpec] = None
-    #: The least CUDA version the machine's driver must run, `major.minor` (D2cc): a provider that
+    #: The least CUDA version the machine's driver must run, `major.minor` (D298): a provider that
     #: places a machine by CUDA version holds the create to it (RunPod's `gpu.minCudaVersion`); one
     #: whose offers are single machines with their driver reported was chosen by that driver already.
     min_cuda_version: Optional[str] = None
-    #: The least memory of the machine's own, in GB (D2cc): a provider that places a machine by its
+    #: The least memory of the machine's own, in GB (D298): a provider that places a machine by its
     #: memory holds the create to it (RunPod's `gpu.minRamPerGpu`, per card); one whose offers are
     #: single machines with their memory reported was chosen by it already. 0: no floor.
     min_ram_gb: float = 0.0
     #: Of `disk_gb`, what the machine's agent installs outside the models directory — its engine's
-    #: environment (D2bb). A provider that splits the disk into a part a stop wipes and a kept
+    #: environment (D297). A provider that splits the disk into a part a stop wipes and a kept
     #: volume gives the former at least this and room for the image beside it, raising the total
     #: where it must; one with a single disk has it counted in `disk_gb` already. 0: nothing.
     install_disk_gb: float = 0.0
@@ -453,20 +453,20 @@ class OfferQuery:
     #: substring match — and machines the operator listed to avoid.
     exclude_hardware: tuple[str, ...] = ()
     avoid_machines: tuple[str, ...] = ()
-    #: The most cards a machine may have (D2cc): one, for an engine that runs on one card.
+    #: The most cards a machine may have (D298): one, for an engine that runs on one card.
     max_gpus: Optional[int] = None
-    #: Whole cards only (D2cc): a provider that lists slices of cards leaves them out.
+    #: Whole cards only (D298): a provider that lists slices of cards leaves them out.
     whole_cards: bool = False
-    #: The least compute capability, `major.minor` (D2cc): a provider that knows its cards' leaves
+    #: The least compute capability, `major.minor` (D298): a provider that knows its cards' leaves
     #: out those below it and those it does not know, which the pool would refuse.
     min_compute_capability: Optional[str] = None
-    #: The least CUDA version the machine's driver must run, `major.minor` (D2cc). A provider that
+    #: The least CUDA version the machine's driver must run, `major.minor` (D298). A provider that
     #: places a machine by CUDA version scopes its offers to what it would place at this version or
     #: later, and says so in each offer's `cuda_version`: without it, such an offer says nothing of
     #: its driver and is refused. One that reports each machine's driver leaves it to the pool, which
     #: judges the driver.
     min_cuda_version: Optional[str] = None
-    #: The least machine memory in GB (D2cc). A provider that places a machine by its memory scopes
+    #: The least machine memory in GB (D298). A provider that places a machine by its memory scopes
     #: its offers to it and says so in each offer's `ram_gb`; one that reports each machine's leaves
     #: out those below it. An offer that says no memory is refused where this is set.
     min_ram_gb: float = 0.0

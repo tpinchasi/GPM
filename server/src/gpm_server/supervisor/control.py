@@ -702,7 +702,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         for name, models in rented.model_profiles.items():
             sizes = fleet.build_sizes(list(models), models) if fleet is not None else {}
             cards = rented.cards_per_copy(name)
-            # The rule of the engine the profile runs (D2cc): one card and its reserve for `pytorch`.
+            # The rule of the engine the profile runs (D298): one card and its reserve for `pytorch`.
             needs = fleet.needs_of(list(models), models, cards) if fleet is not None else None
             view.append({
                 "name": name,
@@ -804,7 +804,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 models=view.models if isinstance(view.models, dict) else None,
                 allows_delete=allows.get("delete") if isinstance(allows.get("delete"), bool) else None,
                 held_for_cards=supervisor._held_for_cards(host) is not None,
-                # Which platform's figures size its builds (D2aa): a Mac's never an NVIDIA card's.
+                # Which platform's figures size its builds (D296): a Mac's never an NVIDIA card's.
                 platform=machine_platform(view.facts),
             )
         return found

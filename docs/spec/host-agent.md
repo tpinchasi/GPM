@@ -1165,7 +1165,7 @@ pinned to — `engine.cards_not_used`, each other card with why, and `engine.car
 the server is not pinned where it is not (§2.1). `engine.models_loaded_sizes` — the most each loaded build was measured
 to need (its load and warm-up, or a request's peak); and each build's commit as its `digest` in
 `models_on_disk` and there, so the pool keeps the measurement by commit (D207) — and by the
-platform its facts' `os` and `arch` name (D2aa), so a Mac's figure never sizes an NVIDIA card. A build refused by
+platform its facts' `os` and `arch` name (D296), so a Mac's figure never sizes an NVIDIA card. A build refused by
 the machine's check or by the fit check is in `models_failed` with the reason; one refused before
 its fetch as one that could never fit is that model's `error` in the agent's answer, as a failed
 pull is.

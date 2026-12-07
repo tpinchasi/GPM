@@ -18,7 +18,7 @@ does not state, the supervisor reads just that build's page — one Ollama tags 
 file listing — on its own, cached, and again weekly to see a tag pushed again. And what a host's
 engine reports a build took, on disk and loaded, is kept by digest (`build_measurements`): it is
 the size the pool goes by next time, and a new digest of the same tag is measured again. A
-`pytorch` build's figure is kept by the platform it ran on too, and sizes only that platform (D2aa).
+`pytorch` build's figure is kept by the platform it ran on too, and sizes only that platform (D296).
 
 The supervisor refreshes; both processes read. The router serves the cached copy to apps without
 a single outbound request (D101): nothing slow reaches a process that carries inference traffic.
@@ -314,7 +314,7 @@ def _published_tags(store: "DirectoryStore") -> dict[str, dict[str, Any]]:
     return {name: tag for name, (tag, _) in found.items()}
 
 
-#: The engine whose figures are kept per platform (D2aa): its server runs on a Mac's unified memory
+#: The engine whose figures are kept per platform (D296): its server runs on a Mac's unified memory
 #: and on an NVIDIA card's own, and what a build takes on one says nothing of the other.
 PER_PLATFORM_ENGINE = "pytorch"
 #: The platforms a `pytorch` figure is kept under, by the agent's facts (`os`, `arch`): the targets of
@@ -322,14 +322,14 @@ PER_PLATFORM_ENGINE = "pytorch"
 _PLATFORMS = {("darwin", "arm64"): "macos-aarch64-mps", ("darwin", "aarch64"): "macos-aarch64-mps",
               ("linux", "x86_64"): "linux-x86_64-cuda", ("linux", "amd64"): "linux-x86_64-cuda",
               ("linux", "aarch64"): "linux-aarch64-cuda", ("linux", "arm64"): "linux-aarch64-cuda"}
-#: The platform of a machine the pool rents, sized before it exists (D2aa): Linux on x86_64 with an
+#: The platform of a machine the pool rents, sized before it exists (D296): Linux on x86_64 with an
 #: NVIDIA card — what Vast's search returns unless asked for another processor, and what RunPod's
 #: GPU pods are. A Mac's figure never sizes one.
 RENTED_PLATFORM = "linux-x86_64-cuda"
 
 
 def machine_platform(facts: Any) -> Optional[str]:
-    """Where a host's `pytorch` figures are measured (D2aa), from its agent's facts: an Apple-silicon
+    """Where a host's `pytorch` figures are measured (D296), from its agent's facts: an Apple-silicon
     Mac's Metal (`macos-aarch64-mps`), or Linux on x86_64 or aarch64 with an NVIDIA card
     (`linux-x86_64-cuda`, `linux-aarch64-cuda`) — the agent runs the engine nowhere else. None where
     the facts do not say one of those: a figure from there is not kept, and none is read for it."""
@@ -344,7 +344,7 @@ def machine_platform(facts: Any) -> Optional[str]:
 def _measurements(database: Database, platform: Optional[str] = None,
                   every_platform: bool = False) -> dict[str, list[dict[str, Any]]]:
     """Every measurement, by tag, newest first (D207): every engine's that is not kept per platform,
-    and a `pytorch` build's only where it was measured on `platform` (D2aa) — or on any, for what is
+    and a `pytorch` build's only where it was measured on `platform` (D296) — or on any, for what is
     the same everywhere (its files' size)."""
     found: dict[str, list[dict[str, Any]]] = {}
     for row in database.query("SELECT * FROM build_measurements ORDER BY measured_at DESC"):
@@ -412,7 +412,7 @@ def build_memory_gb(database: Database, builds: dict[str, str],
     """What each build was seen to take loaded, by model — weights, cache and working space, as
     the engine of a host that held that very build reported it (D207) — or None where no host
     has, or the tag has been pushed again since. A `pytorch` build's figure only where it was
-    measured on `platform`, the platform of the machine being sized (D2aa); none for no platform."""
+    measured on `platform`, the platform of the machine being sized (D296); none for no platform."""
     published = _published_tags(DirectoryStore(database))
     measured = _measurements(database, platform)
     found: dict[str, Optional[float]] = {}
@@ -428,7 +428,7 @@ def build_memory_bytes(database: Database, engine: str, tag: str, digest: Option
                        size_gb: Optional[float] = None, platform: Optional[str] = None) -> Optional[int]:
     """What one build of `engine` needs loaded, in bytes, as the pool says it to the agent
     (D215 (2)): what a host measured that very build (its digest) to take loaded — for a `pytorch`
-    build, a host of `platform`, the machine's own (D2aa): a Mac's figure is never an NVIDIA card's,
+    build, a host of `platform`, the machine's own (D296): a Mac's figure is never an NVIDIA card's,
     nor the reverse, and none is read for no platform; else D207's estimate from its files' size —
     the catalog's `size_gb`, or what a host measured them to be; else None, and the agent estimates
     from the files it fetched by the same rule. For a `pytorch` build the files' stored size is not
@@ -453,9 +453,9 @@ def with_memory_figures(database: Database, specs: dict[str, dict[str, Any]],
                         sizes: dict[str, Optional[float]], platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
     """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
     (D215 (2)): measured by its commit where a host of the same `platform` — the machine's being
-    told — has held it (D2aa), else D207's estimate where its size (`sizes`, by tag) is known. None
+    told — has held it (D296), else D207's estimate where its size (`sizes`, by tag) is known. None
     known, none sent: the agent estimates from its files by the same rule. For a configured host and
-    a rented one alike (D2cc)."""
+    a rented one alike (D298)."""
     for tag, said in specs.items():
         if said.get("engine") != "pytorch":
             continue
@@ -491,7 +491,7 @@ def record_measurements(database: Database, engine: Any, host_id: Optional[str],
     """Keep what a host's engine says about each build it holds (D207): its digest, its files'
     size and, where loaded, what it takes in memory and at what context. One row per build and
     digest, written only when something in it changed. A `pytorch` build's row is the host's
-    `platform`'s (`machine_platform` of its facts, D2aa) — kept apart from another platform's, and not kept
+    `platform`'s (`machine_platform` of its facts, D296) — kept apart from another platform's, and not kept
     at all where the platform cannot be told; every other engine's has none. Where hosts hold the same build at
     different contexts or cards, the most memory any was seen to take is kept: the figure a
     machine is sized from, and one that does not swing between hosts on every pass. Only the

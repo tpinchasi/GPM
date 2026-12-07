@@ -1,4 +1,4 @@
-"""A rented machine for `pytorch` builds (S20 stage 8, D2bb, D2cc): searched for at CUDA 13, its
+"""A rented machine for `pytorch` builds (S20 stage 8, D297, D298): searched for at CUDA 13, its
 card's compute capability and one card; sized by the card its server runs on — each build's figure
 as measured on such a machine, never a Mac's, and a 1 GB reserve — with the disk for the agent's
 PyTorch environment; started from a plain Python image; its agent installing PyTorch's locked set,

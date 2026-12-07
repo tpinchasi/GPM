@@ -79,7 +79,7 @@ _HOURS_PER_MONTH = 720.0
 #: The provider's own floor on a persistent volume (`PersistentMount.size`), and a network
 #: volume's (`CreateNetworkVolumeRequest.size`).
 _MIN_VOLUME_GB = 10
-#: Room on the container disk beside an environment the agent installs there (D2bb): the image's
+#: Room on the container disk beside an environment the agent installs there (D297): the image's
 #: own files, the SSH daemon the start-up script adds, the agent and its logs. A plain Python image
 #: is a fraction of a GB; this is a margin, not a measurement, and `container_disk_gb` (20 by
 #: default) stays the floor above it.
@@ -90,7 +90,7 @@ _MAX_NETWORK_VOLUME_GB = 4096
 #: page, 2026-10-07): $0.07 up to 1 TB, $0.05 beyond. The higher rate is used throughout, so
 #: the figure is never below what is billed.
 _NETWORK_VOLUME_PER_GB_MONTH = 0.07
-#: Each NVIDIA GPU type's compute capability, by the id RunPod's catalog gives it (D2cc): the
+#: Each NVIDIA GPU type's compute capability, by the id RunPod's catalog gives it (D298): the
 #: catalog says none, and a card whose capability is unknown is refused wherever a floor applies.
 #: Source: NVIDIA's own table, "CUDA GPUs — Compute Capability" (https://developer.nvidia.com/cuda-gpus),
 #: and for Volta its legacy table (https://developer.nvidia.com/cuda-legacy-gpus), read 2026-12-07.
@@ -438,14 +438,14 @@ class RunPodProvider:
             return []
         params: dict[str, Any] = {"include": "AVAILABILITY", "product": "POD", "count": gpus}
         if query.min_cuda_version is not None:
-            # Stock and price scoped to hosts whose CUDA is this or later (D2cc): the pod is then
+            # Stock and price scoped to hosts whose CUDA is this or later (D298): the pod is then
             # created held to it (`gpu.minCudaVersion`), so each offer can say it.
             params["minCudaVersion"] = query.min_cuda_version
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         if ram_per_card is not None:
             # Stock scoped to hosts with this much of their own memory per card, as the pod is then
             # created held to (`gpu.minRamPerGpu`, the catalog multiplying it by `count` as the
-            # create does), so each offer can say it (D2cc).
+            # create does), so each offer can say it (D298).
             params["minRamPerGpu"] = ram_per_card
         answers: list[tuple[str, list[Any]]] = []
         for cloud in self.clouds:
@@ -529,7 +529,7 @@ class RunPodProvider:
             return None
         # A slice of a card (MIG), by its name: left out where whole cards are asked — an engine
         # whose server is sized by its card's memory, as `nvidia-smi` reads it, is not known to read
-        # a slice's there rather than the whole card's (D2cc).
+        # a slice's there rather than the whole card's (D298).
         card_slice = bool(_MIG_SLICE.search(gpu_id) or _MIG_SLICE.search(f" {name} "))
         if card_slice and query.whole_cards:
             return None
@@ -547,7 +547,7 @@ class RunPodProvider:
         capability = _compute_capability(gpu_id) if accelerator == "cuda" else None
         if query.min_compute_capability is not None and (
                 capability is None or _version_key(capability) < _version_key(query.min_compute_capability)):
-            return None  # below the floor, or not known to be at it: the pool would refuse it (D2cc)
+            return None  # below the floor, or not known to be at it: the pool would refuse it (D298)
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
@@ -573,7 +573,7 @@ class RunPodProvider:
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
             # The catalog reports CUDA versions per GPU type (in `raw`), not a driver. Where the
-            # search asked for a least CUDA, the least the pod would be placed at (D2cc).
+            # search asked for a least CUDA, the least the pod would be placed at (D298).
             accelerator=accelerator,
             card_slice=card_slice,
             driver_version=None,
@@ -599,7 +599,7 @@ class RunPodProvider:
     @staticmethod
     def _least_cuda(row: dict[str, Any], least: str) -> Optional[str]:
         """The least CUDA version, `least` or later, this GPU type is free on now — from the catalog's
-        `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D2cc). A row
+        `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D298). A row
         that lists none says nothing of the CUDA its hosts run — the catalog's AMD and `unknown`
         rows list none — and is None too: a scoped stock is no word that the type runs CUDA."""
         listed = row.get("cudaVersions")
@@ -623,7 +623,7 @@ class RunPodProvider:
         """The disk asked for, as (container disk, persistent volume) in whole GB.
 
         Where the machine's agent installs its engine's environment on the container disk
-        (`install_gb`, D2bb), that disk is never shrunk to make the total: it keeps at least
+        (`install_gb`, D297), that disk is never shrunk to make the total: it keeps at least
         `container_disk_gb` and at least the environment and the image's room, and the volume its
         own floor, the total raised where it must be — a 23 GB machine for small weights once left
         13 GB beside the image for an installer that asks 12.9 GB free."""
@@ -784,11 +784,11 @@ class RunPodProvider:
             "ports": ports,
         }
         if spec.min_cuda_version is not None:
-            # Placed only on a host whose CUDA is this or later (D2cc), as the offer was scoped.
+            # Placed only on a host whose CUDA is this or later (D298), as the offer was scoped.
             body["gpu"]["minCudaVersion"] = spec.min_cuda_version
         ram_per_card = self._ram_per_card(spec.min_ram_gb, count)
         if ram_per_card is not None:
-            # Placed only on a host with this much memory of its own per card (D2cc): a placement
+            # Placed only on a host with this much memory of its own per card (D298): a placement
             # filter, not what the pod is given, which may be more.
             body["gpu"]["minRamPerGpu"] = ram_per_card
         if network is not None:

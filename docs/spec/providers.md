@@ -440,7 +440,7 @@ hosted` host and catalog builds.
   locked set it carries, and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — and reads what the server loaded from the agent, as for whisper.cpp.
-- **A `pytorch` build** (D2bb, D2cc) rents the same way from the same plain Python image, by default:
+- **A `pytorch` build** (D297, D298) rents the same way from the same plain Python image, by default:
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
   PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's

@@ -343,7 +343,7 @@ async def test_a_small_disk_still_gets_the_providers_smallest_volume():
 
 
 async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container_disk():
-    """D2bb: the agent's PyTorch environment goes on the container disk. However small the weights,
+    """D297: the agent's PyTorch environment goes on the container disk. However small the weights,
     that disk keeps the 20 GB floor — at least the environment and the image's room — and the
     volume its own; the total is raised, never the container disk shrunk to make it."""
     seen = []
@@ -1192,7 +1192,7 @@ async def test_a_registry_answer_that_is_not_json_is_a_provider_error():
                                        registry_login=RegistryLogin("ghcr.io", "me", "x", key="k" * 20))
 
 
-# --- a least CUDA version (D2cc) ---
+# --- a least CUDA version (D298) ---
 
 
 def cuda_row(gpu_id, versions, **more):
@@ -1242,7 +1242,7 @@ async def test_an_offer_says_the_platform_its_cards_run_by_their_maker():
 
 
 async def test_a_slice_of_a_card_says_so_and_is_left_out_where_whole_cards_are_asked():
-    """D2cc: the catalog names a MIG slice by its card and profile. A whole-card search — for an
+    """D298: the catalog names a MIG slice by its card and profile. A whole-card search — for an
     engine sized by its card's memory as `nvidia-smi` reads it — leaves every one out."""
     every = await provider(catalog()).search_offers(ON_DEMAND)
     slices = {o.offer_id.split(":")[1] for o in every if o.card_slice}
@@ -1275,7 +1275,7 @@ async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at
     assert "minCudaVersion" not in api.body("POST", "/v2/pods")["gpu"]
 
 
-# --- a card's compute capability, from NVIDIA's table (D2cc) ---
+# --- a card's compute capability, from NVIDIA's table (D298) ---
 
 
 def test_every_nvidia_type_in_the_real_catalog_has_its_compute_capability():
@@ -1310,7 +1310,7 @@ async def test_a_type_not_in_the_table_is_not_offered_where_a_capability_is_aske
         "NVIDIA GeForce RTX 4090": "8.9", "NVIDIA Next Card": None}
 
 
-# --- the machine's own memory (D2cc) ---
+# --- the machine's own memory (D298) ---
 
 
 async def test_a_search_for_machine_memory_scopes_the_catalog_per_card_and_says_the_least_the_pod_gets():

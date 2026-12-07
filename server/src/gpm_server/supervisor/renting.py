@@ -1640,7 +1640,7 @@ class Fleet:
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1
     ) -> Needs:
         """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
-        builds of an engine whose server runs on one card, by that engine's own fit check (D2cc)."""
+        builds of an engine whose server runs on one card, by that engine's own fit check (D298)."""
         engine = self._engine_named(self.engine_name_for(builds))
         if getattr(engine, "runs_on_one_card", False):
             chosen = self._chosen_variants(models, builds)
@@ -1652,7 +1652,7 @@ class Fleet:
     def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                         cards_per_copy: int = 1) -> Optional[str]:
         """Why no machine is rented for these builds, where one of them has no figure at all to size
-        the one card its engine's server runs on (D2cc) — or None. A card sized as if that build took
+        the one card its engine's server runs on (D298) — or None. A card sized as if that build took
         nothing would be refused by its agent once the machine bills."""
         unsized = self.needs_of(models, builds, cards_per_copy).unsized
         if not unsized:
@@ -1662,7 +1662,7 @@ class Fleet:
                 f"{'it' if len(unsized) == 1 else 'them'} until one is known")
 
     def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
-        """What each build was measured to take loaded on a machine of the platform rented (D2aa), in
+        """What each build was measured to take loaded on a machine of the platform rented (D296), in
         GB, by its commit — the figure its agent is then sent (`with_memory_figures`), so a machine is
         sized by what its agent is told; None where none was."""
         found: dict[str, Optional[float]] = {}
@@ -1686,7 +1686,7 @@ class Fleet:
 
     def _one_card_floors(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """What a machine for builds of an engine whose server runs on one card must offer beyond
-        memory and disk (D2cc): that one card, at the CUDA its locked sets are built for and the
+        memory and disk (D298): that one card, at the CUDA its locked sets are built for and the
         compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
         for a clip's builds, the machine's own memory its frames need beside the card. Empty for
         any other engine."""
@@ -1711,7 +1711,7 @@ class Fleet:
     def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
         """What each model's build was seen to take loaded on a machine that held it (D207), or
         None where none has — the estimate from its size is used for those. A `pytorch` build's
-        only as measured on a machine like the ones rented (D2aa): never a Mac's."""
+        only as measured on a machine like the ones rented (D296): never a Mac's."""
         chosen = self.builds_of(models, builds)
         return build_memory_gb(self.leases.db, chosen, RENTED_PLATFORM) if chosen else {}
 
@@ -1733,7 +1733,7 @@ class Fleet:
             raised["min_disk_gb"] = needs.disk_gb
         if cards_per_copy > base.gpus_multiple_of:
             raised["gpus_multiple_of"] = cards_per_copy
-        # An engine on one card (D2cc): its floors, each raised where the operator's is lower — and
+        # An engine on one card (D298): its floors, each raised where the operator's is lower — and
         # the cards held to one, whatever the operator allowed.
         for key, floor in self._one_card_floors(models, builds).items():
             said = getattr(base, key)
@@ -1748,7 +1748,7 @@ class Fleet:
                     raised[key] = floor
             elif said is None or driver_below(said, floor) is True:
                 raised[key] = floor
-        # The accelerator platforms the engine runs on (D2cc), where its class says them: the
+        # The accelerator platforms the engine runs on (D298), where its class says them: the
         # operator's list narrowed to those, never widened. Unset for an engine that says none.
         runs_on = getattr(self._engine_named(self.engine_name_for(builds)), "accelerators", None)
         if runs_on:
@@ -2214,7 +2214,7 @@ class Fleet:
                 engine=self.engine_of(host).name,
                 # Where the agent fetches to, for an engine that does not fetch for itself —
                 # the same directory its start command reads (D97) — or one whose builds go on the
-                # disk the machine was sized for, not its agent's own default (D2cc).
+                # disk the machine was sized for, not its agent's own default (D298).
                 models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place
                                                      or getattr(self.engine_of(host), "fetches_into_models_dir", False))
                 else None,
@@ -2556,7 +2556,7 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
-        # A next machine whose card cannot be sized is not rented, and its market not asked (D2cc).
+        # A next machine whose card cannot be sized is not rented, and its market not asked (D298).
         unsized = (self.unsized_refusal(self.models_for_new_host(), self.builds_for_new_host(),
                                         self.cards_per_copy_for_new_host)
                    if decision.rent and refusal is None else None)
@@ -3092,8 +3092,8 @@ class Fleet:
             await agents.set_engine_version(host.agent, "latest", transport=self._agent_transport)
         specs = self.config.trained_build_specs(tags)
         if specs:
-            # A `pytorch` build's memory, as measured on a machine like this one (D2aa) — the figure it
-            # was rented by (D2cc) — or estimated; the platform the machine says, until it has said,
+            # A `pytorch` build's memory, as measured on a machine like this one (D296) — the figure it
+            # was rented by (D298) — or estimated; the platform the machine says, until it has said,
             # the one rented.
             sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
             specs = with_memory_figures(self.leases.db, specs, sizes,
@@ -4943,7 +4943,7 @@ class Fleet:
             cards_per_copy = self.rented.cards_per_copy(profile)
         unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
         if unsized is not None:
-            # Stay paused, before any market is asked (D2cc): no card size to search for.
+            # Stay paused, before any market is asked (D298): no card size to search for.
             self.last_refusal = unsized
             reasons.append(unsized)
             return None
@@ -5169,12 +5169,12 @@ class Fleet:
                 # Armed before anything else runs, and carrying no account credential.
                 onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
-                # Placed on a host at the CUDA and with the memory the offer was searched at (D2cc),
+                # Placed on a host at the CUDA and with the memory the offer was searched at (D298),
                 # where the provider places by them: the offer said them on that word.
                 min_cuda_version=policy.min_cuda_version,
                 min_ram_gb=policy.min_ram_gb,
                 # The agent's PyTorch environment, installed outside the models directory: counted
-                # on the disk by `pytorch_needs_for`, and kept on a split disk's container part (D2bb).
+                # on the disk by `pytorch_needs_for`, and kept on a split disk's container part (D297).
                 install_disk_gb=(PYTORCH_ENVIRONMENT_GB if getattr(
                     self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False) else 0.0),
             )
