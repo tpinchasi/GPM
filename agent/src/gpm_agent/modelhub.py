@@ -464,8 +464,11 @@ async def _one_file(
         elif response.status_code not in (200, 206):
             raise HubRefused(f"fetching {entry.path} from {repo} returned {response.status_code}")
         moved = already
-        with target.open("ab" if already else "wb") as sink:
-            async for chunk in until_stalled(response.aiter_bytes(_CHUNK), HUB_STALL_S, stalled):
-                sink.write(chunk)
-                moved += len(chunk)
+        # Each read as it comes, so the deadline is on any byte arriving, never on a whole
+        # chunk's: a slow transfer that is moving is never stopped. The file gathers reads into
+        # writes of a chunk, and what it holds is written out as it closes — stopped or not.
+        with target.open("ab" if already else "wb", buffering=_CHUNK) as sink:
+            async for piece in until_stalled(response.aiter_bytes(), HUB_STALL_S, stalled):
+                sink.write(piece)
+                moved += len(piece)
                 yield moved

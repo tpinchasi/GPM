@@ -21,6 +21,7 @@ import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 
 import gpm_agent
 import httpx
@@ -289,6 +290,10 @@ def test_one_directory_reached_through_a_link_or_named_in_another_case_is_still_
     with pytest.raises(SettingsError, match="keep their models in one directory"):
         Settings(key_hash="x", engines={"vllm": {"models_path": str(tmp_path / "real")},
                                         "onnx": {"models_path": str(tmp_path / "link" / "onnx")}}).check()
+    # Null, its default, is taken for any engine — and two engines saying null share no file.
+    both = Settings(key_hash="x", engines={"ollama": {"engine_env_file": None}, "onnx": {"engine_env_file": None}})
+    both.check()
+    assert both.for_engine("ollama").engine_env_file is None and both.for_engine("onnx").engine_env_file is None
     with pytest.raises(SettingsError, match="name one engine_env_file"):
         Settings(key_hash="x", engines={"ollama": {"engine_env_file": str(tmp_path / "real" / "env")},
                                         "onnx": {"engine_env_file": str(tmp_path / "link" / "env")}}).check()
@@ -863,9 +868,74 @@ async def test_a_pull_that_stalls_is_stopped_and_the_next_engines_pull_then_runs
                                        json={"tags": ["chat:12b"], "residency": "on_demand"})).json()
         vllm_state = (await http.put("/agent/v2/engines/vllm/models",
                                      json={"tags": ["org/model"], "residency": "on_demand"})).json()
-    assert "Ollama said nothing for" in ollama_state["models"][0]["error"]
+    assert "moved no further for" in ollama_state["models"][0]["error"]
     assert ollama_state["models"][0]["retry_in_s"] is not None, "a failure, tried again later"
     assert vllm_state["models"][0]["on_disk"] and not app.state.engines["vllm"].work.pull_lock.locked()
+
+
+FOREVER = object()
+
+
+class Said(httpx.AsyncByteStream):
+    """Ollama's pull as a script: each step a frame it sends, a pause in seconds, or FOREVER — the
+    last frame sent again every 5 ms for ever, as Ollama does while a download does not move."""
+
+    def __init__(self, *steps):
+        self.steps = steps
+
+    async def __aiter__(self):
+        last = b""
+        for step in self.steps:
+            if isinstance(step, (int, float)):
+                await asyncio.sleep(step)
+            elif step is FOREVER:
+                while True:
+                    yield last
+                    await asyncio.sleep(0.005)
+            else:
+                last = (json.dumps(step) + "\n").encode()
+                yield last
+
+
+async def pulled(tmp_path, *steps):
+    """What Ollama's pull of one tag yields, Ollama saying `steps`."""
+    ollama = agent_engines.OllamaFacts(Settings(key_hash="x", models_path=str(tmp_path / "ollama")))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=Said(*steps)))
+    async with httpx.AsyncClient(transport=transport, base_url="http://ollama") as client, asyncio.timeout(10):
+        return [step async for step in ollama._pull(client, "chat:12b")]
+
+
+def layer(done: int, size: int = 10**9) -> dict:
+    return {"status": "pulling layer", "digest": "sha256:layer", "total": size, "completed": done}
+
+
+async def test_an_ollama_pull_that_says_the_same_line_over_and_over_is_stopped(tmp_path, monkeypatch):
+    """Ollama sends a line every 60 ms while it downloads, bytes or none — and tries a stalled part again
+    for as long as it takes: a pull through a proxy that hangs would hold the machine's turn for ever."""
+    monkeypatch.setattr(agent_engines, "OLLAMA_PULL_STALL_S", 0.3)
+    # Moving, if slowly — a line each 0.1 s, each with more bytes, longer in all than the limit: kept.
+    moving = [step for done in range(1, 7) for step in (layer(done * 10**8), 0.1)]
+    assert len(await pulled(tmp_path, *moving, {"status": "success"})) == 6
+    # Then the same line again and again: stopped.
+    with pytest.raises(agent_engines.EngineRefused, match="pull of chat:12b moved no further for 0 s"):
+        await pulled(tmp_path, *moving, FOREVER)
+    # A new status is a step too: a pull that has every byte and is writing its manifest is moving.
+    steps = (layer(10**9), 0.2, {"status": "writing manifest"}, 0.2, {"status": "success"})
+    assert await pulled(tmp_path, *steps) == [(10**9, 10**9)]
+
+
+async def test_ollamas_check_of_a_models_digest_has_time_by_the_models_size(tmp_path, monkeypatch):
+    """Once every byte is here, Ollama reads the model back to check its digest and says nothing
+    until it is done: a stop then does not stop Ollama, which may keep a model never recorded."""
+    monkeypatch.setattr(agent_engines, "OLLAMA_PULL_STALL_S", 0.2)
+    monkeypatch.setattr(agent_engines, "OLLAMA_VERIFY_S_PER_GB", 1.0)
+    checked = (layer(10**9), {"status": agent_engines.OLLAMA_VERIFYING}, 0.6, {"status": "writing manifest"},
+               {"status": "success"})
+    assert await pulled(tmp_path, *checked) == [(10**9, 10**9)], "0.6 s, within 0.2 s and 1 s for its gigabyte"
+    # A check that outlasts even that: stopped.
+    monkeypatch.setattr(agent_engines, "OLLAMA_VERIFY_S_PER_GB", 0.1)
+    with pytest.raises(agent_engines.EngineRefused, match="moved no further"):
+        await pulled(tmp_path, layer(10**9), {"status": agent_engines.OLLAMA_VERIFYING}, 30)
 
 
 async def test_a_transfer_from_the_hub_that_stalls_is_stopped_and_what_arrived_is_kept(tmp_path, monkeypatch):
@@ -882,6 +952,65 @@ async def test_a_transfer_from_the_hub_that_stalls_is_stopped_and_what_arrived_i
                 async for _ in modelhub.fetch("org/model", tmp_path, client=client):
                     pass
     assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").stat().st_size == modelhub._CHUNK
+
+
+class Slowly(httpx.AsyncByteStream):
+    """A body sent a little at a time, each piece a while after the last."""
+
+    def __init__(self, pieces: list[bytes], pause: float):
+        self.pieces, self.pause = pieces, pause
+
+    async def __aiter__(self):
+        for piece in self.pieces:
+            await asyncio.sleep(self.pause)
+            yield piece
+
+
+def hub_of(file: Callable[[httpx.Request], httpx.Response], size: int) -> httpx.MockTransport:
+    def hub(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/api/models/"):
+            return httpx.Response(200, json=[{"type": "file", "path": "model.safetensors", "size": size}])
+        return file(request)
+
+    return httpx.MockTransport(hub)
+
+
+async def test_a_slow_transfer_from_the_hub_that_is_moving_is_never_stopped(tmp_path, monkeypatch):
+    """The limit is on any byte arriving, not on a whole chunk's: 10 kB over a second, against half a
+    second's limit, lands whole."""
+    monkeypatch.setattr(modelhub, "HUB_STALL_S", 0.5)
+    pieces = [bytes([n]) * 1000 for n in range(10)]
+    transport = hub_of(lambda request: httpx.Response(200, stream=Slowly(pieces, 0.1)), 10_000)
+    async with httpx.AsyncClient(transport=transport) as client, asyncio.timeout(10):
+        async for _ in modelhub.fetch("org/model", tmp_path, client=client):
+            pass
+    assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").read_bytes() == b"".join(pieces)
+
+
+class StopsReading(httpx.AsyncByteStream):
+    """A body whose transport gives up a read part-way, as httpx does past its read timeout."""
+
+    def __init__(self, first: bytes):
+        self.first = first
+
+    async def __aiter__(self):
+        yield self.first
+        raise httpx.ReadTimeout("timed out")
+
+
+@pytest.mark.parametrize("when", ["before the answer", "part-way through the file"])
+async def test_a_hub_transfer_whose_transport_times_out_is_said_as_stalled_and_resumed(tmp_path, when):
+    def file(request: httpx.Request) -> httpx.Response:
+        if when == "before the answer":
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(200, stream=StopsReading(b"w" * 4096))
+
+    async with httpx.AsyncClient(transport=hub_of(file, 3 * 4096)) as client:
+        with pytest.raises(modelhub.HubRefused, match="nothing came from the hub for .* the next attempt resumes it"):
+            async for _ in modelhub.fetch("org/model", tmp_path, client=client):
+                pass
+    if when == "part-way through the file":
+        assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").stat().st_size == 4096
 
 
 @pytest.mark.parametrize("method, path", [
@@ -1015,6 +1144,40 @@ async def test_a_file_the_pool_sends_that_stalls_is_stopped_and_gives_the_turn_b
             stalled = await http.put("/agent/v2/engines/onnx/model-file", content=then_nothing(), headers=headers)
     assert stalled.status_code == 408 and stalled.json()["error"] == "upload_stalled"
     assert not turn.locked() and not list((tmp_path / "models" / "onnx").glob(".incoming-*"))
+
+
+async def test_a_file_whose_sender_goes_away_part_way_gives_the_turn_back(tmp_path):
+    app = onnx_and_ollama(tmp_path)
+    turn = app.state.engines["onnx"].work.pull_lock
+    headers = {**HEADERS, "host": "agent", "x-gpm-sha256": hashlib.sha256(ONNX_FILE).hexdigest(),
+               "content-length": str(len(ONNX_FILE))}
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "PUT", "scheme": "http",
+             "path": "/agent/v2/engines/onnx/model-file", "raw_path": b"/agent/v2/engines/onnx/model-file",
+             "query_string": b"", "root_path": "", "client": ("127.0.0.1", 50000), "server": ("agent", 80),
+             "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()]}
+    said = [{"type": "http.request", "body": ONNX_FILE[:100], "more_body": True}, {"type": "http.disconnect"}]
+    held = []
+
+    async def receive():
+        held.append(turn.locked())
+        if said:
+            return said.pop(0)
+        await asyncio.Event().wait()
+
+    async def send(message):
+        pass
+
+    async with asyncio.timeout(10):
+        try:
+            await app(scope, receive, send)
+        except Exception:  # noqa: BLE001 - however the app ends a request whose sender left, the turn is what is asked
+            pass
+    assert held == [True, True], "the file was read in the machine's turn"
+    assert not turn.locked() and not list((tmp_path / "models" / "onnx").glob(".incoming-*"))
+    async with asgi(app) as http:
+        taken = await http.put("/agent/v2/engines/onnx/model-file", content=ONNX_FILE,
+                               headers={"X-GPM-SHA256": headers["x-gpm-sha256"], "Content-Length": str(len(ONNX_FILE))})
+    assert taken.status_code == 200, taken.text
 
 
 async def test_an_agent_of_one_engine_installs_and_takes_files_beside_its_pulls_as_it_always_did(tmp_path):
