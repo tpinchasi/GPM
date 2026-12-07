@@ -202,8 +202,8 @@ def test_a_pytorch_host_still_needs_its_agent_and_loopback_or_a_tunnel():
 
 
 def test_a_rented_machine_may_run_pytorch():
-    """D298: the refusal of S20's earlier stages is lifted — a rented machine starts from a plain
-    Python image, and its agent installs PyTorch's locked set there (D297)."""
+    """D301: the refusal of S20's earlier stages is lifted — a rented machine starts from a plain
+    Python image, and its agent installs PyTorch's locked set there (D300)."""
     loaded = config(BUILD)
     assert loaded._why_not_rented("pytorch") is None
     assert loaded.rented_image("pytorch") == "python:3.12.16-slim-bookworm"
@@ -243,7 +243,7 @@ def test_the_shared_lease_may_rent_machines_on_pytorch_from_its_plain_image():
 
 
 def test_a_machine_may_be_rented_on_pytorch_by_an_engines_setup_or_a_profile():
-    """D298: by an engine's setup, or a profile the shared lease rents — each from the engine's own
+    """D301: by an engine's setup, or a profile the shared lease rents — each from the engine's own
     plain image unless its setup names one."""
     assert renting({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}) \
         .rented_image("pytorch") == "registry.example/base:1"

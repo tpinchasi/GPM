@@ -1598,7 +1598,7 @@ class WorkloadsConfig(BaseModel):
 
 #: The least NVIDIA driver that runs each CUDA major, by NVIDIA's minor-version compatibility: any
 #: 12.x on 525.60.13 or later, any 13.x on 580.65.06 or later — the drivers released with 12.0 and
-#: 13.0 (D298). The table the lock tools write each set's `driver_floor` from (`tools/vllm-lock`
+#: 13.0 (D301). The table the lock tools write each set's `driver_floor` from (`tools/vllm-lock`
 #: `DRIVER_FLOORS`), held equal to the agent's pytorch sets by a test.
 CUDA_DRIVER_FLOORS = {12: "525.60.13", 13: "580.65.06"}
 
@@ -1640,30 +1640,30 @@ class OfferPolicy(BaseModel):
     #: accelerator's price. Seen live: an A100-80GB on driver 535 under an image wanting
     #: 550, which loaded a 26B model at 100% CPU and was given up 30 minutes later.
     min_driver_version: Optional[str] = None
-    #: The least CUDA version, "major.minor", the machine's driver must run (D298): a driver the
+    #: The least CUDA version, "major.minor", the machine's driver must run (D301): a driver the
     #: offer reports is held to the least driver of that CUDA major (`CUDA_DRIVER_FLOORS`); a
     #: machine whose driver is not reported, to the CUDA version its offer says it runs; one that
     #: says neither is refused. Raised to 13.0 for a machine bought for `pytorch` builds, whose
     #: locked sets are built for CUDA 13.
     min_cuda_version: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d{1,2}$")
-    #: The least compute capability, "major.minor", of the card (D298): below it the engine's
+    #: The least compute capability, "major.minor", of the card (D301): below it the engine's
     #: libraries carry no code for the card, and a card whose offer does not say it is refused, as
     #: an unknown driver is. Raised to the agent's sets' floor for a
     #: machine bought for `pytorch` builds, and to 8.0 where one of them is in bfloat16.
     min_compute_capability: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d$")
-    #: The most cards a machine may have (D298). Set to 1 for a machine bought for `pytorch` builds,
+    #: The most cards a machine may have (D301). Set to 1 for a machine bought for `pytorch` builds,
     #: whose server runs on one card (D295): another would be paid for and never used.
     max_gpus: Optional[int] = Field(default=None, ge=1)
-    #: The least memory of the machine's own, in GB (D298): what a clip's frames need beside the
+    #: The least memory of the machine's own, in GB (D301): what a clip's frames need beside the
     #: card's (D262), with the agent's margin. A machine whose offer does not say its memory is
     #: refused where this is set.
     min_ram_gb: float = Field(default=0.0, ge=0)
-    #: The accelerator platforms a machine's cards may run (D298), in the agent's facts' words:
+    #: The accelerator platforms a machine's cards may run (D301), in the agent's facts' words:
     #: `cuda` (NVIDIA's), `rocm` (AMD's). None: any, as before. An offer whose provider does not
     #: say its cards' maker is refused wherever a list applies. Narrowed, never widened, to what
     #: the engine runs on for a machine bought for its builds (`cuda` for `pytorch`).
     accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
-    #: Whole cards only, never a slice of one (NVIDIA's MIG) (D298). Set for a machine bought for
+    #: Whole cards only, never a slice of one (NVIDIA's MIG) (D301). Set for a machine bought for
     #: `pytorch` builds: the agent sizes the server by the card's memory as `nvidia-smi` reads it,
     #: and on a slice that reading is not known to be the slice's.
     whole_cards: bool = False
@@ -2995,7 +2995,7 @@ class PoolConfig(BaseModel):
         return None
 
     def _searches_leave_each_engine_a_platform(self) -> None:
-        """A search's accelerator platforms (D298) share one with each engine a machine may be rented
+        """A search's accelerator platforms (D301) share one with each engine a machine may be rented
         for — the shared pool's, and every profile's, a workload's included — where its class says
         what it runs on: narrowed to none, no machine bought for its builds could pass, and the pool
         would search for ever and rent nothing."""

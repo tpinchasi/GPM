@@ -177,7 +177,7 @@ CREATE TABLE IF NOT EXISTS directory_refresh (
 -- What a build was measured to take on a machine that held it (D207), one row per build, digest
 -- and platform: the same tag pushed again is a new digest, measured again. `disk_gb` is its files;
 -- `memory_gb` what the engine said it took loaded — weights, cache and working space — at
--- `context` tokens. `platform` is where a `pytorch` build's figure was measured (D296):
+-- `context` tokens. `platform` is where a `pytorch` build's figure was measured (D299):
 -- `macos-aarch64-mps`, `linux-x86_64-cuda`, … — a Mac's unified memory never sizes an NVIDIA card,
 -- nor the reverse; empty for every other engine, whose figures are not kept apart, and for a
 -- `pytorch` row kept from before platforms with its files' size alone (no `memory_gb`). The supervisor
@@ -537,7 +537,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 
 def _measurements_by_platform(conn: sqlite3.Connection) -> None:
-    """`build_measurements` keyed by platform too (D296). A file from before has the old key, which a
+    """`build_measurements` keyed by platform too (D299). A file from before has the old key, which a
     column added in place cannot widen, so the table is made again once: in one transaction taken
     before anything is read, so a router and a supervisor opening the file together make it once and
     either finds it done. Every other engine's row is kept, with no platform. A `pytorch` row keeps

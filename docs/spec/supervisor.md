@@ -303,7 +303,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
-| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D298) |
+| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301) |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
 | Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month what the totals rose by since (D165) |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
@@ -504,7 +504,7 @@ model set. **Parked hosts are tried first** (§8).
    a raised one. A
    measured memory figure replaces the estimate for that model in the card memory below. Where the library shows another digest
    for the tag (pushed again), the measurement is set aside until a host holds the new build.
-   **A `pytorch` build's figure is kept per platform (D296)**: the row is keyed by the platform the
+   **A `pytorch` build's figure is kept per platform (D299)**: the row is keyed by the platform the
    host's agent says in its facts (`os`, `arch`) — `macos-aarch64-mps` for an Apple-silicon Mac,
    `linux-x86_64-cuda` or `linux-aarch64-cuda` for Linux with an NVIDIA card, the targets of the
    agent's locked sets — and read only for a machine of that platform: a rented machine is sized
@@ -529,7 +529,7 @@ model set. **Parked hosts are tried first** (§8).
    the weights plus a tenth, plus 10 GB for the engine's image, logs and caches. The disk searched
    for is still the disk rented, so the host is rented with the raised figure.
 
-   **A machine for `pytorch` builds is searched for and sized by its one card (D298).** The engine's
+   **A machine for `pytorch` builds is searched for and sized by its one card (D301).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a
    machine is raised, never lowered, on filters each a rejection reason of its own:
    `accelerators` `[cuda]` (`accelerator`) — the platforms the engine's class says it runs on
@@ -553,7 +553,7 @@ model set. **Parked hosts are tried first** (§8).
    machine's memory applies, a machine whose offer says none: *this machine does not say its memory,
    and N GB is required*.
    Card memory is one card holding every build at once, each at its figure — measured on
-   `linux-x86_64-cuda` at its commit (D296), else its stated `memory_in_turns_gb`, else D207's
+   `linux-x86_64-cuda` at its commit (D299), else its stated `memory_in_turns_gb`, else D207's
    estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build whose files'
    size is not known — no `size_gb`, and no host has held it; a `pytorch` build's size is never read
    from the hub — leaves its disk unsized (and, with no figure, its card): nothing is rented for it,

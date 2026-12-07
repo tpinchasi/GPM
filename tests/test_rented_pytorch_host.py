@@ -1,4 +1,4 @@
-"""A rented machine for `pytorch` builds (S20 stage 8, D297, D298): searched for at CUDA 13, its
+"""A rented machine for `pytorch` builds (S20 stage 8, D300, D301): searched for at CUDA 13, its
 card's compute capability and one card; sized by the card its server runs on — each build's figure
 as measured on such a machine, never a Mac's, and a 1 GB reserve — with the disk for the agent's
 PyTorch environment; started from a plain Python image; its agent installing PyTorch's locked set,
@@ -523,9 +523,9 @@ async def test_the_search_asks_the_provider_for_whole_cards_and_says_it_did(make
     assert {"whole cards, no slice", "≤ 1 card"} <= set(fleet.last_query_filters)
 
 
-#: What an offer says that a release from before D298 does not know: its record keeps them beside
+#: What an offer says that a release from before D301 does not know: its record keeps them beside
 #: the offer, so rolling back still adopts the host (D129).
-SAID_SINCE_D298 = {"accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
+SAID_SINCE_D301 = {"accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
                    "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly", "parked_storage_hourly"}
 
 
@@ -540,11 +540,11 @@ async def test_a_hosts_record_keeps_what_an_older_release_does_not_know_beside_i
                               pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
     host = await fleet.rent_one(lease, [])
     ref = fleet.published_ref(host)
-    older = {f.name for f in dataclasses.fields(Offer)} - SAID_SINCE_D298
+    older = {f.name for f in dataclasses.fields(Offer)} - SAID_SINCE_D301
     assert set(ref["offer"]) <= older, "an older release builds its offer from this, and refuses what it does not know"
     beside = _offer_beside(json.loads(json.dumps(ref["offer_beside"])))
     disk = host.disk_gb
-    assert {k: beside[k] for k in SAID_SINCE_D298} == {
+    assert {k: beside[k] for k in SAID_SINCE_D301} == {
         "accelerator": "cuda", "card_slice": False, "cuda_version": "13.0", "compute_capability": "8.6", "ram_gb": 64.0,
         "storage_beside_gb": 20.0, "storage_least_gb": 10.0, "parked_storage_per_gb_hourly": 0.0003,
         "parked_storage_hourly": pytest.approx(0.0003 * disk)}

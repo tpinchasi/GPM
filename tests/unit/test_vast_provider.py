@@ -822,7 +822,7 @@ async def test_an_answer_without_credit_leaves_the_balance_unknown():
 
 
 async def test_a_machine_for_one_card_is_asked_for_by_its_cards_capability_and_memory():
-    """D298: one card, the card's compute capability (the provider's, a hundred times it) and the
+    """D301: one card, the card's compute capability (the provider's, a hundred times it) and the
     machine's memory are asked of the market; CUDA is not — each offer says its driver, which the
     pool judges, and the provider's own CUDA figure is not asked to agree with it."""
     seen = []
@@ -859,7 +859,7 @@ async def test_an_offer_says_its_cuda_its_cards_capability_and_the_machines_memo
 
 
 async def test_an_offer_says_the_platform_its_cards_run_by_the_maker_it_names():
-    """D298: `gpu_arch` names the maker (`nvidia`, `amd`); an offer without it is not guessed from
+    """D301: `gpu_arch` names the maker (`nvidia`, `amd`); an offer without it is not guessed from
     the card's name."""
     for said, platform in (("nvidia", "cuda"), ("amd", "rocm"), ("intel", None)):
         (offer,) = await provider(market(bid_offers=({**OFFER, "gpu_arch": said},))).search_offers(OfferQuery())

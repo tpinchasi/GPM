@@ -438,9 +438,9 @@ def test_nothing_is_started_once_closed(sites):
     assert sites.directory.maybe_look_up_sizes() is False
 
 
-# --- figures kept per platform (D296) ---
+# --- figures kept per platform (D299) ---
 
-#: `build_measurements` as every release before D296 made it: no platform, keyed by build and digest.
+#: `build_measurements` as every release before D299 made it: no platform, keyed by build and digest.
 OLD_TABLE = """CREATE TABLE build_measurements (engine TEXT NOT NULL, tag TEXT NOT NULL, digest TEXT NOT NULL,
     disk_gb REAL, memory_gb REAL, context INTEGER, host_id TEXT, measured_at REAL NOT NULL,
     PRIMARY KEY (engine, tag, digest))"""

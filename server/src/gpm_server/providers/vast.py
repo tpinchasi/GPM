@@ -357,7 +357,7 @@ class VastProvider:
             body["compute_cap"] = {"gte": _capability_number(query.min_compute_capability)}
         if query.min_ram_gb:
             body["cpu_ram"] = {"gte": query.min_ram_gb * 1024}
-        # Not `min_cuda_version`: each offer says its driver, which the pool judges (D298), and the
+        # Not `min_cuda_version`: each offer says its driver, which the pool judges (D301), and the
         # provider's own CUDA figure, read from that driver, is not asked to agree with it.
         avoided = [int(m) for m in query.avoid_machines if str(m).isdigit()]
         if avoided:
@@ -420,13 +420,13 @@ class VastProvider:
             download_per_gb=float(entry.get("inet_down_cost") or 0),
             download_mbps=float(entry.get("inet_down") or 0),
             # Who made its cards, as the offer says (`gpu_arch`: `nvidia`, `amd`); not guessed from
-            # the card's name where it does not (D298).
+            # the card's name where it does not (D301).
             accelerator=accelerator_of(entry.get("gpu_arch")),
             # What the engine image will find when it looks for the card (D81) — NVIDIA's driver or
             # AMD's, by the machine's maker.
             driver_version=str(entry["driver_version"]) if entry.get("driver_version") else None,
             # The newest CUDA its driver runs, as the provider reads it from the driver; its card's
-            # compute capability, kept a hundred times over; and the machine's memory (D298).
+            # compute capability, kept a hundred times over; and the machine's memory (D301).
             cuda_version=_cuda_words(entry.get("cuda_max_good")),
             compute_capability=_capability_words(entry.get("compute_cap")),
             ram_gb=_gb(entry["cpu_ram"]) if entry.get("cpu_ram") else None,

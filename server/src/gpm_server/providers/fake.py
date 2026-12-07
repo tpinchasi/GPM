@@ -469,7 +469,7 @@ def default_offer(
         gpus=1,
         gpu_memory_gb=48.0,
         disk_gb=100.0,
-        # A fake NVIDIA card, as a provider says its maker (D298); `accelerator=None` for one that
+        # A fake NVIDIA card, as a provider says its maker (D301); `accelerator=None` for one that
         # does not, or "rocm" for another maker's.
         accelerator="cuda",
         min_bid_hourly=min_bid_hourly,

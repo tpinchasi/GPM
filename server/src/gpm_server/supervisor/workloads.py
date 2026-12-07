@@ -639,7 +639,7 @@ class Workloads:
             "min_gpu_memory_gb": min(p.min_gpu_memory_gb for p in needs),
             "min_disk_gb": min(p.min_disk_gb for p in needs),
         })
-        # A build whose machine cannot be sized rents nothing (D298), and every placement holds
+        # A build whose machine cannot be sized rents nothing (D301), and every placement holds
         # each build: the plan is refused, and the market not asked.
         unsized = fleet.unsized_refusal(models, builds, cards)
         offers = await fleet._offers(search, kinds) if unsized is None else []

@@ -1112,7 +1112,7 @@ def test_the_preview_says_what_is_saved_so_the_form_is_the_pools_own(console):
 
 
 def test_a_next_host_that_cannot_be_sized_is_said_on_the_market_screen():
-    """D298: where the preview says the next host cannot be sized, the market screen says nothing is
+    """D301: where the preview says the next host cannot be sized, the market screen says nothing is
     rented and why — whatever the minimums, so before the note that shows only when they were raised."""
     source = (STATIC / "app.js").read_text()
     note = source.split("function nextHostNote(")[1].split("\nfunction ")[0]

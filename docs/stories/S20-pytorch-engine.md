@@ -66,7 +66,7 @@ An application calls `POST /v1/predict` and does not know which machine answered
    task's library, rather than installing PyTorch's CUDA set at every rental. **For each provider,
    the image it needs is found and kept up to date every day** ("for each provider we need to
    find out the image we need and keep it up-to-date every day"). *Superseded on 2026-12-06 by
-   the owner's word for stage 8 ("packages on a plain Python image"), D297: a rented
+   the owner's word for stage 8 ("packages on a plain Python image"), D300: a rented
    machine starts from a plain Python image and its agent installs PyTorch's locked CUDA set from
    PyPI there.*
 5. **Then Windows**: after macOS and Linux, Windows with an NVIDIA card, installed from PyTorch's
@@ -251,7 +251,7 @@ Either way:
 
 ### Rented machines (answer 4)
 
-*Superseded by D297 and D298 (the owner's word of 2026-12-06): a rented machine starts
+*Superseded by D300 and D301 (the owner's word of 2026-12-06): a rented machine starts
 from a plain, pinned Python image, its agent installs the locked CUDA 13 set from PyPI, and it is
 rented on Vast and RunPod at CUDA 13, the card's compute capability and one card. What follows is
 the first round's answer, kept as it was.*
@@ -303,7 +303,7 @@ port: the same build and task, with the agent choosing MLX on a Mac where a port
   and so stays off a Mac's GPU.
 - One more large dependency set on the operator's machines.
 - A rented machine for this engine starts from a plain Python image, not the operator's, and
-  installs PyTorch's set (about 3.2 GB) at every rental (D297).
+  installs PyTorch's set (about 3.2 GB) at every rental (D300).
 
 ## Unverified
 
@@ -315,7 +315,7 @@ port: the same build and task, with the agent choosing MLX on a Mac where a port
 | PyTorch's Windows CUDA builds are on PyTorch's own index only, with hashes that can be locked | That index, for the locked version |
 | `DIFFUSERS_DISABLE_REMOTE_CODE` exists in the version to be locked, and an allow-list of classes covers SDXL and FLUX pipelines | Read that version's source; load both with the list |
 | The locked diffusers version imports only its own libraries for the components `model_index.json` names | Read that version's `pipeline_loading_utils.py` |
-| ~~Each provider's own PyTorch image (where it has one) is cached on its machines and starts faster than PyTorch's official image; which image each provider needs~~ No longer needed: a plain Python image on every provider (D297). What that rests on instead — the provider's container runtime puts the driver's libraries and `nvidia-smi` in it — is in the decisions file's Unverified assumptions | One capped rental per provider with the owner's word |
+| ~~Each provider's own PyTorch image (where it has one) is cached on its machines and starts faster than PyTorch's official image; which image each provider needs~~ No longer needed: a plain Python image on every provider (D300). What that rests on instead — the provider's container runtime puts the driver's libraries and `nvidia-smi` in it — is in the decisions file's Unverified assumptions | One capped rental per provider with the owner's word |
 | Two agents of the same user on one Mac can share a file in the machine's own settings safely enough to divide memory | The design in stage 3, then a test on the owner's Mac |
 
 Verified, to move to the decisions file's verified-facts table with sources when the decisions are
@@ -361,7 +361,7 @@ protection the Mac check called for first, and needs nothing of one agent per ma
 6. **Adding an engine from the console** (D214 (6), (8)): `url: agent`, `engines_allowed`, a view
    of the machine, `gpm-agent merge`.
 7. **The card** (D217).
-8. **Linux with an NVIDIA card; rented machines** from a plain Python image (D297, superseding
+8. **Linux with an NVIDIA card; rented machines** from a plain Python image (D300, superseding
    D216 (6)):
    1. the locked sets for Linux, CUDA 13 from PyPI alone, held to the Mac's (D294);
    2. installing them, refused before anything is fetched where the machine's glibc, or no card
@@ -373,9 +373,9 @@ protection the Mac check called for first, and needs nothing of one agent per ma
    5. a model split across cards;
    6. one clip across cards;
    7. rented machines, on Vast and RunPod: a build's measured memory kept per platform, so a
-      Mac's figure never sizes a rented card (D296); the plain Python image, the agent installing
-      the locked set there (D297); searched for at CUDA 13, the card's compute capability (8.0 for
-      bfloat16), one card and a clip's machine memory, and sized by the card (D298). Verda is
+      Mac's figure never sizes a rented card (D299); the plain Python image, the agent installing
+      the locked set there (D300); searched for at CUDA 13, the card's compute capability (8.0 for
+      bfloat16), one card and a clip's machine memory, and sized by the card (D301). Verda is
       refused, its offers saying neither driver nor CUDA.
 9. **The owner's live checks**: on their Mac (SDXL, within its fit); a rented machine, capped,
    with the owner's word.
@@ -388,17 +388,17 @@ protection the Mac check called for first, and needs nothing of one agent per ma
 - D40 (the *set models* body).
 - D208 (a `revision`, and a fetch allow-list per engine).
 - D177 (a PyTorch image line per provider, declared by its plug-in, kept current daily; amends
-  its rejection of a provider's own images) — withdrawn by D297: a plain Python image, tracked by
+  its rejection of a provider's own images) — withdrawn by D300: a plain Python image, tracked by
   no line.
-- D111 (a machine for these builds sized by one card holding them all, D298).
+- D111 (a machine for these builds sized by one card holding them all, D301).
 - D158 (Windows' set from PyTorch's own index, not PyPI).
 - The agent: a server, locked sets, memory shared between agents on one machine.
 - The catalog (`task`, `dtype`, classes).
 - Host-agent §3 (the facts gain a machine identity, if the supervisor divides memory).
 - docs/spec/plugin-interfaces.md (an offer says its CUDA, compute capability and memory where
-  the provider does; a query and a create carry the floors, D298).
+  the provider does; a query and a create carry the floors, D301).
 - Host-agent §4 (its guarantee kept, and the reasons written down).
 - The threat model (the parsers' residual risk; a large new dependency set).
 - The console's trained-model form.
-- Renting (a start from a plain Python image, D297; the offer filters and the sizing, D298).
+- Renting (a start from a plain Python image, D300; the offer filters and the sizing, D301).
 - docs/trained-models.md (which models run where).

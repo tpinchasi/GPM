@@ -252,7 +252,7 @@ async def test_parking_keeps_the_disk_and_records_the_break_even(fleet):
 
 async def test_a_parked_host_bills_its_storage_as_a_stopped_machine_is_billed(tmp_path):
     """A provider that bills a stopped machine's disk at its own rate (RunPod: its volume alone, at
-    twice the running rate, D297) is counted so while the host is parked."""
+    twice the running rate, D300) is counted so while the host is parked."""
     database = Database(tmp_path / "parked.sqlite3")
     try:
         offer = default_offer("o-1", "m-1", storage_per_gb_hourly=0.0001, parked_storage_per_gb_hourly=0.0003)

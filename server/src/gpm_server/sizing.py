@@ -37,7 +37,7 @@ DISK_HEADROOM_GB = 10.0
 #: (D215 (1), D295) — the agent's (`pytorch_engine.CARD_RESERVE`), held equal by a test.
 CARD_RESERVE_GB = 1.0
 #: The disk the agent's PyTorch environment needs while it is installed on a machine that has none
-#: (D297): the newest Linux set's wheels, about 3.2 GB, at the room its installer asks for them —
+#: (D300): the newest Linux set's wheels, about 3.2 GB, at the room its installer asks for them —
 #: four times their size, for the download and what it unpacks to (`vllm_install.UNPACKED_MARGIN`).
 #: Held at least that by a test against the agent's newest set.
 PYTORCH_ENVIRONMENT_GB = 13.0
@@ -73,7 +73,7 @@ class Needs:
     #: many, in whole groups of it.
     cards_per_copy: int = 1
     #: Models whose files' size nothing tells, where the machine must be sized by the one card its
-    #: server runs on and the disk its weights land on (D298): nothing is rented for them until a
+    #: server runs on and the disk its weights land on (D301): nothing is rented for them until a
     #: `size_gb` is written or a host holds them. Always empty under D111's own rule, which rents
     #: and measures.
     unsized: list[str] = field(default_factory=list)
@@ -128,14 +128,14 @@ def needs_for(sizes: Mapping[str, Optional[float]], cards_per_copy: int = 1,
 def pytorch_needs_for(sizes: Mapping[str, Optional[float]],
                       measured: Optional[Mapping[str, Optional[float]]] = None,
                       in_turns: Optional[Mapping[str, Optional[float]]] = None) -> Needs:
-    """What a machine rented for these `pytorch` builds must have (D298): one card holding them all
+    """What a machine rented for these `pytorch` builds must have (D301): one card holding them all
     at once — the pool holds them pinned — and its 1 GB reserve, the agent's own fit check (D215 (1),
     D295); and a disk for their weights and the agent's PyTorch environment.
 
     Each build's figure, in GB: what it was measured to take on a machine of the platform rented
-    (`measured`, D296) — never a Mac's — else what its catalog entry states it needs loaded in turns
+    (`measured`, D299) — never a Mac's — else what its catalog entry states it needs loaded in turns
     (`in_turns`, D290), else D207's estimate from its size. A build of no known size is said in
-    `unknown` and `unsized`: no machine is rented for it (D298). No share of the card is kept back
+    `unknown` and `unsized`: no machine is rented for it (D301). No share of the card is kept back
     beyond the reserve: the agent's server, unlike vLLM, takes no share of its card at launch. One
     card, always (D295).
     """
@@ -168,7 +168,7 @@ def pytorch_needs_for(sizes: Mapping[str, Optional[float]],
 
 def clip_memory_gb(width: int, height: int, frames: int) -> float:
     """The least memory of its own a machine needs for a clip of this size and length, beside its
-    card (D298): the clip's frames (D263) beyond the share the agent's server keeps for the system —
+    card (D301): the clip's frames (D263) beyond the share the agent's server keeps for the system —
     a fifth of the machine's memory, and at least 4 GB (D295) — rounded up to a whole GB."""
     frames_gb = width * height * frames * CLIP_BYTES_A_PIXEL / 1e9
     return float(math.ceil(max(frames_gb + LEAST_HOST_MARGIN_GB, frames_gb / (1 - HOST_MARGIN_SHARE))))

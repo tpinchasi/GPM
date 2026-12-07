@@ -4191,7 +4191,7 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   const next = market.next_host;
   if (!next || !next.needs) return null;
   const { searched, typed, needs } = next;
-  // A next host whose builds cannot be sized is not rented (D298): said whatever the minimums.
+  // A next host whose builds cannot be sized is not rented (D301): said whatever the minimums.
   if (next.cannot_size) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.cannot_size}.`);
   }
