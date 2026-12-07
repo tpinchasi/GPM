@@ -209,6 +209,71 @@ async def test_a_search_for_bids_only_finds_nothing_and_asks_nothing():
     assert seen == []
 
 
+# --- the cards' maker (D301, D303) ---
+
+
+def test_every_nvidia_card_in_the_recorded_catalog_says_its_maker():
+    """D303 refuses an offer that does not say who made its cards, for every engine. Pinned to the
+    recorded catalog, so that refusal loses no machine rented before it: every row of an NVIDIA
+    card names NVIDIA and reads as `cuda`, and what is left is AMD's two types and one placeholder
+    no cloud offers."""
+    from gpm_server.providers.base import accelerator_of
+
+    rows = CATALOG["gpus"]
+    nvidia = [r for r in rows if r["manufacturer"] == "NVIDIA"]
+    assert len(rows) == 50 and len(nvidia) == 47
+    assert {accelerator_of(r["manufacturer"]) for r in nvidia} == {"cuda"}
+    others = {r["id"]: r for r in rows if r["manufacturer"] != "NVIDIA"}
+    assert sorted(others) == ["AMD Instinct MI300X OAM", "AMD Instinct MI350 OAM", "unknown"], \
+        "no NVIDIA card is listed under another maker, or under none"
+    assert {accelerator_of(others[i]["manufacturer"]) for i in others if i.startswith("AMD")} == {"rocm"}
+    placeholder = others["unknown"]
+    assert accelerator_of(placeholder["manufacturer"]) is None
+    assert not placeholder["secure"] and not placeholder["community"] and placeholder["memory"] == 0, \
+        "the one row with no maker is no card: offered in neither cloud"
+
+
+async def test_a_search_for_cuda_loses_no_nvidia_machine_and_offers_no_amd_one():
+    """The recorded catalog searched with no maker asked, then for `cuda` (D303): every offer says
+    its cards' platform, the search for `cuda` returns every NVIDIA offer the other did, and AMD's
+    type in stock is never offered to it."""
+    every = await provider(catalog()).search_offers(ON_DEMAND)
+    assert every and all(o.accelerator in ("cuda", "rocm") for o in every), "none is refused for saying no maker"
+    amd = [o.offer_id for o in every if o.accelerator == "rocm"]
+    assert amd == ["SECURE:AMD Instinct MI350 OAM:1"], "the AMD type in stock; the other has none"
+
+    cuda = await provider(catalog()).search_offers(dataclasses.replace(ON_DEMAND, accelerators=("cuda",)))
+    assert [o.offer_id for o in cuda] == [o.offer_id for o in every if o.accelerator == "cuda"]
+    assert (len(every), len(cuda)) == (37, 36), "23 NVIDIA types in stock across the two clouds, and AMD's one"
+    assert not any("AMD" in o.offer_id or "AMD" in o.hardware for o in cuda)
+    for cards in (2, 4, 8):  # the catalog is asked per card count: the same holds for each
+        several = OfferQuery(on_demand=True, interruptible=False, min_gpus=cards)
+        found = await provider(catalog()).search_offers(several)
+        asked = await provider(catalog()).search_offers(dataclasses.replace(several, accelerators=("cuda",)))
+        assert all(o.accelerator in ("cuda", "rocm") for o in found)
+        assert [o.offer_id for o in asked] == [o.offer_id for o in found if o.accelerator == "cuda"]
+
+    rocm = await provider(catalog()).search_offers(dataclasses.replace(ON_DEMAND, accelerators=("rocm",)))
+    assert [o.offer_id for o in rocm] == amd
+
+
+async def test_a_card_type_whose_maker_the_catalog_does_not_say_is_not_offered_to_a_search_for_a_platform():
+    unsaid = {**row("X", "X"), "manufacturer": "UNKNOWN"}
+    absent = {k: v for k, v in row("Y", "Y").items() if k != "manufacturer"}
+    api = provider(catalog(unsaid, absent, row("Z", "Z")))
+    assert {o.offer_id: o.accelerator for o in await api.search_offers(ON_DEMAND)} == {
+        "SECURE:X:1": None, "COMMUNITY:X:1": None, "SECURE:Y:1": None, "COMMUNITY:Y:1": None,
+        "SECURE:Z:1": "cuda", "COMMUNITY:Z:1": "cuda"}
+    asked = await api.search_offers(dataclasses.replace(ON_DEMAND, accelerators=("cuda",)))
+    assert {o.offer_id for o in asked} == {"SECURE:Z:1", "COMMUNITY:Z:1"}
+
+
+async def test_a_search_no_cards_platform_could_pass_asks_nothing():
+    seen = []
+    assert await provider(catalog(seen=seen)).search_offers(dataclasses.replace(ON_DEMAND, accelerators=())) == []
+    assert seen == []
+
+
 async def test_only_the_clouds_configured_are_asked():
     seen = []
     offers = await provider(catalog(row(), seen=seen), clouds=["secure"]).search_offers(ON_DEMAND)

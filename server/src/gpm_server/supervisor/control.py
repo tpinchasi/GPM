@@ -142,6 +142,19 @@ def _held_on_disk(agent_models: Optional[dict[str, Any]]) -> frozenset[str]:
     )
 
 
+def _engine_installing(rented: Any, engine: Any) -> Optional[dict[str, Any]]:
+    """A rented host's engine while its agent is still installing what runs it (D304), as its facts
+    say: nothing is held until it runs, so its silence is the plan and the install is what the
+    machine is doing. None for any other host or engine, or once it runs."""
+    if rented is None or not getattr(engine, "installed_by_agent", False):
+        return None
+    said = (getattr(rented, "agent_facts", None) or {}).get("engine")
+    stands, words = agents.install_stands(200, said.get("install") if isinstance(said, dict) else None)
+    if stands != "installing":
+        return None
+    return {"answers": False, "expected": True, "installing": True, "detail": words}
+
+
 def _silent_engine(why: str, rented: Any, *, loads_by_restart: bool) -> dict[str, Any]:
     """An engine that did not answer, said truthfully (D105).
 
@@ -293,6 +306,9 @@ def _stage_of(detail: dict[str, Any]) -> str:
     if failed:
         return f"{failed[0]['tag']} failed to start: {failed[0].get('detail', '')}"
     if not engine.get("answers"):
+        if engine.get("installing"):
+            # Nothing is held until the engine runs (D304): the install is the whole of it now.
+            return f"{engine.get('detail')}; its models are fetched once it runs"
         if engine.get("expected"):
             # The engine is silent on purpose: say what the machine is doing instead.
             landed = sum(1 for m in models if m.get("state") in ("on disk", "loading", "loaded"))
@@ -892,17 +908,23 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
         rented = []
         if fleet is not None:
-            rented_variants = variants_for_host(
-                fleet.rented_models,
-                supervisor.config.catalog,
-                frozenset(fleet.rented.capabilities),
-                supervisor.config.rented_engine(),
-            )
+            shared_variants: dict[frozenset[str], dict] = {}
+
+            def rented_variants(capabilities: frozenset[str]) -> dict:
+                # The shared set on a machine of the pool's engine, by what the machine has (D303).
+                if capabilities not in shared_variants:
+                    shared_variants[capabilities] = variants_for_host(
+                        fleet.rented_models, supervisor.config.catalog, capabilities, supervisor.config.rented_engine())
+                return shared_variants[capabilities]
+
             for host in fleet.hosts.values():
                 counter = counters.get(host.host_id)
+                # Its own capabilities: its platform is its offer's, never the configuration's (D303).
+                has = fleet.capabilities_of(host)
                 rented.append(
                     {
                         "host_id": host.host_id,
+                        "capabilities": sorted(has),
                         "state": host.state,
                         "resident": sorted(getattr(host, "resident", frozenset())),
                         # The pool built this host and pinned the set on it; a loaded tag is
@@ -913,12 +935,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             # serves those, whether or not the shared set names them.
                             _pinned(
                                 variants_for_host(list(host.builds), supervisor.config.catalog,
-                                                  frozenset(fleet.rented.capabilities), fleet.engine_of(host).name)
-                                if host.builds else (rented_variants if fleet.engine_of(host).name
-                                                      == supervisor.config.rented_engine() else {
+                                                  has, fleet.engine_of(host).name)
+                                if host.builds else (rented_variants(has) if fleet.engine_of(host).name
+                                                     == supervisor.config.rented_engine() else {
                                     model: group for model, group in variants_for_host(
                                         list(host.models) or fleet.rented_models, supervisor.config.catalog,
-                                        frozenset(fleet.rented.capabilities), fleet.engine_of(host).name).items()
+                                        has, fleet.engine_of(host).name).items()
                                     if group}),
                                 host.builds),
                             getattr(host, "resident", frozenset()),
@@ -1100,7 +1122,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "profiles": _profiles_view(),
                     # Every variant a profile can pick from, a model and its variant together.
                     "pool_variants": _pool_variants(),
-                    "rented_capabilities": list(supervisor.config.rented.capabilities) if supervisor.config.rented else [],
+                    # What a rented machine has, as its builds are resolved (D303): the list typed in
+                    # the file but for any platform in it, and the platform its engine's machines
+                    # are searched for — what the profile editor offers builds by.
+                    "rented_capabilities": sorted(supervisor.config.rented_capabilities()) if supervisor.config.rented else [],
                     "rent_profiles": list(supervisor.config.rented.rent_profiles) if supervisor.config.rented else [],
                     "engine_start": supervisor.config.rented.engine_start if supervisor.config.rented else None,
                     "image": supervisor.config.rented_image() if supervisor.config.rented else None,
@@ -3459,7 +3484,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         agent_models = (rented.agent_models if rented is not None else _agent_report(configured))
         resident: frozenset[str] = frozenset()
         available: frozenset[str] = frozenset()
-        if client is not None:
+        installing = _engine_installing(rented, engine)
+        if installing is not None:
+            detail["engine"] = installing
+        elif client is not None:
             try:
                 resident = await engine.models_resident(client)
                 available = await engine.models_available(client)

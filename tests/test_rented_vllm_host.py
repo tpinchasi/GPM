@@ -482,7 +482,10 @@ def test_every_model_on_one_host_starts_an_engine_each_behind_the_router(monkeyp
                     path = "/v1/embeddings" if model == EMBED else "/v1/chat/completions"
                     body = {"model": model, "input": ["x"]} if model == EMBED else {
                         "model": model, "messages": [{"role": "user", "content": "hi"}]}
-                    answer = client.post(path, json=body, headers={"X-GPM-Runtime-Class": "unknown-vllm"})
+                    # The rented machine's class: its platform is the one its offer said its cards
+                    # run (D303) — `unknown-vllm` while a rented machine's platform was whatever
+                    # `rented.capabilities` typed, here nothing.
+                    answer = client.post(path, json=body, headers={"X-GPM-Runtime-Class": "cuda-vllm"})
                     assert answer.status_code == 200, (model, answer.text)
                     assert answer.headers["X-GPM-Host"] == host.host_id
         finally:

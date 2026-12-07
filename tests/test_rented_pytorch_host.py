@@ -11,14 +11,17 @@ import dataclasses
 import json
 import math
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Optional
 
 import httpx
 import pytest
-from fakes.harness import EngineSpec, pool_harness
+from fakes.harness import EngineSpec, ServerHandle, pool_harness
 from gpm_server.config import CUDA_DRIVER_FLOORS, OfferPolicy, PoolConfig
 from gpm_server.db import Database
 from gpm_server.directory import record_measurements
+from gpm_server.engines.ollama import OllamaEngine
 from gpm_server.engines.trained import PytorchEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, default_offer
@@ -139,7 +142,7 @@ def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fle
     assert reject_reasons(card("any"), fleet.next_host_policy(other))[0].startswith("accelerator: none is allowed")
 
 
-def test_another_engines_search_is_left_as_it_was(make_fleet):
+def test_another_engines_search_takes_none_of_the_one_card_floors(make_fleet):
     cfg = PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
         "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
@@ -148,8 +151,11 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     })
     policy = make_fleet(cfg, []).next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb,
-            policy.accelerators, policy.whole_cards) == (None, None, None, 0, None, False)
-    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [], "another engine's search is unchanged"
+            policy.whole_cards) == (None, None, None, 0, False)
+    # The cards' maker is every engine's (D303): its image is NVIDIA's, so another's card is refused
+    # for it too — this once passed, and the machine billed for an engine that could not use it.
+    assert policy.accelerators == ["cuda"]
+    assert reject_reasons(card("amd", accelerator="rocm"), policy) == ["accelerator: rocm, not cuda"]
 
 
 @pytest.mark.parametrize(("offer", "filter_name"), [
@@ -200,13 +206,17 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
         config(search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}})
     assert config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm", "cuda"]})
-    # An engine that says no platform of its own takes the operator's list as it is.
-    PoolConfig.model_validate({
-        "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
-        "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
-        "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
-            "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
-    })
+    # Every engine says a platform (D303), so none takes the operator's list as it is: this file
+    # once loaded, and searched for AMD's cards for an image built for NVIDIA's.
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the ollama engine "
+                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
+            "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
+                "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
+        })
 
 
 def workloads_only_drawing(*accelerators):
@@ -252,11 +262,24 @@ def rented_side_by_side(rent):
 
 @pytest.mark.parametrize("build", [rented_side_by_side(("chat", "draw")), rented_side_by_side(("draw", "chat")),
                                    workloads_only_drawing, the_lease_engine_beside_its_profiles])
-def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build):
-    """Several engines rented at once, the one on CUDA alone named whichever comes first; and a
-    profile no shared machine is rented as, which a workload still rents under the same search."""
+def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build, monkeypatch):
+    """Several engines rented at once, each named by the list that leaves it no platform whichever
+    comes first; and a profile no shared machine is rented as, which a workload still rents under
+    the same search. Every engine says a platform (D303), so the one beside pytorch stands here
+    for an engine built for AMD's cards: a list either of them cannot pass is refused for it."""
+    monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
                                          r"runs only on \['cuda'\]"):
+        build("rocm")
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['cuda'\], and the ollama engine "
+                                         r"runs only on \['rocm'\]"):
+        build("cuda")
+    assert build("rocm", "cuda")
+    # As the engines are — every one on NVIDIA's cards — the list that names AMD's alone is
+    # refused for whichever is checked first, and one naming NVIDIA's loads.
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the (pytorch|ollama) "
+                                         r"engine runs only on \['cuda'\]"):
         build("rocm")
     assert build("cuda") and build("rocm", "cuda")
 
@@ -646,25 +669,74 @@ def test_the_pools_figures_are_the_agents():
 # --- the machine, through its agent ---
 
 
-class MachineAgent:
-    """What the pool hears from the rented machine's agent."""
+#: Where the agent's install of PyTorch stands (`engine.install`, host-agent §2.3), as it says it.
+INSTALL = {"allowed": True, "engine": "pytorch", "running": None, "staged": None, "previous": None,
+           "latest": "2.15.0.3", "latest_checked_at": 1.0, "wanted": "latest", "working": None, "error": None,
+           "signature": "not checked", "switch_bound_s": 360.0}
+INSTALLING = {**INSTALL, "working": {"step": "downloading", "version": "2.15.0.3", "done": 0, "total": 3_200_000_000,
+                                    "bytes_per_s": None}}
+INSTALLED = {**INSTALL, "running": "2.15.0.3"}
+INSTALL_FAILED = {**INSTALL, "error": "installing PyTorch 2.15.0.3's set failed (ERROR: No matching distribution "
+                                      "found for nvidia-cublas); the log is /root/engines/pytorch/8192/logs/install.log"}
+NOT_ALLOWED = {**INSTALL, "allowed": False, "latest": None, "latest_checked_at": None, "wanted": None,
+               "signature": None, "switch_bound_s": None}
+#: What the agent's `pytorch` engine says of each model it is asked to hold before PyTorch runs there.
+NO_PROGRAM = ("PyTorch is not installed here yet: this agent installs it when the pool names a version, "
+              "and its facts say how that stands (engine.install)")
 
-    def __init__(self, server):
+
+@dataclasses.dataclass
+class Said:
+    """One answer to *set engine version*: its status and body — no status, an answer lost on the
+    way; a string body, one that is not JSON — and where the install then stands, as the facts say."""
+
+    status: Optional[int]
+    body: Any
+    state: Optional[dict]
+
+
+def said(install: dict) -> Said:
+    return Said(200, install, install)
+
+
+class MachineAgent:
+    """What the pool hears from the rented machine's agent. Its engine holds nothing before its
+    install runs, as the agent's own does: each model fails for want of a program."""
+
+    def __init__(self, server, answers=None):
         self.server = server
         self.asked: list[tuple[str, dict]] = []
         self.loaded: list[str] = []
+        #: Its answers to *set engine version*, in turn, the last one again and again.
+        self.answers = list(answers or [said({"allowed": True, "running": "2.15.0.3"})])
+        self.install: Optional[dict] = None
+        #: Where the install stood each time the pool asked it to hold the set.
+        self.held_at: list[Optional[dict]] = []
         self.transport = httpx.MockTransport(self.answer)
 
     def answer(self, request):
         body = json.loads(request.content) if request.content else None
         self.asked.append((request.url.path, body))
         if request.url.path.endswith("/facts"):
+            engine = {"name": "pytorch", "answers": bool(self.loaded), "models_loaded": self.loaded}
+            if self.install is not None:
+                engine["install"] = self.install
             return httpx.Response(200, json={"agent": {"version": "t", "protocol": "1"}, "os": "Linux", "arch": "x86_64",
-                                             "capabilities": ["cuda"], "engine": {"name": "pytorch", "answers": bool(self.loaded),
-                                                                                  "models_loaded": self.loaded}})
+                                             "capabilities": ["cuda"], "engine": engine})
         if request.url.path.endswith("/engine/version"):
-            return httpx.Response(200, json={"allowed": True, "running": "2.15.0.3"})
+            now = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+            self.install = now.state
+            if now.status is None:
+                raise httpx.ReadTimeout("the answer was lost on the way", request=request)
+            if isinstance(now.body, str):
+                return httpx.Response(now.status, text=now.body)
+            return httpx.Response(now.status, json=now.body)
         if request.url.path.endswith("/models"):
+            self.held_at.append(self.install)
+            if not (self.install or {}).get("running"):
+                return httpx.Response(200, json={"engine_answers": False, "models": [
+                    {"tag": t, "on_disk": False, "loaded": False, "error": NO_PROGRAM} for t in body["tags"]],
+                    "surplus": []})
             self.server.start(body["tags"])
             self.loaded = list(body["tags"])
             return httpx.Response(200, json={"engine_answers": True, "models": [
@@ -759,3 +831,203 @@ def test_the_agent_is_installed_to_install_pytorch_and_fetch_into_the_models_dir
     init = next(c for c in ran if " init " in c)
     assert "--install-engines" in init and "--engine pytorch" in init
     assert f"--models-path {hostagent.MODELS_DIR}" in init and "--restart-command" not in init
+
+
+# --- its engine installed before anything is held (D304) ---
+
+
+ADMIN_KEY = "gpmx_install_admin"
+
+
+@contextmanager
+def renting(monkeypatch, answers):
+    """A pool renting one machine for a `pytorch` build, its agent the stand-in answering *set
+    engine version* with `answers` in turn; and a client of the control API, as the console reads it."""
+    from gpm_server.supervisor.control import create_control_app
+
+    with pool_harness(
+        [EngineSpec(id="mac", resident={"chatter:7b"})],
+        host_overrides={"mac": {"models": ["chatter"]}},
+        rentable=[EngineSpec(id="market-1", resident=set(), engine="pytorch")],
+        model_set=["drawing", "chatter"],
+        catalog={"drawing": {"variants": [DRAWER]}, "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        rented={"provider": "fake", "engine": "pytorch", "workers": 2, "models": ["drawing"],
+                "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 0.60}, "bidding": {"premium": 0.02},
+                "scale": {"scale_up_after_s": 0}, "teardown": {"idle_minutes": 10}},
+        pool_settings={"models_per_host": "declared"},
+        extra_config={"auth": {"app_keys": ["test-app-key"], "admin_keys": [ADMIN_KEY]}},
+    ) as pool:
+        fleet = pool.supervisor.fleet
+        fleet.provider.offers = [card("o-1")]
+        agent = MachineAgent(pool.rentable["market-1"].fake, answers)
+        fleet._agent_transport = agent.transport
+        fleet.agent_hold_retry_s = 0.01
+
+        async def installed(host):
+            if host.agent is None:
+                host.agent = hostagent.RentedAgent(url="http://agent-market-1", secret=AGENT_KEY)
+
+        monkeypatch.setattr(fleet, "install_agent", installed)
+        control = ServerHandle(create_control_app(pool.supervisor, pool.supervisor.config), pool.loop)
+        try:
+            with httpx.Client(base_url=control.base_url, headers={"Authorization": f"Bearer {ADMIN_KEY}"},
+                              timeout=10) as http:
+                fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+                yield pool, fleet, agent, http
+        finally:
+            control.stop()
+
+
+def follow(pool, fleet, http, until, within_s=30.0):
+    """Passes until `until` holds for the first machine rented, reading its detail as the Hosts
+    screen does after each while it is there: that machine, and every detail read."""
+    first, seen = None, []
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        pool.reprobe()
+        if first is None and fleet.hosts:
+            first = min(fleet.hosts.values(), key=lambda h: h.created_at)
+        if first is not None:
+            if not first.released:
+                answer = http.get(f"/pool/hosts/{first.host_id}")
+                if answer.status_code == 200:
+                    seen.append(answer.json())
+            if until(first):
+                return first, seen
+        time.sleep(0.05)
+    raise AssertionError(f"{[(h.host_id, h.state) for h in fleet.hosts.values()]}; {fleet.last_refusal}; "
+                         f"{[e['summary'] for e in pool.supervisor.events.recent(15)]}")
+
+
+def events_of(pool, host_id, kind):
+    return [e["summary"] for e in pool.supervisor.events.recent(200, kind=kind, host_id=host_id)]
+
+
+def test_while_its_agent_installs_pytorch_nothing_is_held_and_the_machine_is_kept(monkeypatch):
+    """Seen live on 2026-12-07: the pool told the agent to install PyTorch and asked it to hold the
+    set at once; every model failed for want of a program, and the machine was released a minute
+    into an install that would have served. Now nothing is held until the install runs, the
+    operator is shown it meanwhile, and then the set is held and served."""
+    with renting(monkeypatch, [said(INSTALLING)] * 4 + [said(INSTALLED)]) as (pool, fleet, agent, http):
+        host, seen = follow(pool, fleet, http, lambda h: h.state == "ready" or h.released)
+        assert not host.released and host.state == "ready", events_of(pool, host.host_id, "released")
+        assert not events_of(pool, host.host_id, "prepare_failed")
+        assert agent.held_at and all(state == INSTALLED for state in agent.held_at), "held only once it ran"
+        asks = [path for path, _ in agent.asked if path.endswith("/engine/version")]
+        assert len(asks) >= 5, "asked again on each pass while it installed"
+        installing = [s for s in seen if s["engine"].get("installing")]
+        assert installing, "the install was never shown"
+        assert installing[0]["engine"]["expected"] is True, "an engine's silence while it installs is no fault"
+        assert installing[0]["stage_detail"] == ("its agent is installing pytorch 2.15.0.3 — downloading, 3.2 GB; "
+                                                 "its models are fetched once it runs")
+        with pool.client() as client:
+            answer = client.post("/v1/predict", json={"model": "drawing", "inputs": {"prompt": "a boat"}})
+        assert answer.status_code == 200, answer.text
+        assert answer.headers["X-GPM-Host"] == host.host_id
+
+
+def test_an_install_that_failed_releases_the_machine_at_once_in_the_agents_words(monkeypatch):
+    with renting(monkeypatch, [said(INSTALLING), said(INSTALL_FAILED)]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.released)
+        why = "its agent could not install pytorch: installing PyTorch 2.15.0.3's set failed (ERROR: No matching"
+        (released,) = events_of(pool, host.host_id, "released")
+        assert why in released, released
+        (failed,) = events_of(pool, host.host_id, "prepare_failed")
+        assert why in failed and NO_PROGRAM not in failed
+        assert agent.held_at == [], "nothing is asked of a machine whose engine will not run"
+
+
+@pytest.mark.parametrize(("answer", "why"), [
+    (Said(403, {"error": "installs_not_allowed", "detail": "this machine's owner has not set install_engines: true "
+                "in the agent's settings (`gpm-agent init --install-engines`); the pool cannot change that"},
+          NOT_ALLOWED),
+     "its agent may not install its engine: this machine's owner has not set install_engines: true"),
+    (said(NOT_ALLOWED), "its agent may not install pytorch: install_engines is not set in its settings"),
+], ids=["refused", "said in the answer"])
+def test_an_agent_that_may_not_install_releases_the_machine_saying_so(monkeypatch, answer, why):
+    with renting(monkeypatch, [answer]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.released)
+        (released,) = events_of(pool, host.host_id, "released")
+        assert why in released, released
+        assert agent.held_at == []
+
+
+def test_an_agent_not_listening_yet_is_asked_again_before_anything_is_held(monkeypatch):
+    """An agent started a second ago may not be listening (found in review): its first answer lost,
+    and its facts not read yet, the ask is made again with the hold's patience — never the set held
+    before the agent was asked to install, which fails each model as before."""
+    lost = Said(None, None, None)
+    with renting(monkeypatch, [lost, lost, said(INSTALLING), said(INSTALLING), said(INSTALLED)]) as (
+            pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.state == "ready" or h.released)
+        assert not host.released and host.state == "ready", events_of(pool, host.host_id, "released")
+        assert agent.held_at and all(state == INSTALLED for state in agent.held_at)
+
+
+def test_an_agent_silent_for_every_try_mid_install_is_read_from_the_pass_facts(monkeypatch):
+    """Every ask of one pass lost — the agent or its tunnel out for those seconds, mid-install
+    (found in review) — while the facts read earlier on that pass say the install is in hand: the
+    set is not held, and the machine is kept; and the same for a failed install, released in the
+    agent's words."""
+    lost = Said(None, None, INSTALLING)
+    silent = [lost] * Fleet.agent_hold_attempts
+    with renting(monkeypatch, [said(INSTALLING), *silent, said(INSTALLED)]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.state == "ready" or h.released)
+        assert not host.released and host.state == "ready", events_of(pool, host.host_id, "released")
+        assert agent.held_at and all(state == INSTALLED for state in agent.held_at)
+    failed = [Said(None, None, INSTALL_FAILED)] * Fleet.agent_hold_attempts
+    with renting(monkeypatch, [said(INSTALLING), *failed]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.released)
+        (released,) = events_of(pool, host.host_id, "released")
+        assert "its agent could not install pytorch: installing PyTorch 2.15.0.3's set failed" in released
+        assert agent.held_at == []
+
+
+@pytest.mark.parametrize("answer", [
+    Said(500, "Internal Server Error", INSTALLED),
+    Said(409, {"error": "foreign_engine", "detail": "something else answers on port 8192"}, INSTALLED),
+    Said(None, None, INSTALLED),
+], ids=["not JSON", "refused", "lost"])
+def test_an_answer_that_says_nothing_is_held_on_as_before(monkeypatch, answer):
+    """Nothing read, nothing concluded: the set is asked for on the same pass — after the hold's few
+    tries where no answer came — as it was before the pool read the answer. Here the engine runs
+    regardless, and the machine serves."""
+    with renting(monkeypatch, [answer]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.state == "ready" or h.released)
+        assert not host.released and host.state == "ready"
+        # One preparation at a time: the version asks before the first hold are its own (a pass's
+        # facts and heartbeat may fall between its tries, and are left out).
+        asked = [path for path, _ in agent.asked if path.endswith(("/engine/version", "/models"))]
+        held = next(i for i, path in enumerate(asked) if path.endswith("/models"))
+        assert held == (fleet.agent_hold_attempts if answer.status in (None, 500) else 1), asked[:held + 1]
+
+
+@pytest.mark.parametrize(("status", "install", "stands", "words"), [
+    (200, INSTALLED, "running", "pytorch 2.15.0.3 runs"),
+    (200, INSTALLING, "installing", "its agent is installing pytorch 2.15.0.3 — downloading, 3.2 GB"),
+    (200, {**INSTALLING, "working": {"step": "downloading", "version": "2.15.0.3", "done": 1_600_000_000,
+                                     "total": 3_200_000_000}},
+     "installing", "its agent is installing pytorch 2.15.0.3 — downloading, 1.6 of 3.2 GB"),
+    (200, {**INSTALL, "working": {"step": "resolving", "version": "latest", "done": 0, "total": None}},
+     "installing", "its agent is installing pytorch — resolving"),
+    (200, {**INSTALL_FAILED, "working": {"step": "downloading", "version": "2.15.0.3", "done": 0, "total": None}},
+     "installing", "its agent is installing pytorch 2.15.0.3 — downloading"),
+    (200, INSTALL, "installing", "its agent is about to install pytorch"),
+    (200, INSTALL_FAILED, "failed", "its agent could not install pytorch: installing PyTorch 2.15.0.3's set failed"),
+    (200, {**INSTALLED, "error": "a notice"}, "running", "pytorch 2.15.0.3 runs"),
+    (200, NOT_ALLOWED, "failed", "its agent may not install pytorch"),
+    (403, {"error": "installs_not_allowed", "detail": "not set"}, "failed", "its agent may not install its engine: not set"),
+    (403, {"error": "forbidden"}, "unknown", ""),
+    (502, None, "unknown", ""),
+    (200, None, "unknown", ""),
+    (200, {}, "unknown", ""),
+    (200, {**INSTALLING, "allowed": 1}, "unknown", ""),
+    (200, {**INSTALLING, "working": "downloading"}, "unknown", ""),
+    (200, {**INSTALLED, "running": 2}, "unknown", ""),
+])
+def test_where_an_install_stands_is_read_from_the_agents_words_alone(status, install, stands, words):
+    from gpm_server.supervisor import agents
+
+    said_now = agents.install_stands(status, install)
+    assert said_now[0] == stands
+    assert said_now[1].startswith(words), said_now[1]

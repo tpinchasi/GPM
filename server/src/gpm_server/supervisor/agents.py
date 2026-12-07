@@ -13,16 +13,16 @@ from typing import Any, Iterable, Optional
 
 import httpx
 
-from ..config import AgentConfig
+#: The capabilities a machine's hardware decides (`config.PLATFORM_CAPABILITIES`, one list for a
+#: configured host's agent and a rented host's offer, D303). Anything else in a host's list (a
+#: precision a card supports, say) is the operator's statement, and the agent has no opinion on it.
+from ..config import PLATFORM_CAPABILITIES, AgentConfig
 from ..engines import INPUTS
-from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound
+from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound, well_formed
 
 PROTOCOL = "1"
 #: Short on purpose: an agent that does not answer must not stretch the control pass.
 _TIMEOUT = httpx.Timeout(connect=2.0, read=4.0, write=4.0, pool=2.0)
-#: The capabilities a machine's hardware decides. Anything else in a host's list (a precision
-#: a card supports, say) is the operator's statement, and the agent has no opinion on it.
-PLATFORM_CAPABILITIES = frozenset({"apple-silicon", "cuda", "rocm"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -338,6 +338,42 @@ async def set_engine_version(
     except (httpx.HTTPError, ValueError):
         return 502, None
     return response.status_code, answer if isinstance(answer, dict) else None
+
+
+def install_stands(status: int, install: Any) -> tuple[str, str]:
+    """Where an agent's install of its engine stands, for a host that serves nothing until that
+    engine runs (D304), and the words for it — from the answer to *set engine version*
+    (`set_engine_version`'s status and body) or from `engine.install` in its facts (status 200):
+
+    - "running": a version runs there, so its models can be held;
+    - "installing": an install is under way — an error beside it is an attempt before it, being
+      tried again — or about to start: nothing runs yet that could hold a model;
+    - "failed": an install failed and nothing is trying it now — the agent tries again only once
+      minutes have passed and it is asked again — or the machine's owner has not let its agent
+      install (`403 installs_not_allowed`, `allowed: false`);
+    - "unknown": nothing that can be read, so nothing is concluded from it."""
+    if status == 403 and isinstance(install, dict) and install.get("error") == "installs_not_allowed":
+        return "failed", "its agent may not install its engine: " + printable(install.get("detail") or "installs are off there")
+    if not 200 <= status < 300 or not well_formed(install) or not isinstance(install.get("allowed"), bool):
+        return "unknown", ""
+    engine = printable(install.get("engine") or "its engine", 40)
+    if install["allowed"] is False:
+        return "failed", f"its agent may not install {engine}: install_engines is not set in its settings"
+    if install.get("running"):
+        return "running", f"{engine} {printable(install['running'], 40)} runs"
+    working = install.get("working")
+    if working:
+        version = working.get("version")
+        named = f" {printable(version, 40)}" if isinstance(version, str) and version != "latest" else ""
+        done, total = working.get("done"), working.get("total")
+        size = ""
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
+            size = (f", {done / 1e9:.1f} of {total / 1e9:.1f} GB"
+                    if isinstance(done, int) and not isinstance(done, bool) and done > 0 else f", {total / 1e9:.1f} GB")
+        return "installing", f"its agent is installing {engine}{named} — {printable(working.get('step') or 'working', 40)}{size}"
+    if install.get("error"):
+        return "failed", f"its agent could not install {engine}: {printable(install['error'])}"
+    return "installing", f"its agent is about to install {engine}"
 
 
 def wanted_engine_settings(workers: int, models_held: int, cards_per_copy: int = 1) -> dict[str, int]:

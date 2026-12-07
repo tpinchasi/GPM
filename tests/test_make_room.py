@@ -604,12 +604,25 @@ def test_the_shortfall_is_memory_alone_and_none_where_the_budget_refused_even_wi
     budget = {**memory, "budget_bytes": 36 * GB, "counted_bytes": 18 * GB}
     assert refusal_figures.shortfall(budget) == 0, \
         "the budget has 12 GB left: no other engine's memory would make it fit (found in review)"
-    assert refusal_figures.shortfall({**budget, "yielding_bytes": 18 * GB}) == 4 * GB, \
-        "with its own idle builds gone the budget has 30 GB: memory is what is short"
+    short = {**budget, "available_bytes": 18 * GB, "kept_bytes": 2 * GB, "yielding_bytes": 8 * GB}
+    assert refusal_figures.shortfall(short) == 2 * GB, \
+        "with its own idle builds gone the budget has 20 GB: memory is what is short, less what they give back"
     assert refusal_figures.shortfall({**budget, "yielding_bytes": 4 * GB}) == 0
-    figures = refusal_figures.read(refusal_figures.written({**budget, "yielding_bytes": 18 * GB}))
-    assert figures["yielding_bytes"] == 18 * GB and refusal_figures.shortfall(figures) == 4 * GB, \
+    figures = refusal_figures.read(refusal_figures.written(short))
+    assert figures["yielding_bytes"] == 8 * GB and refusal_figures.shortfall(figures) == 2 * GB, \
         "the figures go through the request log's words and back"
+
+
+def test_the_shortfall_nets_out_what_the_engines_own_idle_builds_give_back():
+    """D305: a `pytorch` refusal whose own idle builds may yield is short only of what they would not
+    give back; the engine unloads them itself once the rest is there. Netted out at their figures —
+    what they hold and their requests' share — not at what the kernel may also count used."""
+    refused = {"need_bytes": 29_400_000_000, "available_bytes": 2_760_000_000, "reserve_bytes": 2 * GB,
+               "kept_bytes": 0, "budget_bytes": 38_600_000_000, "counted_bytes": 12_700_000_000,
+               "yielding_bytes": 12_700_000_000}
+    assert refusal_figures.shortfall(refusal_figures.read(refusal_figures.written(refused))) == 15_940_000_000, \
+        "not the 28.64 GB short it said before, which counted the idle build as staying"
+    assert refusal_figures.shortfall({**refused, "available_bytes": 20 * GB}) == 0, "its own builds would cover it"
 
 
 async def test_each_look_reads_only_the_rows_written_since_the_last_and_takes_a_burst_in_turns(tmp_path):
