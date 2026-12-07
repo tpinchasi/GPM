@@ -415,7 +415,7 @@ def test_a_carry_over_stopped_before_its_last_step_is_finished_on_the_next_start
 
 def test_an_old_file_written_again_since_the_carry_over_is_merged_into_the_engines_and_no_pin_is_lost(tmp_path, caplog):
     """This agent never writes the old file: one found again beside the engine's was written by an agent
-    from before run since — rolled back to, or still running — and both hold pins (D2ee (3))."""
+    from before run since — rolled back to, or still running — and both hold pins (D296 (3))."""
     old, new = tmp_path / "agent.state.json", tmp_path / "agent.state.ollama.json"
     old.write_bytes(OLD_STATE)
     one_engine_app(old)  # carried
