@@ -23,7 +23,8 @@ import gpm_agent
 import httpx
 import pytest
 from fakes.fake_ollama import FakeOllama
-from gpm_agent import cli, engine_state, ports
+from gpm_agent import cli, engine_state, modelhub, ports
+from gpm_agent import engines as agent_engines
 from gpm_agent import facts as agent_facts
 from gpm_agent import settings as agent_settings
 from gpm_agent.app import CHOICE_FILE, create_app
@@ -616,6 +617,118 @@ async def test_each_engine_finds_the_disk_floor_as_the_pull_before_left_it(tmp_p
         state = (await http.put("/agent/v2/engines/vllm/models",
                                 json={"tags": ["org/model"], "residency": "on_demand"})).json()
     assert vllm_pulled == [] and "floor" in state["models"][0]["error"]
+
+
+async def test_a_tag_dropped_from_the_set_while_its_pull_waited_its_turn_is_not_pulled(tmp_path):
+    app, _ = two_engine_agent(tmp_path)
+    ollama, vllm = app.state.engines["ollama"], app.state.engines["vllm"]
+    release, vllm_pulled = asyncio.Event(), []
+    ollamas_own = ollama.engine.pull
+
+    async def held(client, tag):
+        await release.wait()
+        async for progress in ollamas_own(client, tag):
+            yield progress
+
+    async def from_the_hub(client, tag):
+        vllm_pulled.append(tag)
+        landed(Path(vllm.settings.models_path), tag)
+        yield 16, 16
+
+    ollama.engine.pull, vllm.engine.pull = held, from_the_hub
+    async with asgi(app) as http:
+        await http.put("/agent/v2/engines/ollama/models", json={"tags": ["chat:12b"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/old"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)  # vLLM's pass waits its turn, to pull org/old
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/new"], "residency": "on_demand"})
+        release.set()
+        await settle(app)
+        assert vllm_pulled == [], "org/old left the set while it waited; org/new waits for the next pass"
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/new"], "residency": "on_demand"})
+        await settle(app)
+        state = (await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/new"], "residency": "on_demand"})).json()
+    assert vllm_pulled == ["org/new"] and state["models"][0]["error"] is None
+
+
+class Stalls(httpx.AsyncByteStream):
+    """A body that sends what it is given, and then nothing, for ever — a laptop asleep mid-download."""
+
+    def __init__(self, first: bytes):
+        self.first = first
+
+    async def __aiter__(self):
+        yield self.first
+        await asyncio.Event().wait()
+
+
+class OllamaWhosePullsStall(httpx.AsyncBaseTransport):
+    """The fake Ollama, but a pull sends its first line and then nothing."""
+
+    def __init__(self, fake: FakeOllama):
+        self.fake = httpx.ASGITransport(app=fake.app)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/pull":
+            frame = {"status": "pulling", "digest": "sha256:layer", "total": 10**9, "completed": 10**6}
+            return httpx.Response(200, stream=Stalls((json.dumps(frame) + "\n").encode()))
+        return await self.fake.handle_async_request(request)
+
+
+async def test_a_pull_that_stalls_is_stopped_and_the_next_engines_pull_then_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_engines, "OLLAMA_PULL_STALL_S", 0.3)
+    app = create_app(two_engines_settings(tmp_path), probes=LINUX,
+                     engine_transport={"ollama": OllamaWhosePullsStall(FakeOllama()), "vllm": vllm_engine()})
+    vllm = app.state.engines["vllm"]
+
+    async def from_the_hub(client, tag):
+        landed(Path(vllm.settings.models_path), tag)
+        yield 16, 16
+
+    vllm.engine.pull = from_the_hub
+    async with asgi(app) as http:
+        await http.put("/agent/v2/engines/ollama/models", json={"tags": ["chat:12b"], "residency": "on_demand"})
+        await asyncio.sleep(0.05)
+        await http.put("/agent/v2/engines/vllm/models", json={"tags": ["org/model"], "residency": "on_demand"})
+        async with asyncio.timeout(10):  # without the deadline, the second pull would wait for ever
+            await settle(app)
+        ollama_state = (await http.put("/agent/v2/engines/ollama/models",
+                                       json={"tags": ["chat:12b"], "residency": "on_demand"})).json()
+        vllm_state = (await http.put("/agent/v2/engines/vllm/models",
+                                     json={"tags": ["org/model"], "residency": "on_demand"})).json()
+    assert "Ollama said nothing for" in ollama_state["models"][0]["error"]
+    assert ollama_state["models"][0]["retry_in_s"] is not None, "a failure, tried again later"
+    assert vllm_state["models"][0]["on_disk"] and not app.state.engines["vllm"].work.pull_lock.locked()
+
+
+async def test_a_transfer_from_the_hub_that_stalls_is_stopped_and_what_arrived_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(modelhub, "HUB_STALL_S", 0.3)
+
+    def hub(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/api/models/"):
+            return httpx.Response(200, json=[{"type": "file", "path": "model.safetensors", "size": 3 * modelhub._CHUNK}])
+        return httpx.Response(200, stream=Stalls(b"w" * modelhub._CHUNK))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub)) as client:
+        with pytest.raises(modelhub.HubRefused, match="nothing came from the hub for .* the next attempt resumes it"):
+            async with asyncio.timeout(10):
+                async for _ in modelhub.fetch("org/model", tmp_path, client=client):
+                    pass
+    assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").stat().st_size == modelhub._CHUNK
+
+
+@pytest.mark.parametrize("method, path", [
+    ("PUT", "models"), ("DELETE", "models"), ("POST", "models/unload"), ("POST", "engine"),
+    ("PUT", "engine/version"), ("PUT", "model-file"),
+])
+async def test_an_engines_verb_under_its_own_name_needs_the_agents_key(tmp_path, method, path):
+    app, fake = two_engine_agent(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent") as stranger:
+        bare = await stranger.request(method, f"/agent/v2/engines/ollama/{path}", json={"tags": ["chat:4b"]})
+        wrong = await stranger.request(method, f"/agent/v2/engines/ollama/{path}", json={"tags": ["chat:4b"]},
+                                       headers={"Authorization": "Bearer gpmg_" + "b" * 64})
+    assert bare.status_code == wrong.status_code == 401
+    assert fake.pulls == 0 and app.state.engines["ollama"].work.desired.tags == ()
 
 
 async def test_an_agent_of_several_engines_speaks_protocol_2_and_refuses_protocol_1(tmp_path):

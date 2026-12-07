@@ -295,21 +295,32 @@ class OllamaFacts:
         # With a server per card, through the first: they share one store, so a model is fetched
         # once (D190) — and the router in front of them forwards no pull.
         first = (self.copies() or [""])[0]
-        async with client.stream("POST", f"{first}/api/pull", json={"model": tag, "stream": True},
-                                 timeout=None) as response:
-            if response.status_code != 200:
-                raise EngineRefused(f"pull returned {response.status_code}")
-            async for line in response.aiter_lines():
-                if not line.strip():
-                    continue
-                frame = json.loads(line)
-                if frame.get("error"):
-                    raise EngineRefused(str(frame["error"]))
-                if frame.get("total"):
-                    layers[frame.get("digest") or frame.get("status", "")] = (
-                        int(frame.get("completed") or 0), int(frame["total"]),
-                    )
-                    yield sum(done for done, _ in layers.values()), sum(size for _, size in layers.values())
+
+        def stalled() -> EngineRefused:
+            return EngineRefused(
+                f"Ollama said nothing for {OLLAMA_PULL_STALL_S:.0f} s while pulling {tag}, so the pull was "
+                "stopped; it is tried again later"
+            )
+
+        try:
+            # No limit on the whole pull, which may take hours; a limit on each wait for a line.
+            async with client.stream("POST", f"{first}/api/pull", json={"model": tag, "stream": True},
+                                     timeout=httpx.Timeout(None, read=OLLAMA_PULL_STALL_S)) as response:
+                if response.status_code != 200:
+                    raise EngineRefused(f"pull returned {response.status_code}")
+                async for line in modelhub.until_stalled(response.aiter_lines(), OLLAMA_PULL_STALL_S, stalled):
+                    if not line.strip():
+                        continue
+                    frame = json.loads(line)
+                    if frame.get("error"):
+                        raise EngineRefused(str(frame["error"]))
+                    if frame.get("total"):
+                        layers[frame.get("digest") or frame.get("status", "")] = (
+                            int(frame.get("completed") or 0), int(frame["total"]),
+                        )
+                        yield sum(done for done, _ in layers.values()), sum(size for _, size in layers.values())
+        except httpx.ReadTimeout:
+            raise stalled() from None
 
     async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
         """Pinned: load it and keep it loaded. Not pinned: hand its lifetime back to the engine.
@@ -457,6 +468,11 @@ class OllamaFacts:
 
 #: One look at one server's loaded models, of several per card (D192): short, as the facts' are.
 COPY_LOOK_S = 3.0
+#: How long Ollama's pull may say nothing before it is given up as stalled — a laptop that slept,
+#: a network that changed under it. Without a limit the pull waits for ever, and so does every
+#: engine's next pull, which takes its turn after it (D214 (5)). Fifteen minutes, three times the
+#: hub's (`modelhub.HUB_STALL_S`): Ollama goes quiet while it checks a large blob's digest.
+OLLAMA_PULL_STALL_S = 900.0
 #: Unloading one model (D274): Ollama answers once it has let it go, in a second or two.
 UNLOAD_TIMEOUT_S = 20.0
 

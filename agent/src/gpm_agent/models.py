@@ -583,6 +583,10 @@ class ModelWork:
 
     async def _pull(self, tag: str) -> bool:
         async with self.pull_lock:
+            if tag not in self.desired.tags:
+                # Dropped from the pool's set while this pull waited its turn behind another
+                # engine's — or earlier in this pass: not fetched, and not a failure.
+                return False
             return await self._pull_now(tag)
 
     async def _pull_now(self, tag: str) -> bool:
