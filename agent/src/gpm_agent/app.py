@@ -263,10 +263,18 @@ def _amd_cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callabl
 
 def _unread_by_kind(
     probes: Probes, machine: Mapping[str, Any], works: Sequence[Any], which: Callable[[str], Optional[str]],
-) -> dict[str, bool]:
+) -> dict[str, Optional[bool]]:
     """For each kind of card whose driver this agent tells from none — NVIDIA's and AMD's, on
     Linux; none anywhere else — whether that driver is here while its cards, which this agent has
-    read on this machine before, could not be read by this look (D289 (7), D302).
+    read on this machine before, could not be read by this look (D289 (7), D302):
+
+    - true: the driver is here, this look read no card of it, and this agent has read one here
+      before — a fault;
+    - false: this look read its cards, or its driver is not here — after cards read before, the
+      driver removed, and the one answer the pool takes for "none";
+    - None: the driver is here, this look read no card of it, and this agent never has. That may
+      be a driver installed on a machine with no card, or cards an agent from before this record
+      read and this one cannot: not told apart, so never said as the driver gone.
 
     The cards are the machine's, not an engine's: a kind this look did read is remembered as read
     in every engine's state file (`works`, each engine's `ModelWork`), and one is read before where
@@ -280,11 +288,15 @@ def _unread_by_kind(
             work.note_amd_cards_read()
     if probes.system() != "Linux":
         return {}
+
+    def unread(kind: str, read_before: bool, here_and_unread: bool) -> Optional[bool]:
+        if kind in kinds or not here_and_unread:
+            return False
+        return True if read_before else None
+
     return {
-        "cuda": bool("cuda" not in kinds and any(work.cards_read for work in works)
-                     and _cards_unread(probes, machine, which)),
-        "rocm": bool("rocm" not in kinds and any(work.amd_cards_read for work in works)
-                     and _amd_cards_unread(probes, machine, which)),
+        "cuda": unread("cuda", any(work.cards_read for work in works), _cards_unread(probes, machine, which)),
+        "rocm": unread("rocm", any(work.amd_cards_read for work in works), _amd_cards_unread(probes, machine, which)),
     }
 
 
@@ -704,8 +716,10 @@ def create_app(
             # with no card, and the pool does not narrow this machine's set on it — the builds that
             # need the cards would be dropped and deleted. A driver whose cards were never read here
             # (installed on a machine without one) is not flagged: that machine is given the builds
-            # without a card. By kind too: a kind given as false is one whose driver is not here so.
-            # The machine's, said once for every engine it runs.
+            # without a card. By kind too (`_unread_by_kind`): false only where that kind's cards
+            # were read or its driver is not here, null for such a driver never read from — which
+            # the pool does not take for a driver removed. The machine's, said once for every
+            # engine it runs.
             "cards_unread": any(unread.values()),
             "cards_unread_by_kind": unread,
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same

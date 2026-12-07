@@ -1333,7 +1333,7 @@ Each entry:
 | Field | Read from | Present |
 |---|---|---|
 | `kind` | — | always: `rocm` |
-| `name` | `amd-smi`'s `asic.market_name`; else `rocm-smi`'s `Card Series` for the card's device id and revision; else the kernel's `product_name` (some server cards carry one); else `AMD card 1002:<device id>` | always |
+| `name` | `amd-smi`'s `asic.market_name`; else `rocm-smi`'s `Card Series` for the card's device id and revision; else the kernel's `product_name` (some server cards carry one); else `AMD card 1002:<device id>` (`AMD card` where the id could not be read) | always |
 | `memory_bytes` | the device's `mem_info_vram_total`, in bytes | always; `null` where it could not be read |
 | `unified` | — | always: `false` |
 | `pci_address` | the device's name on the PCI bus, `0000:c1:00.0` | always |
@@ -1354,11 +1354,16 @@ are asked only where the kernel lists a card, and only for what it does not say:
 `rocm-smi --showproductname --csv` only for a name still missing, matched by the card's device id
 and revision together (`Card Model` and `Device Rev`, against the device's `device` and `revision`
 files: AMD sells cards of different names under one device id), found by its header — never by a
-row's place; a release that prints no revision names no card. What they said is kept for five
-minutes for the same cards. Where a card was left without a name or a target they are asked again
-after one minute, and after twice as long each time they say the same again, up to five minutes —
-so no program is started at most looks, and a tool that hangs, or a card with no target to give,
-is not asked about every minute for ever. Their output is another program's: a key that is missing,
+row's place; a release that prints no revision names no card. What they said is kept while the
+machine's cards are the same: an answer that names every card and its target is not asked for
+again — neither changes while the machine runs — and what was learned of a card is not lost to a
+later asking that failed. Where a card was left without a name or a target they are asked again
+after one minute, and after twice as long each time nothing more is learned, up to an hour, and
+only the tool that may yet say what is missing — so no program is started at most looks, and a
+tool that hangs, or a card with no target to give, is not asked about every minute for ever. The
+tools run within the facts call, each under the probes' five seconds, and the pool waits four for
+the answer: a look that asks a tool slower than that is an answer the pool does not get — once,
+where the tool then answers whole. Their output is another program's: a key that is missing,
 renamed or of another shape, a value of `N/A`, an address given twice with different answers, or
 output that is not JSON or not text yields nothing for that field — never an error, never a guess
 — and what the kernel said stands.
@@ -1459,11 +1464,19 @@ are read (`set_held_for_cards`, once, naming whose cards), and the plan names no
 
 The same holds for AMD's cards (D302), by a flag of their own. `cards_unread_by_kind` — on Linux
 `{"cuda": …, "rocm": …}`, anywhere else `{}` — says it for each make, and `cards_unread` is true
-where either is. AMD's is true where an AMD card or its driver is there — a device of AMD's on the
+where either is. Each is one of three: `true`, the driver there, no card of it read by this look,
+and one read here before — the fault; `false`, its cards read by this look, or its driver not
+there — the only answer the pool takes for a driver removed; and `null`, the driver there, no
+card of it read by this look, and none ever read by this agent — a driver installed on a machine
+with no card, or, just after an upgrade, cards the agent before it read and this one cannot. The
+agent cannot tell those two apart, so it flags neither (the machine is given the builds without a
+card where the pool knows no platform for it) and the pool, where it found that platform before,
+keeps it. AMD's driver is there where an AMD card or its driver is — a device of AMD's on the
 PCI bus whose `class` is a display controller's or a processing accelerator's (`0x03…`, `0x12…`)
 and which no other driver holds; or the kernel's `amdgpu` module loaded (`/sys/module/amdgpu`); or
-`amd-smi` or `rocm-smi` on the PATH — while this look read no AMD card, though this agent has read
-one on this machine before (`amd_cards_read`, remembered apart from NVIDIA's). The card on the bus
+`amd-smi` or `rocm-smi` on the PATH; and it is unread — `true` — where this look read no AMD card
+though this agent has read one on this machine before (`amd_cards_read`, remembered apart from
+NVIDIA's). The card on the bus
 is what tells a driver being loaded again, or one that would not load after an update, from a card
 taken out: the module is gone in both. A card another driver has — one passed through to a virtual
 machine, one only the older `radeon` drives — is not counted. So "none" after an AMD card is the
@@ -1475,6 +1488,14 @@ processor's AMD graphics, an `nvidia-smi` that fails would otherwise leave `["ro
 platform named, and the pool would take the NVIDIA card for gone. The pool holds the same line
 for an agent from before D302, which does name what it could still read: an answer with
 `cards_unread: true` that names part of what was found before changes nothing.
+
+An AMD card may also be left unused on purpose while it stays on the machine — a processor's own
+graphics whose driver its owner unloads, a card a container is no longer given. To the agent that
+is a driver that would not load: it says the card unread for as long as it is so, and there is no
+driver to repair and no card to take out. The way out is the operator's: the host's `capabilities`
+typed in the pool's configuration always stand, and the hold's own words say so; or the card made
+no longer this driver's — bound to another driver, or turned off in the machine's firmware — with
+the module unloaded and AMD's tools removed, which the agent then says as the driver gone.
 
 **The cards are the machine's, whatever engines the agent runs** (D302). `cards_unread`,
 `cards_unread_by_kind` and the `capabilities: null` above are in the machine's part of the facts,

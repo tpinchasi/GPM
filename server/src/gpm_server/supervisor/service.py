@@ -1450,11 +1450,18 @@ class Supervisor:
                 or not agents.cards_unread(host.agent)):
             return None
         makers = agents.unread_cards_of(host.agent)
-        # AMD's tools on the PATH are what says its driver is installed where the module is not loaded.
-        tools = " (AMD's `amd-smi` and `rocm-smi` with it)" if "AMD" in makers else ""
+        amd = ""
+        if "AMD" in makers:
+            # AMD's tools on the PATH are what says its driver is installed where the module is not
+            # loaded. And an AMD card may be left unused on purpose while it stays on the machine —
+            # a processor's own graphics, a card no longer given to a container — where there is no
+            # driver to repair and no card to take out: the operator's own list is the way out.
+            amd = (" (AMD's `amd-smi` and `rocm-smi` with it); or, where an AMD card is left unused on purpose — "
+                   "a processor's graphics whose driver was unloaded, a card this agent is no longer given — "
+                   "type this host's capabilities in the configuration, which then stand")
         return (f"its agent cannot read the {makers} cards it has read on this machine before, so its models are not "
                 "sent to it until it can — taking that for no card would drop, and its agent delete, the builds "
-                f"that need them; repair the driver — or, where the card was taken out, remove the driver too{tools}")
+                f"that need them; repair the driver — or, where the card was taken out, remove the driver too{amd}")
 
     def _engine_unsettled(self, host: SupervisedHost) -> Optional[str]:
         """Why the pool cannot yet say which engine this host runs, or None when it can: an

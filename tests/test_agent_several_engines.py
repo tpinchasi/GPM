@@ -106,10 +106,13 @@ def test_a_settings_file_of_todays_shape_loads_as_it_did_and_is_written_back_as_
     assert json.loads(path.read_text()) == body
 
 
-async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before():
+async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before(monkeypatch):
     """The facts gpm-agent 0.55.0 gave for an Ollama over the fake engine, frozen: the same now,
     with `protocols` and `id` beside `protocol` (D214 (4)), and `cards_unread_by_kind` beside
     `cards_unread` (D302)."""
+    # The machine of the answer has no card maker's tool on its PATH, whatever this one has: a
+    # driver there with no card read is said of each kind (D302).
+    monkeypatch.setattr(agent_app.shutil, "which", lambda *_, **__: None)
     fake = FakeOllama(resident={"m1"}, available={"m2"})
     app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
                      engine_transport=httpx.ASGITransport(app=fake.app))

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 
 import httpx
 import pytest
@@ -33,6 +34,10 @@ from gpm_server.supervisor.agents import (
 )
 from test_agent import AGENT_KEY
 from test_agent_deletes_what_it_fetched import CARDS, DRIVER_FILE, CardPool, Engine, work_on
+
+#: The machines of these tests are trees of files named as Linux's kernel names them
+#: (`0000:c1:00.0`), which Windows cannot hold; the probe reads AMD's cards on Linux alone.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the kernel's file names cannot be made on Windows")
 
 MIB = 1024 * 1024
 #: The cards of the tests, as their machines' files say them: PCI device id, revision and class,
@@ -609,38 +614,39 @@ def test_what_the_tools_said_is_kept_and_the_kernels_files_are_read_every_time(k
 
     assert agent_facts.amd_cards(probes)[0]["memory_used_bytes"] == 1215 * MIB
     (home / "mem_info_vram_used").write_text(f"{20000 * MIB}\n")
-    now[0] += agent_facts.AMD_TOOLS_KEPT_S - 1
-    (card,) = agent_facts.amd_cards(probes)
-    assert (card["memory_used_bytes"], card["name"], card["target"]) == (20000 * MIB, "AMD Radeon RX 7900 XTX", "gfx1100")
+    del outputs["amd-smi"]  # the tool gone, or failing, from here on
+    for later in (1.0, 3600.0, 30 * 24 * 3600.0, -10 * 24 * 3600.0):  # …and a clock set back
+        now[0] += later
+        (card,) = agent_facts.amd_cards(probes)
+        assert (card["name"], card["target"]) == ("AMD Radeon RX 7900 XTX", "gfx1100")
+    assert card["memory_used_bytes"] == 20000 * MIB, "the kernel's files are read at every look"
     assert tools() == ["amd-smi"], "asked once: a card's name and target do not change while the machine runs"
 
-    now[0] += 2
-    agent_facts.amd_cards(probes)
-    assert tools() == ["amd-smi", "amd-smi"], "and again once that look is old"
-
-    # Another card in the machine: what was kept was said of other cards.
+    # Another card in the machine: what was kept was said of other cards, and the tools are asked.
+    outputs["amd-smi"] = amd_smi(("0000:03:00.0", "AMD Radeon RX 7900 XTX", "gfx1100"))
     kernel.device("0000:04:00.0", **RX_7900_XTX)
     assert [card["name"] for card in agent_facts.amd_cards(probes)] == ["AMD Radeon RX 7900 XTX", "AMD card 1002:744c"]
-    assert tools() == ["amd-smi", "amd-smi", "amd-smi", "rocm-smi"]
+    assert tools() == ["amd-smi", "amd-smi", "rocm-smi"]
 
 
 def test_tools_that_did_not_answer_whole_are_asked_again_sooner_and_then_less_often(kernel):
     """A tool installed since, a driver still coming up, one that failed: asked again a minute
-    later rather than at every look — and, while the answer stays the same, after twice as long
-    each time, up to as long as a whole answer is kept. So a tool that hangs, or a card with no
-    target to give, costs a look every five minutes and not one a minute for ever."""
+    later rather than at every look — and, each time nothing more is learned, after twice as
+    long, up to an hour. So a tool that hangs, or a card with no target to give, costs a look an
+    hour and not one a minute for ever. What was learned of a card is kept through an asking that
+    fails, and a card answered whole is not asked about again."""
     kernel.device("0000:03:00.0", **RX_7900_XTX)
     now, outputs = [50.0], {}
     probes, asked = machine(kernel, outputs, clock=lambda: now[0])
-    times_asked = lambda: sum(command.startswith("amd-smi") for command in asked)  # noqa: E731
+    times_asked = lambda tool="amd-smi": sum(command.startswith(tool) for command in asked)  # noqa: E731
 
     for _ in range(3):
         assert agent_facts.amd_cards(probes)[0]["name"] == "AMD card 1002:744c"
     assert asked == ["amd-smi static --asic --bus --json", "rocm-smi --showproductname --csv"]
 
-    again, kept = agent_facts.AMD_TOOLS_ASKED_AGAIN_S, agent_facts.AMD_TOOLS_KEPT_S
-    assert (again, kept) == (60.0, 300.0)
-    for at, wait in enumerate((again, 2 * again, 4 * again, kept, kept), start=1):
+    again, most = agent_facts.AMD_TOOLS_ASKED_AGAIN_S, agent_facts.AMD_TOOLS_ASKED_AGAIN_MOST_S
+    assert (again, most) == (60.0, 3600.0)
+    for at, wait in enumerate((60, 120, 240, 480, 960, 1920, 3600, 3600), start=1):
         now[0] += wait - 1
         agent_facts.amd_cards(probes)
         assert times_asked() == at, f"not yet, {wait - 1:g} s after the last time"
@@ -648,22 +654,40 @@ def test_tools_that_did_not_answer_whole_are_asked_again_sooner_and_then_less_of
         agent_facts.amd_cards(probes)
         assert times_asked() == at + 1, f"asked again after {wait:g} s"
 
-    # A tool that answers now is heard at the next asking, and its whole answer kept as any is.
-    outputs["amd-smi"] = amd_smi(("0000:03:00.0", "AMD Radeon RX 7900 XTX", "gfx1100"))
-    now[0] += kept
+    # The older tool answers now: the name is learned, and the wait starts from a minute again.
+    outputs["rocm-smi"] = rocm_smi(("AMD Radeon RX 7900 XTX", "0x744c", "0xc8"))
+    now[0] += most
+    (card,) = agent_facts.amd_cards(probes)
+    assert card["name"] == "AMD Radeon RX 7900 XTX" and "target" not in card
+    asked_before, older_before = times_asked(), times_asked("rocm-smi")
+    # The name is not lost to a later asking that fails — and the tool that gave it is not asked
+    # for it again: only the one that may yet say the target.
+    del outputs["rocm-smi"]
+    now[0] += again
     assert agent_facts.amd_cards(probes)[0]["name"] == "AMD Radeon RX 7900 XTX"
-    # An answer that is not whole, and not the last one again, starts from a minute.
-    del outputs["amd-smi"]
-    now[0] += kept
-    asked_before = times_asked()
-    assert agent_facts.amd_cards(probes)[0]["name"] == "AMD card 1002:744c"
+    assert (times_asked(), times_asked("rocm-smi")) == (asked_before + 1, older_before)
+    now[0] += again  # nothing more was learned: twice as long, now
+    agent_facts.amd_cards(probes)
+    assert times_asked() == asked_before + 1
     now[0] += again
     agent_facts.amd_cards(probes)
     assert times_asked() == asked_before + 2
-    # A clock that went backwards asks again rather than keep an answer for ever.
+    # A clock that went backwards asks again rather than wait for a time that will not come.
     now[0] = 0.0
     agent_facts.amd_cards(probes)
     assert times_asked() == asked_before + 3
+
+    # AMD's own tool answers at last: its name for the card over the older tool's, and the target
+    # — and, the answer whole, nothing is asked again.
+    outputs["amd-smi"] = amd_smi(("0000:03:00.0", "Radeon RX 7900 XTX", "gfx1100"))
+    now[0] += most
+    (card,) = agent_facts.amd_cards(probes)
+    assert (card["name"], card["target"]) == ("Radeon RX 7900 XTX", "gfx1100")
+    del outputs["amd-smi"]
+    now[0] += 10 * most
+    (card,) = agent_facts.amd_cards(probes)
+    assert (card["name"], card["target"]) == ("Radeon RX 7900 XTX", "gfx1100")
+    assert times_asked() == asked_before + 4 and times_asked("rocm-smi") == older_before
 
 
 # --- an owner's choice of AMD cards reaches an engine ---
@@ -684,7 +708,7 @@ def test_the_owners_rocr_visible_devices_reaches_an_engine():
 # --- cards read before, and a look that cannot read them (D289 (7), for AMD's too) ---
 
 
-def no_tools(name):
+def no_tools(name, **_):
     return None
 
 
@@ -762,13 +786,20 @@ def test_an_amd_card_or_its_driver_here_with_no_card_read_is_unread_only_where_i
     assert unread() == {"cuda": False, "rocm": True}
 
     # A machine where no AMD card was ever read: a card no driver holds, the module loaded, or a
-    # tool installed, is no fault — that machine is given the builds without a card.
+    # tool installed, is no fault — that machine is given the builds without a card. Nor is it
+    # said as a driver that is not here: null, which the pool never takes for the driver removed.
+    # The same of NVIDIA's, whose tool is here too and whose cards were never read.
     kernel.module()
     never = Remembered()
     flagged = agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), [never], lambda name: "/usr/bin/" + name)
-    assert flagged["rocm"] is False
+    assert flagged == {"cuda": None, "rocm": None} and not any(flagged.values())
     # And with no model work to remember by, nothing is flagged, as before.
     assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), [], no_tools) == {
+        "cuda": False, "rocm": None}
+    # No driver, no card and no tool of either make: false, in so many words.
+    kernel.unload_module()
+    kernel.take_out("0000:c1:00.0")
+    assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), [never], no_tools) == {
         "cuda": False, "rocm": False}
 
 
@@ -813,6 +844,12 @@ def test_none_after_an_amd_card_is_taken_at_its_word_only_from_an_agent_that_tel
     assert platform_of(said([], False, {}), frozenset({"cuda"})) == frozenset({"cuda"})
     assert platform_of(said([], False, here, system="Windows"), rocm) == rocm
     assert platform_of(said([], False, "both"), rocm) == rocm, "not a map: NVIDIA's alone, as an older agent's"
+    # Nor is a kind given as null — its driver there, and no card of it ever read by this agent:
+    # one just upgraded, say, whose own look reads less than the agent before it did.
+    assert platform_of(said([], False, {"cuda": False, "rocm": None}), rocm) == rocm
+    assert platform_of(said([], False, {"cuda": False, "rocm": None}), both) == both
+    assert platform_of(said([], False, {"cuda": None, "rocm": False}), frozenset({"cuda"})) == frozenset({"cuda"})
+    assert platform_of(said([], False, {"cuda": None, "rocm": False}), rocm) == frozenset(), "AMD's is gone all the same"
 
     # Another platform named is still a change, and an answer that could not tell changes nothing.
     assert platform_of(said(["rocm"], False, here), frozenset({"cuda"})) == rocm
@@ -840,6 +877,7 @@ def test_the_pool_says_whose_cards_an_agent_cannot_read():
     assert unread_cards_of(said([], True, {"cuda": True, "rocm": False})) == "NVIDIA"
     assert unread_cards_of(said([], True, {"cuda": False, "rocm": True})) == "AMD"
     assert unread_cards_of(said([], True, {"cuda": True, "rocm": True})) == "NVIDIA and AMD"
+    assert unread_cards_of(said([], True, {"cuda": True, "rocm": None})) == "NVIDIA", "null is not unread"
     assert unread_cards_of(None) == "NVIDIA"
 
 
@@ -924,7 +962,7 @@ def test_an_nvidia_fault_beside_amd_graphics_is_not_taken_for_a_machine_of_amd_a
     kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
     outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
     pool = AmdPool(tmp_path, monkeypatch, kernel, outputs=outputs, files=files)
-    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     try:
         host = pool.passes()
         assert host.agent.facts["capabilities"] == ["cuda", "rocm"]
@@ -966,7 +1004,7 @@ def test_an_older_agent_naming_the_make_it_could_still_read_does_not_lose_the_ot
     kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
     outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
     pool = AmdPool(tmp_path, monkeypatch, kernel, outputs=outputs, files=files)
-    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     ask = supervisor_agents.ask
 
     async def as_an_older_agent(*args, **kwargs):
@@ -987,6 +1025,95 @@ def test_an_older_agent_naming_the_make_it_could_still_read_does_not_lose_the_ot
         assert host.agent.facts["capabilities"] == ["rocm"] and host.agent.facts["cards_unread"] is True
         assert host.platform_found == {"cuda", "rocm"} and host.capabilities == {"cuda", "rocm"}
         assert host.required_tags == {"chat-cuda:8b"}
+        assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
+    finally:
+        pool.close()
+
+
+def test_an_agent_upgraded_from_one_that_found_the_card_through_rocm_smi_does_not_lose_it(tmp_path, monkeypatch, kernel):
+    """An AMD machine whose agent, before this, found its card through `rocm-smi`. Upgraded, the
+    agent has never itself read an AMD card — and here it reads none: the kernel's driver holds
+    the card, but the agent was not given `/dev/kfd`. It cannot tell that from a driver installed
+    with no card, so of AMD's it says neither "unread" nor "not here" — and the pool, which found
+    `rocm` before, keeps it: no build is dropped, and none deleted."""
+    from gpm_server.supervisor import agents as supervisor_agents
+
+    kernel.module()
+    kernel.device("0000:03:00.0", **RX_7900_XTX)
+    (kernel.dev / "kfd").unlink()
+    pool = AmdPool(tmp_path, monkeypatch, kernel)
+    ask, before = supervisor_agents.ask, [True]
+
+    async def as_the_agent_before(*args, **kwargs):
+        view = await ask(*args, **kwargs)
+        if before[0] and view.facts is not None:
+            view.facts.pop("cards_unread_by_kind", None)
+            view.facts["accelerators"] = [{"kind": "rocm", "name": "AMD Radeon RX 7900 XTX",
+                                           "memory_bytes": None, "unified": False}]
+            view.facts["capabilities"] = ["rocm"]
+        return view
+
+    monkeypatch.setattr(supervisor_agents, "ask", as_the_agent_before)
+    try:
+        host = pool.passes()
+        assert host.platform_found == {"rocm"} and host.required_tags == {"chat-rocm:8b"}
+        assert pool.engine.available == {"chat-rocm:8b"}
+        pulls = pool.pulls()
+
+        before[0] = False  # upgraded: the agent's own answers from here on
+        host = pool.passes(3)
+        facts = host.agent.facts
+        assert facts["accelerators"] == [] and facts["capabilities"] == [] and facts["cards_unread"] is False
+        assert facts["cards_unread_by_kind"] == {"cuda": False, "rocm": None}
+        assert host.capabilities == {"rocm"} and host.required_tags == {"chat-rocm:8b"}
+        assert not host.held_for_cards
+        assert pool.engine.available == {"chat-rocm:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
+
+        # The card taken out and its driver with it: said in so many words, and taken at its word.
+        kernel.take_out("0000:03:00.0")
+        kernel.unload_module()
+        gone = pool.passes()
+        assert gone.agent.facts["cards_unread_by_kind"] == {"cuda": False, "rocm": False}
+        assert gone.capabilities == frozenset() and gone.required_tags == {"chat:8b"}
+    finally:
+        pool.close()
+
+
+def test_amd_graphics_left_unused_on_purpose_is_answered_by_the_operators_own_capabilities(tmp_path, monkeypatch, kernel):
+    """A processor's AMD graphics read once beside an NVIDIA card, and its driver then unloaded on
+    purpose. The graphics is still on the machine, so to its agent this is a driver that would
+    not load: there is no driver to repair and no card to take out. A supervisor started since
+    holds the set, and names the way out — the operator's own list, which then stands."""
+    kernel.module()
+    kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
+    outputs, files = {"nvidia-smi": CARDS}, {DRIVER_FILE: "NVRM version: 580.0"}
+    pool = AmdPool(tmp_path, monkeypatch, kernel, outputs=outputs, files=files)
+    monkeypatch.setattr("gpm_agent.app.shutil.which", lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    try:
+        host = pool.passes()
+        assert host.capabilities == {"cuda", "rocm"} and host.required_tags == {"chat-cuda:8b"}
+        pulls = pool.pulls()
+
+        kernel.unbind("0000:c5:00.0")
+        kernel.unload_module()
+        host = pool.passes(3)
+        assert host.agent.facts["capabilities"] is None
+        assert host.agent.facts["cards_unread_by_kind"] == {"cuda": False, "rocm": True}
+        assert host.required_tags == {"chat-cuda:8b"} and pool.pulls() == pulls
+
+        pool.supervisor = pool.fresh_supervisor()
+        assert pool.passes().held_for_cards
+        held = [e["summary"] for e in pool.supervisor.events.recent(20) if e["kind"] == "set_held_for_cards"]
+        assert len(held) == 1 and "cannot read the AMD cards" in held[0], held
+        assert "type this host's capabilities in the configuration" in held[0]
+
+        text = pool.path.read_text()
+        assert "    kind: local\n" in text
+        pool.path.write_text(text.replace("    kind: local\n", "    kind: local\n    capabilities: [cuda]\n"))
+        pool.supervisor = pool.fresh_supervisor()
+        typed = pool.passes()
+        assert not typed.held_for_cards and typed.capabilities == {"cuda"}
+        assert typed.required_tags == {"chat-cuda:8b"}
         assert pool.engine.available == {"chat-cuda:8b"} and pool.pulls() == pulls, "nothing deleted or fetched"
     finally:
         pool.close()
@@ -1108,7 +1235,7 @@ async def test_an_agent_of_several_engines_says_the_cards_once_and_remembers_the
     accelerators, whatever engines the agent runs; a card read is remembered in every engine's
     state file, and is read before where any engine's file says so."""
     monkeypatch.setattr("gpm_agent.app.shutil.which",
-                        lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+                        lambda name, **_: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     kernel.module()
     kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
     outputs = {"nvidia-smi": CARDS}
@@ -1148,8 +1275,10 @@ async def test_an_agent_of_several_engines_says_the_cards_once_and_remembers_the
     added = json.loads(files["vllm"].read_text())
     assert added["cards_read"] is True and added["amd_cards_read"] is False, "what this look read, and no more"
 
-    # No engine's file remembers an AMD card: its driver here with no card is no fault.
+    # No engine's file remembers an AMD card: its driver here with no card read is no fault — and
+    # not said as a driver that is not here either. What the machine did read stands as read.
     for path in files.values():
         path.unlink()
     answer = await asked_of(agent_of_two(probes, tmp_path), "/agent/v2/facts")
-    assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": False} and answer["capabilities"] == ["cuda"]
+    assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": None} and answer["cards_unread"] is False
+    assert answer["capabilities"] == ["cuda"]

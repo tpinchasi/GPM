@@ -472,7 +472,9 @@ def _drivers_not_here(facts: dict[str, Any]) -> frozenset[str]:
     """The platforms whose driver an agent's answer says is not on its machine with cards it read
     there before: each kind its `cards_unread_by_kind` gives as false (D302: NVIDIA's and AMD's) —
     or, from an agent that says `cards_unread` alone, NVIDIA's, the one driver such an agent tells
-    from none: its "none" after an AMD card may be a `rocm-smi` that failed."""
+    from none: its "none" after an AMD card may be a `rocm-smi` that failed. A kind given as null
+    is not one of them: its driver is there, and the agent has never read a card of it — after an
+    upgrade, cards the agent before it read and this one cannot."""
     by_kind = facts.get("cards_unread_by_kind")
     if isinstance(by_kind, dict):
         return frozenset(kind for kind, unread in by_kind.items() if unread is False)

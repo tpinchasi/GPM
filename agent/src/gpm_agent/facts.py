@@ -256,12 +256,13 @@ AMD_SMI = ["amd-smi", "static", "--asic", "--bus", "--json"]
 #: The tool `amd-smi` replaces, asked only for a name `amd-smi` did not give.
 ROCM_SMI = ["rocm-smi", "--showproductname", "--csv"]
 
-#: How long what AMD's tools said is kept: a card's name and target do not change while the
-#: machine runs, and `amd-smi` is a program slow to start. A look they did not answer whole — a
-#: card left without a name or a target — is asked again sooner, and less and less often while
-#: the answer stays the same.
-AMD_TOOLS_KEPT_S = 300.0
+#: How soon AMD's tools are asked again about cards they left without a name or a target — a
+#: tool installed since, a driver still coming up, one that failed — and the longest between two
+#: askings: twice as long each time nothing more is learned. Cards they answered whole are not
+#: asked about again: a card's name and target do not change while the machine runs, `amd-smi` is
+#: a program slow to start, and the pool waits a few seconds for a facts answer.
 AMD_TOOLS_ASKED_AGAIN_S = 60.0
+AMD_TOOLS_ASKED_AGAIN_MOST_S = 3600.0
 
 #: A PCI address as the kernel names a device's directory: domain, bus, slot and function, in hex.
 _PCI_ADDRESS = re.compile(r"([0-9a-f]{4,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])")
@@ -513,26 +514,33 @@ def _amd_tools_said(
     probes: Probes, cards: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
 ) -> dict[str, dict[str, str]]:
     """What AMD's tools add to the kernel's cards, by PCI address: a name, and from `amd-smi` the
-    LLVM target. Kept for these cards (`AMD_TOOLS_KEPT_S`), so the tools are not started at every
-    look; asked again sooner where a card was left without either (`AMD_TOOLS_ASKED_AGAIN_S`) —
-    a tool installed since, or one that failed — and each time they say the same again, after
-    twice as long, up to as long as a whole answer is kept: a card that has no target to give, or
-    a tool that hangs, is not asked about every minute for ever."""
+    LLVM target. Kept while the machine's cards are these, so the tools are not started at every
+    look: an answer that names every card and its target is not asked for again, and what was
+    learned of a card is never lost to a later asking that failed. Where a card was left without
+    either, the tools are asked again (`AMD_TOOLS_ASKED_AGAIN_S`) — a tool installed since, or one
+    that failed — and each time nothing more is learned, after twice as long
+    (`AMD_TOOLS_ASKED_AGAIN_MOST_S` at most): a card that has no target to give, or a tool that
+    hangs, is not asked about every minute for ever."""
     key = [(card["pci_address"], aside["model"], aside["revision"]) for card, aside in cards]
     now, kept = probes.clock(), probes.kept.get("amd")
-    if kept is not None and kept["cards"] == key and 0 <= now - kept["at"] < kept["for"]:
+    same_cards = kept is not None and kept["cards"] == key
+    if same_cards and (kept["whole"] or 0 <= now - kept["at"] < kept["for"]):
         return kept["said"]
-    said = _amd_smi_said(_asked(probes, AMD_SMI))
-    if any("name" not in said.get(address, {}) for address, _, _ in key):
+    before: dict[str, dict[str, str]] = kept["said"] if same_cards else {}
+    said = {address: dict(before.get(address, {})) for address, _, _ in key}
+    for address, entry in _amd_smi_said(_asked(probes, AMD_SMI)).items():
+        if address in said:
+            said[address].update(entry)  # its own tool's name for a card, over the older tool's
+    if any("name" not in entry for entry in said.values()):
         names = _rocm_smi_names(_asked(probes, ROCM_SMI))
         for address, model, revision in key:
             if (model, revision) in names:
-                said.setdefault(address, {}).setdefault("name", names[(model, revision)])
-    wait = AMD_TOOLS_KEPT_S
-    if not all({"name", "target"} <= said.get(address, {}).keys() for address, _, _ in key):
-        same_again = kept is not None and kept["cards"] == key and kept["said"] == said
-        wait = min(AMD_TOOLS_KEPT_S, 2 * kept["for"]) if same_again else AMD_TOOLS_ASKED_AGAIN_S
-    probes.kept["amd"] = {"cards": key, "at": now, "said": said, "for": wait}
+                said[address].setdefault("name", names[(model, revision)])
+    wait = AMD_TOOLS_ASKED_AGAIN_S
+    if same_cards and said == before:
+        wait = min(AMD_TOOLS_ASKED_AGAIN_MOST_S, 2 * kept["for"])
+    whole = all({"name", "target"} <= entry.keys() for entry in said.values())
+    probes.kept["amd"] = {"cards": key, "at": now, "said": said, "whole": whole, "for": wait}
     return said
 
 
