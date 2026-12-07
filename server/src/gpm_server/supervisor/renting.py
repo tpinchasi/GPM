@@ -3122,21 +3122,38 @@ class Fleet:
         loads each model the moment that model's own download finishes (D57) — so the last
         phase of preparation is not a minute of an idle accelerator on a billing host.
 
-        Returns True when the set is held, False while it is still coming, None when this host
+        Returns True when the set is held, False while it is still coming — its engine still
+        being installed (D2hh) — or once the host has been given up here, None when this host
         has no agent to ask — the caller then prepares it the way it always did.
         """
         if host.agent is None or not host.agent.manage_models:
             return None
         tags = sorted(self.tags_for(host))
-        # An agent that was started a second ago may not be listening yet. Seen live: the pool
-        # asked the moment the install returned, the one call failed, and the host was prepared
-        # the slow way for its whole life — a minute of idle accelerator that D57 exists to
-        # remove. A few seconds of patience is cheap next to that; a real silence still falls
-        # back, as before.
         if getattr(self.engine_of(host), "installed_by_agent", False):
             # Its agent installs what runs the engine (S15): the newest version it carries a set
-            # for, started as soon as it is in, since nothing runs there yet to drain.
-            await agents.set_engine_version(host.agent, "latest", transport=self._agent_transport)
+            # for, started as soon as it is in, since nothing runs there yet to drain. Nothing is
+            # held until it runs (D2hh): held at once, every model failed for want of a program,
+            # and the machine was released a minute into an install that would have served (seen
+            # live, 2026-12-07). Asked on every pass: a repeat of what is in hand starts nothing.
+            # With the hold's patience where no answer came: an agent started a second ago may not
+            # be listening yet, and a set held before it was asked to install fails as before.
+            for attempt in range(self.agent_hold_attempts):
+                if attempt:
+                    await asyncio.sleep(self.agent_hold_retry_s)
+                status, answer = await agents.set_engine_version(host.agent, "latest", transport=self._agent_transport)
+                if status != 502:
+                    break
+            stands, words = agents.install_stands(status, answer)
+            if stands == "installing":
+                return False  # still coming; the next pass asks again
+            if stands == "failed":
+                # Nothing is installing it now (the agent tries a failed install again only after
+                # minutes): the machine stops billing now, saying why in the agent's words, rather
+                # than at the preparing limit as "not ready".
+                self.events.record("prepare_failed", f"{host.host_id}: {words}",
+                                   host_id=host.host_id, lease_id=host.lease_id)
+                await self.destroy(host, words)
+                return False
         specs = self.config.trained_build_specs(tags)
         if specs:
             # A `pytorch` build's memory, as measured on a machine like this one (D299) — the figure it
@@ -3145,6 +3162,11 @@ class Fleet:
             sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
             specs = with_memory_figures(self.leases.db, specs, sizes,
                                         machine_platform(host.agent_facts) or RENTED_PLATFORM)
+        # An agent that was started a second ago may not be listening yet. Seen live: the pool
+        # asked the moment the install returned, the one call failed, and the host was prepared
+        # the slow way for its whole life — a minute of idle accelerator that D57 exists to
+        # remove. A few seconds of patience is cheap next to that; a real silence still falls
+        # back, as before.
         report = None
         for attempt in range(self.agent_hold_attempts):
             if attempt:

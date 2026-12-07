@@ -9,6 +9,7 @@ import json
 import time
 
 import httpx
+import pytest
 from fakes.harness import EngineSpec, pool_harness
 from gpm_server.supervisor import hostagent
 from test_trained_models import CHAT, CLASSIFIER, ONNX_BUILD, ONNX_FILE, SPEC
@@ -17,12 +18,17 @@ AGENT_KEY = "gpmg_" + "c" * 64
 
 
 class MachineAgent:
-    """What the pool hears from the rented machine's agent."""
+    """What the pool hears from the rented machine's agent: for its first `installing_for` asks to
+    set the engine's version, an install of ONNX Runtime under way, during which its engine holds
+    nothing, as the agent's own does not."""
 
-    def __init__(self, server):
+    def __init__(self, server, installing_for=0):
         self.server = server
         self.asked: list[tuple[str, dict]] = []
         self.loaded: list[str] = []
+        self.installing_for = installing_for
+        self.running = not installing_for
+        self.held_before_it_ran = 0
         self.transport = httpx.MockTransport(self.answer)
 
     def answer(self, request):
@@ -33,7 +39,18 @@ class MachineAgent:
                                              "capabilities": [], "engine": {"name": "onnx", "answers": bool(self.loaded),
                                                                             "models_loaded": self.loaded}})
         if request.url.path.endswith("/engine/version"):
+            if self.installing_for:
+                self.installing_for -= 1
+                return httpx.Response(200, json={
+                    "allowed": True, "engine": "onnx", "running": None, "wanted": "latest", "error": None,
+                    "working": {"step": "downloading", "version": "1.32.0", "done": 0, "total": 300_000_000}})
+            self.running = True
             return httpx.Response(200, json={"allowed": True, "running": "1.32.0"})
+        if request.url.path.endswith("/models") and not self.running:
+            self.held_before_it_ran += 1
+            return httpx.Response(200, json={"engine_answers": False, "models": [
+                {"tag": t, "on_disk": False, "loaded": False, "error": "ONNX Runtime is not installed here yet"}
+                for t in body["tags"]], "surplus": []})
         if request.url.path.endswith("/models"):
             # The agent installs the runtime and starts the server with what it was told it takes.
             assert body["specs"][ONNX_FILE]["spec"] == SPEC
@@ -44,7 +61,10 @@ class MachineAgent:
         return httpx.Response(404)
 
 
-def test_a_rented_machine_is_bought_for_an_onnx_model_and_serves_it(monkeypatch):
+@pytest.mark.parametrize("installing_for", [0, 3], ids=["installed at once", "installing for three passes"])
+def test_a_rented_machine_is_bought_for_an_onnx_model_and_serves_it(monkeypatch, installing_for):
+    """Its agent's install of ONNX Runtime is waited for, holding nothing, as a `pytorch` machine's is
+    (D2hh): the same path serves every engine its agent installs."""
     with pool_harness(
         [EngineSpec(id="mac", resident={"chatter:7b"})],
         host_overrides={"mac": {"models": [CHAT]}},
@@ -59,7 +79,7 @@ def test_a_rented_machine_is_bought_for_an_onnx_model_and_serves_it(monkeypatch)
         fleet = pool.supervisor.fleet
         assert pool.supervisor.config.rented_image() == "python:3.12.16-slim-bookworm"
         server = pool.rentable["market-1"].fake
-        agent = MachineAgent(server)
+        agent = MachineAgent(server, installing_for)
         fleet._agent_transport = agent.transport
         fleet.agent_hold_retry_s = 0.01
         installs = []
@@ -85,8 +105,11 @@ def test_a_rented_machine_is_bought_for_an_onnx_model_and_serves_it(monkeypatch)
 
         (host,) = [h for h in fleet.hosts.values() if not h.released]
         assert installs == [True], "the agent was installed before the engine answered, to install it"
+        assert agent.held_before_it_ran == 0, "nothing held while ONNX Runtime was installing"
+        assert not pool.supervisor.events.recent(50, kind="prepare_failed")
         paths = [path for path, _ in agent.asked]
         assert any(p.endswith("/engine/version") for p in paths), "told to install ONNX Runtime"
+        assert sum(p.endswith("/engine/version") for p in paths) > installing_for, "asked again while it installed"
         version = next(body for path, body in agent.asked if path.endswith("/engine/version"))
         assert version["version"] == "latest"
         with pool.client() as client:
