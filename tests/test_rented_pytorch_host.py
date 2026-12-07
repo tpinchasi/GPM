@@ -943,6 +943,25 @@ def test_an_agent_not_listening_yet_is_asked_again_before_anything_is_held(monke
         assert agent.held_at and all(state == INSTALLED for state in agent.held_at)
 
 
+def test_an_agent_silent_for_every_try_mid_install_is_read_from_the_pass_facts(monkeypatch):
+    """Every ask of one pass lost — the agent or its tunnel out for those seconds, mid-install
+    (found in review) — while the facts read earlier on that pass say the install is in hand: the
+    set is not held, and the machine is kept; and the same for a failed install, released in the
+    agent's words."""
+    lost = Said(None, None, INSTALLING)
+    silent = [lost] * Fleet.agent_hold_attempts
+    with renting(monkeypatch, [said(INSTALLING), *silent, said(INSTALLED)]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.state == "ready" or h.released)
+        assert not host.released and host.state == "ready", events_of(pool, host.host_id, "released")
+        assert agent.held_at and all(state == INSTALLED for state in agent.held_at)
+    failed = [Said(None, None, INSTALL_FAILED)] * Fleet.agent_hold_attempts
+    with renting(monkeypatch, [said(INSTALLING), *failed]) as (pool, fleet, agent, http):
+        host, _ = follow(pool, fleet, http, lambda h: h.released)
+        (released,) = events_of(pool, host.host_id, "released")
+        assert "its agent could not install pytorch: installing PyTorch 2.15.0.3's set failed" in released
+        assert agent.held_at == []
+
+
 @pytest.mark.parametrize("answer", [
     Said(500, "Internal Server Error", INSTALLED),
     Said(409, {"error": "foreign_engine", "detail": "something else answers on port 8192"}, INSTALLED),

@@ -3137,6 +3137,7 @@ class Fleet:
             # live, 2026-12-07). Asked on every pass: a repeat of what is in hand starts nothing.
             # With the hold's patience where no answer came: an agent started a second ago may not
             # be listening yet, and a set held before it was asked to install fails as before.
+            status, answer = 502, None
             for attempt in range(self.agent_hold_attempts):
                 if attempt:
                     await asyncio.sleep(self.agent_hold_retry_s)
@@ -3144,6 +3145,16 @@ class Fleet:
                 if status != 502:
                     break
             stands, words = agents.install_stands(status, answer)
+            if stands == "unknown":
+                # Then the facts read earlier on this pass: an agent or its tunnel silent for those
+                # tries mid-install does not undo minutes of it, nor is a failed install held. Not
+                # an install merely about to start — a refusal (`foreign_engine`) leaves the agent
+                # so, which would be waited on to the preparing limit.
+                said = (host.agent_facts or {}).get("engine")
+                install = said.get("install") if isinstance(said, dict) else None
+                seen = agents.install_stands(200, install)
+                if seen[0] == "failed" or (seen[0] == "installing" and install.get("working")):
+                    stands, words = seen
             if stands == "installing":
                 return False  # still coming; the next pass asks again
             if stands == "failed":
