@@ -420,7 +420,7 @@ def test_a_carry_over_stopped_before_its_last_step_is_finished_on_the_next_start
 
 def test_an_old_file_written_again_since_the_carry_over_is_merged_into_the_engines_and_no_pin_is_lost(tmp_path, caplog):
     """This agent never writes the old file: one found again beside the engine's was written by an agent
-    from before run since — rolled back to, or still running — and both hold pins (D296 (3))."""
+    from before run since — rolled back to, or still running — and both hold pins (D298 (3))."""
     old, new = tmp_path / "agent.state.json", tmp_path / "agent.state.ollama.json"
     old.write_bytes(OLD_STATE)
     one_engine_app(old)  # carried
@@ -511,7 +511,7 @@ def container_and_onnx(tmp_path, **container):
 
 async def test_a_restart_is_never_refused_for_where_an_engines_models_are(tmp_path):
     """A reboot, a restart, a models directory deleted to free room — and an engine whose models are
-    not files under its models_path — start as they are (D296)."""
+    not files under its models_path — start as they are (D298)."""
     from gpm_agent.container_engine import ContainerFacts
     from gpm_agent.models import ModelWork
     from test_agent_container import IMAGE, FakeDocker
@@ -552,7 +552,7 @@ async def test_a_restart_is_never_refused_for_where_an_engines_models_are(tmp_pa
 
 
 def test_an_agent_of_one_engine_made_one_of_several_is_refused_where_its_store_was_elsewhere(tmp_path):
-    """The case the check is for, whether the agent of one engine wrote where (since 0.56) or ran
+    """The case the check is for, whether the agent of one engine wrote where (since 0.57) or ran
     before that and its file was carried over."""
     old_store = tmp_path / "onnx-models"
     one = Settings(key_hash=fingerprint(AGENT_KEY), engine="onnx", engine_url="http://127.0.0.1:8190",
@@ -564,7 +564,7 @@ def test_an_agent_of_one_engine_made_one_of_several_is_refused_where_its_store_w
         return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
                           engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
 
-    # An agent from before 0.56: its one file, carried into its engine's as it was.
+    # An agent from before 0.57: its one file, carried into its engine's as it was.
     (tmp_path / "agent.state.json").write_text('{"pinned_by_agent": [], "fetched_by_agent": ["build-a"]}')
     alone = start(one)
     assert "models_path" not in json.loads((tmp_path / "agent.state.onnx.json").read_text())
@@ -621,7 +621,7 @@ def test_settings_of_several_engines_never_guess_whose_the_old_state_file_is(tmp
     old.write_bytes(OLD_STATE)
     create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
     assert not old.exists()
-    # Where its models are kept now is written into the file from before (D296).
+    # Where its models are kept now is written into the file from before (D298).
     assert json.loads((tmp_path / "agent.state.ollama.json").read_text())["models_path"] == OLLAMA_STORE
 
 

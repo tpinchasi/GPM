@@ -224,12 +224,14 @@ by the pool), a container build (D180) receives them as sent. A picture is never
 a form as OpenAI's own client sends it — and optionally `input_reference` (one PNG, JPEG or WebP
 picture of at most 4 MB to bring to life: a form's file or a `data:` address, never a link), `seed`,
 `negative_prompt`, `steps` and `guidance`. What it does not name is the pool's default
-(`videos.default_seconds`, `videos.default_size`); a clip is asked at `videos.fps` frames a second.
+(`videos.default_seconds`, `videos.default_size`); a clip is asked at the frame rate its model's
+catalog entry states (`fps`, D296) — or the build's, where `model` names a build's tag — else at
+`videos.fps` frames a second — `seconds` × that rate frames, within `videos.max_frames`.
 Everything is read and bounded before the job is written: a field no engine takes is `400
 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
 letters, digits and `_.-` counted there, not named); a length,
 size or frame count past the pool's is `400 invalid_field`. A picture goes only to a build that takes
-one to start a clip from: a text-to-video build may (D262, D282), and the host's agent says which do;
+one to start a clip from: a text-to-video build may (D262, D282, D297), and the host's agent says which do;
 where no ready machine's build of the model takes one, and no machine the pool could rent would, the
 job is `400 input_not_accepted`. Such a build resizes the picture to exactly the clip's `size`, so an
 app asks a size of the picture's own shape. **Reference pictures** (D284; an optional addition — the
@@ -245,7 +247,11 @@ build that draws from reference pictures — the host's agent says which do — 
 machine's build takes is `400 input_not_accepted`, as a picture to start from is; a build that takes
 references need not take a picture to start from too. Where a host's agent says nothing of what its
 builds take (one older than gpm-agent 0.49.0), the job is sent as before and its engine refuses it,
-the job `failed` with `engine_refused`. A field the pool reads, named in another letter case, is `400
+the job `failed` with `engine_refused`. **A build distilled to draw without guidance** (D297) refuses
+a `guidance` over 1 and any `negative_prompt`, and the pool does not know which builds are distilled
+— only the machine's engine does: such a job is accepted, `202`, queued, and then `failed` with
+`engine_refused` and the engine's reason; it is not run again on another build, even where the
+model also has one drawn with guidance that would have served it. A field the pool reads, named in another letter case, is `400
 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
@@ -257,7 +263,11 @@ running them, `engine_refused`,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
-24 hours from when the job finished; then the job and its clip are gone. `DELETE /v1/videos/{id}`
+24 hours from when the job finished; then the job and its clip are gone. **A clip has sound where its
+model makes it** (D297; an addition — the contract version is unchanged): a second stream in the same
+file — AAC in an MP4, Opus in a WebM — cut to its frames' length, never longer; a clip from a model
+that makes none has no sound stream, as before. Nothing in the job says which — OpenAI's video object
+has no such field — so an app that cares reads the clip's own streams. `DELETE /v1/videos/{id}`
 removes a job whatever its state — a running one is stopped, its machine's engine between steps —
 and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request

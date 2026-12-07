@@ -98,7 +98,7 @@ class ModelWork:
         self.engine, self.client = engine, client
         #: Where this engine's models are kept, as its settings say it: written into the state file
         #: with what it holds, so a later start can tell an engine whose models were kept elsewhere
-        #: (`engine_state.refuse_a_moved_store`, D296).
+        #: (`engine_state.refuse_a_moved_store`, D298).
         self.models_path = models_path
         #: Held through each pull, from its look at the disk floor to its end: the machine's, shared
         #: by every engine this agent runs, so one pull runs at a time on the machine and each finds

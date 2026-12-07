@@ -568,7 +568,7 @@ def create_app(
         engine_state.refuse_a_moved_store(state_path, settings)
         if len(names) > 1:
             # Where each engine's models are kept now, in a file that does not say it yet — one
-            # carried over or renamed from before — so the next start reads it, not the disk (D296).
+            # carried over or renamed from before — so the next start reads it, not the disk (D298).
             for name in names:
                 engine_state.note_where(engine_state.path_for(state_path, name), settings.for_engine(name).models_path)
 

@@ -91,7 +91,7 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
 
 
 #: The key of an engine's state file naming the `models_path` it was written under, as the settings
-#: said it (D296): `models.ModelWork` writes it with what the file holds, and `note_where` into a
+#: said it (D298): `models.ModelWork` writes it with what the file holds, and `note_where` into a
 #: file from before that lacks it.
 WHERE = "models_path"
 
