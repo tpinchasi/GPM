@@ -550,7 +550,10 @@ model set. **Parked hosts are tried first** (§8).
    and N GB is required*.
    Card memory is one card holding every build at once, each at its figure — measured on
    `linux-x86_64-cuda` at its commit (D2aa), else its stated `memory_in_turns_gb`, else D207's
-   estimate — plus the 1 GB its agent keeps on a card, with no share held back; disk adds 13 GB
+   estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build with none of those
+   figures and no size leaves the card unsized: nothing is rented for it, and the refusal and the
+   plan (`cannot_size`) say *the card for X cannot be sized: …*, before any market is asked, until
+   one is known; disk adds 13 GB
    for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed

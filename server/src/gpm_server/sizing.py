@@ -72,6 +72,10 @@ class Needs:
     #: How many cards each copy of the models spans (D114): the machine needs at least this
     #: many, in whole groups of it.
     cards_per_copy: int = 1
+    #: Models whose card memory nothing tells — no measurement, no stated figure, no size — where
+    #: the machine must be sized by the one card its server runs on (D2cc): nothing is rented for
+    #: them until one is known. Always empty under D111's own rule, which rents and measures.
+    unsized: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {
@@ -80,6 +84,7 @@ class Needs:
             "weights_gb": self.weights_gb,
             "unknown": list(self.unknown),
             "cards_per_copy": self.cards_per_copy,
+            "unsized": list(self.unsized),
         }
 
 
@@ -149,8 +154,12 @@ def pytorch_needs_for(sizes: Mapping[str, Optional[float]],
     # The environment and the headroom whatever is known of the weights: the agent installs it on
     # every machine rented for these builds.
     disk = math.ceil(weights * DISK_OVERHEAD + DISK_HEADROOM_GB + PYTORCH_ENVIRONMENT_GB) if sizes else 0
+    # A build with no figure at all cannot size the one card it must fit on: the machine is not
+    # rented until one is known — never sized as if it took nothing, for its agent to refuse after
+    # the machine bills.
+    unsized = sorted(model for model in sizes if model not in figures)
     return Needs(card_memory_gb=float(card), disk_gb=float(disk), weights_gb=round(weights, 3),
-                 unknown=unknown, cards_per_copy=1)
+                 unknown=unknown, cards_per_copy=1, unsized=unsized)
 
 
 def clip_memory_gb(width: int, height: int, frames: int) -> float:

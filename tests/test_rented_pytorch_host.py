@@ -230,6 +230,42 @@ async def test_the_machine_rented_is_the_one_that_can_run_it_and_placed_at_cuda_
     assert spec.disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
 
 
+async def test_a_build_nothing_sizes_rents_nothing_and_says_why(make_fleet):
+    """No figure measured on the platform rented, none stated, no size: a card sized as if it took
+    nothing would be any card, refused by the agent once it bills. The pool stays paused and says why,
+    without asking the market."""
+    unsized = {k: v for k, v in DRAWER.items() if k != "size_gb"}
+    fleet = make_fleet(config(unsized), [card("good")])
+    assert fleet.needs_of(["drawing"]).unsized == ["drawing"]
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    reasons: list[str] = []
+    assert await fleet.rent_one(lease, reasons) is None
+    assert reasons == [fleet.last_refusal]
+    assert fleet.last_refusal.startswith("the card for drawing cannot be sized: no figure measured on "
+                                         "linux-x86_64-cuda, no `memory_in_turns_gb` and no `size_gb`")
+    assert fleet.provider.instances == {} and not [c for c in fleet.provider.calls if "search" in c]
+    step = next(s for s in await fleet.plan(0) if s["step"] == "acquire")
+    assert step["would_rent"] is False and step["cannot_size"] == fleet.last_refusal, "the plan says so too"
+    # Held on a Mac, its files' size is known — the same everywhere — and sizes the card by the
+    # estimate; the Mac's own figure never does.
+    measure(fleet.leases.db, 30 * 10**9, MAC)
+    needs = fleet.needs_of(["drawing"])
+    assert needs.unsized == [] and needs.card_memory_gb == math.ceil(memory_estimate_bytes(10e9) / 1e9 + 1)
+    host = await fleet.rent_one(lease, [])
+    assert host is not None and host.offer.offer_id == "good"
+
+
+def test_a_build_with_a_size_or_a_stated_figure_is_sized_and_other_engines_never_wait():
+    assert pytorch_needs_for({"a": 10.0}).unsized == []
+    assert pytorch_needs_for({"a": None}, in_turns={"a": 20.0}).unsized == []
+    assert pytorch_needs_for({"a": None}, measured={"a": 12.0}).unsized == []
+    assert pytorch_needs_for({"a": None, "b": 10.0}).unsized == ["a"]
+    from gpm_server.sizing import needs_for
+
+    assert needs_for({"a": None}).unsized == [], "vLLM's and Ollama's machines are rented and measured"
+
+
 # --- sizing by the platform rented ---
 
 

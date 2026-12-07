@@ -1649,6 +1649,18 @@ class Fleet:
                                      in_turns)
         return needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
 
+    def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                        cards_per_copy: int = 1) -> Optional[str]:
+        """Why no machine is rented for these builds, where one of them has no figure at all to size
+        the one card its engine's server runs on (D2cc) — or None. A card sized as if that build took
+        nothing would be refused by its agent once the machine bills."""
+        unsized = self.needs_of(models, builds, cards_per_copy).unsized
+        if not unsized:
+            return None
+        return (f"the card for {', '.join(unsized)} cannot be sized: no figure measured on {RENTED_PLATFORM}, no "
+                "`memory_in_turns_gb` and no `size_gb` in the catalog — nothing is rented for "
+                f"{'it' if len(unsized) == 1 else 'them'} until one is known")
+
     def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
         """What each build was measured to take loaded on a machine of the platform rented (D2aa), in
         GB, by its commit — the figure its agent is then sent (`with_memory_figures`), so a machine is
@@ -2544,15 +2556,21 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
+        # A next machine whose card cannot be sized is not rented, and its market not asked (D2cc).
+        unsized = (self.unsized_refusal(self.models_for_new_host(), self.builds_for_new_host(),
+                                        self.cards_per_copy_for_new_host)
+                   if decision.rent and refusal is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
-            "would_rent": bool(decision.rent and refusal is None),
+            "would_rent": bool(decision.rent and refusal is None and unsized is None),
             "reasons": decision.reasons,
         }
         if refusal:
             step["refused_by_caps"] = refusal
-        if decision.rent and refusal is None and lease is not None:
+        if unsized:
+            step["cannot_size"] = unsized
+        if decision.rent and refusal is None and unsized is None and lease is not None:
             policy = self.next_host_policy()
             offers = await self._offers(policy)
             ranked, rejected = rank_offers(
@@ -4923,6 +4941,12 @@ class Fleet:
             else:
                 for_this_host, builds = self.models_for_new_host(), {}
             cards_per_copy = self.rented.cards_per_copy(profile)
+        unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
+        if unsized is not None:
+            # Stay paused, before any market is asked (D2cc): no card size to search for.
+            self.last_refusal = unsized
+            reasons.append(unsized)
+            return None
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
             policy = policy.model_copy(
