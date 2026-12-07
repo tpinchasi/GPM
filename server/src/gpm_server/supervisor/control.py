@@ -790,7 +790,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             memory = engine.get("memory") if isinstance(engine.get("memory"), dict) else {}
             allows = view.facts.get("allows") if isinstance(view.facts.get("allows"), dict) else {}
             found[host.host_id] = MachineNow(
-                # The platform found before, where its answer now names none (D289).
+                # The platform found before with it, where its answer does not say that one is gone
+                # (D289, D302).
                 capabilities=agents.platform_of(view, host.platform_found),
                 on_disk=frozenset(m["tag"] for m in engine.get("models_on_disk", [])),
                 free_disk_bytes=(view.facts.get("disk") or {}).get("free_bytes"),

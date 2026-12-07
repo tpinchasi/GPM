@@ -248,6 +248,62 @@ def _cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callable[[s
     )
 
 
+def _amd_cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callable[[str], Optional[str]]) -> bool:
+    """On Linux, is an AMD card or its driver there — a card of AMD's on the PCI bus that no other
+    driver holds; the kernel's `amdgpu` module loaded; or one of AMD's own tools on the PATH —
+    while this look read no AMD card (D302)? The card on the bus is what tells a driver being
+    loaded again, or one that would not load, from a card taken out: a module is gone in both."""
+    if probes.system() != "Linux":
+        return False
+    if any(card.get("kind") == "rocm" for card in machine.get("accelerators") or []):
+        return False
+    return (facts_module.amd_card_on_bus(probes) or facts_module.amd_driver_loaded(probes)
+            or which("amd-smi") is not None or which("rocm-smi") is not None)
+
+
+def _unread_by_kind(
+    probes: Probes, machine: Mapping[str, Any], works: Sequence[Any], which: Callable[[str], Optional[str]],
+) -> dict[str, Optional[bool]]:
+    """For each kind of card whose driver this agent tells from none — NVIDIA's and AMD's, on
+    Linux; none anywhere else — whether that driver is here while its cards, which this agent has
+    read on this machine before, could not be read by this look (D289 (7), D302):
+
+    - true: the driver is here, this look read no card of it, and this agent has read one here
+      before — a fault;
+    - false: this look read its cards, or its driver is not here — after cards read before, the
+      driver removed, and the one answer the pool takes for "none";
+    - None: the driver is here, this look read no card of it, and this agent never has. That may
+      be a driver installed on a machine with no card, or cards an agent from before this record
+      read and this one cannot: not told apart, so never said as the driver gone.
+
+    The cards are the machine's, not an engine's: a kind is read before where this look read it or
+    any engine's state file says so (`works`, each engine's `ModelWork`), and is then written in
+    every engine's file — at every look, not only one that reads a card. So an engine added to the
+    agent later, even while its cards cannot be read, or one whose file was carried over from an
+    agent of one engine, does not make the machine forget its cards, nor does taking out the
+    engine that first read them."""
+    kinds = {card.get("kind") for card in machine.get("accelerators") or [] if isinstance(card, dict)}
+    nvidia_read = "cuda" in kinds or any(work.cards_read for work in works)
+    amd_read = "rocm" in kinds or any(work.amd_cards_read for work in works)
+    for work in works:
+        if nvidia_read:
+            work.note_cards_read()
+        if amd_read:
+            work.note_amd_cards_read()
+    if probes.system() != "Linux":
+        return {}
+
+    def unread(kind: str, read_before: bool, here_and_unread: bool) -> Optional[bool]:
+        if kind in kinds or not here_and_unread:
+            return False
+        return True if read_before else None
+
+    return {
+        "cuda": unread("cuda", nvidia_read, _cards_unread(probes, machine, which)),
+        "rocm": unread("rocm", amd_read, _amd_cards_unread(probes, machine, which)),
+    }
+
+
 def _patient(probes: Probes) -> Probes:
     """The same probes, given `PATIENT_PROBE_S` in all for the commands they run — or a test's own
     probes as they are, which run nothing."""
@@ -652,19 +708,24 @@ def create_app(
         """The machine's part of the facts, whatever engines it runs."""
         found = facts_module.machine(probes)
         works = [unit.work for unit in units.values() if unit.work is not None]
-        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in found.get("accelerators") or [])
-        if cards_read:
-            for work in works:
-                work.note_cards_read()
+        unread = _unread_by_kind(probes, found, works, shutil.which)
+        if any(unread.values()) and found.get("capabilities"):
+            # Cards of one make read while another make's could not be (D302): what this look did
+            # read is not said as all the machine has — the pool would take the rest for gone.
+            found["capabilities"] = None
         return {
             **found,
-            # An NVIDIA driver here whose cards this agent has read before and this look could not
-            # (D289 (7)): "none" in `capabilities` is then a fault, not a machine with no card, and
-            # the pool does not narrow this machine's set on it — the builds that need the cards
-            # would be dropped and deleted. A driver whose cards were never read here (installed on
-            # a machine without one) is not flagged: that machine is given the builds without a card.
-            "cards_unread": (not cards_read and any(work.cards_read for work in works)
-                             and _cards_unread(probes, found, shutil.which)),
+            # An NVIDIA or AMD driver here whose cards this agent has read before and this look
+            # could not (D289 (7), D302): "none" in `capabilities` is then a fault, not a machine
+            # with no card, and the pool does not narrow this machine's set on it — the builds that
+            # need the cards would be dropped and deleted. A driver whose cards were never read here
+            # (installed on a machine without one) is not flagged: that machine is given the builds
+            # without a card. By kind too (`_unread_by_kind`): false only where that kind's cards
+            # were read or its driver is not here, null for such a driver never read from — which
+            # the pool does not take for a driver removed. The machine's, said once for every
+            # engine it runs.
+            "cards_unread": any(unread.values()),
+            "cards_unread_by_kind": unread,
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),

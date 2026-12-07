@@ -100,7 +100,9 @@ def test_away_from_windows_there_is_no_memory_call_to_make():
     assert agent_facts._windows_memory() is None
 
 
-def test_linux_and_macos_are_asked_what_they_were_asked_before():
+def test_linux_and_macos_are_asked_about_nvidias_cards_as_before():
+    """And about no other maker's by a command: an AMD card is read on Linux from the kernel's
+    files (D302), and its tools are asked only about a card those list — none, here."""
     asked = []
 
     def run(command):
@@ -109,7 +111,7 @@ def test_linux_and_macos_are_asked_what_they_were_asked_before():
 
     for system in ("Linux", "Darwin"):
         agent_facts.accelerators(agent_facts.Probes(system=lambda s=system: s, machine=lambda: "x86_64", run=run))
-    assert asked == ["nvidia-smi", "rocm-smi", "nvidia-smi", "rocm-smi"]
+    assert asked == ["nvidia-smi", "nvidia-smi"]
 
 
 def test_facts_run_their_commands_without_a_console_window_on_windows():

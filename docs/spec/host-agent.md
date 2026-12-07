@@ -49,8 +49,9 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
   §2.1): which models *it* pinned — or it would forget
   across its own restart and never release them — which models *it* fetched, the only ones it
   ever deletes without an operator's act, once the pool's set no longer names them (§4, D289),
-  and whether it has read NVIDIA cards on this machine, so a look that cannot read them is told
-  for a fault (§3, D289 (7)).
+  and whether it has read NVIDIA cards on this machine — and, apart from that, AMD cards — so a
+  look that cannot read them is told for a fault (§3, D289 (7), D302); that is the machine's,
+  written alike in every engine's file.
   A remembered pin the engine has since dropped is forgotten, not re-asserted; a fetched model
   found gone from the disk is forgotten too. Desired state lives in the pool's configuration, the
   single source of truth, and is said again every pass.
@@ -150,7 +151,8 @@ leaves the old file, or both alike; a start that finds both alike finishes by re
 The agent never writes the old file, so one found again beside its engine's, and different, was
 written since by an agent from before — rolled back to, or still running: the engine's file is made
 what both hold, every pin and fetched model either names (one the engine has since dropped, or gone
-from the disk, is forgotten as ever), then the old removed, said in the log.
+from the disk, is forgotten as ever) and each make's cards read where either read them (D302), then
+the old removed, said in the log.
 Settings that name several engines cannot say whose an old file is: such an agent refuses to start,
 saying so, until its owner renames the file to its engine's (`<settings>.state.ollama.json`) or —
 where that file is there already — starts the agent once with that engine alone, which merges the
@@ -921,7 +923,7 @@ audio extra — is given of the agent's own environment only `PATH`, `HOME`, `US
 `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `TMP`, `TEMP` and `TZ` (on Windows also `SystemRoot`,
 `SystemDrive`, `windir`, `LOCALAPPDATA`, `APPDATA`, `USERPROFILE`, `ProgramData`, `PATHEXT`,
 `COMSPEC`, `NUMBER_OF_PROCESSORS` and `PROCESSOR_ARCHITECTURE`, in any case), and the cards' own
-settings — `CUDA_*`, `NVIDIA_*`, `HIP_*`, `ROCM_*`, `HSA_*`, `GPU_*` — as the owner set them; then
+settings — `CUDA_*`, `NVIDIA_*`, `HIP_*`, `ROCM_*`, `ROCR_*`, `HSA_*`, `GPU_*` — as the owner set them; then
 what the agent writes itself: the address, the models directory and the pool's numbers. So no
 credential the agent was started with — a provider's key, a token — reaches a program it
 downloaded, and no `OLLAMA_*` setting reaches Ollama but the ones the agent writes. A proxy in the
@@ -1299,7 +1301,8 @@ part of a model on the processor is seen as on the processor only where none of 
 ## 3. What it reports — facts
 
 Read-only, cheap, no privileges: operating system and architecture; accelerators (kind, name,
-memory each, and for an NVIDIA card its compute capability and the driver's version); total and
+memory each; for an NVIDIA card its compute capability and the driver's version, for an AMD card
+what **AMD cards** below lists); total and
 available system memory; free disk where the engine keeps models; engine name, version and whether
 it answers; models on disk with sizes; models loaded. For whisper.cpp, `engine.compute` says where
 the running server computes, as it said when it started: on a card (`{gpu: true, backend:
@@ -1307,12 +1310,80 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
+**AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
+under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —
+that the agent was given is one accelerator of kind `rocm`. Nothing else decides: not a name, a
+device id, a PCI class or an amount of memory, so a data-center card, a desktop card and a
+processor's own graphics are each listed, with what the kernel says of them. A card the older
+`radeon` driver holds, or no driver, is not listed, nor a card's sound device. On Windows and macOS
+no AMD card is read.
+
+**Given**: the kernel's files say what the whole machine holds, to a container as well, while a
+program reaches a card only through the kernel's device nodes — `/dev/kfd`, the one ROCm computes
+through, shared by every card, and the card's own render node, `/dev/dri/renderD<n>` — and a
+container holds the nodes it was given. So no AMD card is listed where `/dev/kfd` is not there,
+and a card is listed only where one of its render nodes is: the entries of `/sys/class/drm` named
+`renderD<n>` whose directory lies below the card's (the nearest directory above it whose
+`subsystem` is `pci`). A card the kernel's files name no render node for is not held to one. A
+partitioned card is one PCI device and is listed once — and a container given only the render
+node of a partition after the first may list no card: those nodes are believed to lie below
+platform devices, not the card's (unverified; D302's named limit). A
+container given an NVIDIA card on a machine whose processor has AMD graphics so reports NVIDIA's
+card alone, as `nvidia-smi` in a container lists only the cards given to it.
+
+Each entry:
+
+| Field | Read from | Present |
+|---|---|---|
+| `kind` | — | always: `rocm` |
+| `name` | `amd-smi`'s `asic.market_name`; else `rocm-smi`'s `Card Series` for the card's device id and revision; else the kernel's `product_name` (some server cards carry one); else `AMD card 1002:<device id>` (`AMD card` where the id could not be read) | always |
+| `memory_bytes` | the device's `mem_info_vram_total`, in bytes | always; `null` where it could not be read |
+| `unified` | — | always: `false` |
+| `pci_address` | the device's name on the PCI bus, `0000:c1:00.0` | always |
+| `device_id` | the device's `device` file, as `0x74a1` | where read |
+| `memory_used_bytes` | the device's `mem_info_vram_used`, in bytes | where read |
+| `driver` | `/sys/module/amdgpu/version` | only where the driver's module states a version: a packaged driver does, the kernel's own does not |
+| `target` | `amd-smi`'s `asic.target_graphics_version` — the LLVM target, `gfx942`, `gfx1100` | only where `amd-smi` is installed and says one |
+
+`name`, `memory_bytes`, `unified` and `driver` mean what they mean for an NVIDIA card; an AMD card
+has no compute capability, and its `target` is never put in that field. A processor's graphics is
+listed with the memory the kernel calls its own (`unified: false`): what it may borrow of the
+machine's memory is not counted.
+
+The kernel's files are read at every facts call, with no program and no privilege, so a machine
+with none of AMD's tools — a container given a card — says the same of a card's memory. The tools
+are asked only where the kernel lists a card, and only for what it does not say: `amd-smi static
+--asic --bus --json`, each of its rows matched to a card by the row's PCI address (`bus.bdf`), and
+`rocm-smi --showproductname --csv` only for a name still missing, matched by the card's device id
+and revision together (`Card Model` and `Device Rev`, against the device's `device` and `revision`
+files: AMD sells cards of different names under one device id), found by its header — never by a
+row's place; a release that prints no revision names no card. What they said is kept while the
+machine's cards are the same: an answer that names every card and its target is not asked for
+again — neither changes while the machine runs — and what was learned of a card is not lost to a
+later asking that failed. Where a card was left without a name or a target they are asked again
+after one minute, and after twice as long each time nothing more is learned, up to an hour, and
+only the tool that may yet say what is missing — so no program is started at most looks, and a
+tool that hangs, or a card with no target to give, is not asked about every minute for ever. The
+tools run within the facts call, each under the probes' five seconds, and the pool waits four for
+the answer: a look that asks a tool slower than that is an answer the pool does not get — once,
+where the tool then answers whole. Their output is another program's: a key that is missing,
+renamed or of another shape, a value of `N/A`, an address given twice with different answers, or
+output that is not JSON or not text yields nothing for that field — never an error, never a guess
+— and what the kernel said stands.
+
+**The cards' order** is that of their PCI addresses — domain, bus, slot and function, as numbers —
+the same at every start. It is not established that ROCm numbers cards so for
+`ROCR_VISIBLE_DEVICES`, or HIP for `HIP_VISIBLE_DEVICES` (decisions, Unverified assumptions):
+nothing may choose a card for an engine by its place in this list. `pci_address` says which card
+an entry is.
+
 **The machine's, and each engine's.** `agent` says the agent's `version`, the `protocol` of this
 answer, every protocol it speaks (`protocols`: `["1","2"]` for an agent of one engine, `["2"]` for
 one of several) and its identity (`id`, §2.1; `null` until minted). In protocol 1 the machine and
 its one engine stand side by side, as they always have: `disk`, `engine`, `allows`,
 `engine_environment` and `engine_settings` beside the machine's. In protocol 2 the machine's are
-said once — the system, memory, accelerators and capabilities, `cards_unread`, `machine_id`,
+said once — the system, memory, accelerators and capabilities, `cards_unread` and
+`cards_unread_by_kind`, `machine_id`,
 `min_free_disk_bytes`, `allows.delete` — and each engine's under its name in `engines`: its
 `disk`, `engine`, `allows`, `engine_environment` and `engine_settings`, as protocol 1 says them.
 An engine whose facts cannot be read says so in its own section — `engine` as `{name, answers:
@@ -1378,10 +1449,20 @@ set does not fit this host's memory or disk, by how much.
 **An answer of "no accelerator" is not taken for a change** (D289). A machine does not lose its
 cards between two looks, but an `nvidia-smi` that fails — a driver fault, often until a reboot —
 makes the agent's facts say `capabilities: []`; taken at its word, the pool would resolve the host's
-set without the cards, and its agent would delete the builds that need them. So: where an answering
-agent names no platform, the platform it found before since the supervisor started is kept; another
-platform named is a change, and so is "none" from Linux after `cuda` alone where the agent says
-`cards_unread: false` — no NVIDIA driver left whose cards it read: the driver was removed. And
+set without the cards, and its agent would delete the builds that need them. So the pool keeps each
+platform an answering agent found since the supervisor started, beside whatever its answer names
+now, and gives one up on a single answer (D302): from Linux, where the agent says
+`cards_unread: false` — no driver left whose cards it read and cannot now — and that platform's
+driver is one the agent tells from none and does not give as there: each kind its
+`cards_unread_by_kind` gives as `false`, and `cuda` alone from an agent that says no kind (before
+D302 an AMD card was found through `rocm-smi`, whose failure such an agent does not tell from no
+card). The driver was removed. **Each platform found is judged on its own, whatever else the answer
+names**: another platform named neither takes the place of one found before nor keeps it — an
+answer that names `rocm` and gives `cuda` as `false` gives `cuda` up; one that names `rocm` and
+does not say `cuda`'s driver is gone keeps both; "none" after both makes from an agent that says no
+kind gives `cuda` up and keeps `rocm`. An answer that could not tell (`capabilities: null`) changes
+nothing, and an agent from before gpm-agent 0.50.0, or one away from Linux, says nothing that gives
+a platform up: what the pool found from it stays until the supervisor is started again. And
 `cards_unread: true` in the facts says that an NVIDIA driver is there (`nvidia-smi` on the PATH, or
 `/proc/driver/nvidia/version`) whose cards this look could not read — the test the agent makes at
 its start (D161), made on every facts call — though this agent has read NVIDIA cards on this
@@ -1389,7 +1470,59 @@ machine before (`cards_read`, remembered in its state file): a fault, not a mach
 driver installed on a machine where no card was ever read is not flagged, and that machine is given
 the builds without a card. Where its agent says so, names no platform, and no platform is known
 otherwise (typed in configuration, or found before), the pool sends that host no set until the cards
-are read (`set_held_for_cards`, once), and the plan names no deletion for it.
+are read (`set_held_for_cards`, once, naming whose cards), and the plan names no deletion for it.
+
+The same holds for AMD's cards (D302), by a flag of their own. `cards_unread_by_kind` — on Linux
+`{"cuda": …, "rocm": …}`, anywhere else `{}` — says it for each make, and `cards_unread` is true
+where either is. Each is one of three: `true`, the driver there, no card of it read by this look,
+and one read here before — the fault; `false`, its cards read by this look, or its driver not
+there — the only answer the pool takes for a driver removed; and `null`, the driver there, no
+card of it read by this look, and none ever read by this agent — a driver installed on a machine
+with no card, or, just after an upgrade, cards the agent before it read and this one cannot. The
+agent cannot tell those two apart, so it flags neither (the machine is given the builds without a
+card where the pool knows no platform for it) and the pool, where it found that platform before,
+keeps it — whether the answer names another platform beside it or none. AMD's driver is there where an AMD card or its driver is — a device of AMD's on the
+PCI bus whose `class` is a display controller's or a processing accelerator's (`0x03…`, `0x12…`)
+and which no other driver holds; or the kernel's `amdgpu` module loaded (`/sys/module/amdgpu`); or
+`amd-smi` or `rocm-smi` on the PATH; and it is unread — `true` — where this look read no AMD card
+though this agent has read one on this machine before (`amd_cards_read`, remembered apart from
+NVIDIA's). The card on the bus
+is what tells a driver being loaded again, or one that would not load after an update, from a card
+taken out: the module is gone in both. A card another driver has — one passed through to a virtual
+machine, one only the older `radeon` drives — is not counted. So "none" after an AMD card is the
+driver removed only once no such card is on the bus, the module is not loaded and neither tool is
+installed. **Where one
+make's cards are unread while another's were read, the agent says `capabilities: null`** — it
+could not tell — and still lists the cards it read: on a machine with an NVIDIA card and a
+processor's AMD graphics, an `nvidia-smi` that fails would otherwise leave `["rocm"]`, named as
+all the machine has: a supervisor started during the fault would send it the set of a machine of
+AMD alone, and one from before D302 would take the NVIDIA card for gone. This pool holds the same
+line whatever an agent names (above), since a platform it found leaves only by an answer that says
+its driver is gone: an agent from before D302 that names the make it could still read loses
+nothing — neither where it says `cards_unread: true` of NVIDIA's, nor where its `rocm-smi` fails
+beside an NVIDIA card it reads — and nor does an agent that says `null` of one make and names the
+other.
+
+An AMD card may also be left unused on purpose while it stays on the machine — a processor's own
+graphics whose driver its owner unloads, a card a container is no longer given. To the agent that
+is a driver that would not load: it says the card unread for as long as it is so, and there is no
+driver to repair and no card to take out. The way out is the operator's: the host's `capabilities`
+typed in the pool's configuration always stand, and the hold's own words say so; or the card made
+no longer this driver's — bound to another driver, or turned off in the machine's firmware — with
+the module unloaded and AMD's tools removed, which the agent then says as the driver gone.
+
+**The cards are the machine's, whatever engines the agent runs** (D302). `cards_unread`,
+`cards_unread_by_kind` and the `capabilities: null` above are in the machine's part of the facts,
+said once in either protocol and the same for every engine. What the agent has read before —
+`cards_read`, `amd_cards_read` — has no file of the machine's to be kept in, so it is written in
+every engine's state file (§2.1), at every look, where that look read a card of the make or any
+engine's file says one was read, and is true where any engine's file says so: an engine added to
+the agent later — even while the cards cannot be read — takes the note at the agent's next look,
+and an engine taken out of it, the one that first read them included, does not make the machine
+forget its cards (an agent whose engines are all changed at once starts with none read, as one
+newly installed does). An older single state file
+carried into its engine's takes both with it as written, and two files merged keep each where
+either says it.
 
 A capability typed in configuration that the facts contradict is an error shown in plan, not a
 silent override in either direction.
