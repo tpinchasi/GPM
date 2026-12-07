@@ -122,9 +122,9 @@ machine the pool rents bill longer before it serves, and a file sent meanwhile w
 retries. So that no stalled transfer holds a turn — or a half-written file — for ever, on any agent
 each ends as a failure once it has moved no further for five minutes: no byte of a file from the
 hub, of one the pool sends, of an installer's own download (pip, fetching a locked set's wheels,
-gives up sooner on its own); for Ollama's pull, no more bytes and no new step — Ollama sends the
-same line every 60 ms while its download does not move, and tries a stalled part again for as long
-as it takes. Once every byte is there, Ollama reads the whole model back to check its digest,
+gives up sooner on its own); for Ollama's pull, no answer to it at all, or no more bytes and no new
+step — Ollama sends the same line every 60 ms while its download does not move, and tries a stalled
+part again for as long as it takes. Once every byte is there, Ollama reads the whole model back to check its digest,
 saying nothing until it is done: that step has 30 seconds more for each gigabyte of the model, so
 only a disk that has stopped answering outlasts it (stopped then, the check goes on in Ollama, which
 may keep the model as one this agent never recorded fetching). What arrived of a file from the hub
@@ -167,8 +167,10 @@ would be installed again. So an agent refuses to start where an engine names no 
 state file holds models it pinned or fetched, and those were kept in another directory — until its
 owner writes the old directory under its name, or the new one, to start afresh. Where they were
 kept, the state file says: the agent writes the `models_path` it keeps them under with what the file
-holds, and, on an agent of several engines, into a file that does not say it yet as it starts. So a
-restart, a reboot or a models directory deleted to free room is never refused. A file from before
+holds, and again as it starts, so the file names the directory its settings give now — that of an
+agent of one engine whose owner moved its models included. Two names of one directory are one, as
+the system finds them: through a link, or in another case where names ignore it (macOS, Windows). So
+a restart, a reboot or a models directory deleted to free room is never refused. A file from before
 that — carried over from an agent of one engine, or renamed by its owner — is refused only where the
 directory it would now be given is not there, nor Ollama's own store. An engine whose models are not
 files under its `models_path` — `container`, whose builds are images in Docker's own store — is never
