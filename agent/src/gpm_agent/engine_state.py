@@ -1,7 +1,7 @@
 """Each engine's own state file, and today's carried into it (D214 (5)).
 
 What the agent keeps of its own doing — the pins it set, the models it fetched, whether it has read
-NVIDIA cards here (`models.ModelWork`) — is kept per engine, beside the settings, in
+NVIDIA cards here, and AMD cards (`models.ModelWork`) — is kept per engine, beside the settings, in
 `<settings>.state.<engine>.json`. An agent from before kept one file, `<settings>.state.json`, for
 its one engine. On the first start of this agent that file is carried into its engine's, so no pin
 is forgotten and no model it fetched is taken for someone else's:
@@ -184,7 +184,7 @@ def _same_place(one: str, other: str) -> bool:
 
 def merged(held: bytes, old: bytes) -> bytes:
     """What two state files of one engine hold together, in the file's own shape: every pin and every
-    fetched model either names, and the cards read if either read them. A file that is not JSON, or
+    fetched model either names, and each make's cards read if either read them. A file that is not JSON, or
     not of that shape, holds nothing — as `models.ModelWork` reads it, which also drops a name that is
     not a tag."""
     bodies = []
@@ -202,7 +202,8 @@ def merged(held: bytes, old: bytes) -> bytes:
             if isinstance(listed, list):
                 names.update(name for name in listed if isinstance(name, str))
         both[key] = sorted(names)
-    both["cards_read"] = any(body.get("cards_read") is True for body in bodies)
+    for key in ("cards_read", "amd_cards_read"):  # NVIDIA's cards, and AMD's apart (D302)
+        both[key] = any(body.get(key) is True for body in bodies)
     where = bodies[0].get(WHERE)
     if isinstance(where, str):
         both[WHERE] = where  # the engine's own file's, kept: the old file never says it

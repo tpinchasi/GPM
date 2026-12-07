@@ -1513,6 +1513,7 @@ def test_a_program_is_given_the_names_it_needs_and_nothing_else():
     environ = {
         "PATH": "/usr/bin", "HOME": "/home/me", "LANG": "C.UTF-8", "LC_ALL": "C", "TMPDIR": "/tmp/me",
         "CUDA_VISIBLE_DEVICES": "1", "HSA_OVERRIDE_GFX_VERSION": "11.0.0", "NVIDIA_VISIBLE_DEVICES": "all",
+        "ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0",
         "VAST_API_KEY": "not-a-real-key", "SOME_SERVICE_TOKEN": "not-a-real-token", "GITHUB_TOKEN": "x",
         "HF_TOKEN": "x", "OLLAMA_ORIGINS": "*", "OLLAMA_HOST": "0.0.0.0:11434", "LD_PRELOAD": "/x.so",
         "DYLD_INSERT_LIBRARIES": "/x.dylib", "PYTHONPATH": "/p", "HTTPS_PROXY": "http://user:pass@proxy",
@@ -1521,6 +1522,7 @@ def test_a_program_is_given_the_names_it_needs_and_nothing_else():
     assert given == {
         "PATH": "/usr/bin", "HOME": "/home/me", "LANG": "C.UTF-8", "LC_ALL": "C", "TMPDIR": "/tmp/me",
         "CUDA_VISIBLE_DEVICES": "1", "HSA_OVERRIDE_GFX_VERSION": "11.0.0", "NVIDIA_VISIBLE_DEVICES": "all",
+        "ROCR_VISIBLE_DEVICES": "0", "HIP_VISIBLE_DEVICES": "0",
         "OLLAMA_HOST": "127.0.0.1:11434",
     }
     # Windows reads names in any case, and Python hands them over in capitals.

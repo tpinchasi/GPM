@@ -4,7 +4,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import gpm_agent.facts
 import pytest
+
+#: Every test sees the same machine wherever it runs: facts gathered in a test read no AMD card
+#: from this machine's own kernel files (D302), which on a Linux machine with one they otherwise
+#: would. The path names nothing — no such directory is kept in the repository, and none is made:
+#: a place that is not there reads as a machine whose kernel says nothing. Set here, as this file
+#: is imported, and not in a fixture: a test module may make its probes as it is imported, before
+#: any fixture runs. A test of AMD's cards hands the facts a tree of its own (`Probes.sysfs`).
+gpm_agent.facts.SYSFS = str(Path(__file__).parent / "fixtures" / "no-kernel-files")
 
 
 def pytest_configure(config):
