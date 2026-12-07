@@ -5,6 +5,7 @@ specifications, nothing of any account's). Everything else is shaped after its p
 document for `https://api.verda.com/v1`.
 """
 
+import dataclasses
 import json
 import pathlib
 import subprocess
@@ -194,6 +195,51 @@ async def test_an_offer_says_the_platform_its_cards_run_by_its_instance_types_ma
     for row, platform in ((other, "rocm"), (unsaid, None)):
         (offer, *_) = await provider(Api(**{"GET /v1/instance-types": [row]})).search_offers(SPOT)
         assert offer.accelerator == platform
+
+
+def test_every_type_with_cards_in_the_recorded_catalog_says_nvidia():
+    """D303 refuses an offer that does not say who made its cards, for every engine. Pinned to the
+    recorded catalog, so that refusal loses no machine rented before it: each of its six types with
+    cards names NVIDIA and reads as `cuda`; the one AMD row is a processor's, with no card."""
+    from gpm_server.providers.base import accelerator_of
+
+    with_cards = [t for t in TYPES if int((t.get("gpu") or {}).get("number_of_gpus") or 0) > 0]
+    assert sorted(t["instance_type"] for t in with_cards) == [
+        "1A6000.10V", "1H100.80S.30V", "1L40S.20V", "2A6000.20V", "2H100.80S.80V", "2L40S.40V"]
+    assert {accelerator_of(t.get("manufacturer")) for t in with_cards} == {"cuda"}
+    (without,) = [t for t in TYPES if t not in with_cards]
+    assert (without["instance_type"], without["manufacturer"]) == ("CPU-TURIN.4V.16G", "AMD")
+
+
+async def test_a_search_for_cuda_loses_no_machine_with_cards_and_never_offers_the_processor_type():
+    """Every type of the recorded catalog in stock, searched with no maker asked and then for
+    `cuda` (D303): the same offers, each saying `cuda`; nothing for `rocm`; the CPU type in neither."""
+    everywhere = [{"location_code": "FIN-01", "availabilities": [t["instance_type"] for t in TYPES]}]
+    api = Api(**{"GET /v1/instance-availability": everywhere})
+    every = await provider(api).search_offers(SPOT)
+    assert len(every) == 6 and {o.accelerator for o in every} == {"cuda"}
+    assert not any("CPU-TURIN" in o.machine_id for o in every)
+    cuda = await provider(api).search_offers(dataclasses.replace(SPOT, accelerators=("cuda",)))
+    assert [o.offer_id for o in cuda] == [o.offer_id for o in every]
+    assert await provider(api).search_offers(dataclasses.replace(SPOT, accelerators=("rocm",))) == []
+
+
+async def test_a_type_of_another_makers_cards_or_of_none_said_is_not_offered_to_a_search_for_a_platform():
+    nvidia = next(t for t in TYPES if t["instance_type"] == "1H100.80S.30V")
+    other = {**nvidia, "manufacturer": "AMD"}
+    unsaid = {k: v for k, v in nvidia.items() if k != "manufacturer"}
+    for row in (other, unsaid):
+        api = Api(**{"GET /v1/instance-types": [row]})
+        assert await provider(api).search_offers(dataclasses.replace(SPOT, accelerators=("cuda",))) == []
+    (amd,) = await provider(Api(**{"GET /v1/instance-types": [other]})).search_offers(
+        dataclasses.replace(SPOT, accelerators=("rocm",)))
+    assert amd.accelerator == "rocm"
+
+
+async def test_a_search_no_cards_platform_could_pass_asks_nothing():
+    api = Api()
+    assert await provider(api).search_offers(dataclasses.replace(SPOT, accelerators=())) == []
+    assert api.seen == []
 
 
 async def test_the_pools_filters_are_applied():

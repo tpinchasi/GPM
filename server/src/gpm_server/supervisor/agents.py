@@ -13,16 +13,16 @@ from typing import Any, Iterable, Optional
 
 import httpx
 
-from ..config import AgentConfig
+#: The capabilities a machine's hardware decides (`config.PLATFORM_CAPABILITIES`, one list for a
+#: configured host's agent and a rented host's offer, D303). Anything else in a host's list (a
+#: precision a card supports, say) is the operator's statement, and the agent has no opinion on it.
+from ..config import PLATFORM_CAPABILITIES, AgentConfig
 from ..engines import INPUTS
 from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound, well_formed
 
 PROTOCOL = "1"
 #: Short on purpose: an agent that does not answer must not stretch the control pass.
 _TIMEOUT = httpx.Timeout(connect=2.0, read=4.0, write=4.0, pool=2.0)
-#: The capabilities a machine's hardware decides. Anything else in a host's list (a precision
-#: a card supports, say) is the operator's statement, and the agent has no opinion on it.
-PLATFORM_CAPABILITIES = frozenset({"apple-silicon", "cuda", "rocm"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -473,30 +473,67 @@ def model_not_ready_words(models: Optional[dict[str, Any]], tag: str, *, on_disk
 
 
 def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozenset()) -> Optional[frozenset[str]]:
-    """The platform an answering agent's machine has: what it found now — or, where it now names
-    none, the one it found before (`found_before`), since a machine does not lose its cards between
-    two looks; an `nvidia-smi` that fails during a driver fault says "none" for as long as the fault
-    lasts, and taking that for a change would narrow the host's set and have its agent delete the
-    builds that need the cards (D289). None where the agent is silent or could not tell.
+    """The platform an answering agent's machine has: what it found now, and with it each platform
+    it found before (`found_before`) that its answer does not say is gone — a machine does not
+    lose its cards between two looks; an `nvidia-smi` that fails during a driver fault leaves its
+    cards out for as long as the fault lasts, and taking that for a change would narrow the host's
+    set and have its agent delete the builds that need the cards (D289). None where the agent is
+    silent, and what was found before where it could not tell.
 
-    One answer of "none" is taken at its word: from Linux, after `cuda` alone, where the agent says
-    in so many words that no NVIDIA driver is left whose cards it read (`cards_unread: false`,
-    gpm-agent 0.50.0) — the driver was removed. A failed `nvidia-smi` with the driver still there
-    says `true`, and an older agent says neither."""
+    Each platform found before is judged on its own, whatever else the answer names (D302). One
+    not named now is given up on one answer only: from Linux, where the agent says in so many
+    words that no driver is left whose cards it read and cannot now (`cards_unread: false`,
+    gpm-agent 0.50.0), and that platform's driver is one the agent tells from none and does not
+    give as there (`_drivers_not_here`) — the driver was removed. Any other answer keeps it: a
+    failed `nvidia-smi` with the driver still there says `true`; an agent that never noted the
+    card says `null` of its make, beside whatever else it names; an agent from before D302 whose
+    `rocm-smi` fails does not tell that from no card; and an older agent still says nothing of
+    the kind."""
     derived = view.derived_capabilities if view else None
-    if not derived and found_before and view is not None and view.reachable:
-        facts = view.facts or {}
-        driver_gone = (derived == frozenset() and found_before == {"cuda"} and facts.get("os") == "Linux"
-                       and facts.get("cards_unread") is False)
-        return derived if driver_gone else found_before
-    return derived
+    if not found_before or view is None or not view.reachable:
+        return derived
+    if derived is None:
+        return found_before
+    facts = view.facts or {}
+    gone: frozenset[str] = frozenset()
+    if facts.get("os") == "Linux" and facts.get("cards_unread") is False:
+        gone = _drivers_not_here(facts)
+    return derived | (found_before - gone)
+
+
+#: Whose cards each platform's are, as an operator knows them.
+CARD_MAKERS = {"cuda": "NVIDIA", "rocm": "AMD"}
+
+
+def _drivers_not_here(facts: dict[str, Any]) -> frozenset[str]:
+    """The platforms whose driver an agent's answer says is not on its machine with cards it read
+    there before: each kind its `cards_unread_by_kind` gives as false (D302: NVIDIA's and AMD's) —
+    or, from an agent that says `cards_unread` alone, NVIDIA's, the one driver such an agent tells
+    from none: its "none" after an AMD card may be a `rocm-smi` that failed. A kind given as null
+    is not one of them: its driver is there, and the agent has never read a card of it — after an
+    upgrade, cards the agent before it read and this one cannot. A kind whose cards the look read
+    is given as false too, and is among what the answer names: `platform_of` asks this only of a
+    platform the answer does not name."""
+    by_kind = facts.get("cards_unread_by_kind")
+    if isinstance(by_kind, dict):
+        return frozenset(kind for kind, unread in by_kind.items() if unread is False)
+    return frozenset({"cuda"})
 
 
 def cards_unread(view: Optional[AgentView]) -> bool:
-    """Whether an answering agent names no platform while it says it cannot read the NVIDIA cards
-    it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault, not none."""
+    """Whether an answering agent names no platform while it says it cannot read cards — NVIDIA's
+    or AMD's — it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault,
+    not none."""
     facts = view.facts if view is not None and view.reachable else None
     return bool(isinstance(facts, dict) and facts.get("cards_unread") is True and not view.derived_capabilities)
+
+
+def unread_cards_of(view: Optional[AgentView]) -> str:
+    """Whose cards an agent says it cannot read, in words: "NVIDIA", "AMD" or "NVIDIA and AMD", by
+    its `cards_unread_by_kind` — NVIDIA's from an agent that says `cards_unread` alone."""
+    by_kind = (view.facts or {}).get("cards_unread_by_kind") if view is not None else None
+    makers = [maker for kind, maker in CARD_MAKERS.items() if isinstance(by_kind, dict) and by_kind.get(kind) is True]
+    return " and ".join(makers) or "NVIDIA"
 
 
 def effective_capabilities(typed: Iterable[str], view: Optional[AgentView],

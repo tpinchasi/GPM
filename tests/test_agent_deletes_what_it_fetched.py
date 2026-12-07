@@ -846,15 +846,16 @@ def test_that_the_agent_has_read_cards_here_survives_its_restart(tmp_path):
     assert work_on(Engine(), state_path=state_file).cards_read is True
 
 
-def test_a_platform_found_is_kept_through_answers_that_name_none_but_another_platform_is_taken():
+def test_a_platform_found_is_kept_through_answers_that_name_none_and_another_platform_is_added_to_it():
     """An older agent says nothing of unread cards; a machine's own answer of "none" after "cuda" is
-    still taken for unknown. Another platform named is a change; a silent agent is as before."""
+    still taken for unknown. Another platform named is added to the one found, which only an answer
+    that says its driver is gone gives up (D302, amending D289); a silent agent is as before."""
     from gpm_server.supervisor.agents import AgentView, effective_capabilities, platform_of
 
     cuda = frozenset({"cuda"})
     said = lambda found: AgentView(True, facts={"agent": {}, "capabilities": found})  # noqa: E731
     assert platform_of(said([]), cuda) == cuda and platform_of(said(None), cuda) == cuda
-    assert platform_of(said(["rocm"]), cuda) == {"rocm"}
+    assert platform_of(said(["rocm"]), cuda) == {"cuda", "rocm"}
     assert platform_of(AgentView(False, "silent"), cuda) is None
     assert platform_of(said([])) == frozenset(), "none found before: none it is"
     assert effective_capabilities(["fp8"], said([]), cuda) == {"fp8", "cuda"}
@@ -865,7 +866,8 @@ def test_a_platform_found_is_kept_through_answers_that_name_none_but_another_pla
                                                           "cards_unread": unread})
     assert platform_of(linux([], False), cuda) == frozenset(), "the driver was removed"
     assert platform_of(linux([], True), cuda) == cuda, "a fault, not a change"
-    assert platform_of(linux([], False), frozenset({"cuda", "rocm"})) == {"cuda", "rocm"}, "not NVIDIA's alone"
+    assert platform_of(linux([], False), frozenset({"cuda", "rocm"})) == {"rocm"}, "NVIDIA's alone is said gone"
+    assert platform_of(linux(["rocm"], False), cuda) == {"rocm"}, "gone, beside another platform named"
     windows = AgentView(True, facts={"agent": {}, "os": "Windows", "capabilities": None, "cards_unread": False})
     assert platform_of(windows, cuda) == cuda, "the flag is read on Linux only"
 

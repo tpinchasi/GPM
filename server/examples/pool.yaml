@@ -131,7 +131,9 @@ rented:
   # hours and dropped by itself if hosts from it never answer (D177). Name one to pin it:
   # image: ollama/ollama:0.40.15
   workers: 2                   # per card: a two-card machine runs twice this
-  capabilities: [cuda]
+  capabilities: [cuda]         # a machine's platform is its offer's (D303): naming one here only
+                               # narrows the search to it; other labels (fp8, …) are what every
+                               # rented machine is taken to have
   ssh_key: ~/.ssh/pool_key
 
   offer_policy:                # hard filters, never relaxed unattended

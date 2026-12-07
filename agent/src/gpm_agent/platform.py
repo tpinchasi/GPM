@@ -105,7 +105,9 @@ KEPT_ON_WINDOWS = (
 #: …and every name that begins so: the locale's own settings, and the accelerators' — which cards
 #: a program may use, and how, as the machine's owner set them for the cards' runtimes. An
 #: engine's own settings (`OLLAMA_*`) are never passed on: only those the agent writes itself.
-KEPT_PREFIXES = ("LC_", "CUDA_", "NVIDIA_", "HIP_", "ROCM_", "HSA_", "GPU_")
+#: `ROCR_` is the ROCm runtime's (`ROCR_VISIBLE_DEVICES`, which AMD's documentation and Ollama's
+#: name for choosing among AMD cards on Linux, D302).
+KEPT_PREFIXES = ("LC_", "CUDA_", "NVIDIA_", "HIP_", "ROCM_", "ROCR_", "HSA_", "GPU_")
 
 
 def private_dir(path: Path, *, parents: bool = False, exist_ok: bool = False, os_name: Optional[str] = None) -> None:

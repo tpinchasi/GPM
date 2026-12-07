@@ -106,9 +106,13 @@ def test_a_settings_file_of_todays_shape_loads_as_it_did_and_is_written_back_as_
     assert json.loads(path.read_text()) == body
 
 
-async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before():
+async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before(monkeypatch):
     """The facts gpm-agent 0.55.0 gave for an Ollama over the fake engine, frozen: the same now,
-    with `protocols` and `id` beside `protocol` (D214 (4))."""
+    with `protocols` and `id` beside `protocol` (D214 (4)), and `cards_unread_by_kind` beside
+    `cards_unread` (D302)."""
+    # The machine of the answer has no card maker's tool on its PATH, whatever this one has: a
+    # driver there with no card read is said of each kind (D302).
+    monkeypatch.setattr(agent_app.shutil, "which", lambda *_, **__: None)
     fake = FakeOllama(resident={"m1"}, available={"m2"})
     app = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
                      engine_transport=httpx.ASGITransport(app=fake.app))
@@ -120,6 +124,7 @@ async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before():
                "switch_bound_s": unset, "wanted": unset, "working": unset}
     assert body == {
         "accelerators": [], "arch": "x86_64", "capabilities": [], "cards_unread": False, "os": "Linux",
+        "cards_unread_by_kind": {"cuda": False, "rocm": False},
         "agent": {"protocol": "1", "version": gpm_agent.__version__, "protocols": ["1", "2"], "id": None},
         "allows": {"delete": True, "engine_settings": False, "restart": False},
         "disk": {"free_bytes": 100000000000, "path": "~/.ollama/models", "total_bytes": 500000000000},
@@ -552,7 +557,7 @@ async def test_a_restart_is_never_refused_for_where_an_engines_models_are(tmp_pa
     onnx.work._remember()
     said = json.loads((tmp_path / "agent.state.onnx.json").read_text())
     assert said == {"pinned_by_agent": [], "fetched_by_agent": ["build-a"], "cards_read": False,
-                    "models_path": str(tmp_path / "models" / "onnx")}
+                    "amd_cards_read": False, "models_path": str(tmp_path / "models" / "onnx")}
     # Its owner deletes the directory to free room: the restart is taken, and the builds fetched again there.
     Path(onnx.settings.models_path).rmdir()
     assert container_and_onnx(tmp_path).state.engines["onnx"].work.fetched_by_agent == {"build-a"}

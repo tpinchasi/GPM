@@ -1247,8 +1247,10 @@ class Supervisor:
         models_before = host.agent.models if host.agent else None
         host.agent = await agents.ask(host.agent_endpoint, transport=self._agent_transport)
         if host.agent.derived_capabilities:
-            # Kept while its answers name none (D289): see `agents.platform_of`.
-            host.platform_found = host.agent.derived_capabilities
+            # Kept while its answers name none (D289), and each platform of it kept beside what
+            # an answer names until that answer says its driver is gone (D302): see
+            # `agents.platform_of`.
+            host.platform_found = agents.platform_of(host.agent, host.platform_found) or host.platform_found
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)
         if host.agent.reachable is not was_reachable:
@@ -1439,18 +1441,28 @@ class Supervisor:
     @staticmethod
     def _held_for_cards(host: SupervisedHost) -> Optional[str]:
         """Why a host's set is not sent its agent, or None: its agent names no platform while it
-        says it cannot read the NVIDIA cards it has read on this machine before, and no platform is
-        known otherwise — not typed in its configuration, not found by its agent since this
-        supervisor started (D289 (7)). Its platform is then unknown, not "none": a set resolved
-        without the cards would drop the builds that need them, and its agent would delete them.
-        Sent again once the cards are read."""
+        says it cannot read the NVIDIA or AMD cards it has read on this machine before, and no
+        platform is known otherwise — not typed in its configuration, not found by its agent since
+        this supervisor started (D289 (7), D302). Its platform is then unknown, not "none": a set
+        resolved without the cards would drop the builds that need them, and its agent would delete
+        them. Sent again once the cards are read."""
         if (host.config.agent is None or not host.config.agent.manage_models
                 or frozenset(host.config.capabilities) & agents.PLATFORM_CAPABILITIES or host.platform_found
                 or not agents.cards_unread(host.agent)):
             return None
-        return ("its agent cannot read the NVIDIA cards it has read on this machine before, so its models are not "
+        makers = agents.unread_cards_of(host.agent)
+        amd = ""
+        if "AMD" in makers:
+            # AMD's tools on the PATH are what says its driver is installed where the module is not
+            # loaded. And an AMD card may be left unused on purpose while it stays on the machine —
+            # a processor's own graphics, a card no longer given to a container — where there is no
+            # driver to repair and no card to take out: the operator's own list is the way out.
+            amd = (" (AMD's `amd-smi` and `rocm-smi` with it); or, where an AMD card is left unused on purpose — "
+                   "a processor's graphics whose driver was unloaded, a card this agent is no longer given — "
+                   "type this host's capabilities in the configuration, which then stand")
+        return (f"its agent cannot read the {makers} cards it has read on this machine before, so its models are not "
                 "sent to it until it can — taking that for no card would drop, and its agent delete, the builds "
-                "that need them; repair the driver — or, where the card was taken out, remove the driver too")
+                f"that need them; repair the driver — or, where the card was taken out, remove the driver too{amd}")
 
     def _engine_unsettled(self, host: SupervisedHost) -> Optional[str]:
         """Why the pool cannot yet say which engine this host runs, or None when it can: an
@@ -1963,24 +1975,25 @@ class Supervisor:
         rented = self.config.rented
         if rented is not None and rented.rent_profiles:
             return frozenset(tag for models in rented.profiles_rented().values() for tag in models.values())
-        capabilities = frozenset(rented.capabilities) if rented else frozenset()
+        engine = self.config.rented_engine()
+        # As on the machine a search is for (D303): the platform its engine's machines run on.
         variants = variants_for_host(
-            self._rented_models(), self.config.catalog, capabilities, self.config.rented_engine()
+            self._rented_models(), self.config.catalog, self.config.rented_capabilities(engine), engine
         )
         return frozenset(v[0].tag for v in variants.values() if v)
 
     def _publish_rented(self) -> None:
         if self.fleet is None or self.config.rented is None:
             return
-        rented = self.config.rented
-        capabilities = frozenset(rented.capabilities)
-        by_engine: dict[str, dict] = {}
+        by_engine: dict[tuple[str, frozenset[str]], dict] = {}
 
-        def shared(engine: str) -> dict:
-            # What a shared host of this engine may be asked for (D211): each engine's own builds.
-            if engine not in by_engine:
-                by_engine[engine] = variants_for_host(self._rented_models(), self.config.catalog, capabilities, engine)
-            return by_engine[engine]
+        def shared(engine: str, capabilities: frozenset[str]) -> dict:
+            # What a shared host of this engine may be asked for (D211): each engine's own builds,
+            # resolved for a machine of this platform (D303).
+            key = (engine, capabilities)
+            if key not in by_engine:
+                by_engine[key] = variants_for_host(self._rented_models(), self.config.catalog, capabilities, engine)
+            return by_engine[key]
 
         live = set()
         for host_id, host in self.fleet.hosts.items():
@@ -1988,6 +2001,10 @@ class Supervisor:
                 continue
             live.add(host_id)
             engine = self.fleet.engine_of(host).name
+            # What this machine has (D303): `rented.capabilities`' own labels and the platform its
+            # offer said its cards run — never one typed in the configuration, so a build that
+            # requires another platform's cards is not resolved on it.
+            capabilities = self.fleet.capabilities_of(host)
             self.table.publish(
                 HostRow(
                     host_id=host_id,
@@ -1997,11 +2014,13 @@ class Supervisor:
                     dial_url=host.dial_url,
                     state=host.state if host.state in ("ready", "preparing", "draining") else "preparing",
                     workers=host.workers,
-                    capabilities=tuple(rented.capabilities),
+                    capabilities=tuple(sorted(capabilities)),
                     # A workload's host advertises its own model and nothing else; a shared host never
                     # advertises a workload's (D115, the review's finding 7).
-                    variants=self._rented_variants_of(host, shared(engine) if not host.workload else variants_for_host(
-                        list(host.builds or {}), self.config.catalog, capabilities, engine), engine),
+                    variants=self._rented_variants_of(
+                        host, shared(engine, capabilities) if not host.workload else variants_for_host(
+                            list(host.builds or {}), self.config.catalog, capabilities, engine),
+                        engine, capabilities),
                     resident=getattr(host, "resident", frozenset()),
                     # The engine this machine was rented to run (D93, D211), whatever the pool buys now.
                     engine=engine,
@@ -2019,11 +2038,16 @@ class Supervisor:
             if row.kind in RENTED_KINDS and row.host_id not in live and row.host_id not in held_back:
                 self.table.remove(row.host_id)
 
-    def _rented_variants_of(self, host: Any, variants: dict, engine: Optional[str] = None) -> dict:
+    def _rented_variants_of(self, host: Any, variants: dict, engine: Optional[str] = None,
+                            capabilities: Optional[frozenset[str]] = None) -> dict:
         """What the router may resolve each model to on this rented host: the build its profile
         named, where it was bought as one (D111) — the same model may be a different build on
-        another host — and otherwise every build the catalog offers rented hosts."""
+        another host — and otherwise every build the catalog offers rented hosts. `capabilities`:
+        the machine's own (D303); a machine of its engine's platform where none is given."""
         builds = getattr(host, "builds", None) or {}
+        runs = engine or self.config.rented_engine()
+        if capabilities is None:
+            capabilities = self.config.rented_capabilities(runs)
         published = {}
         for name, group in variants.items():
             if builds:
@@ -2031,10 +2055,8 @@ class Supervisor:
                     continue
                 group = tuple(v for v in group if v.tag == builds[name]) or tuple(
                     # A build the profile has since dropped: still what this machine holds.
-                    v for v in literal_variants_for_host(
-                        [name], self.config.catalog, frozenset(self.config.rented.capabilities),
-                        engine or self.config.rented_engine(),
-                    ).values() if v.tag == builds[name]
+                    v for v in literal_variants_for_host([name], self.config.catalog, capabilities, runs).values()
+                    if v.tag == builds[name]
                 )
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published
