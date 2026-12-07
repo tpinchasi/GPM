@@ -3345,8 +3345,12 @@ def _sized_clip(by_clip: dict[tuple[int, int], int], whole: int, pixels: int, fr
 
 
 def clip_frames_bytes(pixels: int, frames: int) -> int:
-    """What a clip's frames take in the server's own memory, beyond the GPU's (D263)."""
-    return pixels * frames * CLIP_BYTES_A_PIXEL
+    """What a clip of `frames` asked takes in the server's own memory for the frames its pipeline
+    hands back, beyond the GPU's (D263): counted at one frame more than asked, the most it hands back
+    — each pipeline on the task's list rounds the count to one more than a multiple of its VAE's
+    temporal factor from below (`frames // t * t + 1`: 80 asked, 81 made; 81 asked, 81 made). The
+    GPU's figures are kept by the count asked, each measured from what that count drew."""
+    return pixels * (frames + 1) * CLIP_BYTES_A_PIXEL
 
 
 def _sized(by_pixels: dict[int, int], whole: int, pixels: Optional[int]) -> int:

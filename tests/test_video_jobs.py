@@ -166,6 +166,17 @@ def test_a_job_for_a_model_that_states_its_frame_rate_asks_its_frames_at_it(monk
             "held to the most at its own rate: 240 frames, where the pool's 16 would ask 160"
 
 
+def test_a_job_naming_a_build_by_its_tag_asks_its_frames_at_that_builds_frame_rate(monkeypatch):
+    """A job may name the build's tag, which dispatch serves by that build: its rate, not the pool's."""
+    with clip_pool(monkeypatch, clipper={**CLIPPER, "fps": 24}, fps=16, max_frames=200) as pool:
+        ready(pool)
+        job = start(pool, model="clipper", seconds="2").json()
+        assert wait_for(pool, job["id"])["status"] == "completed"
+        path, sent = fake(pool).received[-1]
+        assert path == "/v1/predict" and sent["model"] == "clipper"
+        assert (sent["inputs"]["frames"], sent["inputs"]["fps"]) == (48, 24), "2 s at the build's 24, not the pool's 16"
+
+
 def test_what_is_kept_is_sealed_and_what_the_app_sent_is_let_go(monkeypatch):
     with clip_pool(monkeypatch) as pool:
         ready(pool)

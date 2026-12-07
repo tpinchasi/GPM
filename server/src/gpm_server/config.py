@@ -3699,10 +3699,17 @@ class PoolConfig(BaseModel):
                     f"{videos.default_seconds * fps} frames, past videos.max_frames ({videos.max_frames})")
 
     def video_fps(self, name: str) -> int:
-        """The frames a second a clip of the model `name` is asked and encoded at (D2cc): what its
-        text-to-video builds state, else the pool's `videos.fps`."""
+        """The frames a second a clip asked of `name` is asked and encoded at (D2cc): what the
+        text-to-video builds a request naming it is served by state, else the pool's `videos.fps`.
+        Those builds are found in the order dispatch resolves a name (`Dispatcher.variant_for`):
+        a catalogued name's own builds; else the one build a tag names — each build of one tag
+        declared alike under every name (`_one_build_one_declaration`), so any copy says it."""
         entry = self.catalog.get(name)
-        for variant in entry.variants if entry is not None else ():
+        if entry is not None:
+            builds: Iterable[Any] = entry.variants
+        else:
+            builds = next(([v] for e in self.catalog.values() for v in e.variants if v.tag == name), [])
+        for variant in builds:
             if variant.engine == PYTORCH_ENGINE and variant.task == TEXT_TO_VIDEO and variant.fps is not None:
                 return variant.fps
         return self.pool.videos.fps

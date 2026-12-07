@@ -484,7 +484,12 @@ whose `model_index.json` names one `unguided: true`, and the server draws each o
 guidance of 1 — its warm-up too — answers `400` to a `guidance` over 1 (`this build is distilled to
 draw without guidance`) or a `negative_prompt` before it is loaded, and measures its clips though
 they run unguided. A plan saying `unguided` of anything but a clip's build, or as anything but true,
-is the build's fault.
+is the build's fault. **The pool is not told**: `unguided` stays between the agent's plan and its
+server — the agent's report and the server's `/v1/models` say nothing of it — so the router neither
+refuses such a job when it is created nor steers it to another build of the model; a job asking a
+`guidance` over 1 or a `negative_prompt` of a distilled build is sent, refused here, and fails
+`engine_refused`, not run again (the engine's refusal the backstop, as for a picture sent to a build
+the catalog says nothing of, D143).
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of
@@ -507,7 +512,11 @@ minutes later on a slow machine.
 runs, the machine must have available, beyond the reserve and the working memory of other builds' running
 requests, what the clip takes on the GPU and what its frames take in the server's own memory — 32 bytes
 for each pixel of each frame, the most the frames take as the pipeline hands them back and as they are
-encoded, which Metal's figure does not see. What it takes on the GPU is kept by **pixels and frames**:
+encoded, which Metal's figure does not see, counted at one frame more than asked (D2dd): each pipeline
+on the task's list rounds the count asked to one more than a multiple of its VAE's temporal factor from
+below (`frames // 4 * 4 + 1`: 80 asked, 81 made), so it hands back at most one more. The clip, its
+`frames` and its sound are what it handed back. What it takes on the GPU is kept by **pixels and frames**
+— the frames asked, each size measured from what that count drew:
 a size measured, at what it took; one with no more pixels and no more frames than a size measured, the
 nearest such size's figure scaled down by pixels alone (not by frames), never below what a smaller clip
 took, never above the build's working memory or the most a clip was measured to take. **A size never

@@ -41,8 +41,11 @@ CLASSES = {"pipelines": TASK["pipelines"], **TASK["classes"]}
 
 
 def wan_frames(count: int) -> int:
-    """The frames Wan makes for a count asked: one more than a multiple of four, as its pipeline rounds."""
-    return (count - 1) // 4 * 4 + 1
+    """The frames a clip's pipeline makes for a count asked, as diffusers 0.43.0's Wan and Kandinsky 6
+    pipelines round it: to one more than a multiple of four, `count // 4 * 4 + 1` — one more than
+    asked where the count is a multiple of four (8 asked, 9 made), fewer where it is two or three past
+    one (11 asked, 9 made)."""
+    return count // 4 * 4 + 1
 
 
 class FakeWan:
@@ -821,8 +824,8 @@ def test_a_clip_is_drawn_with_the_tasks_inputs_encoded_and_reads_back_as_asked()
     assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)], "each step said as it ends, the first before it starts"
     assert set(out) == {"video", "format", "frames", "fps", "width", "height", "seed", "steps", "seconds"}
     assert (out["format"], out["frames"], out["width"], out["height"], out["fps"], out["seed"], out["steps"]) == \
-        ("mp4", 5, 96, 64, 8, 7, 3), "the frames the pipeline made (Wan rounds 8 to 5), not the count asked"
-    assert read_clip(base64.b64decode(out["video"])) == (5, 96, 64, "h264")
+        ("mp4", 9, 96, 64, 8, 7, 3), "the frames the pipeline made (Wan rounds 8 to 9), not the count asked"
+    assert read_clip(base64.b64decode(out["video"])) == (9, 96, 64, "h264")
 
 
 def test_the_clips_codec_is_one_name_and_each_named_encodes_a_clip_that_reads_back():
@@ -1058,10 +1061,10 @@ def test_a_clip_of_a_build_held_at_a_figure_stated_in_turns_is_counted_at_that_f
     """D290, at the owner's numbers: Wan 2.1 VACE 14B in turns at the 37.5 GB its entry states, the
     half it holds 35.0 GB, Metal's working set 40.2 GB, a 2 GB reserve, 42.3 GB available before it
     loads (82 % of 48 GiB). Its load fits (37.5 within 38.2 and 40.3); a clip of 832×480 of a size not
-    measured runs alone, counted at the build's working memory — 37.5 less the 35.0 it holds — and its
-    frames asked, 32 bytes a pixel a frame: 2.7 GB at 16 (1 s at 16 fps, 17 made), 3.5 GB at 80 (5 s
-    at 16 fps, 81 made), 4.0 GB at 120 (5 s at the pool's default 24); 5.3 GB is available beyond the
-    reserve."""
+    measured runs alone, counted at the build's working memory — 37.5 less the 35.0 it holds — and the
+    frames it hands back, one more than asked, 32 bytes a pixel a frame: 2.7 GB at 16 (1 s at 16 fps,
+    17 made), 3.5 GB at 80 (5 s at 16 fps, 81 made), 4.0 GB at 120 (5 s at the pool's default 24, 121
+    made); 5.3 GB is available beyond the reserve."""
     made, machine = server(available=int(42.3 * GB), reserve=2 * GB)
     machine.runtime.recommended = int(40.2 * GB)
     made.apply_plan(plan(reserve=2 * GB, vace=clip_entry("vace", need=int(37.5 * GB), size=int(35.0 * GB))))
@@ -1076,7 +1079,9 @@ def test_a_clip_of_a_build_held_at_a_figure_stated_in_turns_is_counted_at_that_f
             made.predict("vace", ask(width=832, height=480, frames=frames, steps=1), never_gone)
         counted[frames] = refused.value.figures["need_bytes"]
     assert counted == {frames: int(2.5 * GB) + pytorch_server.clip_frames_bytes(pixels, frames) for frames in counted}
-    assert [round(n / GB, 2) for n in counted.values()] == [2.70, 3.52, 4.03]
+    assert [round(n / GB, 2) for n in counted.values()] == [2.72, 3.54, 4.05]
+    assert pytorch_server.clip_frames_bytes(pixels, 16) == pixels * wan_frames(16) * 32, \
+        "the frames the pipeline hands back, 17 for 16 asked — never fewer than it makes"
     machine.free = int(42.3 * GB) - int(35.0 * GB)  # as it was once the build loaded: 5.3 GB beyond the reserve
     made_clip = made.predict("vace", ask(width=832, height=480, frames=16, steps=1), never_gone)
     assert made_clip["frames"] == wan_frames(16)
@@ -1212,9 +1217,9 @@ def test_a_clip_from_a_build_that_makes_sound_carries_it_at_its_rate_cut_to_its_
     assert pipeline.frame_rates == [8.0, 8.0] and type(pipeline.frame_rates[-1]) is float, \
         "warmed up and drawn at the clip's own rate"
     clip = base64.b64decode(out["video"])
-    assert read_clip(clip) == (5, 64, 64, "h264"), "its frames as any clip's: 8 asked, 5 made"
-    assert read_sound(clip) == ("aac", 44_100, 1, round(5 * 44_100 / 8)), \
-        "AAC at its own rate, one channel, exactly as long as its 5 frames at 8 a second"
+    assert read_clip(clip) == (9, 64, 64, "h264"), "its frames as any clip's: 8 asked, 9 made"
+    assert read_sound(clip) == ("aac", 44_100, 1, round(9 * 44_100 / 8)), \
+        "AAC at its own rate, one channel, exactly as long as the 9 frames it made at 8 a second"
     assert (out["audio_rate"], out["audio_channels"]) == (44_100, 1)
     assert set(out) == {"video", "format", "frames", "fps", "width", "height", "seed", "steps", "seconds",
                         "audio_rate", "audio_channels"}
@@ -1639,7 +1644,7 @@ def test_a_job_runs_on_the_real_server_its_steps_reach_the_job_and_its_clip_read
             assert said["status"] == "completed", said
             clip = client.get(f"/v1/videos/{job['id']}/content")
         assert clip.status_code == 200 and clip.headers["content-type"] == "video/mp4"
-        assert read_clip(clip.content) == (5, 96, 64, "h264"), "8 frames asked (1 s at 8 a second); Wan made 5"
+        assert read_clip(clip.content) == (9, 96, 64, "h264"), "8 frames asked (1 s at 8 a second); Wan made 9"
     assert any(0 < p < 100 for p in seen), f"its steps reached the job as progress: {sorted(set(seen))}"
     assert seen[-1] == 100
     call = pipeline.calls[-1]
@@ -1663,8 +1668,8 @@ def run_job(pool, **fields):
 
 
 @pytest.mark.parametrize(("stated", "asked", "made", "rate"), [
-    (12, 12, 9, 12.0),      # its entry's 12 a second, past the pool's 8: Wan makes 9 of the 12 asked
-    (None, 8, 5, 8.0),      # none stated: the pool's videos.fps, as before
+    (12, 12, 13, 12.0),     # its entry's 12 a second, past the pool's 8: Wan makes 13 for the 12 asked
+    (None, 8, 9, 8.0),      # none stated: the pool's videos.fps, as before
 ])
 def test_a_models_own_frame_rate_reaches_the_pipeline_and_the_clip_plays_at_it(monkeypatch, real_engine, stated,
                                                                                asked, made, rate):
@@ -1700,8 +1705,8 @@ def test_a_job_on_a_build_that_makes_sound_hands_the_app_a_clip_that_carries_it(
         clip = run_job(pool, seconds="1", size="96x64")
     assert machine.pipelines["/models/clipper"].frame_rates[-1] == 12.0
     frames = read_clip(clip)[0]
-    assert frames == 9 and clip_rate(clip) == 12.0, "12 asked (1 s at its 12 a second); it made 9"
-    assert read_sound(clip) == ("aac", 44_100, 1, round(9 * 44_100 / 12)), "its sound as long as its frames"
+    assert frames == 13 and clip_rate(clip) == 12.0, "12 asked (1 s at its 12 a second); it made 13"
+    assert read_sound(clip) == ("aac", 44_100, 1, round(13 * 44_100 / 12)), "its sound as long as the frames made"
 
 
 def test_a_job_deleted_while_it_runs_on_the_real_server_stops_it_between_steps(monkeypatch, real_engine):

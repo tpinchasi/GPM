@@ -840,8 +840,9 @@ catalog:
 - **`fps`** is optional (D2cc, proposed): the frames a second the build's model makes clips at, a
   whole number from 1 to 120 written as one (`true`, `24.5` or `"24"` is refused). Only on a
   `pytorch` build of `text-to-video`; elsewhere it is refused. A job for the model asks its `seconds`
-  at this rate — held to `videos.max_frames` — and its clip is encoded at it; a model that states
-  none is asked at the pool's `videos.fps`. A job's frames are counted when it is accepted, before a
+  at this rate — held to `videos.max_frames` — and its clip is encoded at it, and so does a job
+  naming the build by its tag (a catalogued name is resolved first, then a tag, as dispatch resolves
+  a name); a model that states none is asked at the pool's `videos.fps`. A job's frames are counted when it is accepted, before a
   build is chosen, so every text-to-video build of one model states the same `fps` or none does (a
   model whose builds differ is refused), two entries naming one build must state the same, and
   `videos.default_seconds` at the model's rate must be within `videos.max_frames`. It is not sent to

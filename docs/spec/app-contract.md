@@ -225,8 +225,8 @@ a form as OpenAI's own client sends it — and optionally `input_reference` (one
 picture of at most 4 MB to bring to life: a form's file or a `data:` address, never a link), `seed`,
 `negative_prompt`, `steps` and `guidance`. What it does not name is the pool's default
 (`videos.default_seconds`, `videos.default_size`); a clip is asked at the frame rate its model's
-catalog entry states (`fps`, D2cc), else at `videos.fps` frames a second — `seconds` × that rate
-frames, within `videos.max_frames`.
+catalog entry states (`fps`, D2cc) — or the build's, where `model` names a build's tag — else at
+`videos.fps` frames a second — `seconds` × that rate frames, within `videos.max_frames`.
 Everything is read and bounded before the job is written: a field no engine takes is `400
 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`, said in `X-GPM-Dropped` — a name of anything but
 letters, digits and `_.-` counted there, not named); a length,
@@ -247,7 +247,11 @@ build that draws from reference pictures — the host's agent says which do — 
 machine's build takes is `400 input_not_accepted`, as a picture to start from is; a build that takes
 references need not take a picture to start from too. Where a host's agent says nothing of what its
 builds take (one older than gpm-agent 0.49.0), the job is sent as before and its engine refuses it,
-the job `failed` with `engine_refused`. A field the pool reads, named in another letter case, is `400
+the job `failed` with `engine_refused`. **A build distilled to draw without guidance** (D2dd) refuses
+a `guidance` over 1 and any `negative_prompt`, and the pool does not know which builds are distilled
+— only the machine's engine does: such a job is accepted, `202`, queued, and then `failed` with
+`engine_refused` and the engine's reason; it is not run again on another build, even where the
+model also has one drawn with guidance that would have served it. A field the pool reads, named in another letter case, is `400
 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,

@@ -182,6 +182,23 @@ def test_a_clips_model_states_its_own_frame_rate_and_one_that_states_none_takes_
         "the agent is told nothing new: each job carries its frame rate in its inputs"
 
 
+def test_a_clip_asked_of_a_build_by_its_tag_is_at_the_frame_rate_that_build_states():
+    """A request may name a build's tag, as dispatch takes it (D143): it is served by that build,
+    so it is asked at that build's rate — never the pool's, which would play it in slow motion."""
+    loaded = clips_config({**CLIP_BUILD, "fps": 24}, videos={"fps": 16})
+    assert (loaded.video_fps("clips"), loaded.video_fps("clipper")) == (24, 24)
+    assert clips_config(CLIP_BUILD, videos={"fps": 16}).video_fps("clipper") == 16, "the build states none"
+    # A catalogued name is resolved before a tag, as dispatch resolves it.
+    shadowed = PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter"], "videos": {"fps": 16}}, "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"clips": {"variants": [{**CLIP_BUILD, "fps": 24}], "workloads_only": True},
+                    "clipper": {"variants": [{**CLIP_BUILD, "tag": "clipper-8bit", "fps": 12}], "workloads_only": True},
+                    "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+    })
+    assert (shadowed.video_fps("clipper"), shadowed.video_fps("clipper-8bit")) == (12, 12)
+
+
 @pytest.mark.parametrize(("change", "said"), [
     ({"fps": 0}, "greater than or equal to 1"),
     ({"fps": 121}, "less than or equal to 120"),
