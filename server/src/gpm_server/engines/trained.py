@@ -232,9 +232,10 @@ class PytorchEngine(TrainedModelEngine):
     list of tasks (D216): text to image first. A build is a name of the operator's choosing; its
     repositories, pinned to commits, are its `weights`.
 
-    The server runs on a configured host's machine — an Apple-silicon Mac in this release — with
-    its own memory fit check (D215); no rented machine runs it yet. It loads a build on its first
-    request where the host is `on_demand` (D39), so such a host may be."""
+    The server runs on an Apple-silicon Mac, or on Linux on one NVIDIA card (D294, D295), with its
+    own memory fit check (D215) — on a rented machine too, from a plain Python image its agent
+    installs PyTorch's locked set on (D300), sized and searched for by that card (D301). It loads a
+    build on its first request where the host is `on_demand` (D39), so such a host may be."""
 
     name: ClassVar[str] = "pytorch"
     #: A text-to-image build's pictures are asked for in OpenAI's format too, and translated to
@@ -254,9 +255,28 @@ class PytorchEngine(TrainedModelEngine):
     default_port: ClassVar[int] = 8192
     builds_on_hub: ClassVar[bool] = False
     installed_by_agent: ClassVar[bool] = True
-    #: No words to know its rented images by until it has rented images: a PyTorch base image
-    #: is also where another engine's start may install that engine.
-    image_words: ClassVar[tuple[str, ...]] = ()
+    #: A rented machine starts from a plain Python, and its agent installs PyTorch's locked CUDA set
+    #: from the package index there (D300) — CUDA's libraries come as wheels, so the image needs only
+    #: Python 3.11 to 3.14 with `venv`, on a glibc of 2.28 or later. Pinned, as every shipped image is
+    #: (D147). Known by "python", as ONNX's is: the same image serves either, and not "pytorch" — a
+    #: PyTorch base image is also where another engine's start may install that engine.
+    default_image: ClassVar[str] = "python:3.12.16-slim-bookworm"
+    image_words: ClassVar[tuple[str, ...]] = ("python",)
+    #: Its server runs on one card (D295): a machine is rented with one, sized by its own fit check —
+    #: the build's figure and a 1 GB reserve (`sizing.pytorch_needs_for`) — and searched for at the
+    #: CUDA its locked sets are built for and the compute capability they run on, the bfloat16 floor
+    #: where a build loads in bfloat16 (D301). The agent's own figures (`pytorch_sets/*.json`
+    #: `min_capability`, `cuda_runtime`; `pytorch_engine.BFLOAT16_CAPABILITY`), held equal by a test.
+    runs_on_one_card: ClassVar[bool] = True
+    min_cuda_version: ClassVar[str] = "13.0"
+    min_compute_capability: ClassVar[str] = "7.5"
+    bfloat16_compute_capability: ClassVar[str] = "8.0"
+    #: The accelerator platforms a rented machine's cards may run for its builds (D301): its Linux
+    #: sets are built for CUDA alone (D294). An engine that says none is rented on any card.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+    #: On a rented machine its agent fetches builds into the pool's models directory — the disk the
+    #: machine was sized for, a provider's kept volume where it has one — not its own default (D301).
+    fetches_into_models_dir: ClassVar[bool] = True
     build_tag: ClassVar[re.Pattern[str]] = re.compile(rf"^(?!.*\.\.)(?=.{{1,128}}$){_NAME}(?:/{_NAME})?$")
     build_tag_hint: ClassVar[str] = (
         "a name of your choosing, `my-model` or `owner/my-model`; the repositories are the build's `weights` (D216)"

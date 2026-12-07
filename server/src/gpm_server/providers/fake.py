@@ -265,6 +265,8 @@ class FakeProvider:
             and offer.reliability >= query.min_reliability
             and offer.hardware.split("x ", 1)[-1] not in query.exclude_hardware
             and offer.machine_id not in query.avoid_machines
+            and (query.max_gpus is None or offer.gpus <= query.max_gpus)
+            and (offer.ram_gb is None or offer.ram_gb >= query.min_ram_gb)
             # Two listings, as on a real marketplace: a query gets only the ones it asked for.
             and (query.interruptible if offer.interruptible else query.on_demand)
         ]
@@ -467,6 +469,9 @@ def default_offer(
         gpus=1,
         gpu_memory_gb=48.0,
         disk_gb=100.0,
+        # A fake NVIDIA card, as a provider says its maker (D301); `accelerator=None` for one that
+        # does not, or "rocm" for another maker's.
+        accelerator="cuda",
         min_bid_hourly=min_bid_hourly,
         all_in_hourly=min_bid_hourly + 0.05,
         on_demand_hourly=0.50,

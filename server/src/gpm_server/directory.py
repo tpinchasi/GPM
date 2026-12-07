@@ -17,7 +17,8 @@ the pool's own builds** (D207). For every build in the pool's model set whose si
 does not state, the supervisor reads just that build's page — one Ollama tags page, or one hub
 file listing — on its own, cached, and again weekly to see a tag pushed again. And what a host's
 engine reports a build took, on disk and loaded, is kept by digest (`build_measurements`): it is
-the size the pool goes by next time, and a new digest of the same tag is measured again.
+the size the pool goes by next time, and a new digest of the same tag is measured again. A
+`pytorch` build's figure is kept by the platform it ran on too, and sizes only that platform (D299).
 
 The supervisor refreshes; both processes read. The router serves the cached copy to apps without
 a single outbound request (D101): nothing slow reaches a process that carries inference traffic.
@@ -313,10 +314,42 @@ def _published_tags(store: "DirectoryStore") -> dict[str, dict[str, Any]]:
     return {name: tag for name, (tag, _) in found.items()}
 
 
-def _measurements(database: Database) -> dict[str, list[dict[str, Any]]]:
-    """Every measurement, by tag, newest first (D207)."""
+#: The engine whose figures are kept per platform (D299): its server runs on a Mac's unified memory
+#: and on an NVIDIA card's own, and what a build takes on one says nothing of the other.
+PER_PLATFORM_ENGINE = "pytorch"
+#: The platforms a `pytorch` figure is kept under, by the agent's facts (`os`, `arch`): the targets of
+#: the agent's locked sets — system, processor, accelerator — on which the agent runs the engine (D294).
+_PLATFORMS = {("darwin", "arm64"): "macos-aarch64-mps", ("darwin", "aarch64"): "macos-aarch64-mps",
+              ("linux", "x86_64"): "linux-x86_64-cuda", ("linux", "amd64"): "linux-x86_64-cuda",
+              ("linux", "aarch64"): "linux-aarch64-cuda", ("linux", "arm64"): "linux-aarch64-cuda"}
+#: The platform of a machine the pool rents, sized before it exists (D299): Linux on x86_64 with an
+#: NVIDIA card — what Vast's search returns unless asked for another processor, and what RunPod's
+#: GPU pods are. A Mac's figure never sizes one.
+RENTED_PLATFORM = "linux-x86_64-cuda"
+
+
+def machine_platform(facts: Any) -> Optional[str]:
+    """Where a host's `pytorch` figures are measured (D299), from its agent's facts: an Apple-silicon
+    Mac's Metal (`macos-aarch64-mps`), or Linux on x86_64 or aarch64 with an NVIDIA card
+    (`linux-x86_64-cuda`, `linux-aarch64-cuda`) — the agent runs the engine nowhere else. None where
+    the facts do not say one of those: a figure from there is not kept, and none is read for it."""
+    if not isinstance(facts, dict):
+        return None
+    system, processor = facts.get("os"), facts.get("arch")
+    if not isinstance(system, str) or not isinstance(processor, str):
+        return None
+    return _PLATFORMS.get((system.strip().lower(), processor.strip().lower()))
+
+
+def _measurements(database: Database, platform: Optional[str] = None,
+                  every_platform: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """Every measurement, by tag, newest first (D207): every engine's that is not kept per platform,
+    and a `pytorch` build's only where it was measured on `platform` (D299) — or on any, for what is
+    the same everywhere (its files' size)."""
     found: dict[str, list[dict[str, Any]]] = {}
     for row in database.query("SELECT * FROM build_measurements ORDER BY measured_at DESC"):
+        if not every_platform and row["platform"] and row["platform"] != platform:
+            continue
         found.setdefault(row["tag"], []).append(dict(row))
     return found
 
@@ -351,7 +384,7 @@ def sizer(database: Database) -> Callable[[str, str], Optional[float]]:
     store = DirectoryStore(database)
     hub = store.all(HUB)
     published = _published_tags(store)
-    measured = _measurements(database)
+    measured = _measurements(database, every_platform=True)  # a build's files are the same everywhere
 
     def size_of(model: str, tag: str) -> Optional[float]:
         found: Optional[float] = None
@@ -374,12 +407,14 @@ def sizer(database: Database) -> Callable[[str, str], Optional[float]]:
     return size_of
 
 
-def build_memory_gb(database: Database, builds: dict[str, str]) -> dict[str, Optional[float]]:
+def build_memory_gb(database: Database, builds: dict[str, str],
+                    platform: Optional[str] = None) -> dict[str, Optional[float]]:
     """What each build was seen to take loaded, by model — weights, cache and working space, as
     the engine of a host that held that very build reported it (D207) — or None where no host
-    has, or the tag has been pushed again since."""
+    has, or the tag has been pushed again since. A `pytorch` build's figure only where it was
+    measured on `platform`, the platform of the machine being sized (D299); none for no platform."""
     published = _published_tags(DirectoryStore(database))
-    measured = _measurements(database)
+    measured = _measurements(database, platform)
     found: dict[str, Optional[float]] = {}
     for model, tag in builds.items():
         shown = published.get(_full_tag(tag)) or published.get(tag)
@@ -390,25 +425,50 @@ def build_memory_gb(database: Database, builds: dict[str, str]) -> dict[str, Opt
 
 
 def build_memory_bytes(database: Database, engine: str, tag: str, digest: Optional[str],
-                       size_gb: Optional[float] = None) -> Optional[int]:
+                       size_gb: Optional[float] = None, platform: Optional[str] = None) -> Optional[int]:
     """What one build of `engine` needs loaded, in bytes, as the pool says it to the agent
-    (D215 (2)): what a host measured that very build (its digest) to take loaded; else D207's
-    estimate from its files' size — the catalog's `size_gb`, or what a host measured them to be;
-    else None, and the agent estimates from the files it fetched by the same rule. For a `pytorch`
-    build the files' stored size is not used: its agent counts them as they load in its precision
-    (D238), which a float32 file loaded in bfloat16 halves."""
+    (D215 (2)): what a host measured that very build (its digest) to take loaded — for a `pytorch`
+    build, a host of `platform`, the machine's own (D299): a Mac's figure is never an NVIDIA card's,
+    nor the reverse, and none is read for no platform; else D207's estimate from its files' size —
+    the catalog's `size_gb`, or what a host measured them to be; else None, and the agent estimates
+    from the files it fetched by the same rule. For a `pytorch` build the files' stored size is not
+    used: its agent counts them as they load in its precision (D238), which a float32 file loaded in
+    bfloat16 halves."""
     from .sizing import memory_estimate_bytes
 
     rows = database.query(
-        "SELECT disk_gb, memory_gb FROM build_measurements WHERE engine = ? AND tag IN (?, ?) AND digest = ? "
-        "ORDER BY measured_at DESC", (engine, _full_tag(tag), tag, digest or ""),
+        "SELECT disk_gb, memory_gb, platform FROM build_measurements WHERE engine = ? AND tag IN (?, ?) "
+        "AND digest = ? ORDER BY measured_at DESC", (engine, _full_tag(tag), tag, digest or ""),
     ) if digest else []
+    rows = [r for r in rows if not r["platform"] or (platform and r["platform"] == platform)]
     memory = next((r["memory_gb"] for r in rows if r["memory_gb"]), None)
     if memory:
         return round(float(memory) * 1e9)
     stored = None if engine == "pytorch" else next((r["disk_gb"] for r in rows if r["disk_gb"]), None)
     size = size_gb or stored
     return memory_estimate_bytes(float(size) * 1e9) if size else None
+
+
+def with_memory_figures(database: Database, specs: dict[str, dict[str, Any]],
+                        sizes: dict[str, Optional[float]], platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
+    """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
+    (D215 (2)): measured by its commit where a host of the same `platform` — the machine's being
+    told — has held it (D299), else D207's estimate where its size (`sizes`, by tag) is known. None
+    known, none sent: the agent estimates from its files by the same rule. For a configured host and
+    a rented one alike (D301)."""
+    for tag, said in specs.items():
+        if said.get("engine") != "pytorch":
+            continue
+        weights = said.get("weights") or []
+        revision = weights[0].get("revision") if weights and isinstance(weights[0], dict) else None
+        try:
+            figure = build_memory_bytes(database, "pytorch", tag, revision, sizes.get(tag), platform)
+        except Exception:  # noqa: BLE001 — a figure not read is one not sent; the agent estimates
+            log.exception("the memory %s needs could not be read", tag)
+            figure = None
+        if figure:
+            said["memory_bytes"] = figure
+    return specs
 
 
 def _gb(value: Any) -> Optional[float]:
@@ -426,10 +486,13 @@ def _short(engine: str, memory_gb: Optional[float], disk_gb: Optional[float]) ->
             and memory_gb < disk_gb * OLLAMA_SHORT_SHARE)
 
 
-def record_measurements(database: Database, engine: Any, host_id: Optional[str]) -> int:
+def record_measurements(database: Database, engine: Any, host_id: Optional[str],
+                        platform: Optional[str] = None) -> int:
     """Keep what a host's engine says about each build it holds (D207): its digest, its files'
     size and, where loaded, what it takes in memory and at what context. One row per build and
-    digest, written only when something in it changed. Where hosts hold the same build at
+    digest, written only when something in it changed. A `pytorch` build's row is the host's
+    `platform`'s (`machine_platform` of its facts, D299) — kept apart from another platform's, and not kept
+    at all where the platform cannot be told; every other engine's has none. Where hosts hold the same build at
     different contexts or cards, the most memory any was seen to take is kept: the figure a
     machine is sized from, and one that does not swing between hosts on every pass. Only the
     engine's own figure is kept (D288) — never the one an agent counted a model at instead, a Mac
@@ -442,6 +505,9 @@ def record_measurements(database: Database, engine: Any, host_id: Optional[str])
     if not isinstance(engine, dict) or not engine.get("answers"):
         return 0
     name = str(engine.get("name") or "")
+    if name == PER_PLATFORM_ENGINE and not platform:
+        return 0  # measured where nothing says: a figure that could size the wrong kind of machine
+    where = platform if name == PER_PLATFORM_ENGINE else ""
     loaded = {
         m.get("tag"): m for m in engine.get("models_loaded_sizes") or []
         if isinstance(m, dict) and isinstance(m.get("tag"), str)
@@ -469,8 +535,8 @@ def record_measurements(database: Database, engine: Any, host_id: Optional[str])
             measured, memory = False, None
         context = running.get("context") if measured and isinstance(running.get("context"), int) else None
         rows = database.query(
-            "SELECT disk_gb, memory_gb, context FROM build_measurements WHERE engine = ? AND tag = ? AND digest = ?",
-            (name, tag, digest),
+            "SELECT disk_gb, memory_gb, context FROM build_measurements WHERE engine = ? AND tag = ? AND digest = ? "
+            "AND platform = ?", (name, tag, digest, where),
         )
         if rows:
             was = rows[0]
@@ -484,11 +550,11 @@ def record_measurements(database: Database, engine: Any, host_id: Optional[str])
             if (was["disk_gb"], was["memory_gb"], was["context"]) == (disk, memory, context):
                 continue
         database.execute(
-            "INSERT INTO build_measurements (engine, tag, digest, disk_gb, memory_gb, context, host_id, measured_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(engine, tag, digest) DO UPDATE SET "
+            "INSERT INTO build_measurements (engine, tag, digest, platform, disk_gb, memory_gb, context, host_id, "
+            "measured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(engine, tag, digest, platform) DO UPDATE SET "
             "disk_gb = excluded.disk_gb, memory_gb = excluded.memory_gb, context = excluded.context, "
             "host_id = excluded.host_id, measured_at = excluded.measured_at",
-            (name, tag, digest, disk, memory, context, host_id, time.time()),
+            (name, tag, digest, where, disk, memory, context, host_id, time.time()),
         )
         written += 1
     return written

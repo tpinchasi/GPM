@@ -288,8 +288,12 @@ def test_a_pytorch_host_still_needs_its_agent_and_loopback_or_a_tunnel():
         serving({**PYTORCH_HOST, "transport": {"type": "https", "base_url": "https://box.example:8192"}})
 
 
-def test_no_rented_machine_runs_pytorch_in_this_release():
-    assert "rented machines for it come in a later release" in config(BUILD)._why_not_rented("pytorch")
+def test_a_rented_machine_may_run_pytorch():
+    """D301: the refusal of S20's earlier stages is lifted — a rented machine starts from a plain
+    Python image, and its agent installs PyTorch's locked set there (D300)."""
+    loaded = config(BUILD)
+    assert loaded._why_not_rented("pytorch") is None
+    assert loaded.rented_image("pytorch") == "python:3.12.16-slim-bookworm"
 
 
 RENTED = {"provider": "fake", "image": "registry.example/base:1",
@@ -312,25 +316,47 @@ def renting(rented, drawing=None):
 DRAWING = {"variants": [BUILD], "workloads_only": True}
 
 
-@pytest.mark.parametrize(("rented", "drawing", "said"), [
-    ({"engine": "pytorch", "models": ["drawing"]}, DRAWING, "rented.engine rents machines on pytorch"),
-    ({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}, None,
-     "rented.engine_setup.pytorch rents machines on pytorch"),
-    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}}}, DRAWING, "rented machines for it come in a later release"),
-    ({"engine": "ollama", "model_profiles": {"draw": {"drawing": "drawer"}, "chat": {"chatter": "chatter:7b"}},
-      "rent_profiles": ["chat", "draw"]}, DRAWING, "rented machines for it come in a later release"),
-])
-def test_no_machine_is_rented_on_pytorch_in_this_release(rented, drawing, said):
-    """A shared lease or a workload renting for a pytorch build would pay for machines that never serve."""
-    with pytest.raises(ValueError, match=said):
-        renting(rented, drawing)
+def test_the_shared_lease_may_rent_machines_on_pytorch_from_its_plain_image():
+    loaded = PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter", "drawing"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"chatter": CHAT_BUILDS, "drawing": {"variants": [BUILD]}},
+        "hosts": [{"id": "mac", "kind": "local", "models": ["chatter"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        "rented": {**RENTED, "engine": "pytorch", "models": ["drawing"], "image": "latest"},
+    })
+    assert loaded.rented_engine() == "pytorch"
+    assert loaded.rented_image() == "python:3.12.16-slim-bookworm"
+
+
+def test_a_machine_may_be_rented_on_pytorch_by_an_engines_setup_or_a_profile():
+    """D301: by an engine's setup, or a profile the shared lease rents — each from the engine's own
+    plain image unless its setup names one."""
+    assert renting({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}) \
+        .rented_image("pytorch") == "registry.example/base:1"
+    loaded = PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter", "drawing"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"chatter": CHAT_BUILDS, "drawing": {"variants": [BUILD]}},
+        "hosts": [{"id": "mac", "kind": "local", "models": ["chatter"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        "rented": {**RENTED, "engine": "ollama", "rent_profiles": ["chat", "draw"],
+                   "model_profiles": {"draw": {"drawing": "drawer"}, "chat": {"chatter": "chatter:7b"}}},
+    })
+    assert loaded.profile_engine("draw") == "pytorch"
+    assert loaded.rented_image(profile="draw") == "python:3.12.16-slim-bookworm"
 
 
 def test_another_engine_may_still_start_from_a_pytorch_base_image():
-    """The engine has no rented images yet, so no image is taken to be built for it."""
+    """The engine is known by "python", not "pytorch": a PyTorch base image is no clash for vLLM."""
     loaded = renting({"engine": "vllm", "image": "registry.example/pytorch:2.5-cuda",
                       "engine_start": "pip install vllm && vllm serve $MODEL"})
     assert loaded.rented_engines() == ["vllm"]
+
+
+def test_a_rented_pytorch_machine_is_not_started_from_another_engines_image():
+    with pytest.raises(ValueError, match="built for 'vllm'"):
+        renting({"engine": "ollama", "engine_setup": {"pytorch": {"image": "vllm/vllm-openai:v0.21.0"}}})
 
 
 def test_an_onnx_build_takes_no_task_dtype_or_variant():

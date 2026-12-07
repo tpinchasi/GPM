@@ -25,9 +25,23 @@ from gpm_agent import volume as model_volume
 
 from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
-from ..config import BiddingConfig, OfferPolicy, PoolConfig, RentedConfig, TransportConfig
+from ..config import (
+    TEXT_TO_VIDEO,
+    BiddingConfig,
+    OfferPolicy,
+    PoolConfig,
+    RentedConfig,
+    TransportConfig,
+)
 from ..deadman import heartbeat_command, onstart_script
-from ..directory import build_memory_gb, record_measurements
+from ..directory import (
+    RENTED_PLATFORM,
+    build_memory_bytes,
+    build_memory_gb,
+    machine_platform,
+    record_measurements,
+    with_memory_figures,
+)
 from ..engines import get_engine
 from ..engines.base import PullResult
 from ..engines.trained import container_start_line, weights_directory
@@ -50,7 +64,7 @@ from ..providers.base import (
     VolumeSpec,
     redacted,
 )
-from ..sizing import Needs, needs_for
+from ..sizing import PYTORCH_ENVIRONMENT_GB, Needs, clip_memory_gb, needs_for, pytorch_needs_for
 from ..stats import MEASURED_ROWS
 from ..strategies import (
     Demand,
@@ -62,6 +76,7 @@ from ..strategies import (
     decide_ramp,
     decide_rent,
     decide_teardown,
+    driver_below,
     filter_name,
     image_for,
     price_bid,
@@ -281,7 +296,7 @@ class RentedHost:
 
     def rate(self) -> float:
         """What it bills an hour now: its bid while it runs, only its disk while parked."""
-        return self.offer.storage_hourly if self.state == "parked" else self.bid_hourly
+        return self.offer.parked_hourly if self.state == "parked" else self.bid_hourly
 
     def estimate(self, now: Optional[float] = None) -> float:
         """What it has cost its current lease: what was settled, then the time since at the rate
@@ -443,6 +458,16 @@ def describe_query(query: OfferQuery) -> list[str]:
         said.append(f"card memory ≥ {query.min_gpu_memory_gb:g} GB")
     if query.min_gpus > 1:
         said.append(f"≥ {query.min_gpus} cards")
+    if query.max_gpus is not None:
+        said.append(f"≤ {query.max_gpus} card{'s' if query.max_gpus > 1 else ''}")
+    if query.whole_cards:
+        said.append("whole cards, no slice")
+    if query.min_cuda_version is not None:
+        said.append(f"CUDA ≥ {query.min_cuda_version}")
+    if query.min_compute_capability is not None:
+        said.append(f"compute capability ≥ {query.min_compute_capability}")
+    if query.min_ram_gb:
+        said.append(f"machine memory ≥ {query.min_ram_gb:g} GB")
     if query.min_disk_gb:
         said.append(f"disk ≥ {query.min_disk_gb:g} GB")
     if query.max_all_in_hourly is not None:
@@ -478,7 +503,10 @@ VOLUME_LISTING_GRACE_S = 600.0
 
 #: Offer fields a host's record keeps beside its offer, not in it: a release from before them
 #: builds the offer from that dict and refuses a field it does not know (D129).
-_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis")
+_OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis",
+                        "accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
+                        "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly",
+                        "parked_storage_hourly")
 
 
 def _offer_beside(saved: Any) -> dict:
@@ -496,6 +524,16 @@ def _offer_beside(saved: Any) -> dict:
         out["advertised_download_mbps"] = float(saved["advertised_download_mbps"])
     if isinstance(saved.get("download_basis"), str):
         out["download_basis"] = saved["download_basis"]
+    # D301: what a machine for an engine on one card is searched by.
+    for key in ("accelerator", "cuda_version", "compute_capability"):
+        if isinstance(saved.get(key), str):
+            out[key] = saved[key]
+    if isinstance(saved.get("card_slice"), bool):
+        out["card_slice"] = saved["card_slice"]
+    for key in ("ram_gb", "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly",
+                "parked_storage_hourly"):
+        if isinstance(saved.get(key), (int, float)) and not isinstance(saved.get(key), bool):
+            out[key] = float(saved[key])
     return out
 
 
@@ -647,6 +685,9 @@ class Fleet:
         #: The last "nothing passed the policy" written down, so a market that has not changed
         #: is not written down again on every pass (D82).
         self._said_nothing_passed: Optional[tuple] = None
+        #: The last "cannot be sized" written down (D301), for the same reason, by the machine asked
+        #: for: (workload, its group) or (None, the shared lease's profile).
+        self._said_unsized: dict[tuple, str] = {}
         #: What the provider was last asked to filter (D123), in words, for what a search says.
         self.last_query_filters: list[str] = []
         #: Why the last attempt to rent rented nothing — for whoever asked, in their words.
@@ -1614,14 +1655,88 @@ class Fleet:
     def needs_of(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1
     ) -> Needs:
-        """The least card, cards and disk a machine holding these builds needs (D111, D114)."""
+        """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
+        builds of an engine whose server runs on one card, by that engine's own fit check (D301)."""
+        engine = self._engine_named(self.engine_name_for(builds))
+        if getattr(engine, "runs_on_one_card", False):
+            chosen = self._chosen_variants(models, builds)
+            in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
+            return pytorch_needs_for(self.build_sizes(models, builds), self._figures_by_commit(engine.name, chosen),
+                                     in_turns)
         return needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
+
+    def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                        cards_per_copy: int = 1) -> Optional[str]:
+        """Why no machine is rented for these builds, where the files' size of one of them is not
+        known, for an engine whose machine is sized by its one card (D301) — or None. Its disk would
+        hold no weights, and its card, with no figure, any card: the machine would bill until its
+        weights or its load failed."""
+        unsized = self.needs_of(models, builds, cards_per_copy).unsized
+        if not unsized:
+            return None
+        named, them = ", ".join(unsized), "it" if len(unsized) == 1 else "them"
+        return (f"the machine for {named} cannot be sized: the files' size is not known — no `size_gb` in the "
+                f"catalog, and no host has held {them} — so neither the disk the weights land on nor, without a "
+                f"figure measured on {RENTED_PLATFORM} or a stated `memory_in_turns_gb`, the card can be; nothing "
+                f"is rented for {them} until a `size_gb` is written or a host holds {them}")
+
+    def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
+        """What each build was measured to take loaded on a machine of the platform rented (D299), in
+        GB, by its commit — the figure its agent is then sent (`with_memory_figures`), so a machine is
+        sized by what its agent is told; None where none was."""
+        found: dict[str, Optional[float]] = {}
+        for model, variant in chosen.items():
+            weights = variant.repositories()
+            revision = getattr(weights[0], "revision", None) if weights else None
+            figure = build_memory_bytes(self.leases.db, engine, variant.tag, revision, None, RENTED_PLATFORM)
+            found[model] = figure / 1e9 if figure else None
+        return found
+
+    def _chosen_variants(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        """The catalog's entry for each build a machine holding these models fetches, by model."""
+        chosen = self.builds_of(models, builds)
+        found: dict[str, Any] = {}
+        for model, tag in chosen.items():
+            entry = self.config.catalog.get(model)
+            variant = next((v for v in entry.variants if v.tag == tag), None) if entry is not None else None
+            if variant is not None:
+                found[model] = variant
+        return found
+
+    def _one_card_floors(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
+        """What a machine for builds of an engine whose server runs on one card must offer beyond
+        memory and disk (D301): that one card, at the CUDA its locked sets are built for and the
+        compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
+        for a clip's builds, the machine's own memory its frames need beside the card. Empty for
+        any other engine."""
+        engine = self._engine_named(self.engine_name_for(builds))
+        if not getattr(engine, "runs_on_one_card", False):
+            return {}
+        chosen = self._chosen_variants(models, builds)
+        capability = engine.min_compute_capability
+        if any(v.dtype == "bfloat16" for v in chosen.values()):
+            capability = engine.bfloat16_compute_capability
+        # A whole card: its agent sizes the server by the card's memory as `nvidia-smi` reads it, and
+        # on a slice of one (MIG) that reading is not known to be the slice's.
+        floors: dict[str, Any] = {"max_gpus": 1, "whole_cards": True, "min_cuda_version": engine.min_cuda_version,
+                                  "min_compute_capability": capability}
+        rates = [v.fps or self.config.pool.videos.fps for v in chosen.values() if v.task == TEXT_TO_VIDEO]
+        if rates:
+            # The most frames a job may ask, at the fastest frame rate among the clip builds (D296):
+            # a 24 fps model's longest clip is half again the frames of a 16 fps one's. One more than
+            # asked, as the agent counts what a pipeline may hand back (D297).
+            clips = self.config.pool.videos
+            width, _, height = clips.default_size.partition("x")
+            frames = min(clips.max_frames, clips.max_seconds * max(rates)) + 1
+            floors["min_ram_gb"] = clip_memory_gb(int(width), int(height), frames)
+        return floors
 
     def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
         """What each model's build was seen to take loaded on a machine that held it (D207), or
-        None where none has — the estimate from its size is used for those."""
+        None where none has — the estimate from its size is used for those. A `pytorch` build's
+        only as measured on a machine like the ones rented (D299): never a Mac's."""
         chosen = self.builds_of(models, builds)
-        return build_memory_gb(self.leases.db, chosen) if chosen else {}
+        return build_memory_gb(self.leases.db, chosen, RENTED_PLATFORM) if chosen else {}
 
     def policy_for(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
@@ -1634,13 +1749,35 @@ class Fleet:
         searched for is the disk the host is rented with (D108), so it is raised as one."""
         base = base or self.rented.policy_in_force
         needs = self.needs_of(models, builds, cards_per_copy)
-        raised: dict[str, float] = {}
+        raised: dict[str, Any] = {}
         if needs.card_memory_gb > base.min_gpu_memory_gb:
             raised["min_gpu_memory_gb"] = needs.card_memory_gb
         if needs.disk_gb > base.min_disk_gb:
             raised["min_disk_gb"] = needs.disk_gb
         if cards_per_copy > base.gpus_multiple_of:
             raised["gpus_multiple_of"] = cards_per_copy
+        # An engine on one card (D301): its floors, each raised where the operator's is lower — and
+        # the cards held to one, whatever the operator allowed.
+        for key, floor in self._one_card_floors(models, builds).items():
+            said = getattr(base, key)
+            if key == "max_gpus":
+                if said is None or said > floor:
+                    raised[key] = floor
+            elif key == "whole_cards":
+                if floor and not said:
+                    raised[key] = True
+            elif key == "min_ram_gb":
+                if floor > said:
+                    raised[key] = floor
+            elif said is None or driver_below(said, floor) is True:
+                raised[key] = floor
+        # The accelerator platforms the engine runs on (D301), where its class says them: the
+        # operator's list narrowed to those, never widened. Unset for an engine that says none.
+        runs_on = getattr(self._engine_named(self.engine_name_for(builds)), "accelerators", None)
+        if runs_on:
+            narrowed = [a for a in runs_on if base.accelerators is None or a in base.accelerators]
+            if base.accelerators is None or narrowed != list(base.accelerators):
+                raised["accelerators"] = narrowed
         return base.model_copy(update=raised) if raised else base
 
     @property
@@ -1692,7 +1829,10 @@ class Fleet:
         only for profiles with a machine on their way: a machine nobody asks for is not bought
         instead, and the choice is the profile waited for, whose machine the pass then waits for.
         With every profile's machine on its way, the choice is made over all of them, and nothing is
-        rented until one lands.
+        rented until one lands. A profile whose builds cannot be sized (D301) is passed over the same
+        way, whatever the one-at-a-time rule: it would rent nothing, and the others would wait on it —
+        so the lease's machines are bought as the others', and it is chosen, and refused and said, only
+        where requests wait for it alone.
 
         With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
         shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
@@ -1701,11 +1841,20 @@ class Fleet:
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
-        names = every = list(profiles)
+        every = list(profiles)
         live = self.hosts_of(None)
-        if self.one_at_a_time_per_profile:
-            coming = {host.profile for host in live if host.state in ("scheduling", "preparing")}
-            names = [name for name in names if name not in coming] or names
+        coming = ({host.profile for host in live if host.state in ("scheduling", "preparing")}
+                  if self.one_at_a_time_per_profile else set())
+
+        def not_coming(among: list[str]) -> list[str]:
+            return [name for name in among if name not in coming] or among
+
+        # A profile whose builds cannot be sized (D301) is passed over while another can be, the way
+        # one with a machine on its way is: nothing is rented as it, and choosing it would stop the
+        # other profiles' rentals with it — never having a host, it would have the fewest for ever.
+        # Requests waiting for it alone still choose it, and the refusal says why.
+        names = not_coming([name for name in every if not self._profile_cannot_be_sized(name, profiles[name])]
+                           or every)
         held = [name for name in self._holds(lease_id, profiles) if name in names] if holds else []
         serving: dict[str, int] = {}
         for host in live:
@@ -1730,6 +1879,13 @@ class Fleet:
 
         count = {name: sum(1 for host in live if host.profile == name) for name in names}
         return min(names, key=lambda name: (count[name], names.index(name)))
+
+    def _profile_cannot_be_sized(self, name: str, builds: Mapping[str, str]) -> bool:
+        """Is a machine of this profile one no machine is rented as, its builds' size not known (D301)?
+        Only an engine whose machine is sized by its one card ever refuses so."""
+        if not getattr(self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False):
+            return False
+        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name)) is not None
 
     #: How long a given-up host's profile is held for its replacement (D211): long enough for the
     #: next rounds to rent it, short enough that a lease that stopped wanting it moves on.
@@ -2099,8 +2255,11 @@ class Fleet:
                 engine_port=self.port_of(host),
                 engine=self.engine_of(host).name,
                 # Where the agent fetches to, for an engine that does not fetch for itself —
-                # the same directory its start command reads (D97).
-                models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place) else None,
+                # the same directory its start command reads (D97) — or one whose builds go on the
+                # disk the machine was sized for, not its agent's own default (D301).
+                models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place
+                                                     or getattr(self.engine_of(host), "fetches_into_models_dir", False))
+                else None,
                 # An engine its agent installs from the locked set it carries (ONNX Runtime, S15).
                 installs_engine=bool(getattr(self.engine_of(host), "installed_by_agent", False)),
                 hub_token=hub_token,
@@ -2351,7 +2510,8 @@ class Fleet:
             host.agent_facts = view.facts
             host.agent_detail = None
             try:
-                record_measurements(self.leases.db, (view.facts or {}).get("engine"), host.host_id)
+                record_measurements(self.leases.db, (view.facts or {}).get("engine"), host.host_id,
+                                    machine_platform(view.facts))
             except Exception:  # noqa: BLE001 — what a host says must never stop a pass
                 log.exception("%s: what its engine said about its builds' sizes could not be kept", host.host_id)
             try:
@@ -2438,15 +2598,21 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
+        # A next machine whose card cannot be sized is not rented, and its market not asked (D301).
+        unsized = (self.unsized_refusal(self.models_for_new_host(), self.builds_for_new_host(),
+                                        self.cards_per_copy_for_new_host)
+                   if decision.rent and refusal is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
-            "would_rent": bool(decision.rent and refusal is None),
+            "would_rent": bool(decision.rent and refusal is None and unsized is None),
             "reasons": decision.reasons,
         }
         if refusal:
             step["refused_by_caps"] = refusal
-        if decision.rent and refusal is None and lease is not None:
+        if unsized:
+            step["cannot_size"] = unsized
+        if decision.rent and refusal is None and unsized is None and lease is not None:
             policy = self.next_host_policy()
             offers = await self._offers(policy)
             ranked, rejected = rank_offers(
@@ -2512,6 +2678,9 @@ class Fleet:
         next_cards = self.cards_per_copy_for_new_host
         policy = self.policy_for(next_models, next_builds, typed, next_cards)
         needs = self.needs_of(next_models, next_builds, next_cards)
+        # A next host that cannot be sized is not rented (D301): the market is still shown, and no
+        # row is the one the pool would rent.
+        unsized = self.unsized_refusal(next_models, next_builds, next_cards)
 
         if kinds is not None and kinds not in self._KINDS:
             raise ValueError(f"kinds must be one of {sorted(self._KINDS)}")
@@ -2553,7 +2722,7 @@ class Fleet:
         # was asked, not the pool's pick.
         bids_ok, fixed_ok = self._KINDS[self.rented.mode]
         pick = None
-        if connections is None or set(chosen) == set(searchable):
+        if unsized is None and (connections is None or set(chosen) == set(searchable)):
             pick = next(((o.connection, o.offer_id, o.interruptible) for o, _ in ranked
                          if (bids_ok if o.interruptible else fixed_ok)), None)
         accepted = []
@@ -2653,6 +2822,8 @@ class Fleet:
                 "models": list(next_models),
                 "builds": self.builds_of(next_models, next_builds),
                 "needs": needs.as_dict(),
+                # Why nothing is rented for it, where its builds cannot be sized (D301); else None.
+                "cannot_size": unsized,
                 "searched": {"min_gpu_memory_gb": policy.min_gpu_memory_gb, "min_disk_gb": policy.min_disk_gb,
                              "gpus_multiple_of": policy.gpus_multiple_of},
                 "typed": {"min_gpu_memory_gb": typed.min_gpu_memory_gb, "min_disk_gb": typed.min_disk_gb,
@@ -2967,6 +3138,13 @@ class Fleet:
             # for, started as soon as it is in, since nothing runs there yet to drain.
             await agents.set_engine_version(host.agent, "latest", transport=self._agent_transport)
         specs = self.config.trained_build_specs(tags)
+        if specs:
+            # A `pytorch` build's memory, as measured on a machine like this one (D299) — the figure it
+            # was rented by (D301) — or estimated; the platform the machine says, until it has said,
+            # the one rented.
+            sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
+            specs = with_memory_figures(self.leases.db, specs, sizes,
+                                        machine_platform(host.agent_facts) or RENTED_PLATFORM)
         report = None
         for attempt in range(self.agent_hold_attempts):
             if attempt:
@@ -4810,6 +4988,24 @@ class Fleet:
             else:
                 for_this_host, builds = self.models_for_new_host(), {}
             cards_per_copy = self.rented.cards_per_copy(profile)
+        unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
+        # Said per machine asked for — a workload's group, or the shared lease's profile — so one
+        # that cannot be sized is not written down again because another's rental went ahead.
+        subject = (workload, chosen_group.key if chosen_group is not None else profile)
+        if unsized is not None:
+            # Stay paused, before any market is asked (D301): no card size to search for. Written
+            # down when it changes, like "nothing passed the policy" (D82): the pass asks again
+            # every few seconds, and the same line each time is one nobody reads.
+            self.last_refusal = unsized
+            reasons.append(unsized)
+            if self._said_unsized.get(subject) != unsized:
+                self._said_unsized[subject] = unsized
+                self.events.record("rent_refused", unsized,
+                                   numbers={"cannot_size": list(for_this_host), "workload": workload,
+                                            "profile": profile},
+                                   lease_id=lease.lease_id)
+            return None
+        self._said_unsized.pop(subject, None)
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
             policy = policy.model_copy(
@@ -5032,6 +5228,14 @@ class Fleet:
                 # Armed before anything else runs, and carrying no account credential.
                 onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
+                # Placed on a host at the CUDA and with the memory the offer was searched at (D301),
+                # where the provider places by them: the offer said them on that word.
+                min_cuda_version=policy.min_cuda_version,
+                min_ram_gb=policy.min_ram_gb,
+                # The agent's PyTorch environment, installed outside the models directory: counted
+                # on the disk by `pytorch_needs_for`, and kept on a split disk's container part (D300).
+                install_disk_gb=(PYTORCH_ENVIRONMENT_GB if getattr(
+                    self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False) else 0.0),
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).
@@ -5850,14 +6054,13 @@ class Fleet:
         host.settle()  # what it cost running, before it bills only its disk
         host.state = "parked"
         host.parked_at = time.time()
-        break_even_hours = (
-            host.download_cost / host.offer.storage_hourly if host.offer.storage_hourly else None
-        )
+        parked_hourly = host.offer.parked_hourly
+        break_even_hours = host.download_cost / parked_hourly if parked_hourly else None
         self.events.record(
             "parked",
             f"{host.host_id} parked: {reason}",
             numbers={
-                "storage_hourly": host.offer.storage_hourly,
+                "storage_hourly": parked_hourly,
                 "download_cost": host.download_cost,
                 "break_even_hours": break_even_hours,
             },
@@ -5963,6 +6166,11 @@ class Fleet:
             avoid_machines=tuple(policy.avoid_machines),
             interruptible=bids,
             on_demand=fixed,
+            max_gpus=policy.max_gpus,
+            whole_cards=policy.whole_cards,
+            min_compute_capability=policy.min_compute_capability,
+            min_cuda_version=policy.min_cuda_version,
+            min_ram_gb=policy.min_ram_gb,
         )
 
     # --- the provider's daily search quota (D121) ---

@@ -228,7 +228,10 @@ browser once, typed in*, and is never sent back. Found by the architecture revie
 Every rental, shared pool and workloads alike, is chosen among **all enabled connections' offers
 by expected cost per worker-hour** over the hours the lease has left. This is the rental-kind
 rule of D115 (workloads.md §5), extended to every offer:
-- **the price**: a bid plus storage, a spot price, or the fixed all-in price;
+- **the price**: a bid plus storage, a spot price, or the fixed all-in price — its storage for the
+  disk rented, never below the least the provider bills (`Offer.storage_least_gb`), and for any
+  disk it gives on top (`Offer.storage_beside_gb`); a parked host's storage is what a stopped
+  machine is billed, where the provider says it differs (`Offer.parked_storage_hourly`);
 - **for an interruptible offer, the expected interruptions**: from the machine's own history on its
   connection (for spot, the instance type's in that region), else that connection's prior for
   that kind (`interruption_prior_per_hour` per connection and kind, since providers differ);
@@ -440,6 +443,40 @@ hosted` host and catalog builds.
   locked set it carries, and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — and reads what the server loaded from the agent, as for whisper.cpp.
+- **A `pytorch` build** (D300, D301) rents the same way from the same plain Python image, by default:
+  its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
+  machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
+  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
+  container disk, which for such a machine is never below `container_disk_gb` (20 GB) nor below the
+  13 GB the pool counts for the environment and 2 GB of room for the image, the total raised
+  rather than that disk shrunk (`InstanceSpec.install_disk_gb`). For every engine, RunPod's kept
+  volume, at `volume_path` where the models directory is, is the disk asked for less such an
+  environment, never below 10 GB, and the container disk is given on top of it; an offer is priced
+  with both (`Offer.storage_least_gb`, `Offer.storage_beside_gb`, which `Offer.priced_for` applies),
+  never below the storage billed — and a stopped pod by its volume alone at the stopped rate
+  (`Offer.parked_storage_hourly`), what a parked host is counted to spend. The machine is
+  searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
+  (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
+  run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's
+  `manufacturer`, Verda's instance type's `manufacturer`, Vast's `gpu_arch`; the fake provider's
+  offers say `cuda` — and an offer that says no maker is refused for these builds. **Vast** reports each machine's driver, which the pool judges, and
+  its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
+  `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
+  (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at
+  or above it is in stock — a type that lists none, as the catalog's AMD and `unknown` rows do, is
+  never offered at a CUDA, whatever its stock was scoped to — says the least in the offer
+  (`cuda_version`), and creates the pod held to it (`gpu.minCudaVersion`, from
+  `InstanceSpec.min_cuda_version`). A clip's floor on the machine's own memory is held the same
+  way: the catalog asked per card (`minRamPerGpu`), the offer saying the least the pod would get
+  (`ram_gb`), the pod created held to it (`gpu.minRamPerGpu`, from `InstanceSpec.min_ram_gb`); with
+  no floor, a RunPod offer says no memory. Its catalog says no card's compute capability either: the
+  plug-in reads it from NVIDIA's published table by the GPU type's id, a slice's its card's, and a
+  type not in the table has none — not offered where a capability is asked, and refused by the pool
+  if it were. A type the catalog names as a slice of a card (` MIG ` and its profile) says so
+  (`Offer.card_slice`) and is left out of a whole-card search, as these builds' is. A provider
+  whose offers say neither a
+  driver nor a CUDA version — Verda's, whose machines boot an image of its own choosing — has every
+  offer refused for these builds, in the same words each search.
 - **A container build** rents with `rented.engine: container` and its one model in `rented.models`
   (D183): the machine is the build's image, started by the build's `start` (an argument list) after
   the dead-man timer, on the build's `port`; no agent is put on it, and it is ready when

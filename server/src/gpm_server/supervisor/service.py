@@ -29,7 +29,6 @@ from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_h
 from ..config import (
     AUTO_ENGINE,
     AUTO_ENGINES,
-    PYTORCH_ENGINE,
     AgentConfig,
     ConfigError,
     HostConfig,
@@ -39,7 +38,7 @@ from ..config import (
 )
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
-from ..directory import Directory, build_memory_bytes, record_measurements
+from ..directory import Directory, machine_platform, record_measurements, with_memory_figures
 from ..engines import Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
@@ -1231,9 +1230,10 @@ class Supervisor:
 
     def _keep_measurements(self, host_id: str, facts: Optional[dict]) -> None:
         """What the host's engine says each build it holds takes, kept by digest (D207) — what
-        the next machine for that build is sized from."""
+        the next machine for that build is sized from — and a `pytorch` build's by the machine's
+        platform too, read from the same facts (D299)."""
         try:
-            record_measurements(self.db, (facts or {}).get("engine"), host_id)
+            record_measurements(self.db, (facts or {}).get("engine"), host_id, machine_platform(facts))
         except Exception:  # noqa: BLE001 — what a host says must never stop a pass
             log.exception("%s: what its engine said about its builds' sizes could not be kept", host_id)
 
@@ -1281,7 +1281,8 @@ class Supervisor:
             # After the platform is known, so the machine is asked for the right builds.
             models = await agents.hold(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
-                specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags))),
+                specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags)),
+                                               machine_platform(host.agent.facts)),
                 residency_of={tag: said for tag, said in host.model_residency.items() if tag in host.required_tags},
             )
             host.agent = dataclasses.replace(host.agent, models=models)
@@ -1292,24 +1293,12 @@ class Supervisor:
             host.agent = dataclasses.replace(host.agent, models=None)
         await self._say_engine_version(host)
 
-    def with_memory_figures(self, specs: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """Each `pytorch` build's declarations with the memory it needs loaded, a number of bytes
-        (D215 (2)): measured by its commit where a host has held it, else D207's estimate where its
-        size is known. None known, none sent: the agent estimates from its files by the same rule."""
+    def with_memory_figures(self, specs: dict[str, dict[str, Any]],
+                            platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
+        """Each `pytorch` build's declarations with the memory it needs loaded (D215 (2)), for a
+        machine of `platform` (D299): `directory.with_memory_figures`."""
         sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
-        for tag, said in specs.items():
-            if said.get("engine") != PYTORCH_ENGINE:
-                continue
-            weights = said.get("weights") or []
-            revision = weights[0].get("revision") if weights and isinstance(weights[0], dict) else None
-            try:
-                figure = build_memory_bytes(self.db, PYTORCH_ENGINE, tag, revision, sizes.get(tag))
-            except Exception:  # noqa: BLE001 — a figure not read is one not sent; the agent estimates
-                log.exception("the memory %s needs could not be read", tag)
-                figure = None
-            if figure:
-                said["memory_bytes"] = figure
-        return specs
+        return with_memory_figures(self.db, specs, sizes, platform)
 
     # --- files uploaded to the pool, sent to the hosts that hold them (D182) ---
 
