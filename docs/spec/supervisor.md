@@ -257,9 +257,10 @@ supervisor — never the router — frees the room:
   idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and `of which idle
   builds could yield`), since no other engine's memory counts in it.
 - **Which hosts.** The refusing host's machine is the `machine_id` its agent reports (host-agent
-  §3): a hash, the same for every agent on one booted machine. The other enabled hosts reporting
+  §3): a hash, the same for every agent on one booted machine. The other hosts reporting
   the same identity, whose agents manage their models, are its siblings — a host out of service among
-  them (D2ii): what it still holds counts until its agent has unloaded it (§3.4), and nothing after. A host whose agent reports
+  them (D2ii): what it still holds counts until its agent has unloaded it (§3.4); once it holds
+  nothing it is no sibling, and starts no round. A host whose agent reports
   no identity is never treated as sharing a machine; so are rented hosts in practice, which are
   pinned. Only a machine whose accelerator memory is one pool counts — every accelerator its agent
   reports `unified`, as on Apple silicon: on a machine with discrete cards, one engine on each,
@@ -315,8 +316,14 @@ D154), `kept` (no agent, `manage_models: false`, an agent older than this, a set
 engine or its cards, or every model still loaded one its agent cannot unload — the machine owner's
 own pin, a vLLM its owner runs — each with why) — and plain words for it, under the host's state on
 the Hosts screen. An event, `out_of_service_memory`, says each time it comes to be given back,
-being given back or kept; never once per pass. **Returned**, the pass sends the set as before; the
-agent loads its pinned models again and starts its engine at once, whatever stopped it.
+being given back or kept; never once per pass, nor again after an agent that stopped answering
+for a while. With the router's counts older than its looks would make them, the wait says the
+router may not be running. **Returned**, the pass sends the set as before; the agent loads its
+pinned models again and starts its engine at once, whatever stopped it. A host returned whose
+agent is not sent its set — its engine unsettled, its cards unread, `manage_models` switched off
+— says `left_out`, with why: its agent keeps its models unloaded and its engine stopped until it
+is. The plan of removing a host out of service, or its agent, or switching `manage_models` off
+while it is out, says the same: its agent will not be told it is back.
 
 ## 4. Cost controls
 

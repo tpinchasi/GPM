@@ -554,13 +554,14 @@ async def test_a_host_out_of_service_counts_what_it_still_holds_and_nothing_once
     rounds.refused("pictures", need=10 * GB, available=4 * GB)
     assert await rounds.look() == []
     (kind, summary), = [(k, s) for k, s in rounds.events if k == "room_not_made"]
-    assert "kept on chat (pinned; its host is out of service and unloads it once no request is on it)" in summary
+    assert "kept on chat (pinned; its host is out of service, whose agent gives back what it can unload)" in summary
 
     rounds.hosts["chat"].loaded.clear()  # its agent has unloaded what it held
     rounds.clock.now += 61
     rounds.refused("pictures", need=10 * GB, available=4 * GB)
-    asked = list(rounds.asked)
+    asked, said, cooling = list(rounds.asked), list(rounds.events), dict(rounds.room.rounds_at)
     assert await rounds.look() == [] and rounds.asked == asked, "nothing counted after"
+    assert rounds.events == said and rounds.room.rounds_at == cooling, "no sibling: no round, no event, no cool-down"
 
 
 async def test_a_host_whose_agent_names_no_machine_is_never_taken_to_share_one(tmp_path):

@@ -231,7 +231,8 @@ class RoomMaker:
         # unloaded it, and nothing after — its agent's answers are read every pass, as any host's.
         siblings = {host_id: host for host_id, host in hosts.items()
                     if host_id != refusal.host_id and machine_of(host) == machine
-                    and host.config.agent is not None and host.config.agent.manage_models}
+                    and host.config.agent is not None and host.config.agent.manage_models
+                    and not (host.config.disabled and not loaded_tags(host))}
         if not siblings:
             return []
         self.rounds_at[machine] = now
@@ -293,7 +294,7 @@ class RoomMaker:
             sizes = loaded_sizes(host)
             for tag in sorted(loaded_tags(host)):
                 if host.residency_of(tag) != "on_demand":
-                    out = "; its host is out of service and unloads it once no request is on it" if host.config.disabled else ""
+                    out = "; its host is out of service, whose agent gives back what it can unload" if host.config.disabled else ""
                     skipped.append(f"{tag} on {host_id} (pinned{out})")
                     continue
                 if busy.get(host_id, 0) > 0:

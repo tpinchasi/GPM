@@ -90,18 +90,27 @@ async def test_returned_to_service_its_pinned_models_are_loaded_again_and_nothin
     assert pulled(machine.engine) == ["chat:4b"], "loaded from disk: never fetched again"
 
 
-async def test_a_set_that_shrinks_while_out_of_service_deletes_nothing_until_it_returns(monkeypatch):
-    """No deletion wait runs out of service: one the set leaves meanwhile begins its wait on return."""
-    monkeypatch.setattr(model_work, "DELETE_AFTER_S", 0.0)
+async def test_a_set_that_shrinks_while_out_of_service_deletes_nothing_until_it_returns():
+    """No deletion wait runs out of service: one the set leaves meanwhile begins its wait on return,
+    and is deleted only once that wait has passed in service."""
     machine = Machine()
+    work = machine.app.state.work
+    now = [1000.0]
+    work.clock = lambda: now[0]
     await machine.hold(["chat:4b", "chat:12b"], "pinned")
     await out_of_service(machine, ["chat:4b"])  # chat:12b leaves the set while the host is out
+    assert machine.engine.resident == set(), "its memory given back too: the pool put it there"
+    now[0] += model_work.DELETE_AFTER_S + 100
     await out_of_service(machine, ["chat:4b"])
     assert deleted(machine.engine) == [] and {"chat:4b", "chat:12b"} <= machine.engine.available
-    assert machine.app.state.work.fetched_by_agent == {"chat:4b", "chat:12b"}
+    assert work.fetched_by_agent == {"chat:4b", "chat:12b"}
 
+    await machine.hold(["chat:4b"], "pinned")  # returned: the wait begins now
+    await work._task
+    assert deleted(machine.engine) == [], "its wait begins on return"
+    now[0] += model_work.DELETE_AFTER_S + 1
     await machine.hold(["chat:4b"], "pinned")
-    await machine.app.state.work._task
+    await work._task
     assert deleted(machine.engine) == ["chat:12b"], "back in service, as any model that left the set"
 
 
@@ -178,6 +187,47 @@ def test_the_memory_of_a_host_out_of_service_is_said_in_one_word_and_plain_words
     assert "manage_models: false" in agents.memory_out_of_service(hands_off, AgentView(True))["detail"]
     held = agents.memory_out_of_service(AGENT, AgentView(True), held_for_cards="its cards cannot be read")
     assert held["memory"] == "kept" and "its cards cannot be read" in held["detail"]
+    # An engine that could not be stopped yet — a vLLM still starting, its model not served yet — is
+    # not memory given back.
+    starting = agents.memory_out_of_service(AGENT, AgentView(True, models=report(
+        models=[{"tag": "a", "loaded": False}], left_loaded={"a": "vllm is being started; it is stopped once that is done"})))
+    assert starting["memory"] == "kept" and "being started" in starting["detail"] and starting["loaded"] == ["a"]
+    # Some unloading, one kept: each said as it is.
+    both = agents.memory_out_of_service(AGENT, AgentView(True, models=report(
+        models=[{"tag": "a", "loaded": True}, {"tag": "b", "loaded": True}], left_loaded={"b": "held for ever"})))
+    assert both["memory"] == "giving_back" and both["detail"] == "its agent is unloading a; its agent could not unload b: held for ever"
+    # One of the pool's that left the set, still loaded, counts too.
+    outside = agents.memory_out_of_service(AGENT, AgentView(True, models=report(left_loaded={"old": "still loaded"})))
+    assert outside["memory"] == "giving_back" and outside["loaded"] == ["old"]
+
+
+async def test_an_engine_that_cannot_be_stopped_yet_is_said_left_loaded_though_nothing_is_loaded():
+    """A vLLM whose start is under way refuses the stop: said, so the pool does not call it given back."""
+    from gpm_agent.engines import EngineRefused
+    from gpm_agent.models import ModelWork
+
+    class Starting:
+        name = "vllm"
+
+        def __init__(self):
+            self.stopped = False
+
+        async def describe(self, client):
+            return {"answers": False, "models_on_disk": [{"tag": "a", "size_bytes": 1}], "models_loaded": []}
+
+        async def keep_only(self, client, tags):
+            if not self.stopped:
+                raise EngineRefused("vllm is being started or switched; it is stopped once that is done")
+
+    engine = Starting()
+    work = ModelWork(engine, None, free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+    await work.apply({"tags": ["a"], "residency": "pinned", "out_of_service": True})
+    await work._giving_back
+    assert work.left_loaded == {"a": "vllm is being started or switched; it is stopped once that is done"}
+    engine.stopped = True
+    await work.apply({"tags": ["a"], "residency": "pinned", "out_of_service": True})
+    await work._giving_back
+    assert work.left_loaded == {}
 
 
 def test_an_agent_that_does_not_answer_is_said_with_how_to_bring_it_back():
@@ -353,6 +403,69 @@ def test_an_agent_that_does_not_answer_out_of_service_is_said_so_once_and_told_w
     pool.a_pass()
     pool.a_pass()
     assert pool.engine.resident == set() and pool.memory()["memory"] == "given_back"
+    said = len(pool.said())
+    for _ in range(2):  # the agent stops answering for a while, and answers again
+        pool.supervisor._agent_transport = httpx.MockTransport(down)
+        pool.a_pass()
+        pool.supervisor._agent_transport = answering
+        pool.a_pass()
+    assert len(pool.said()) == said, "given back once: not said again after each silence"
+
+
+def test_a_host_returned_whose_agent_is_not_sent_its_set_says_its_agent_keeps_it_out(pool):
+    pool.a_pass()
+    pool.a_pass()
+    pool.service(disabled=True)
+    pool.a_pass()
+    time.sleep(0.15)
+    pool.router_counts(busy=0)
+    pool.a_pass()
+    pool.a_pass()
+    assert pool.engine.resident == set()
+
+    unsettled = pool.supervisor._engine_unsettled
+    pool.supervisor._engine_unsettled = lambda host: "its agent has not said which engine it runs"
+    pool.service(disabled=False)
+    pool.a_pass()
+    memory = pool.memory()
+    assert memory["memory"] == "left_out" and "its agent has not said which engine it runs" in memory["detail"]
+    assert pool.engine.resident == set() and pool.agent.state.work.out_of_service is True
+
+    pool.supervisor._engine_unsettled = unsettled
+    pool.a_pass()
+    assert pool.memory() is None and pool.engine.pinned == {"small:4b", "big:27b"}
+    assert pool.agent.state.work.out_of_service is False
+
+
+def test_the_plan_of_leaving_an_agent_out_of_service_for_good_says_so(tmp_path):
+    from gpm_server.configplan import plan_changes
+
+    def config(name, host):
+        path = tmp_path / name
+        path.write_text(textwrap.dedent(f"""
+            pool: {{name: p, model_set: [small]}}
+            auth: {{app_keys: ["gpma_x"], admin_keys: ["gpmx_admin"]}}
+            catalog:
+              small: {{variants: [{{tag: "small:4b"}}]}}
+            hosts:
+              - id: other
+                kind: local
+                transport: {{type: http, base_url: "http://127.0.0.1:2"}}
+            {host}
+            request_log: {tmp_path / 'gpm.sqlite3'}
+        """))
+        return load_config(path)
+
+    out = """  - id: mac
+                kind: local
+                disabled: true
+                transport: {type: http, base_url: "http://127.0.0.1:1"}
+                agent: {url: "http://127.0.0.1:8095", bearer_env: K%s}"""
+    before = config("before.yaml", out % "")
+    removed = {c.kind: c.detail for c in plan_changes(before, config("removed.yaml", ""))}
+    assert "its agent keeps its models unloaded and its engine stopped" in removed["host_removed"]
+    hands_off = {c.kind: c.detail for c in plan_changes(before, config("off.yaml", out % ", manage_models: false"))}
+    assert "return the host to service first" in hands_off["host_agent"]
 
 
 def test_make_room_counts_a_host_out_of_service_until_it_has_unloaded_and_nothing_after(pool):

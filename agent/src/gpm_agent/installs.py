@@ -1264,8 +1264,8 @@ class Installer:
 
     async def stop(self) -> None:
         """Stop the server this agent runs, keeping every version and model on disk — for a host the
-        pool took out of service (D2ii), whose engine its keeper then starts with no model, since
-        the pool holds none there. Refused, saying so, while a switch or a start is under way: the
+        pool took out of service (D2ii), whose engine its keeper then does not start, since the
+        pool holds none there. Refused, saying so, while a switch or a start is under way: the
         pool asks again at its next pass. An error from the system that kept it from stopping is
         raised as an OSError, as the server's own stop raises it."""
         if self.busy or self._lock.locked():

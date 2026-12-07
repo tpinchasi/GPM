@@ -392,7 +392,7 @@ def bring_back(view: Optional[AgentView]) -> Optional[str]:
     if view is None or view.reachable or not (view.detail or "").startswith("agent unreachable"):
         return None
     return ("its agent does not answer, and the pool, which only dials it, cannot start it: start it on that "
-            "machine (`gpm-agent serve`) — `gpm-agent startup add` there starts it with the machine from then on")
+            "machine with \"gpm-agent serve\"; \"gpm-agent startup add\" there starts it with the machine from then on")
 
 
 #: Where an out-of-service host's memory stands that the decision log is told of when it comes to
@@ -437,18 +437,23 @@ def memory_out_of_service(
     if report.get("out_of_service") is not True:
         return {"memory": "kept", "detail": "its agent is older than this pool and keeps its models loaded out of "
                                             "service: upgrade gpm-agent there", "loaded": []}
-    loaded = sorted(m["tag"] for m in report.get("models") or []
-                    if isinstance(m, dict) and isinstance(m.get("tag"), str) and m.get("loaded") is True)
+    left = report.get("left_loaded") if isinstance(report.get("left_loaded"), dict) else {}
+    # Each model of its set loaded, and each its agent says it left loaded — a model of the pool's
+    # outside the set, or one whose engine could not be stopped while it was still starting.
+    loaded = sorted({m["tag"] for m in report.get("models") or []
+                     if isinstance(m, dict) and isinstance(m.get("tag"), str) and m.get("loaded") is True}
+                    | {tag for tag in left if isinstance(tag, str)})
     if not loaded:
-        stopped = "" if report.get("engine_answers") else "; its engine's server is stopped"
+        stopped = "" if report.get("engine_answers") else "; its engine's server is stopped or does not answer"
         return {"memory": "given_back", "detail": f"none of its models is loaded{stopped}; each stays on disk and is "
                                                   "loaded again as configured when it returns to service", "loaded": []}
-    left = report.get("left_loaded") if isinstance(report.get("left_loaded"), dict) else {}
     why = {tag: str(left[tag])[:300] for tag in loaded if tag in left and left[tag] != "still loaded"}
+    could_not = "its agent could not unload " + "; ".join(f"{tag}: {said}" for tag, said in why.items())
     if len(why) == len(loaded):
-        return {"memory": "kept", "detail": "its agent could not unload " + "; ".join(f"{tag}: {said}" for tag, said in why.items()),
-                "loaded": loaded}
-    return {"memory": "giving_back", "detail": f"its agent is unloading {', '.join(loaded)}", "loaded": loaded}
+        return {"memory": "kept", "detail": could_not, "loaded": loaded}
+    unloading = [tag for tag in loaded if tag not in why]
+    return {"memory": "giving_back", "detail": f"its agent is unloading {', '.join(unloading)}"
+                                               + (f"; {could_not}" if why else ""), "loaded": loaded}
 
 
 def residency_unheard(models: Optional[dict[str, Any]], residency_of: dict[str, str]) -> bool:

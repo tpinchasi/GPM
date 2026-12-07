@@ -943,6 +943,36 @@ async def test_out_of_service_the_server_is_stopped_and_its_keeper_starts_it_aga
         await work.aclose()
 
 
+async def test_out_of_service_its_keeper_starts_no_server_even_before_the_memory_is_given_back(rig, tmp_path):
+    """The word, not only the stop, keeps the server down: a server that dies after the pool said the
+    host out of service, before the agent gave its memory back — or an agent restarted in between —
+    is not started again with its build from the record."""
+    rig.publish(V1, C1)
+    await rig.want("latest")
+    state_path = tmp_path / "agent.state.json"
+    async with httpx.AsyncClient(base_url=rig.url, timeout=10) as client:
+        work = work_on(rig, client, state_path)
+        await work.apply({"tags": [TAG], "residency": "pinned"})
+        await work._task
+        await work.apply({"tags": [TAG], "residency": "pinned", "out_of_service": True})
+        work._giving_back.cancel()  # its give-back has not run
+        os.kill(rig.engine._current()["pid"], signal.SIGKILL)  # and the server dies meanwhile
+        rig.engine._process.wait(timeout=10)
+        assert rig.engine._current() is not None, "its record still names the build"
+        await rig.installer.ensure_running()
+        assert len(rig.starts()) == 1, "not started again while out of service"
+
+        rig.engine, rig.installer = rig.new_agent()  # the agent restarted before its give-back
+        restarted = work_on(rig, client, state_path)
+        await rig.installer.ensure_running()
+        assert len(rig.starts()) == 1
+        await restarted.apply({"tags": [TAG], "residency": "pinned"})  # returned
+        await restarted._task
+        assert len(rig.starts()) == 2 and (await rig.describe())["models_loaded"] == [TAG]
+        await restarted.aclose()
+        await work.aclose()
+
+
 async def test_the_server_outlives_the_agent_and_is_known_again_with_its_version(rig):
     rig.publish(V1, C1)
     await rig.want("latest")

@@ -67,7 +67,10 @@ balance is counted down from (a typed balance can be older than the retention).
   stopped through its keeper and its own restarts; returned, it loads the pinned models again and starts
   the engine at once. No new verb. The status and console say where the memory stands, and how to bring
   back an agent that does not answer. host-agent.md's "taking the machine out of service gives the card
-  back" for vLLM had never been built; it is now. Before merging: the owner's word to push; number D2ii
+  back" for vLLM had never been built; it is now. Named limits (D2ii): a router that stalls past two of
+  its looks, or two routers during a hand-over, could let one request start as the models unload; a
+  host removed, or its agent, while out of service leaves that agent out for good (the plan says so).
+  Reviewed independently; its findings fixed. Before merging: the owner's word to push; number D2ii
   and raise both versions after fetching `main`; then a check on the laptop's pool, one host at a time
   (take `mac-whisper` out, see its server stop and stay stopped, return it).
 - **AMD cards, first stage — the facts (D302; gpm-agent 0.58.0, gpm-server 0.107.0): built against

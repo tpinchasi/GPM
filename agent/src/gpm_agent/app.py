@@ -460,10 +460,12 @@ class EngineUnit:
         )
         if installer is not None and self.work is not None and hasattr(installer.server, "held"):
             # What the pool told this engine to hold, once it has said: the model work starts blank,
-            # and the pool's first pass replaces that with its set. Out of service, none (D2ii) — read
-            # by the keeper too, which then starts no vLLM with a model, after an agent restart as well.
-            work, untold = self.work, self.work.desired
-            installer.server.held = lambda: () if work.out_of_service else (
+            # and the pool's first pass replaces that with its set. For vLLM, none out of service
+            # (D2ii) — read by its keeper, which then starts no vLLM, after an agent restart as well.
+            # Ollama's servers per card are planned for the set as ever: out of service they hold
+            # nothing, and their layout is not changed for it.
+            work, untold, vllm = self.work, self.work.desired, self.runs_vllm
+            installer.server.held = lambda: () if vllm and work.out_of_service else (
                 None if work.desired is untold else work.desired.tags)
         self.control = EngineControl(settings, engine, self.client, installer) if engine is not None else None
 

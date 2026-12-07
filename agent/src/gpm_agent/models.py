@@ -310,10 +310,15 @@ class ModelWork:
                                {tag: said for tag, said in residency_of.items() if said != residency})
         if out_of_service != self.out_of_service:
             self.out_of_service = out_of_service
+            try:
+                self._remember()
+            except OSError:
+                # Not written: not taken either, so the pool's next set makes the change again.
+                self.out_of_service = not out_of_service
+                raise
             log.info("the pool %s", "took this host out of service: every model of its set is unloaded and kept on "
                      "disk until it returns" if out_of_service else "returned this host to service")
             self.left_loaded = {}
-            self._remember()
             if not out_of_service:
                 # Returned: an operator's act, so the set is held again at once — every wait an
                 # earlier failure left starts afresh, and the engine's server, stopped or gone for
@@ -662,7 +667,9 @@ class ModelWork:
             return
         still = set(state.get("models_loaded") or []) | set(state.get("models_loaded_anywhere") or [])
         if self.out_of_service:
-            self.left_loaded = {tag: why.get(tag) or "still loaded" for tag in sorted(still & ours)}
+            # One whose engine could not be stopped is said too, loaded or not yet: a server still
+            # starting holds the card before it says it serves.
+            self.left_loaded = {tag: why.get(tag) or "still loaded" for tag in sorted((still & ours) | set(why))}
 
     async def _delete_what_left(self, state: Optional[dict[str, Any]] = None) -> None:
         """Delete each model this agent fetched itself that the pool's set no longer names (D289).

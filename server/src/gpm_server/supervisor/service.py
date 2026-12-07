@@ -145,6 +145,9 @@ class SupervisedHost:
     memory: Optional[dict[str, Any]] = None
     #: What of that the decision log was last told, so each change is said once, never each pass.
     memory_said: Optional[str] = None
+    #: Whether its agent's last answer to a set said it out of service (D2ii): a host returned
+    #: whose agent is not sent its set again says so, since its agent keeps its engine stopped.
+    agent_left_out: bool = False
 
     @property
     def host_id(self) -> str:
@@ -1251,7 +1254,7 @@ class Supervisor:
 
         A host out of service is asked too (D2ii): once no request is on it, its agent is told to
         unload every model of its set and keep each on disk — and nothing else is asked of it."""
-        if not host.config.disabled and host.memory is not None:
+        if not host.config.disabled and (host.memory is not None or host.memory_said is not None):
             host.memory = host.memory_said = None  # back in service: its agent holds its set again
         if host.config.agent is None:
             if host.config.disabled and host.config.kind != "hosted":
@@ -1309,6 +1312,8 @@ class Supervisor:
                 out_of_service=out,
             )
             host.agent = dataclasses.replace(host.agent, models=models)
+            if isinstance(models, dict):
+                host.agent_left_out = models.get("out_of_service") is True
             if not out:
                 self._deliver_uploads(host, models)
             for kind, summary, numbers in agents.model_events(models_before, models):
@@ -1323,6 +1328,15 @@ class Supervisor:
             # Nothing more is asked of a host out of service: no engine version, no file sent.
             self._say_memory(host, waiting)
             return
+        if host.agent_left_out:
+            # Returned, and its agent not sent its set since: it keeps its models unloaded and its
+            # engine stopped until it is — said, with why, rather than taken for an engine down.
+            why = ("its agent does not answer" if not host.agent.reachable
+                   else "its agent does not manage its models (manage_models: false)" if not host.config.agent.manage_models
+                   else self._engine_unsettled(host) or held or "its set is not sent yet")
+            host.memory = {"memory": "left_out", "loaded": [],
+                           "detail": "its agent still keeps its models unloaded and its engine stopped, as out of "
+                                     f"service, until it is sent its set again: {why}"}
         await self._say_engine_version(host)
 
     def _still_routed(self, host: SupervisedHost) -> Optional[str]:
@@ -1335,6 +1349,10 @@ class Supervisor:
         counter = self.counters.all().get(host.host_id)
         if (since is None or counter is None or counter.updated_at is None
                 or counter.updated_at < since + 2 * self.config.pool.host_table_poll_s):
+            stale = time.time() - counter.updated_at if counter is not None and counter.updated_at is not None else None
+            if stale is not None and stale > max(30.0, 10 * self.config.pool.host_table_poll_s):
+                return (f"waiting for the router to stop sending it requests — its counts were last written "
+                        f"{agents.duration_words(stale)} ago: is the router running?")
             return "waiting for the router to stop sending it requests"
         if counter.busy:
             return f"waiting for the {counter.busy} request{'s' if counter.busy != 1 else ''} on it to finish"
@@ -1349,13 +1367,12 @@ class Supervisor:
             held_for_cards=self._held_for_cards(host) if host.config.agent is not None else None,
         )
         host.memory = found
-        if found["memory"] == host.memory_said:
+        # Said when it comes to be so — not again after an agent that flapped, or a request waited for.
+        if found["memory"] not in agents.MEMORY_SAID or found["memory"] == host.memory_said:
             return
         host.memory_said = found["memory"]
-        if found["memory"] in agents.MEMORY_SAID:
-            self.events.record("out_of_service_memory", f"host {host.host_id}: out of service — {found['detail']}",
-                               host_id=host.host_id,
-                               numbers={"memory": found["memory"], "loaded": found.get("loaded") or []})
+        self.events.record("out_of_service_memory", f"host {host.host_id}: out of service — {found['detail']}",
+                           host_id=host.host_id, numbers={"memory": found["memory"], "loaded": found.get("loaded") or []})
 
     def with_memory_figures(self, specs: dict[str, dict[str, Any]],
                             platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
