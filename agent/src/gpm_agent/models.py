@@ -3,12 +3,15 @@
 Level-triggered: the pool sends the whole desired state every pass, and this module works
 toward it in the background — one pull at a time — and answers at once with where things
 stand. Nothing here remembers the pool's set between restarts; the next pass says it all again.
-What it remembers is its own doing: the pins it set and the models it fetched.
+What it remembers is its own doing: the pins it set and the models it fetched — and whether the
+pool took this host out of service, so that neither a restart of the agent nor its own keeper
+starts an engine with a model before the pool says it is back (D2ii).
 
 What it will not do is as much the design as what it will: pull anything but a syntactically
 plain tag, pull past the owner's free-disk floor, delete what the pool still requires, delete
 on its own anything but a model it fetched itself (D289), or delete at all where the machine's
-owner said no.
+owner said no. Out of service it fetches, loads and deletes nothing: it gives back the memory of
+every model of the set, and keeps each on disk.
 """
 
 from __future__ import annotations
@@ -94,8 +97,12 @@ class ModelWork:
         clock: Callable[[], float] = time.monotonic,
         pull_lock: Optional[asyncio.Lock] = None,
         models_path: Optional[str] = None,
+        on_return: Optional[Callable[[], None]] = None,
     ):
         self.engine, self.client = engine, client
+        #: Called when the pool returns this host to service (D2ii): for an engine this agent runs,
+        #: its server is then started at once, whatever wait an earlier failed start left.
+        self.on_return = on_return
         #: Where this engine's models are kept, as its settings say it: written into the state file
         #: with what it holds, so a later start can tell an engine whose models were kept elsewhere
         #: (`engine_state.refuse_a_moved_store`, D298).
@@ -142,9 +149,22 @@ class ModelWork:
         #: Since when each fetched model has been out of every set the pool sent, by this clock:
         #: deleted only `DELETE_AFTER_S` later. Kept in memory alone — a restart starts the wait again.
         self._out_of_set_since: dict[str, float] = {}
+        #: Whether the pool took this host out of service (D2ii): every model of its set is then
+        #: unloaded and kept on disk, nothing is fetched, loaded or deleted, and the engine's keeper
+        #: starts no server with a model. Remembered in the state file — an agent restarted meanwhile
+        #: starts no engine with a model before the pool says the host is back.
+        self.out_of_service: bool = remembered.get("out_of_service") is True
+        #: Why each model of the set still loaded could not be unloaded, while out of service: held
+        #: for ever by the machine's owner, an engine its owner runs, a failure.
+        self.left_loaded: dict[str, str] = {}
+        told = getattr(engine, "set_out_of_service", None)
+        if told is not None:
+            told(self.out_of_service)
         self._task: Optional[asyncio.Task[None]] = None
         #: The one load allowed in flight, running beside the next download (D83).
         self._loading: Optional[asyncio.Task[None]] = None
+        #: Giving the memory back, out of service: beside a download in flight, never behind it.
+        self._giving_back: Optional[asyncio.Task[None]] = None
 
     def _read_state(self) -> dict[str, Any]:
         """The pins this agent set, the models it fetched and whether it has read NVIDIA cards here,
@@ -163,6 +183,7 @@ class ModelWork:
             found[key] = {tag for tag in tags if valid(tag)} if isinstance(tags, list) else set()
         found["cards_read"] = isinstance(said, dict) and said.get("cards_read") is True
         found["amd_cards_read"] = isinstance(said, dict) and said.get("amd_cards_read") is True
+        found["out_of_service"] = isinstance(said, dict) and said.get("out_of_service") is True
         return found
 
     def _remember(self) -> None:
@@ -175,6 +196,9 @@ class ModelWork:
                                 "cards_read": self.cards_read, "amd_cards_read": self.amd_cards_read}
         if self.models_path is not None:
             body["models_path"] = self.models_path
+        if self.out_of_service:
+            # Said only while it is so: a file of a host in service reads as it always did.
+            body["out_of_service"] = True
         with os.fdopen(descriptor, "w") as handle:
             json.dump(body, handle)
         os.replace(draft, self.state_path)
@@ -219,7 +243,12 @@ class ModelWork:
 
     def _note_out_of_set(self) -> None:
         """Start the wait of each fetched model the set leaves out, and end it for each the set names
-        again — at every set the pool sends, so one that comes back between two passes is seen."""
+        again — at every set the pool sends, so one that comes back between two passes is seen.
+        Out of service (D2ii) nothing is deleted, and no wait runs: one the set leaves out meanwhile
+        begins its wait when the host returns, as it did when such a host was sent no set."""
+        if self.out_of_service:
+            self._out_of_set_since.clear()
+            return
         now, wanted = self.clock(), set(self.desired.tags)
         for tag in [t for t in self._out_of_set_since if t in wanted or t not in self.fetched_by_agent]:
             del self._out_of_set_since[tag]
@@ -248,6 +277,9 @@ class ModelWork:
                           "machine; this agent holds only models on its own disk")
         if residency not in ("pinned", "on_demand"):
             raise Refused(400, "bad_residency", "residency must be pinned or on_demand")
+        out_of_service = body.get("out_of_service", False)
+        if not isinstance(out_of_service, bool):
+            raise Refused(400, "bad_request", "out_of_service is true or false")
         residency_of = body.get("residency_of") or {}
         if not isinstance(residency_of, dict) or not all(
                 tag in tags and said in ("pinned", "on_demand") for tag, said in residency_of.items()):
@@ -276,13 +308,33 @@ class ModelWork:
                 raise Refused(400, "bad_specs", str(exc)) from exc
         self.desired = Desired(tuple(sorted(set(tags))), residency,
                                {tag: said for tag, said in residency_of.items() if said != residency})
+        if out_of_service != self.out_of_service:
+            self.out_of_service = out_of_service
+            log.info("the pool %s", "took this host out of service: every model of its set is unloaded and kept on "
+                     "disk until it returns" if out_of_service else "returned this host to service")
+            self.left_loaded = {}
+            self._remember()
+            if not out_of_service:
+                # Returned: an operator's act, so the set is held again at once — every wait an
+                # earlier failure left starts afresh, and the engine's server, stopped or gone for
+                # whatever reason, is started by this pass rather than after it.
+                self.errors.clear()
+                if self.on_return is not None:
+                    self.on_return()
+        told_out = getattr(self.engine, "set_out_of_service", None)
+        if told_out is not None:
+            told_out(out_of_service)
         self._note_out_of_set()
         told = getattr(self.engine, "set_residency", None)
         if told is not None:
             # An engine whose server loads on request serves under either (D216), each build as
             # its own residency says (D272).
             told(residency, dict(self.desired.residency_of))
-        if self._task is None or self._task.done():
+        if out_of_service:
+            # The memory back at once — beside a download in flight, which is left to finish.
+            if self._giving_back is None or self._giving_back.done():
+                self._giving_back = asyncio.create_task(self._give_back(), name="gpm-agent:out-of-service")
+        elif self._task is None or self._task.done():
             self._task = asyncio.create_task(self._work(), name="gpm-agent:models")
         return await self.snapshot()
 
@@ -356,6 +408,11 @@ class ModelWork:
 
         return {
             "engine_answers": bool(state.get("answers")),
+            # Said back, so the pool tells an agent that gives memory back out of service (D2ii) from
+            # one older, which keeps its models loaded.
+            "out_of_service": self.out_of_service,
+            # Why a model of the set is still loaded out of service, where it could not be unloaded.
+            **({"left_loaded": dict(self.left_loaded)} if self.out_of_service and self.left_loaded else {}),
             # An engine that serves only what it was started with picks up a downloaded model
             # when it is started again (D97). The pool reads this and asks for the restart.
             "loads_by_restart": restarts,
@@ -369,7 +426,7 @@ class ModelWork:
             "residency": self.desired.residency,
             "residency_of": dict(self.desired.residency_of),
             "busy": any(
-                task is not None and not task.done() for task in (self._task, self._loading)
+                task is not None and not task.done() for task in (self._task, self._loading, self._giving_back)
             ),
             "free_disk_bytes": self.free_disk_bytes(),
             "min_free_disk_bytes": self.floor_bytes,
@@ -416,6 +473,11 @@ class ModelWork:
     # --- working toward it ---
 
     async def _work(self) -> None:
+        if self._giving_back is not None and not self._giving_back.done():
+            # Returned to service while its memory was still being given back: that ends first, so
+            # nothing it stops is what this pass starts.
+            with contextlib.suppress(Exception):
+                await self._giving_back
         if self.before_pass is not None:
             await self.before_pass()
         state = await self.engine.describe(self.client)
@@ -434,13 +496,16 @@ class ModelWork:
             # failed host, which is how a machine with every model safely downloaded used to be
             # destroyed. The pool sees what is on disk and asks for the engine to be restarted.
             for tag in self.desired.tags:
+                if self.out_of_service:
+                    return  # taken out of service meanwhile (D2ii): nothing more is fetched
                 if tag not in on_disk and self._may_retry(tag):
                     await self._pull(tag)
             return
 
         def wants_loading(tag: str) -> bool:
             return (
-                self.desired.pinned(tag)
+                not self.out_of_service  # taken out of service meanwhile (D2ii): nothing is loaded
+                and self.desired.pinned(tag)
                 and tag in on_disk
                 and not (tag in loaded and tag in self.pinned_by_agent)
                 and self._may_retry(tag)
@@ -456,6 +521,8 @@ class ModelWork:
         # costs nothing but disk.
         sent_by_pool = getattr(self.engine, "sent_by_pool", lambda tag: False)
         for tag in self.desired.tags:
+            if self.out_of_service:
+                break  # taken out of service meanwhile (D2ii): nothing more is fetched or loaded
             if tag not in on_disk and sent_by_pool(tag):
                 continue  # the pool sends it (D182): waited for, never fetched, never a failure
             if tag not in on_disk and self._may_retry(tag):
@@ -476,6 +543,8 @@ class ModelWork:
         for tag in self.desired.tags:
             if wants_loading(tag) and tag not in self.pinned_by_agent:
                 await self._hold(tag, pinned=True)
+        if self.out_of_service:
+            return  # what is loaded is given back by `_give_back`, beside this (D2ii)
         # What is loaded now, not at the start of the pass: the loads above changed it, and the
         # set may have changed while they waited — a tag pinned meanwhile and already gone from
         # the set must be released below, not dropped as stale.
@@ -518,6 +587,83 @@ class ModelWork:
         # loaded goes in this pass rather than the next.
         await self._delete_what_left()
 
+    async def _give_back(self) -> None:
+        """Out of service (D2ii): give back the memory every model the pool put here holds — each of
+        its set, and each this agent pinned or fetched that has left it since — and keep each on disk. Run at every set the pool sends while the host is out — level-triggered,
+        as holding is — so a model loaded again meanwhile, or one whose engine was busy, goes at the
+        next.
+
+        Each engine gives it back its own way, through what it already does when a model leaves
+        what it holds: an engine whose server this agent starts with what it holds (`keep_only`:
+        whisper.cpp, a container, ONNX, `pytorch`, and vLLM where this agent runs it) is told to
+        hold none, which stops its server — and, the agent's own record of what it served being
+        gone, its keeper does not start it again; Ollama, which loads and unloads one model at a
+        time, has each loaded model of the set released from this agent's pin and unloaded now
+        (`keep_alive: 0`, D274). Never a model the machine's owner holds for ever (Ollama's
+        `keep_alive: -1`), said with why in `left_loaded`, nor one of the owner's own. Nothing
+        is deleted, and the pool's set is unchanged, so no model is taken for one that left it
+        (D289)."""
+        if self._loading is not None and not self._loading.done():
+            # A load this agent began finishes first, and is given back with the rest.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self._loading)
+        if not self.out_of_service:
+            return
+        why: dict[str, str] = {}
+        # The pool's: its set, and what this agent pinned or fetched for it (D289) — never the owner's own.
+        ours = set(self.desired.tags) | self.pinned_by_agent | self.fetched_by_agent
+        keep_only = getattr(self.engine, "keep_only", None)
+        unloader = getattr(self.engine, "unload", None)
+        try:
+            if keep_only is not None:
+                try:
+                    await keep_only(self.client, ())
+                except (EngineRefused, httpx.HTTPError, OSError) as exc:
+                    stopped = str(exc) or type(exc).__name__
+                    why.update({tag: stopped for tag in self.desired.tags})
+                else:
+                    if self.pinned_by_agent:
+                        # Every server that held them stopped: no pin of this agent's outlives it.
+                        self.pinned_by_agent.clear()
+                        self._remember()
+            else:
+                state = await self.engine.describe(self.client)
+                held = set(state.get("models_loaded") or []) | set(state.get("models_loaded_anywhere") or [])
+                for tag in sorted(self.pinned_by_agent):
+                    if not self.out_of_service:
+                        return  # returned meanwhile: the next pass holds the set again
+                    if tag in held:
+                        try:
+                            # Its lifetime handed back to the engine first: the unload refuses a model
+                            # held for ever, which this agent's own pin is.
+                            await self.engine.hold(self.client, tag, pinned=False)
+                        except (EngineRefused, httpx.HTTPError, OSError) as exc:
+                            why[tag] = f"its pin could not be released: {str(exc) or type(exc).__name__}"
+                            continue
+                    self.pinned_by_agent.discard(tag)
+                    self._remember()
+                for tag in sorted(held & ours):
+                    if not self.out_of_service:
+                        return
+                    if tag in why or unloader is None:
+                        why.setdefault(tag, getattr(self.engine, "unload_refusal", f"{self.engine.name} cannot unload it"))
+                        continue
+                    try:
+                        await unloader(self.client, tag)
+                    except UnloadRefused as no:
+                        why[tag] = str(no)
+                    except (EngineRefused, httpx.HTTPError, OSError) as exc:
+                        why[tag] = str(exc) or type(exc).__name__
+            # What is still loaded, and why — a model unloaded is not said.
+            state = await self.engine.describe(self.client)
+        except (EngineRefused, httpx.HTTPError, OSError) as exc:
+            log.warning("could not give back the memory of the models held here out of service; tried again at the "
+                        "pool's next pass: %s", str(exc) or type(exc).__name__)
+            return
+        still = set(state.get("models_loaded") or []) | set(state.get("models_loaded_anywhere") or [])
+        if self.out_of_service:
+            self.left_loaded = {tag: why.get(tag) or "still loaded" for tag in sorted(still & ours)}
+
     async def _delete_what_left(self, state: Optional[dict[str, Any]] = None) -> None:
         """Delete each model this agent fetched itself that the pool's set no longer names (D289).
 
@@ -528,9 +674,9 @@ class ModelWork:
         serving a request, held by this agent, or held for ever by the machine's owner (Ollama's
         `keep_alive: -1`) — on any of its servers, and nothing while one of those does not say what
         it holds; nor one starting or being pulled. Never where the machine's owner set
-        `allow_delete: false`. Through the engine's own delete, as the operator's is: Ollama's keeps
-        the blobs another model still uses."""
-        if not self._keeps_record() or not self.fetched_by_agent - set(self.desired.tags):
+        `allow_delete: false`. Never while the host is out of service (D2ii). Through the engine's own
+        delete, as the operator's is: Ollama's keeps the blobs another model still uses."""
+        if self.out_of_service or not self._keeps_record() or not self.fetched_by_agent - set(self.desired.tags):
             return
         if state is None:
             state = await self.engine.describe(self.client)
@@ -601,9 +747,10 @@ class ModelWork:
 
     async def _pull(self, tag: str) -> bool:
         async with self.pull_lock:
-            if tag not in self.desired.tags:
+            if tag not in self.desired.tags or self.out_of_service:
                 # Dropped from the pool's set while this pull waited its turn behind another
-                # engine's — or earlier in this pass: not fetched, and not a failure.
+                # engine's — or earlier in this pass — or the host taken out of service meanwhile
+                # (D2ii): not fetched, and not a failure.
                 return False
             return await self._pull_now(tag)
 
@@ -665,11 +812,8 @@ class ModelWork:
             self._remember()
 
     async def aclose(self) -> None:
-        if self._loading is not None and not self._loading.done():
-            self._loading.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._loading
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._task
+        for task in (self._loading, self._task, self._giving_back):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task

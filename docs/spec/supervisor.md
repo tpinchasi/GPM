@@ -258,7 +258,8 @@ supervisor — never the router — frees the room:
   builds could yield`), since no other engine's memory counts in it.
 - **Which hosts.** The refusing host's machine is the `machine_id` its agent reports (host-agent
   §3): a hash, the same for every agent on one booted machine. The other enabled hosts reporting
-  the same identity, whose agents manage their models, are its siblings. A host whose agent reports
+  the same identity, whose agents manage their models, are its siblings — a host out of service among
+  them (D2ii): what it still holds counts until its agent has unloaded it (§3.4), and nothing after. A host whose agent reports
   no identity is never treated as sharing a machine; so are rented hosts in practice, which are
   pinned. Only a machine whose accelerator memory is one pool counts — every accelerator its agent
   reports `unified`, as on Apple silicon: on a machine with discrete cards, one engine on each,
@@ -291,6 +292,31 @@ the watcher sees it within 2 s and the unload takes seconds more. The client SDK
 after about 1–3 s and again 2–6 s later: the first retry may be refused at once in the 5 s after a
 refusal (D222), and the next enters the server's 30 s wait, which sees the freed memory. A client
 that does not retry gets the 503 and can send again.
+
+### 3.4 A host out of service gives its memory back (D2ii)
+
+A configured host taken out of service (`disabled`) stops receiving requests at once, as ever; its
+agent is still asked every pass. **When.** The router writes its count of each host's requests after
+every look at the host table, with the time. The pass tells the agent only once a count written at
+least two of the router's looks (`2 × pool.host_table_poll_s`) after the table first said the host
+out of service shows no request on it — then the router has read the table and nothing is left on
+the host. Until then the host is told nothing, and its status says what it waits for. **What.** The
+same whole set it holds in service, said `out_of_service` (host-agent §7): the agent unloads every
+model the pool put there and keeps each on disk, deletes nothing, fetches nothing, and keeps its
+engine from loading one — after its own restart too — until a set comes without the word. Never a
+smaller set: an agent deletes what it fetched once a set leaves it out (D289). Nothing else is asked
+of the host meanwhile: no engine version, no upload, no restart.
+
+**Said.** Each host out of service has `memory_out_of_service` in `/pool/status` — `given_back`
+(none of its models loaded; its engine's server stopped, where it was), `giving_back`, `waiting`
+(the router, or the requests on it), `unknown` (its agent does not answer: told once it does, with
+how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-agent startup add`,
+D154), `kept` (no agent, `manage_models: false`, an agent older than this, a set held back for its
+engine or its cards, or every model still loaded one its agent cannot unload — the machine owner's
+own pin, a vLLM its owner runs — each with why) — and plain words for it, under the host's state on
+the Hosts screen. An event, `out_of_service_memory`, says each time it comes to be given back,
+being given back or kept; never once per pass. **Returned**, the pass sends the set as before; the
+agent loads its pinned models again and starts its engine at once, whatever stopped it.
 
 ## 4. Cost controls
 

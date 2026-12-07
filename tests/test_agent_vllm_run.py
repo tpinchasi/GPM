@@ -36,7 +36,7 @@ from gpm_agent import cli, installs, modelhub, vllm_install, vllm_launch, vllm_s
 from gpm_agent import facts as facts_module
 from gpm_agent import platform as host_platform
 from gpm_agent.app import CHOICE_FILE, choose_engine, create_app
-from gpm_agent.engines import VllmFacts
+from gpm_agent.engines import EngineRefused, VllmFacts
 from gpm_agent.facts import Probes
 from gpm_agent.installs import Installer, Release
 from gpm_agent.models import Refused
@@ -659,6 +659,61 @@ async def test_it_starts_again_when_a_model_held_lands_and_not_for_one_nobody_as
     await app.state.look()
     assert "--proxy" not in machine.launches()[-1]
     assert await machine.serving() == {CHAT}
+
+
+async def test_out_of_service_vllm_is_stopped_kept_stopped_across_a_restart_and_started_again_on_return(machine):
+    """D2ii: a vLLM holds its models for the life of its process, so the card comes back only when
+    it stops. Told out of service, its agent stops it; its keeper then starts none — not after an
+    agent restart either, which would otherwise start what ran before — until the pool returns the
+    host, when the next set starts it at once, whatever wait a failed start had left."""
+    machine.downloaded(CHAT)
+    installer = machine.installer()
+    await installer.want("latest", False)
+    await installer.finished()
+    state_path = machine.root / "agent.state.json"
+    app = create_app(machine.settings(), installer=installer, state_path=state_path)
+    await call(app, "PUT", "/agent/v1/models", {"tags": [CHAT], "residency": "pinned"})
+    await app.state.look()
+    assert await machine.serving() == {CHAT}
+    first = machine.starts()[0]["pid"]
+
+    out = {"tags": [CHAT], "residency": "pinned", "out_of_service": True}
+    assert (await call(app, "PUT", "/agent/v1/models", out)).status_code == 200
+    await app.state.work._giving_back
+    await wait_until(lambda: gone(first))
+    await app.state.look()  # its keeper
+    assert len(machine.launches()) == 1 and not installer.server.ours(fresh=True)
+    assert installer.server.waiting == "the pool holds no model on this machine"
+    assert modelhub.is_complete(modelhub.directory_for(machine.models, CHAT)), "its model stays on disk"
+    state = (await call(app, "PUT", "/agent/v1/models", out)).json()
+    assert state["out_of_service"] is True and state["models"][0]["on_disk"] and not state["models"][0]["loaded"]
+
+    again = machine.installer()  # the agent restarted while out of service
+    restarted = create_app(machine.settings(), installer=again, state_path=state_path)
+    await restarted.state.look()
+    assert len(machine.launches()) == 1, "what ran before is not started while the host is out"
+
+    again._start_retry_at = float("inf")  # a start that failed earlier left a wait
+    await call(restarted, "PUT", "/agent/v1/models", {"tags": [CHAT], "residency": "pinned"})  # returned
+    await restarted.state.work._task
+    await restarted.state.look()
+    assert await machine.serving() == {CHAT} and len(machine.launches()) == 2
+    assert restarted.state.work.out_of_service is False
+
+    # In service again, a vLLM that dies is started again by the keeper, as ever.
+    for pid in [start["pid"] for start in machine.starts() if host_platform.alive(start["pid"])]:
+        os.kill(pid, signal.SIGKILL)
+        await wait_until(lambda pid=pid: gone(pid))
+    await restarted.state.look()
+    assert await machine.serving() == {CHAT} and len(machine.launches()) == 3
+
+
+async def test_a_vllm_the_machines_owner_runs_cannot_be_stopped_out_of_service_and_says_so(machine):
+    engine = VllmFacts(Settings(key_hash=fingerprint(AGENT_KEY), engine="vllm", engine_url=machine.url,
+                                models_path=str(machine.models)))
+    with pytest.raises(EngineRefused, match="the machine's owner runs vLLM here"):
+        await engine.keep_only(None, ())
+    await engine.keep_only(None, [CHAT])  # with models named it does nothing: a restart follows the set
 
 
 async def test_a_switch_stops_the_old_version_with_the_stop_verb_and_starts_the_new(machine):

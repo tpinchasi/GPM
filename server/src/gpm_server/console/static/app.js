@@ -559,6 +559,18 @@ function notReadyLines(host) {
   }));
 }
 
+// Out of service, where the machine's memory stands (D2ii): given back once its agent has unloaded
+// its models (each kept on disk), being given back once the requests on it end, or kept, and why.
+const MEMORY_WORDS = { given_back: "memory given back", giving_back: "giving its memory back",
+  waiting: "memory given back once its requests end", unknown: "memory not given back yet", kept: "memory kept" };
+const MEMORY_TONE = { given_back: "ok", giving_back: "warn", waiting: "warn", unknown: "warn", kept: "bad" };
+function memoryLine(host) {
+  const memory = host.memory_out_of_service;
+  if (!memory || typeof memory !== "object" || !MEMORY_WORDS[memory.memory]) return null;
+  return el("div", { class: "muted", title: memory.detail || "" },
+    pill(MEMORY_WORDS[memory.memory], MEMORY_TONE[memory.memory]), " ", memory.detail || "");
+}
+
 // Under `auto` its agent chose from the machine (D161): said, with why not vLLM. Read with care —
 // a choice missing or partial is said as such — and, while the agent is silent, the engine the
 // pool still takes this host to run.
@@ -592,7 +604,7 @@ screens.hosts = async (status) => [
         (host.holds || []).length ? el("div", { class: "muted" }, `holds ${host.holds.join(", ")}`) : null),
       el("td", {}, host.transport),
       el("td", {}, pill(host.state), host.last_error ? el("div", { class: "muted" }, host.last_error) : null,
-        notReadyLines(host), host.out_of_funds ? outOfFundsLine(host) : null),
+        notReadyLines(host), memoryLine(host), host.out_of_funds ? outOfFundsLine(host) : null),
       el("td", { class: "num" }, host.workers),
       el("td", { class: "muted" }, (host.capabilities || []).join(", ") || "—"),
       el("td", { class: "muted", title: host.residency === "on_demand"
@@ -620,6 +632,7 @@ function agentPanel(host) {
   if (!facts) {
     return el("div", { class: "panel" }, head,
       el("p", { class: "muted" }, `${agent.detail || "no answer yet"} · key ${agent.key === "set" ? "set ✓" : "missing ✗"} · ${agent.url}`),
+      agent.bring_back ? el("p", { class: "error" }, agent.bring_back) : null,
       el("p", { class: "muted" }, "The host is still verified by its engine and keeps serving. Nothing is assumed about the machine."));
   }
   const accelerators = facts.accelerators === null ? "could not tell"
@@ -3754,7 +3767,7 @@ function hostControls(host) {
     : el("button", { class: "small", onclick: async (e) => {
         const ok = await confirmAction({
           title: `Take ${host.host_id} out of service?`,
-          body: "It stops receiving requests; any already on it finish. It stays in the configuration and returns with one click.",
+          body: "It stops receiving requests; any already on it finish. Then its agent unloads its models to give the machine its memory back — each stays on disk. It stays in the configuration and returns with one click, its pinned models loaded again.",
         });
         if (ok) run(e.target, () => api.setHostService(host.host_id, true));
       } }, "Take out of service");

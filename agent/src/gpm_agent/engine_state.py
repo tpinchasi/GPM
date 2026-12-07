@@ -207,6 +207,8 @@ def merged(held: bytes, old: bytes) -> bytes:
     where = bodies[0].get(WHERE)
     if isinstance(where, str):
         both[WHERE] = where  # the engine's own file's, kept: the old file never says it
+    if bodies[0].get("out_of_service") is True:
+        both["out_of_service"] = True  # the host out of service (D2ii): the engine's own file's, as above
     return json.dumps(both).encode()
 
 

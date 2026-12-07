@@ -243,6 +243,33 @@ def test_a_released_build_is_not_brought_back_by_another_builds_hold(machine):
     asyncio.run(scenario())
 
 
+def test_out_of_service_the_server_is_stopped_its_builds_kept_and_served_again_on_return(machine):
+    """D2ii: the ONNX server holds every build it was started with, so out of service it stops, and
+    nothing it would start again names one until the pool returns the host."""
+    async def scenario():
+        await fetched(machine, DOUBLER)
+        body = {"tags": [DOUBLER], "residency": "pinned", "specs": {DOUBLER: SPEC}}
+        async with client(machine) as c:
+            work = ModelWork(machine, c, free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+            await work.apply(body)
+            await work._task
+            assert (await machine.describe(c))["models_loaded"] == [DOUBLER]
+
+            await work.apply({**body, "out_of_service": True})
+            await work._giving_back
+            out = await machine.describe(c)
+            assert machine._current() is None and machine._plan() == {}, "stopped, and nothing to start"
+            assert not out["answers"] and [m["tag"] for m in out["models_on_disk"]] == [DOUBLER]
+
+            await work.apply(body)  # returned to service
+            await work._task
+            assert (await machine.describe(c))["models_loaded"] == [DOUBLER]
+            await work.aclose()
+        assert (await ask(machine, DOUBLER, [1.5, 2]))["outputs"] == {"v": [3.0, 4.0]}
+
+    asyncio.run(scenario())
+
+
 def test_a_file_in_a_folder_of_its_repository_is_fetched_and_served(machine):
     """Most ONNX exports on the hub keep the file under `onnx/` (D205)."""
     tag = "owner/nested/onnx/model.onnx"

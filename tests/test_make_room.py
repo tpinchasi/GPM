@@ -539,6 +539,30 @@ async def test_another_machine_a_pinned_model_a_busy_host_and_a_model_just_loade
     assert "fresh on chat (loaded 0 s ago)" in summary and "far-one" not in summary and "no-id" not in summary
 
 
+async def test_a_host_out_of_service_counts_what_it_still_holds_and_nothing_once_it_has_unloaded(tmp_path):
+    """D2ii: its agent gives its memory back once no request is on it; until then what it holds is
+    the machine's, an idle model held on demand there unloaded for room as any other."""
+    rounds = Rounds(tmp_path, [
+        StandInHost("pictures", MAC, {}, {}),
+        StandInHost("chat", MAC, {"old": 9 * GB, "kept": 9 * GB}, {"kept": "pinned"}, disabled=True),
+    ])
+    rounds.used("chat", "old", 900)
+    rounds.refused("pictures", need=10 * GB, available=4 * GB)
+    assert [u["tag"] for u in await rounds.look()] == ["old"] and rounds.asked == [("chat", "old")]
+
+    rounds.clock.now += 61
+    rounds.refused("pictures", need=10 * GB, available=4 * GB)
+    assert await rounds.look() == []
+    (kind, summary), = [(k, s) for k, s in rounds.events if k == "room_not_made"]
+    assert "kept on chat (pinned; its host is out of service and unloads it once no request is on it)" in summary
+
+    rounds.hosts["chat"].loaded.clear()  # its agent has unloaded what it held
+    rounds.clock.now += 61
+    rounds.refused("pictures", need=10 * GB, available=4 * GB)
+    asked = list(rounds.asked)
+    assert await rounds.look() == [] and rounds.asked == asked, "nothing counted after"
+
+
 async def test_a_host_whose_agent_names_no_machine_is_never_taken_to_share_one(tmp_path):
     rounds = Rounds(tmp_path, [StandInHost("pictures", None, {}, {}), StandInHost("chat", None, {"old": 9 * GB}, {})])
     rounds.refused("pictures", need=10 * GB, available=4 * GB)

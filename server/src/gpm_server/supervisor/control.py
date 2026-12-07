@@ -846,6 +846,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # Its models that cannot be served now, one by one — downloading, loading, failed —
                 # while a ready host serves the rest (D277).
                 "models_not_ready": _not_ready_view(supervisor, host),
+                # Out of service, where its memory stands — given back, being given back once the
+                # requests on it end, or kept, and why (D2ii); None in service.
+                "memory_out_of_service": host.memory if host.config.disabled else None,
                 # A hosted API its provider said is out of money, as the router saw it (D164).
                 "out_of_funds": counter.out_of_funds if counter else None,
                 "out_of_funds_at": counter.out_of_funds_at if counter else None,
@@ -865,6 +868,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "key": "set" if host.config.agent.key() else "missing",  # never the key
                     "reachable": bool(view and view.reachable),
                     "detail": view.detail if view else "not asked yet",
+                    # An agent that does not answer, and how to bring it back: the pool cannot (D2ii).
+                    "bring_back": agents.bring_back(view),
                     "asked_at": view.asked_at if view else None,
                     "facts": view.facts if view and view.reachable else None,
                     "manages_models": host.config.agent.manage_models,

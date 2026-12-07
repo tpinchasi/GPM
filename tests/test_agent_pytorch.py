@@ -640,6 +640,53 @@ async def test_nothing_is_removed_before_the_pool_has_said_or_where_the_owner_fo
         assert not stale.exists()
 
 
+async def test_out_of_service_the_server_is_stopped_kept_stopped_and_nothing_is_removed(tmp_path):
+    """D2ii: no build is planned out of service — not even one held on demand, which the plan always
+    names otherwise — so the server stops and its keeper starts none, after an agent restart as well;
+    no weights directory is removed meanwhile. Returned, the server serves the set again."""
+    engine = with_fake_server(engine_for(tmp_path), tmp_path)
+    await pull(engine)
+    stale = tmp_path / "models" / f"owner__drawer.{OTHER_COMMIT}.0123456789ab"
+    state_path = tmp_path / "agent.state.json"
+    body = {"tags": [TAG], "residency": "on_demand", "specs": {TAG: SPEC}}
+    work = ModelWork(engine, client(engine), free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True,
+                     state_path=state_path)
+    returned = None
+    try:
+        await work.apply(body)
+        await work._task
+        async with client(engine) as c:
+            assert (await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 1}})).status_code == 200
+            assert (await engine.describe(c))["models_loaded"] == [TAG]
+        stale.mkdir()  # one this agent made, no build names any more
+        (stale / pytorch_engine.OWN_MARKER).write_text("{}")
+
+        await work.apply({**body, "out_of_service": True})
+        await work._giving_back
+        assert engine._current() is None, "stopped: its memory given back"
+        assert engine._plan()["builds"] == {}, "its keeper has nothing to start"
+        assert modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG])), "kept on disk"
+        assert stale.is_dir(), "nothing removed out of service"
+
+        again = with_fake_server(engine_for(tmp_path), tmp_path)  # the agent restarted meanwhile
+        returned = ModelWork(again, client(again), free_disk_bytes=lambda: 10**12, min_free_disk_gb=0,
+                             allow_delete=True, state_path=state_path)
+        assert again.out_of_service is True and again._plan()["builds"] == {}
+
+        await returned.apply(body)  # returned to service
+        await returned._task
+        assert again.out_of_service is False and again._current() is not None
+        async with client(again) as c:
+            assert (await c.post("/v1/predict", json={"model": TAG, "inputs": {"prompt": "x", "steps": 1}})).status_code == 200
+        assert not stale.exists(), "back in service, what no build names is removed as ever"
+    finally:
+        await work.aclose()
+        await engine._stop()
+        if returned is not None:
+            await returned.aclose()
+            await returned.engine._stop()
+
+
 # --- the machine's hub token (D216 (5)) ---
 
 

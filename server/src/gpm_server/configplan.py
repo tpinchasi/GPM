@@ -238,6 +238,10 @@ def plan_changes(
             if stranded:
                 detail += (f"; no host in service holds {', '.join(stranded)} then, so requests for "
                            f"{'it' if len(stranded) == 1 else 'them'} are refused until it returns")
+            if new.agent is not None and new.agent.manage_models:
+                # Its memory, given back and taken again (D2ii).
+                detail += ("; once no request is on it, its agent unloads its models — each stays on disk"
+                           if new.disabled else "; its agent loads its pinned models again")
             changes.append(Change("host_disabled", detail))
         if old.agent != new.agent:
             if new.agent is None:

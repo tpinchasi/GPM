@@ -227,10 +227,11 @@ class RoomMaker:
             log.info("no room made for %s's refusal (request %s): a round on its machine began %s ago, "
                      "within the %gs cool-down", refusal.host_id, refusal.row_id, _ago(now - began), settings.cooldown_s)
             return []
+        # A host out of service among them (D2ii): what it still holds counts until its agent has
+        # unloaded it, and nothing after — its agent's answers are read every pass, as any host's.
         siblings = {host_id: host for host_id, host in hosts.items()
                     if host_id != refusal.host_id and machine_of(host) == machine
-                    and not host.config.disabled and host.config.agent is not None
-                    and host.config.agent.manage_models}
+                    and host.config.agent is not None and host.config.agent.manage_models}
         if not siblings:
             return []
         self.rounds_at[machine] = now
@@ -292,7 +293,8 @@ class RoomMaker:
             sizes = loaded_sizes(host)
             for tag in sorted(loaded_tags(host)):
                 if host.residency_of(tag) != "on_demand":
-                    skipped.append(f"{tag} on {host_id} (pinned)")
+                    out = "; its host is out of service and unloads it once no request is on it" if host.config.disabled else ""
+                    skipped.append(f"{tag} on {host_id} (pinned{out})")
                     continue
                 if busy.get(host_id, 0) > 0:
                     skipped.append(f"{tag} on {host_id} (its host is serving a request)")
