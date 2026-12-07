@@ -39,7 +39,10 @@ available now less the owner's reserve and what the loaded builds' requests may 
 loaded build is counted at the most it was seen to need (its load and warm-up, or any request's
 peak), never at what it holds idle: any of them may run a request at any moment. Where it does not
 fit, the least recently used builds not pinned and not serving a request are unloaded first; then
-it is refused as `does_not_fit`, with the numbers. Nothing is ever offloaded to the processor: on
+it is refused as `does_not_fit`, with the numbers. On a Mac the kernel's count may already take an
+idle build's memory as free, or — once macOS has compressed it — as used, so an unload gives back
+from nothing to all it holds: builds are unloaded where the load would fit were all of it given
+back, and the figure is read again after each (D2jj). Nothing is ever offloaded to the processor: on
 shared memory an offload keeps a second copy. PyTorch itself is held to the same working set, so a
 load past it fails rather than swaps.
 
@@ -772,10 +775,19 @@ def parse_meminfo(text: Optional[str]) -> Optional[int]:
 
 
 def available_memory(held: Callable[[], int] = lambda: 0) -> Optional[int]:
-    """Memory available on the machine now, or None where it cannot be read. On macOS the kernel's
-    count takes what this server's builds have in memory (`held`) for free — ordinary memory to it,
-    compressed or swapped when needed — though compressing weights is unlikely to give much back
-    and a build in use cannot give it up; so it is counted less that (D251)."""
+    """Memory available on the machine now, or None where it cannot be read (`read_available`)."""
+    return read_available(held)[0]
+
+
+def read_available(held: Callable[[], int] = lambda: 0) -> tuple[Optional[int], bool]:
+    """Memory available on the machine now, or None where it cannot be read — and whether what this
+    server's builds have in memory (`held`) was taken off it. On macOS the kernel's count may take
+    that memory for free — ordinary memory to it, compressed or swapped when needed — though
+    compressing weights is unlikely to give much back and a build in use cannot give it up; so it is
+    counted less that (D251). The level counts a build just loaded largely free, and one macOS has
+    since compressed as used (D2jj): taken off again, such a build is counted twice, which errs
+    toward refusing; what an unload gives back is then read, not assumed (`Server._make_room`).
+    `vm_stat`'s pages and Linux's `MemAvailable` already leave this server's memory out."""
     if sys.platform == "darwin":
         try:
             said = subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True,
@@ -784,17 +796,17 @@ def available_memory(held: Callable[[], int] = lambda: 0) -> Optional[int]:
         except (OSError, subprocess.SubprocessError):
             level = None
         if level is not None:
-            return max(level - held(), 0)
+            return max(level - held(), 0), True
         try:
             said = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
-            return None
-        return parse_vm_stat(said.stdout) if said.returncode == 0 else None
+            return None, False
+        return (parse_vm_stat(said.stdout) if said.returncode == 0 else None), False
     try:
         with open("/proc/meminfo", encoding="utf-8") as handle:
-            return parse_meminfo(handle.read())
+            return parse_meminfo(handle.read()), False
     except OSError:
-        return None
+        return None, False
 
 
 def total_memory() -> Optional[int]:
@@ -819,15 +831,19 @@ def fit_problem(need: int, budget: Optional[int], counted: int, available: Optio
     problems = []
     now = need if need_now is None else min(need, need_now)
     needs = f"needs {gb(need)}"
-    if budget is not None and need > budget - reserve - counted:
+    over_budget = budget is not None and need > budget - reserve - counted
+    if budget is not None and over_budget:
         problems.append(f"the budget has {gb(max(budget - reserve - counted, 0))} left ({gb(budget)}, less the "
                         f"{gb(reserve)} reserve and the {gb(counted)} this server's loaded builds may use)")
     if available is not None and now > available - reserve - working:
         kept = f", {gb(working)} kept for the loaded builds' requests" if working else ""
         problems.append(f"{where} has {gb(max(available - reserve - working, 0))} available beyond its reserve "
                         f"({gb(available)} available, {gb(reserve)} reserved{kept})")
-        if now < need and len(problems) == 1:
-            needs = f"needs {gb(now)} for this picture ({gb(need)} for the largest)"
+        if now < need:
+            # The request's own need, and the whole figure the budget is checked at where it is short
+            # too (D2jj): the larger alone hid what this picture needs of the machine.
+            needs = (f"needs {gb(now)} for this picture ({gb(need)} for the largest"
+                     + (", which the budget is checked at)" if over_budget else ")"))
     if not problems:
         return None
     return f"does_not_fit: {needs}; " + "; ".join(problems)
@@ -3475,8 +3491,12 @@ class Server:
         #: What the device has available: on a card its free memory, which leaves out what this
         #: process holds there already; on shared memory what the machine has beyond what this
         #: server's builds hold (D251). And the device's whole memory: the card's, or the machine's.
-        self.available = available or (runtime.available if self.own_memory
-                                        else (lambda: available_memory(self._in_memory)))
+        #: `_reading` says beside it whether what this server's builds hold was taken off it — only
+        #: from the kernel's level, which may already count it used (D2jj).
+        read = available or (runtime.available if self.own_memory else None)
+        self._reading: Callable[[], tuple[Optional[int], bool]] = (
+            (lambda: (read(), False)) if read is not None else (lambda: read_available(self._in_memory)))
+        self.available: Callable[[], Optional[int]] = lambda: self._reading()[0]
         self.total = total or (runtime.total if self.own_memory else total_memory)
         #: On a card, the machine's own memory, which what the server holds on the processor's side
         #: — a clip's frames (D263) — is counted against apart from the card (D295): `MemAvailable`
@@ -3819,11 +3839,12 @@ class Server:
         """Load `build` where it fits, unloading the least recently used builds that may yield
         first; `DoesNotFit` or `ModelFault` otherwise, said in the build's error too. A build
         already loaded is served at once, never behind another's load; `wait_s` bounds the wait
-        for another load to end (`Cancelled` past it, or when the caller goes)."""
+        for another load to end (`Cancelled` past it, or when the caller goes), and for the
+        machine's figure to show what an unload gave back (D2jj)."""
         if build.loaded:
             return
-        self._acquire(self._loading, None if wait_s is None else self.clock() + wait_s, gone,
-                      "another build was loading")
+        until = None if wait_s is None else self.clock() + wait_s
+        self._acquire(self._loading, until, gone, "another build was loading")
         try:
             if build.loaded:
                 return
@@ -3841,7 +3862,7 @@ class Server:
             pipeline = None
             began: Optional[tuple[bool, int]] = None
             try:
-                self._make_room(build, pixels)
+                self._make_room(build, pixels, gone, until)
                 self._loading_need = build.load_need(pixels)
                 with self._state:
                     alone = self._alone
@@ -3881,6 +3902,8 @@ class Server:
                 log.warning("%s: %s", build.tag, no)
                 raise
             except Exception as exc:  # noqa: BLE001 — one build that will not load is that build's failure
+                if began is None and isinstance(exc, Cancelled):
+                    raise  # the caller went while an unload's room was awaited (D2jj): nothing of it loaded
                 if began is not None:
                     self._end(began)
                 del pipeline
@@ -3895,16 +3918,27 @@ class Server:
         if build.loaded and build.measured:
             self._save_sizes()
 
-    def _make_room(self, build: Build, pixels: Optional[int] = None) -> None:
+    def _make_room(self, build: Build, pixels: Optional[int] = None, gone: Callable[[], bool] = lambda: False,
+                   until: Optional[float] = None) -> None:
+        """Room for `build`: where it does not fit, this server's builds that may yield are unloaded
+        first, least recently used first, until it does — else `DoesNotFit`, with the numbers (D215
+        (3), D220 (3)). Where what is available is the kernel's level less what this server's builds
+        hold (D251), an unload gives back from nothing to all a build holds beyond the level as read:
+        the level counts a build just loaded largely free, and one macOS has compressed as used
+        (D2jj). So builds are unloaded where the build would fit were all of what they hold given
+        back, and after each the figure is read again each second, for up to `settle_s` — never past
+        `until`, nor once the caller goes (`Cancelled`) — until it fits."""
         # The most it was seen to need in this process counts too, before the agent's plan says it;
         # against what is available, what this load needs for its picture (D234).
         need, base, freed = max(build.need, build.peak), None, 0
         need_now = build.load_need(pixels)
+        unloaded, settling = 0, None
         while True:
             budget, _ = self.budget()
-            read = self.available()
+            read, held_taken_off = self._reading()
             base = read if base is None else base
-            # What the system says is available may lag what an unload here just gave back.
+            # What the system says is available may lag what an unload here just gave back: at least
+            # what it holds, beyond the level as read where that was taken off.
             available = None if read is None else max(read, base + freed) if base is not None else read
             with self._state:
                 # Each loaded build at its figure, and its requests' share of what is available (D220).
@@ -3913,29 +3947,57 @@ class Server:
                                       self._where())
                 if problem is None:
                     return
-                # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
-                yielding = sorted((b for b in self.builds.values()
-                                   if b.loaded and b is not build and not b.pinned and b.busy == 0),
-                                  key=lambda b: b.last_used)
-                # Nothing is unloaded for a build that would not fit even with every one of them gone:
-                # each one gone gives back its figure to the budget, what it holds to the machine,
-                # and its requests' share of what is available.
-                if not yielding or fit_problem(
-                        need, budget, counted - sum(b.figure for b in yielding),
-                        None if available is None else available + sum(b.held for b in yielding),
-                        self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
-                    over_budget = budget is not None and need > budget - self.reserve - counted
-                    raise DoesNotFit(problem, {"need_bytes": need if need_now is None or over_budget else min(need, need_now),
-                                               "available_bytes": available, "reserve_bytes": self.reserve,
-                                               "kept_bytes": working, "budget_bytes": budget,
-                                               "counted_bytes": counted,
-                                               # What of `counted` its own idle builds would give back
-                                               # (D273): the pool frees room elsewhere only where the
-                                               # budget would then have it.
-                                               "yielding_bytes": sum(b.figure for b in yielding)})
-                log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
-                freed += yielding[0].held
-                self._unload(yielding[0])
+                if settling is None or self.clock() >= settling:
+                    # Only a build the pool did not pin may yield, never one serving a request (D215 (3)).
+                    yielding = sorted((b for b in self.builds.values()
+                                       if b.loaded and b is not build and not b.pinned and b.busy == 0),
+                                      key=lambda b: b.last_used)
+                    figures, holds = sum(b.figure for b in yielding), sum(b.held for b in yielding)
+                    # Each one gone gives back its figure to the budget, its requests' share of what is
+                    # available, and what it holds to the machine — twice that where the level may count
+                    # it used (D2jj). Nothing is unloaded for a build that would not fit even so.
+                    gives = holds * 2 if held_taken_off else holds
+                    if not yielding or fit_problem(
+                            need, budget, counted - figures, None if available is None else available + gives,
+                            self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
+                        raise DoesNotFit(problem + self._yield_words(len(yielding), figures, holds, held_taken_off,
+                                                                     unloaded),
+                                         self._refused_figures(need, need_now, budget, counted, figures, available,
+                                                               working))
+                    log.info("unloading %s, the least recently used, to make room for %s", yielding[0].tag, build.tag)
+                    freed += yielding[0].held
+                    self._unload(yielding[0])
+                    unloaded += 1
+                    if held_taken_off:
+                        # What it gave back is read, not assumed: the level may lag the unload.
+                        settling = self.clock() + self.settle_s if until is None else \
+                            min(self.clock() + self.settle_s, until)
+                    continue
+            if gone():
+                raise Cancelled("the caller went")
+            self.sleep(SETTLE_POLL_S)
+
+    def _yield_words(self, count: int, figures: int, holds: int, held_taken_off: bool, unloaded: int) -> str:
+        """What unloading this server's idle builds would give back, by the reading the fit check
+        used, as a refusal says it (D2jj) — and how many were unloaded for it before it was refused."""
+        words = f"; {unloaded} idle build{'s' if unloaded != 1 else ''} unloaded for it first" if unloaded else ""
+        if not count:
+            return words
+        gives = (f"{gb(figures)} of what {self._where()} has beyond its reserve, up to {gb(figures + holds)} where "
+                 f"the kernel counts the {gb(holds)} they hold as used") if held_taken_off else \
+            f"{gb(figures)} of what {self._where()} has beyond its reserve"
+        return (f"{words}; unloading the {count} idle build{'s' if count != 1 else ''} that may yield would give back "
+                f"{gb(figures)} of the budget and {gives}")
+
+    def _refused_figures(self, need: int, need_now: int, budget: Optional[int], counted: int, figures: int,
+                         available: Optional[int], working: int) -> dict[str, Optional[int]]:
+        """A load's refusal in numbers (D261): what it needs — the whole figure where the budget would
+        not have it even with this server's idle builds gone, else what its picture needs (D2jj) — and
+        what of `counted` those idle builds would give back (D273), which the pool nets out."""
+        binding = budget is not None and need > budget - self.reserve - (counted - figures)
+        return {"need_bytes": need if binding else min(need, need_now), "available_bytes": available,
+                "reserve_bytes": self.reserve, "kept_bytes": working, "budget_bytes": budget,
+                "counted_bytes": counted, "yielding_bytes": figures}
 
     def _unload(self, build: Build) -> None:
         if build.pipeline is not None:

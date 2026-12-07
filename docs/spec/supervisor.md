@@ -252,10 +252,12 @@ supervisor — never the router — frees the room:
 - **What it reads.** Beside the pass, a watcher reads the request log every `make_room.look_every_s`
   (2 s) for new `does_not_fit` refusals and their figures (`needs`, `available`, `reserved`, `kept
   for other requests`, D261). The shortfall is what the request needs less what was free of the
-  reserve and of what was kept; a refusal with no figures, or none short of free memory, starts
-  nothing — nor one whose engine's own budget would not have the request even with that engine's
-  idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and `of which idle
-  builds could yield`), since no other engine's memory counts in it.
+  reserve and of what was kept, and less what the engine's own idle builds would give back (the
+  `pytorch` server's `of which idle builds could yield`: their figures, which it unloads itself once
+  the rest is there; D2jj); a refusal with no figures, or none short of free memory once that is
+  counted, starts nothing — nor one whose engine's own budget would not have the request even with
+  that engine's idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and
+  `of which idle builds could yield`), since no other engine's memory counts in it.
 - **Which hosts.** The refusing host's machine is the `machine_id` its agent reports (host-agent
   §3): a hash, the same for every agent on one booted machine. The other enabled hosts reporting
   the same identity, whose agents manage their models, are its siblings. A host whose agent reports
