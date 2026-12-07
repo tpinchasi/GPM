@@ -909,8 +909,10 @@ them wrote (`copies.json`, §2.4) — loopback URLs only. It differs from the ab
 On a machine its owner gives it — `install_engines: true` in the agent's own settings, which
 `gpm-agent init --install-engines` writes and the pool cannot change — the agent installs the
 engine it manages (Ollama, whisper.cpp, and on Linux with an NVIDIA card vLLM), runs it, and keeps
-it at the version the pool asks for. Hosts the pool rents are unchanged: their engine comes with
-the image.
+it at the version the pool asks for. Hosts the pool rents run the engine their image carries,
+except an engine only its agent installs — ONNX Runtime and PyTorch (providers §11) — whose agent
+is set up so and installs it the same way; there the pool holds nothing until a version runs
+(D304).
 
 **It runs the engine itself**, as it runs whisper.cpp's server (D148): `ollama serve` on
 loopback at the engine URL's port — or, on a machine with more than one NVIDIA card, one per card
@@ -989,7 +991,9 @@ version and the previous one are kept; older ones are removed — in a thread, s
 answering while gigabytes go. *Set engine version* names the version wanted; the agent resolves
 `latest` from the repository at most every six hours, stages a newer version in the background
 while the engine keeps serving, and switches only when asked to. One request is looked at at a
-time, so two at once never start two jobs. Switching stops the running server, starts the staged
+time, so two at once never start two jobs. Asked again without a switch while its job is in
+hand, it answers with where the versions stand (`working` saying the step) and starts nothing: the
+pool asks `latest` on every pass while a rented machine's engine installs (D304). Switching stops the running server, starts the staged
 one and waits for it to answer; a server that does not answer is stopped and the previous started
 again, at once. A server that cannot be stopped — an error from the system — is a switch that did
 not happen: said in `error`, the new version left staged, and the one before started again if it
