@@ -93,8 +93,13 @@ class ModelWork:
         before_pass: Optional[Callable[[], Awaitable[None]]] = None,
         clock: Callable[[], float] = time.monotonic,
         pull_lock: Optional[asyncio.Lock] = None,
+        models_path: Optional[str] = None,
     ):
         self.engine, self.client = engine, client
+        #: Where this engine's models are kept, as its settings say it: written into the state file
+        #: with what it holds, so a later start can tell an engine whose models were kept elsewhere
+        #: (`engine_state.refuse_a_moved_store`, D296).
+        self.models_path = models_path
         #: Held through each pull, from its look at the disk floor to its end: the machine's, shared
         #: by every engine this agent runs, so one pull runs at a time on the machine and each finds
         #: the floor as the one before left it (D214 (5)). Its own where nothing shares one.
@@ -161,10 +166,13 @@ class ModelWork:
             return
         draft = self.state_path.with_name(self.state_path.name + ".new")
         descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        body: dict[str, Any] = {"pinned_by_agent": sorted(self.pinned_by_agent),
+                                "fetched_by_agent": sorted(self.fetched_by_agent),
+                                "cards_read": self.cards_read}
+        if self.models_path is not None:
+            body["models_path"] = self.models_path
         with os.fdopen(descriptor, "w") as handle:
-            json.dump({"pinned_by_agent": sorted(self.pinned_by_agent),
-                       "fetched_by_agent": sorted(self.fetched_by_agent),
-                       "cards_read": self.cards_read}, handle)
+            json.dump(body, handle)
         os.replace(draft, self.state_path)
 
     def note_cards_read(self) -> None:

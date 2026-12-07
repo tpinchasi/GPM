@@ -90,35 +90,95 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
     log.info("carried %s into %s, the state file of %s", state_path.name, new.name, into)
 
 
+#: The key of an engine's state file naming the `models_path` it was written under, as the settings
+#: said it (D296): `models.ModelWork` writes it with what the file holds, and `note_where` into a
+#: file from before that lacks it.
+WHERE = "models_path"
+
+
 def refuse_a_moved_store(state_path: Path, settings: Settings) -> None:
     """Settings that name their engines give an engine whose entry names no `models_path` a
     directory of its own under the models root — which is not where an agent of one engine kept
-    its models (Ollama's own store, say, for an Ollama it installed). An engine whose state file
-    holds models it pinned or fetched, and whose directory so given is not there, kept them
-    somewhere else: started as it is, it would pull every model again and never delete the old
-    copies. Refused, saying so, until its owner names the directory under its name — the old one,
-    or the new one, to start afresh."""
+    its models (Ollama's own store, say, for an Ollama it installed). Started on a directory other
+    than the one its models are in, it would pull every model again and never delete the old
+    copies; so an engine whose state file holds models it pinned or fetched is refused, saying so,
+    until its owner names the directory under its name — the old one, or the new one, to start
+    afresh — where:
+
+    - its state file names the directory it was written under (`WHERE`), and that is not the one
+      it is given now: a restart, a reboot, a models directory deleted to free room all give the
+      same one, and are never refused; or
+    - its state file is from before that was recorded — carried over from an agent of one engine,
+      or renamed by its owner — and the directory it is given is not there, nor Ollama's own store
+      (where an agent of one engine kept Ollama's models too).
+
+    An engine whose models are not files under its `models_path` (`keeps_models_in_models_path`
+    false — `container`, whose builds are images in Docker's own store) is never refused: its state
+    file says nothing of where they are."""
     if settings.engines is None:
         return
     for name in settings.engine_names():
         if "models_path" in (settings.engines.get(name) or {}):
+            continue  # its owner has said where
+        if not _keeps_models_in_models_path(name):
             continue
         given = settings.for_engine(name).models_path
-        if given == OLLAMA_STORE or Path(given).expanduser().exists():
-            continue  # Ollama's own store is where an agent of one engine kept them too
         own = path_for(state_path, name)
         try:
             body = json.loads(own.read_bytes())
         except (OSError, ValueError):
             continue
-        if isinstance(body, dict) and (body.get("pinned_by_agent") or body.get("fetched_by_agent")):
-            raise SettingsError(
-                f"engines.{name} names no models_path, so its models would be kept in {given} — which is not there, "
-                f"while {own.name} holds models this agent pinned or fetched for {name}, kept somewhere else. Started "
-                "so, it would fetch every model again and never delete the old copies. Write under "
-                f"engines.{name} the models_path it had (and its engine_url, and its engine_env_file if it had one) — "
-                f"or {given} itself, to start it afresh there — then start the agent again"
-            )
+        if not (isinstance(body, dict) and (body.get("pinned_by_agent") or body.get("fetched_by_agent"))):
+            continue
+        recorded = body.get(WHERE)
+        if isinstance(recorded, str) and recorded:
+            if _same_place(recorded, given):
+                continue
+            kept = f"kept in {recorded}"
+            had = f"models_path: {recorded}"
+        elif given == OLLAMA_STORE or Path(given).expanduser().exists():
+            continue
+        else:
+            kept = f"kept somewhere else, since {given} is not there"
+            had = "the models_path it had"
+        raise SettingsError(
+            f"engines.{name} names no models_path, so its models would be kept in {given}, while {own.name} holds "
+            f"models this agent pinned or fetched for {name}, {kept}. Started so, it would fetch every model again "
+            f"and never delete the old copies. Write under engines.{name} {had} (and its engine_url, and its "
+            f"engine_env_file if it had one) — or {given} itself, to start it afresh there — then start the agent again"
+        )
+
+
+def note_where(own: Path, models_path: str) -> None:
+    """Write into an engine's state file `own` the `models_path` it is kept under, where the file
+    does not say it yet or says another — one carried over or renamed from before, or an engine
+    its owner has since named a directory for — so the next start reads where its models are
+    rather than looking at the disk. A file that is not there, or not JSON, is left as it is; one
+    that cannot be written is said in the log, and the agent starts all the same."""
+    try:
+        body = json.loads(own.read_bytes())
+    except (OSError, ValueError):
+        return
+    if not isinstance(body, dict) or body.get(WHERE) == models_path:
+        return
+    body[WHERE] = models_path
+    try:
+        _write(own, json.dumps(body).encode())
+    except SettingsError as no:
+        log.warning("%s", no)
+
+
+def _keeps_models_in_models_path(name: str) -> bool:
+    # Imported here: the engines' modules import much this one does not need.
+    from .engines import engine_facts
+
+    return bool(getattr(engine_facts(name), "keeps_models_in_models_path", True))
+
+
+def _same_place(one: str, other: str) -> bool:
+    """Two `models_path` values naming the same directory, as written: `~` and `.` read alike."""
+    return os.path.normpath(os.path.abspath(os.path.expanduser(one))) == os.path.normpath(
+        os.path.abspath(os.path.expanduser(other)))
 
 
 def merged(held: bytes, old: bytes) -> bytes:
@@ -142,6 +202,9 @@ def merged(held: bytes, old: bytes) -> bytes:
                 names.update(name for name in listed if isinstance(name, str))
         both[key] = sorted(names)
     both["cards_read"] = any(body.get("cards_read") is True for body in bodies)
+    where = bodies[0].get(WHERE)
+    if isinstance(where, str):
+        both[WHERE] = where  # the engine's own file's, kept: the old file never says it
     return json.dumps(both).encode()
 
 
@@ -157,7 +220,7 @@ def _write(path: Path, content: bytes) -> None:
             os.fsync(handle.fileno())
         os.replace(draft, path)
     except OSError as exc:
-        raise SettingsError(f"{path} could not be written, to carry the pins this agent set into it: {exc}") from exc
+        raise SettingsError(f"{path} could not be written, to keep the pins this agent set in it: {exc}") from exc
     _sync_directory(path.parent)
 
 

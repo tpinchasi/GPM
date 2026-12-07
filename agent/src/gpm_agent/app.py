@@ -397,6 +397,7 @@ class EngineUnit:
                 state_path=state_path,
                 before_pass=self.before_pass if installer is not None else None,
                 pull_lock=pull_lock,
+                models_path=settings.models_path,
             )
             if engine is not None else None
         )
@@ -565,6 +566,11 @@ def create_app(
         engine_state.carry_over(state_path, names, (recorded or names[0]) if len(names) == 1 else None)
         # An engine named under `engines:` whose models were kept elsewhere before (D214 (1)).
         engine_state.refuse_a_moved_store(state_path, settings)
+        if len(names) > 1:
+            # Where each engine's models are kept now, in a file that does not say it yet — one
+            # carried over or renamed from before — so the next start reads it, not the disk (D296).
+            for name in names:
+                engine_state.note_where(engine_state.path_for(state_path, name), settings.for_engine(name).models_path)
 
     #: The machine's one turn at its disk (D214 (5)). Pulls take it on every agent — one at a time,
     #: whichever engine's, as one engine's always were. On an agent of several engines an engine's

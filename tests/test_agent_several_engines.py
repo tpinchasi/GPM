@@ -32,7 +32,7 @@ from gpm_agent import engines as agent_engines
 from gpm_agent import facts as agent_facts
 from gpm_agent import settings as agent_settings
 from gpm_agent.app import CHOICE_FILE, create_app
-from gpm_agent.settings import Settings, SettingsError, fingerprint, load, save
+from gpm_agent.settings import OLLAMA_STORE, Settings, SettingsError, fingerprint, load, save
 from gpm_server.config import AgentConfig
 from gpm_server.supervisor import agents as pool_agents
 
@@ -484,12 +484,110 @@ def test_an_engine_whose_models_were_kept_elsewhere_is_refused_until_its_owner_n
     with pytest.raises(SettingsError, match="engines.ollama names no models_path") as refused:
         agent()
     assert str(tmp_path / "models" / "ollama") in str(refused.value) and "fetch every model again" in str(refused.value)
-    # Its owner names the store it had, or the new one to start afresh: either is taken.
+    assert "is not there" in str(refused.value), "a file from before says nothing of where: the disk is looked at"
+    # Its owner names the store it had: taken, and written into the file.
     assert agent(models_path=str(tmp_path / "old-store")).state.engines["ollama"].work.pinned_by_agent == {"chat:4b"}
-    agent(models_path=str(tmp_path / "models" / "ollama"))
-    # An engine with nothing recorded, or whose directory is there, starts as it is.
+    # From then on the file says where — the directory it would be given now being there or not.
     (tmp_path / "models" / "ollama").mkdir(parents=True)
+    with pytest.raises(SettingsError, match=f"kept in {tmp_path / 'old-store'}") as refused:
+        agent()
+    assert f"models_path: {tmp_path / 'old-store'}" in str(refused.value)
+    # Or the new one, to start afresh: taken, and from then on its default is where they are.
+    agent(models_path=str(tmp_path / "models" / "ollama"))
     agent()
+
+
+def container_and_onnx(tmp_path, **container):
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"container": container, "onnx": {}})
+    return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
+                      engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+
+async def test_a_restart_is_never_refused_for_where_an_engines_models_are(tmp_path):
+    """A reboot, a restart, a models directory deleted to free room — and an engine whose models are
+    not files under its models_path — start as they are (D296)."""
+    from gpm_agent.container_engine import ContainerFacts
+    from gpm_agent.models import ModelWork
+    from test_agent_container import IMAGE, FakeDocker
+
+    # A container build, always pinned (D148): an image in Docker's own store, its directory never made.
+    docker = FakeDocker()
+    view = Settings(key_hash="x", models_root=str(tmp_path / "models"),
+                    engines={"container": {}, "onnx": {}}).for_engine("container")
+    try:
+        async with httpx.AsyncClient(base_url=view.engine_url, timeout=10) as client:
+            work = ModelWork(ContainerFacts(view, docker_transport=docker.transport()), client,
+                             free_disk_bytes=lambda: 10**12, min_free_disk_gb=1, allow_delete=True,
+                             state_path=tmp_path / "agent.state.container.json", models_path=view.models_path)
+            await work.apply({"tags": [IMAGE], "residency": "pinned",
+                              "specs": {IMAGE: {"engine": "container", "port": 8080, "needs": {}}}})
+            await work._task
+            await work.aclose()
+    finally:
+        docker.close()
+    assert work.pinned_by_agent == {IMAGE} and not (tmp_path / "models" / "container").exists()
+    container_and_onnx(tmp_path)
+    container_and_onnx(tmp_path)  # and again: a reboot
+    # A file from before the record, holding the same build: an image says nothing of where either.
+    (tmp_path / "agent.state.container.json").write_text(json.dumps({"pinned_by_agent": [IMAGE]}))
+    container_and_onnx(tmp_path)
+
+    # ONNX keeps its builds under its models_path: what it fetched there is written with where.
+    onnx = container_and_onnx(tmp_path).state.engines["onnx"]
+    Path(onnx.settings.models_path).mkdir(parents=True)
+    onnx.work.fetched_by_agent.add("build-a")
+    onnx.work._remember()
+    said = json.loads((tmp_path / "agent.state.onnx.json").read_text())
+    assert said == {"pinned_by_agent": [], "fetched_by_agent": ["build-a"], "cards_read": False,
+                    "models_path": str(tmp_path / "models" / "onnx")}
+    # Its owner deletes the directory to free room: the restart is taken, and the builds fetched again there.
+    Path(onnx.settings.models_path).rmdir()
+    assert container_and_onnx(tmp_path).state.engines["onnx"].work.fetched_by_agent == {"build-a"}
+
+
+def test_an_agent_of_one_engine_made_one_of_several_is_refused_where_its_store_was_elsewhere(tmp_path):
+    """The case the check is for, whether the agent of one engine wrote where (since 0.56) or ran
+    before that and its file was carried over."""
+    old_store = tmp_path / "onnx-models"
+    one = Settings(key_hash=fingerprint(AGENT_KEY), engine="onnx", engine_url="http://127.0.0.1:8190",
+                   models_path=str(old_store))
+    several = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                       engines={"onnx": {"engine_url": "http://127.0.0.1:8190"}, "ollama": {}})
+
+    def start(settings):
+        return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
+                          engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+    # An agent from before 0.56: its one file, carried into its engine's as it was.
+    (tmp_path / "agent.state.json").write_text('{"pinned_by_agent": [], "fetched_by_agent": ["build-a"]}')
+    alone = start(one)
+    assert "models_path" not in json.loads((tmp_path / "agent.state.onnx.json").read_text())
+    with pytest.raises(SettingsError, match="engines.onnx names no models_path") as refused:
+        start(several)
+    assert "is not there" in str(refused.value) and "fetch every model again" in str(refused.value)
+
+    # The agent of one engine writes where, with the next thing it fetches: refused by that, not the disk.
+    alone.state.work.fetched_by_agent.add("build-b")
+    alone.state.work._remember()
+    (tmp_path / "models" / "onnx").mkdir(parents=True)
+    with pytest.raises(SettingsError, match=f"kept in {old_store}"):
+        start(several)
+    # Its owner writes the directory it had: taken.
+    moved = dataclasses.replace(several, engines={"onnx": {"engine_url": "http://127.0.0.1:8190",
+                                                           "models_path": str(old_store)}, "ollama": {}})
+    assert start(moved).state.engines["onnx"].work.fetched_by_agent == {"build-a", "build-b"}
+
+
+def test_an_ollama_that_keeps_its_own_store_is_never_refused_for_a_file_from_before(tmp_path, monkeypatch):
+    """An Ollama its owner runs keeps Ollama's own store under engines: as under engine: — there or
+    not on this machine, it is where an agent of one engine kept its models too."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # Ollama's own store, not there here
+    (tmp_path / "agent.state.ollama.json").write_text('{"pinned_by_agent": ["chat:4b"], "fetched_by_agent": ["chat:4b"]}')
+    app = create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=tmp_path / "agent.state.json",
+                     engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm_engine()})
+    assert app.state.engines["ollama"].work.pinned_by_agent == {"chat:4b"}
+    assert not Path(OLLAMA_STORE).expanduser().exists()
 
 
 def two_engines_settings(tmp_path, **machine) -> Settings:
@@ -514,9 +612,12 @@ def test_settings_of_several_engines_never_guess_whose_the_old_state_file_is(tmp
     assert app.state.engines["vllm"].work.pinned_by_agent == set()
 
     # A leftover of a carry-over that stopped before its last step is known by its bytes.
+    (tmp_path / "agent.state.ollama.json").write_bytes(OLD_STATE)
     old.write_bytes(OLD_STATE)
     create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
     assert not old.exists()
+    # Where its models are kept now is written into the file from before (D296).
+    assert json.loads((tmp_path / "agent.state.ollama.json").read_text())["models_path"] == OLLAMA_STORE
 
 
 def test_an_agent_of_auto_carries_the_old_file_into_the_engine_it_ran_before(tmp_path):
