@@ -3123,7 +3123,7 @@ class Fleet:
         phase of preparation is not a minute of an idle accelerator on a billing host.
 
         Returns True when the set is held, False while it is still coming — its engine still
-        being installed (D2hh) — or once the host has been given up here, None when this host
+        being installed (D304) — or once the host has been given up here, None when this host
         has no agent to ask — the caller then prepares it the way it always did.
         """
         if host.agent is None or not host.agent.manage_models:
@@ -3132,7 +3132,7 @@ class Fleet:
         if getattr(self.engine_of(host), "installed_by_agent", False):
             # Its agent installs what runs the engine (S15): the newest version it carries a set
             # for, started as soon as it is in, since nothing runs there yet to drain. Nothing is
-            # held until it runs (D2hh): held at once, every model failed for want of a program,
+            # held until it runs (D304): held at once, every model failed for want of a program,
             # and the machine was released a minute into an install that would have served (seen
             # live, 2026-12-07). Asked on every pass: a repeat of what is in hand starts nothing.
             # With the hold's patience where no answer came: an agent started a second ago may not

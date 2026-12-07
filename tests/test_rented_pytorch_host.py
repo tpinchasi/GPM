@@ -812,7 +812,7 @@ def test_the_agent_is_installed_to_install_pytorch_and_fetch_into_the_models_dir
     assert f"--models-path {hostagent.MODELS_DIR}" in init and "--restart-command" not in init
 
 
-# --- its engine installed before anything is held (D2hh) ---
+# --- its engine installed before anything is held (D304) ---
 
 
 ADMIN_KEY = "gpmx_install_admin"

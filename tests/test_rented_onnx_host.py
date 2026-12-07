@@ -64,7 +64,7 @@ class MachineAgent:
 @pytest.mark.parametrize("installing_for", [0, 3], ids=["installed at once", "installing for three passes"])
 def test_a_rented_machine_is_bought_for_an_onnx_model_and_serves_it(monkeypatch, installing_for):
     """Its agent's install of ONNX Runtime is waited for, holding nothing, as a `pytorch` machine's is
-    (D2hh): the same path serves every engine its agent installs."""
+    (D304): the same path serves every engine its agent installs."""
     with pool_harness(
         [EngineSpec(id="mac", resident={"chatter:7b"})],
         host_overrides={"mac": {"models": [CHAT]}},

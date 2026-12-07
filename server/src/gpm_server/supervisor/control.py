@@ -143,7 +143,7 @@ def _held_on_disk(agent_models: Optional[dict[str, Any]]) -> frozenset[str]:
 
 
 def _engine_installing(rented: Any, engine: Any) -> Optional[dict[str, Any]]:
-    """A rented host's engine while its agent is still installing what runs it (D2hh), as its facts
+    """A rented host's engine while its agent is still installing what runs it (D304), as its facts
     say: nothing is held until it runs, so its silence is the plan and the install is what the
     machine is doing. None for any other host or engine, or once it runs."""
     if rented is None or not getattr(engine, "installed_by_agent", False):
@@ -307,7 +307,7 @@ def _stage_of(detail: dict[str, Any]) -> str:
         return f"{failed[0]['tag']} failed to start: {failed[0].get('detail', '')}"
     if not engine.get("answers"):
         if engine.get("installing"):
-            # Nothing is held until the engine runs (D2hh): the install is the whole of it now.
+            # Nothing is held until the engine runs (D304): the install is the whole of it now.
             return f"{engine.get('detail')}; its models are fetched once it runs"
         if engine.get("expected"):
             # The engine is silent on purpose: say what the machine is doing instead.

@@ -443,7 +443,7 @@ hosted` host and catalog builds.
   locked set it carries, and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — asks it to hold nothing until the runtime it installs runs, releasing the machine at once
-  if that install fails (D2hh, supervisor §8), and reads what the server loaded from the agent, as
+  if that install fails (D304, supervisor §8), and reads what the server loaded from the agent, as
   for whisper.cpp.
 - **A `pytorch` build** (D300, D301) rents the same way from the same plain Python image, by default:
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the

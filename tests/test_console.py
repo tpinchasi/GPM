@@ -896,7 +896,7 @@ def test_each_model_has_one_state_from_everything_the_pool_knows():
     ({"state": "preparing", "engine": {"answers": False, "expected": True},
       "models": [{"tag": "a", "state": "on disk"}, {"tag": "b", "state": "loading"}]},
      "every model is on disk; the engine is starting on them"),
-    # Its agent still installing what runs the engine (D2hh): nothing is held until it runs.
+    # Its agent still installing what runs the engine (D304): nothing is held until it runs.
     ({"state": "preparing", "engine": {"answers": False, "expected": True, "installing": True,
                                        "detail": "its agent is installing pytorch 2.15.0.3 — downloading, 3.2 GB"},
       "models": [{"tag": "a", "state": "not here yet"}]},

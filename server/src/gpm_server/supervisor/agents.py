@@ -313,7 +313,7 @@ async def set_engine_version(
 
 def install_stands(status: int, install: Any) -> tuple[str, str]:
     """Where an agent's install of its engine stands, for a host that serves nothing until that
-    engine runs (D2hh), and the words for it — from the answer to *set engine version*
+    engine runs (D304), and the words for it — from the answer to *set engine version*
     (`set_engine_version`'s status and body) or from `engine.install` in its facts (status 200):
 
     - "running": a version runs there, so its models can be held;

@@ -1917,7 +1917,7 @@ async def test_a_server_that_will_not_stop_is_a_switch_that_did_not_happen_said_
     assert "could not be stopped: [Errno 1] Operation not permitted" in await installer.restart()
 
 
-# --- asked again and again while it installs (D2hh) ---
+# --- asked again and again while it installs (D304) ---
 
 
 class HeldSource:
@@ -1952,7 +1952,7 @@ class HeldSource:
 
 async def test_latest_asked_on_every_pass_while_it_installs_starts_one_install(tmp_path):
     """The pool asks a rented machine's agent for `latest` on every pass until its engine runs
-    (D2hh). Each ask while the install is in hand is answered with where it stands and starts
+    (D304). Each ask while the install is in hand is answered with where it stands and starts
     nothing; once it runs, asking again stages and starts nothing either."""
     source, server = HeldSource(), StandInServer()
     installer = Installer(source, tmp_path / "engines" / "pytorch", server, switch_timeout_s=5)
