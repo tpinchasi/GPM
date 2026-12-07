@@ -785,7 +785,7 @@ class VllmFacts:
                 self.sources[tag] = (report, round(time.monotonic() - started, 1))
 
     async def keep_only(self, client: httpx.AsyncClient, tags: Any) -> None:
-        """Hold none of the models — a host out of service (D2ii), the only time the model work asks
+        """Hold none of the models — a host out of service (D306), the only time the model work asks
         this of vLLM: each model is a process started with it, so holding none is stopping it. Where
         this agent runs vLLM (D157) it is stopped, and its keeper starts none while the pool holds
         none here (`VllmServer.to_start`). Where the machine's owner runs it, this agent

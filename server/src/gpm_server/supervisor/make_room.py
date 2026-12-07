@@ -227,7 +227,7 @@ class RoomMaker:
             log.info("no room made for %s's refusal (request %s): a round on its machine began %s ago, "
                      "within the %gs cool-down", refusal.host_id, refusal.row_id, _ago(now - began), settings.cooldown_s)
             return []
-        # A host out of service among them (D2ii): what it still holds counts until its agent has
+        # A host out of service among them (D306): what it still holds counts until its agent has
         # unloaded it, and nothing after — its agent's answers are read every pass, as any host's.
         siblings = {host_id: host for host_id, host in hosts.items()
                     if host_id != refusal.host_id and machine_of(host) == machine

@@ -559,7 +559,7 @@ function notReadyLines(host) {
   }));
 }
 
-// Out of service, where the machine's memory stands (D2ii): given back once its agent has unloaded
+// Out of service, where the machine's memory stands (D306): given back once its agent has unloaded
 // its models (each kept on disk), being given back once the requests on it end, or kept, and why.
 const MEMORY_WORDS = { given_back: "memory given back", giving_back: "giving its memory back",
   waiting: "memory given back once its requests end", unknown: "memory not given back yet", kept: "memory kept",

@@ -259,7 +259,7 @@ supervisor — never the router — frees the room:
 - **Which hosts.** The refusing host's machine is the `machine_id` its agent reports (host-agent
   §3): a hash, the same for every agent on one booted machine. The other hosts reporting
   the same identity, whose agents manage their models, are its siblings — a host out of service among
-  them (D2ii): what it still holds counts until its agent has unloaded it (§3.4); once it holds
+  them (D306): what it still holds counts until its agent has unloaded it (§3.4); once it holds
   nothing it is no sibling, and starts no round. A host whose agent reports
   no identity is never treated as sharing a machine; so are rented hosts in practice, which are
   pinned. Only a machine whose accelerator memory is one pool counts — every accelerator its agent
@@ -294,7 +294,7 @@ after about 1–3 s and again 2–6 s later: the first retry may be refused at o
 refusal (D222), and the next enters the server's 30 s wait, which sees the freed memory. A client
 that does not retry gets the 503 and can send again.
 
-### 3.4 A host out of service gives its memory back (D2ii)
+### 3.4 A host out of service gives its memory back (D306)
 
 A configured host taken out of service (`disabled`) stops receiving requests at once, as ever; its
 agent is still asked every pass. **When.** The router writes its count of each host's requests after

@@ -246,7 +246,7 @@ def test_only_an_image_by_digest_is_a_container_build(docker, tmp_path, tag):
 
 
 def test_out_of_service_the_container_is_removed_its_image_kept_and_run_again_on_return(docker, tmp_path):
-    """D2ii: a container holds its model for its whole life, so out of service it is removed — never
+    """D306: a container holds its model for its whole life, so out of service it is removed — never
     its image, which the return runs again without a pull."""
     engine = engine_on(docker, tmp_path)
     body = {"tags": [IMAGE], "residency": "pinned", "specs": {IMAGE: {"engine": "container", "port": 8080}}}

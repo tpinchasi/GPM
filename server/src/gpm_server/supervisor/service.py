@@ -137,10 +137,10 @@ class SupervisedHost:
     #: Whether its set is held back because its agent cannot read its cards (D289), so the event
     #: is said once, not every pass.
     held_for_cards: bool = False
-    #: When the host table first said it out of service since it last served (D2ii): its agent is
+    #: When the host table first said it out of service since it last served (D306): its agent is
     #: told to unload once the router has read the table after that and has no request on it.
     out_of_service_since: Optional[float] = None
-    #: Where its memory stands while out of service (D2ii) — `{memory, detail, loaded}` — as the last
+    #: Where its memory stands while out of service (D306) — `{memory, detail, loaded}` — as the last
     #: pass found it; None in service.
     memory: Optional[dict[str, Any]] = None
     #: What of that the decision log was last told, so each change is said once, never each pass.
@@ -1253,7 +1253,7 @@ class Supervisor:
         """Before the probe, so a platform the agent found decides which build the probe looks
         for. A silent agent changes nothing: the host is judged by its engine, as ever.
 
-        A host out of service is asked too (D2ii): once no request is on it, its agent is told to
+        A host out of service is asked too (D306): once no request is on it, its agent is told to
         unload every model of its set and keep each on disk — and nothing else is asked of it."""
         if not host.config.disabled and (host.memory is not None or host.memory_said is not None):
             host.memory = host.memory_said = None  # back in service: its agent holds its set again
@@ -1299,7 +1299,7 @@ class Supervisor:
             # an agent left so after its host returned is seen from its answer, a supervisor
             # restarted meanwhile too.
             host.agent_left_out = host.agent.facts["out_of_service"] is True
-        # Out of service, the requests on it finish first: told once the router routes none there (D2ii).
+        # Out of service, the requests on it finish first: told once the router routes none there (D306).
         waiting = self._still_routed(host) if out else None
         if (host.agent.reachable and host.config.agent.manage_models and self._engine_unsettled(host) is None
                 and held is None and waiting is None
@@ -1354,7 +1354,7 @@ class Supervisor:
 
     def _still_routed(self, host: SupervisedHost) -> Optional[str]:
         """Why a host out of service may still have a request on it, in words — None once it has none
-        and the router sends it none (D2ii). The router stops routing to it once it reads the host
+        and the router sends it none (D306). The router stops routing to it once it reads the host
         table saying so, and writes its count of each host's requests after every read: a count it
         wrote two of its looks after the table first said so is one taken after it read that; a
         request already on the host is in it, and is waited for."""
@@ -1372,7 +1372,7 @@ class Supervisor:
         return None
 
     def _say_memory(self, host: SupervisedHost, waiting: Optional[str]) -> None:
-        """Where an out-of-service host's memory stands (D2ii), kept for its status and said in the
+        """Where an out-of-service host's memory stands (D306), kept for its status and said in the
         decision log when it changes — never once per pass."""
         found = agents.memory_out_of_service(
             host.config.agent, host.agent, waiting=waiting,
@@ -1599,7 +1599,7 @@ class Supervisor:
         background: a restart waits for the engine to answer."""
         engine_name = self.engine_name_of(host)
         if host.config.disabled or host.agent is None or not host.agent.reachable or engine_name is None:
-            return  # a host out of service is asked only to unload its models (D2ii), never to start
+            return  # a host out of service is asked only to unload its models (D306), never to start
         try:
             engine = self.engine_for(host)
         except Exception:  # noqa: BLE001 - an engine that cannot be loaded is reported elsewhere
@@ -2409,7 +2409,7 @@ class Supervisor:
                 )
             )
             # When the table first said it out of service — after the row is written, so the router
-            # cannot have read it out of service earlier than this (D2ii).
+            # cannot have read it out of service earlier than this (D306).
             if host.state is not HostState.DISABLED:
                 host.out_of_service_since = None
             elif host.out_of_service_since is None:

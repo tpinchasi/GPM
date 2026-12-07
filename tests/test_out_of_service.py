@@ -1,4 +1,4 @@
-"""A host taken out of service gives its machine's memory back (D2ii).
+"""A host taken out of service gives its machine's memory back (D306).
 
 The owner, 2026-12-07: taking a local host out of service should give the machine its memory back.
 The pool stops routing to it at once, as before; once the requests on it have finished, it tells the

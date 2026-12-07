@@ -182,7 +182,7 @@ class OnnxFacts:
         self._confirmed: Optional[tuple[int, float]] = None
         self._lock = asyncio.Lock()
         self.installer: Any = None
-        #: The host out of service (D2ii): no build is planned, so the server stops and its
+        #: The host out of service (D306): no build is planned, so the server stops and its
         #: installer — the agent's keeper — starts none.
         self.out_of_service = False
 
@@ -190,7 +190,7 @@ class OnnxFacts:
         self.installer = installer
 
     def set_out_of_service(self, out_of_service: bool) -> None:
-        """Whether the pool took this host out of service (D2ii): told by the model work, from the
+        """Whether the pool took this host out of service (D306): told by the model work, from the
         state file when the agent starts."""
         self.out_of_service = out_of_service
 
@@ -414,7 +414,7 @@ class OnnxFacts:
 
     def _plan(self) -> dict[str, dict[str, Any]]:
         """Every wanted build that is whole on disk and declared, with its file — none while the host
-        is out of service (D2ii)."""
+        is out of service (D306)."""
         plan: dict[str, dict[str, Any]] = {}
         if self.out_of_service:
             return plan

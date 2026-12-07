@@ -896,7 +896,7 @@ def work_on(rig: Rig, client: httpx.AsyncClient, state_path: Path) -> ModelWork:
 
 
 async def test_out_of_service_the_server_is_stopped_and_its_keeper_starts_it_again_only_on_return(rig, tmp_path):
-    """D2ii, and what was seen live: a whisper-server killed while its host was out of service was
+    """D306, and what was seen live: a whisper-server killed while its host was out of service was
     started again by the agent's own keeper about two minutes later. Told out of service, the agent
     stops it and forgets what it served, so neither its keeper nor a restarted agent starts it —
     and once the pool returns the host, the next set starts it, whatever stopped it."""

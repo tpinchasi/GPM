@@ -199,7 +199,7 @@ def _setup_words(setup: Any) -> str:
 
 def _left_out(old: Any, new: Any) -> str:
     """What a host out of service leaves on its machine when the pool stops sending its agent a set
-    (D2ii): told out of service, the agent keeps its models unloaded and its engine stopped until a
+    (D306): told out of service, the agent keeps its models unloaded and its engine stopped until a
     set comes without the word — which then never comes."""
     if not old.disabled or old.agent is None or not old.agent.manage_models:
         return ""
@@ -252,7 +252,7 @@ def plan_changes(
                 detail += (f"; no host in service holds {', '.join(stranded)} then, so requests for "
                            f"{'it' if len(stranded) == 1 else 'them'} are refused until it returns")
             if new.agent is not None and new.agent.manage_models:
-                # Its memory, given back and taken again (D2ii).
+                # Its memory, given back and taken again (D306).
                 detail += ("; once no request is on it, its agent unloads its models — each stays on disk"
                            if new.disabled else "; its agent loads its pinned models again")
             changes.append(Change("host_disabled", detail))

@@ -116,7 +116,7 @@ async def hold_answer(
     `specs`, by tag, are a trained model's declarations (D179, D180) — data, never a path, a URL
     or a command — sent only where there are some, so every other body is as it was.
     `residency_of`, by tag, the builds held otherwise than `residency` says (D272) — sent only
-    where there are some, for the same reason. `out_of_service` (D2ii): the host is out of
+    where there are some, for the same reason. `out_of_service` (D306): the host is out of
     service, and its agent unloads every model of the set and keeps each on disk — sent only
     when it is so."""
     key = agent.key()
@@ -420,7 +420,7 @@ def bring_back(view: Optional[AgentView]) -> Optional[str]:
 
 
 #: Where an out-of-service host's memory stands that the decision log is told of when it comes to
-#: be so (D2ii); waiting on requests, unloading and an agent not answering are said in the status
+#: be so (D306); waiting on requests, unloading and an agent not answering are said in the status
 #: alone — the agent's own silence has its event (`agent_unreachable`).
 MEMORY_SAID = frozenset({"giving_back", "given_back", "kept"})
 
@@ -436,7 +436,7 @@ def memory_out_of_service(
     agent: Optional[AgentConfig], view: Optional[AgentView], *, waiting: Optional[str] = None,
     unsettled: Optional[str] = None, held_for_cards: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Where the memory of a host out of service stands (D2ii), from its agent's last answer: a
+    """Where the memory of a host out of service stands (D306), from its agent's last answer: a
     `memory` word, a `detail` for an operator, and the models of its set still `loaded`. Pure.
 
     - `given_back` — its agent said it unloads out of service, and none of its models is loaded;
@@ -494,7 +494,7 @@ def memory_out_of_service(
 
 
 OLDER_AGENT = ("its agent is older than this pool and keeps its models loaded out of service, so it is sent "
-               "nothing while it is: upgrade gpm-agent there")
+               "nothing while it is: upgrade gpm-agent there, to 0.60.0 or later")
 
 
 def _loaded(report: Optional[dict[str, Any]]) -> list[str]:

@@ -1264,7 +1264,7 @@ class Installer:
 
     async def stop(self) -> None:
         """Stop the server this agent runs, keeping every version and model on disk — for a host the
-        pool took out of service (D2ii), whose engine its keeper then does not start, since the
+        pool took out of service (D306), whose engine its keeper then does not start, since the
         pool holds none there. Refused, saying so, while a switch or a start is under way: the
         pool asks again at its next pass. An error from the system that kept it from stopping is
         raised as an OSError, as the server's own stop raises it."""
@@ -1278,7 +1278,7 @@ class Installer:
 
     def start_now(self) -> None:
         """Let the next look start the server at once, whatever wait a failed start left: the pool
-        returned this host to service (D2ii), and its engine is wanted up now."""
+        returned this host to service (D306), and its engine is wanted up now."""
         self._start_retry_at = 0.0
 
     async def ensure_running(self) -> None:

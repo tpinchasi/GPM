@@ -540,7 +540,7 @@ async def test_another_machine_a_pinned_model_a_busy_host_and_a_model_just_loade
 
 
 async def test_a_host_out_of_service_counts_what_it_still_holds_and_nothing_once_it_has_unloaded(tmp_path):
-    """D2ii: its agent gives its memory back once no request is on it; until then what it holds is
+    """D306: its agent gives its memory back once no request is on it; until then what it holds is
     the machine's, an idle model held on demand there unloaded for room as any other."""
     rounds = Rounds(tmp_path, [
         StandInHost("pictures", MAC, {}, {}),

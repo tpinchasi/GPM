@@ -662,7 +662,7 @@ async def test_it_starts_again_when_a_model_held_lands_and_not_for_one_nobody_as
 
 
 async def test_out_of_service_vllm_is_stopped_kept_stopped_across_a_restart_and_started_again_on_return(machine):
-    """D2ii: a vLLM holds its models for the life of its process, so the card comes back only when
+    """D306: a vLLM holds its models for the life of its process, so the card comes back only when
     it stops. Told out of service, its agent stops it; its keeper then starts none — not after an
     agent restart either, which would otherwise start what ran before — until the pool returns the
     host, when the next set starts it at once, whatever wait a failed start had left."""

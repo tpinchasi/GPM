@@ -856,7 +856,7 @@ def test_the_agent_that_runs_ollama_runs_it_one_server_per_card_where_it_can(tmp
     assert server.held() is None, "until the pool has said"
     app.state.work.desired = Desired(("small:1",), "pinned")
     assert tuple(server.held()) == ("small:1",)
-    # Out of service (D2ii) its models are unloaded, and its servers' layout is not changed for it:
+    # Out of service (D306) its models are unloaded, and its servers' layout is not changed for it:
     # still planned for the set, so neither taking it out nor returning it restarts Ollama.
     app.state.work.out_of_service = True
     assert tuple(server.held()) == ("small:1",)

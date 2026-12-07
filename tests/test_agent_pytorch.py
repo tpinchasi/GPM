@@ -641,7 +641,7 @@ async def test_nothing_is_removed_before_the_pool_has_said_or_where_the_owner_fo
 
 
 async def test_out_of_service_the_server_is_stopped_kept_stopped_and_nothing_is_removed(tmp_path):
-    """D2ii: no build is planned out of service — not even one held on demand, which the plan always
+    """D306: no build is planned out of service — not even one held on demand, which the plan always
     names otherwise — so the server stops and its keeper starts none, after an agent restart as well;
     no weights directory is removed meanwhile. Returned, the server serves the set again."""
     engine = with_fake_server(engine_for(tmp_path), tmp_path)

@@ -410,7 +410,7 @@ class WhisperCppFacts:
         #: The installer, where the machine's owner lets this agent install whisper.cpp (D150).
         #: The program is then the version it runs, and never one from PATH or the settings.
         self.installer: Any = None
-        #: The host out of service (D2ii): the server holds no build, and its installer — the
+        #: The host out of service (D306): the server holds no build, and its installer — the
         #: agent's keeper — starts none, whatever its record says (`_held`).
         self.out_of_service = False
 
@@ -419,7 +419,7 @@ class WhisperCppFacts:
         self.installer = installer
 
     def set_out_of_service(self, out_of_service: bool) -> None:
-        """Whether the pool took this host out of service (D2ii): told by the model work, from the
+        """Whether the pool took this host out of service (D306): told by the model work, from the
         state file when the agent starts, so a server that stops meanwhile is not started again."""
         self.out_of_service = out_of_service
 
@@ -808,7 +808,7 @@ class WhisperCppFacts:
 
     def _held(self) -> Optional[tuple[Build, Path]]:
         """The build this agent's server serves, or served until the installer stopped it, and its
-        file — while that file is still whole on disk. None while the host is out of service (D2ii)."""
+        file — while that file is still whole on disk. None while the host is out of service (D306)."""
         if self.out_of_service:
             return None
         record = self._current()

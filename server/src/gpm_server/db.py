@@ -1072,7 +1072,7 @@ class CounterRow:
     out_of_funds: Optional[str] = None
     out_of_funds_at: Optional[float] = None
     #: When the router wrote this row — read back only, never written from here: what tells the
-    #: supervisor the router has looked at the host table since it changed (D2ii).
+    #: supervisor the router has looked at the host table since it changed (D306).
     updated_at: Optional[float] = None
 
 

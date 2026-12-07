@@ -5,7 +5,7 @@ toward it in the background — one pull at a time — and answers at once with 
 stand. Nothing here remembers the pool's set between restarts; the next pass says it all again.
 What it remembers is its own doing: the pins it set and the models it fetched — and whether the
 pool took this host out of service, so that neither a restart of the agent nor its own keeper
-starts an engine with a model before the pool says it is back (D2ii).
+starts an engine with a model before the pool says it is back (D306).
 
 What it will not do is as much the design as what it will: pull anything but a syntactically
 plain tag, pull past the owner's free-disk floor, delete what the pool still requires, delete
@@ -100,7 +100,7 @@ class ModelWork:
         on_return: Optional[Callable[[], None]] = None,
     ):
         self.engine, self.client = engine, client
-        #: Called when the pool returns this host to service (D2ii): for an engine this agent runs,
+        #: Called when the pool returns this host to service (D306): for an engine this agent runs,
         #: its server is then started at once, whatever wait an earlier failed start left.
         self.on_return = on_return
         #: Where this engine's models are kept, as its settings say it: written into the state file
@@ -149,7 +149,7 @@ class ModelWork:
         #: Since when each fetched model has been out of every set the pool sent, by this clock:
         #: deleted only `DELETE_AFTER_S` later. Kept in memory alone — a restart starts the wait again.
         self._out_of_set_since: dict[str, float] = {}
-        #: Whether the pool took this host out of service (D2ii): every model of its set is then
+        #: Whether the pool took this host out of service (D306): every model of its set is then
         #: unloaded and kept on disk, nothing is fetched, loaded or deleted, and the engine's keeper
         #: starts no server with a model. Remembered in the state file — an agent restarted meanwhile
         #: starts no engine with a model before the pool says the host is back.
@@ -250,7 +250,7 @@ class ModelWork:
     def _note_out_of_set(self) -> None:
         """Start the wait of each fetched model the set leaves out, and end it for each the set names
         again — at every set the pool sends, so one that comes back between two passes is seen.
-        Out of service (D2ii) nothing is deleted, and no wait runs: one the set leaves out meanwhile
+        Out of service (D306) nothing is deleted, and no wait runs: one the set leaves out meanwhile
         begins its wait when the host returns, as it did when such a host was sent no set."""
         if self.out_of_service:
             self._out_of_set_since.clear()
@@ -432,7 +432,7 @@ class ModelWork:
 
         return {
             "engine_answers": bool(state.get("answers")),
-            # Said back, so the pool tells an agent that gives memory back out of service (D2ii) from
+            # Said back, so the pool tells an agent that gives memory back out of service (D306) from
             # one older, which keeps its models loaded.
             "out_of_service": self.out_of_service,
             # Out of service, whether its memory has been given back once since: until then, a model
@@ -526,7 +526,7 @@ class ModelWork:
             # destroyed. The pool sees what is on disk and asks for the engine to be restarted.
             for tag in self.desired.tags:
                 if self.out_of_service:
-                    return  # taken out of service meanwhile (D2ii): nothing more is fetched
+                    return  # taken out of service meanwhile (D306): nothing more is fetched
                 if tag not in on_disk and self._may_retry(tag):
                     await self._pull(tag)
             return
@@ -545,7 +545,7 @@ class ModelWork:
         sent_by_pool = getattr(self.engine, "sent_by_pool", lambda tag: False)
         for tag in self.desired.tags:
             if self.out_of_service:
-                break  # taken out of service meanwhile (D2ii): nothing more is fetched or loaded
+                break  # taken out of service meanwhile (D306): nothing more is fetched or loaded
             if tag not in on_disk and sent_by_pool(tag):
                 continue  # the pool sends it (D182): waited for, never fetched, never a failure
             if tag not in on_disk and self._may_retry(tag):
@@ -567,7 +567,7 @@ class ModelWork:
             if wants_loading(tag) and tag not in self.pinned_by_agent:
                 await self._load(tag)
         if self.out_of_service:
-            return  # what is loaded is given back by `_give_back`, beside this (D2ii)
+            return  # what is loaded is given back by `_give_back`, beside this (D306)
         # What is loaded now, not at the start of the pass: the loads above changed it, and the
         # set may have changed while they waited — a tag pinned meanwhile and already gone from
         # the set must be released below, not dropped as stale.
@@ -673,7 +673,7 @@ class ModelWork:
                         "does: %s", str(exc) or type(exc).__name__)
 
     async def _give_back(self, after: Optional[asyncio.Task[None]] = None) -> None:
-        """Out of service (D2ii): give back the memory every model the pool put here holds — each of
+        """Out of service (D306): give back the memory every model the pool put here holds — each of
         its set, and each this agent pinned or fetched that has left it since — and keep each on disk. Run at every set the pool sends while the host is out — level-triggered,
         as holding is — so a model loaded again meanwhile, or one whose engine was busy, goes at the
         next.
@@ -771,7 +771,7 @@ class ModelWork:
         serving a request, held by this agent, or held for ever by the machine's owner (Ollama's
         `keep_alive: -1`) — on any of its servers, and nothing while one of those does not say what
         it holds; nor one starting or being pulled. Never where the machine's owner set
-        `allow_delete: false`. Never while the host is out of service (D2ii). Through the engine's own
+        `allow_delete: false`. Never while the host is out of service (D306). Through the engine's own
         delete, as the operator's is: Ollama's keeps the blobs another model still uses."""
         if self.out_of_service or not self._keeps_record() or not self.fetched_by_agent - set(self.desired.tags):
             return
@@ -847,7 +847,7 @@ class ModelWork:
             if tag not in self.desired.tags or self.out_of_service:
                 # Dropped from the pool's set while this pull waited its turn behind another
                 # engine's — or earlier in this pass — or the host taken out of service meanwhile
-                # (D2ii): not fetched, and not a failure.
+                # (D306): not fetched, and not a failure.
                 return False
             return await self._pull_now(tag)
 

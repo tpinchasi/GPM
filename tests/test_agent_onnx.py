@@ -244,7 +244,7 @@ def test_a_released_build_is_not_brought_back_by_another_builds_hold(machine):
 
 
 def test_out_of_service_the_server_is_stopped_its_builds_kept_and_served_again_on_return(machine):
-    """D2ii: the ONNX server holds every build it was started with, so out of service it stops, and
+    """D306: the ONNX server holds every build it was started with, so out of service it stops, and
     nothing it would start again names one until the pool returns the host."""
     async def scenario():
         await fetched(machine, DOUBLER)

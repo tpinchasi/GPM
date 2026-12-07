@@ -346,7 +346,7 @@ class PytorchFacts:
         self.residency = "pinned"
         #: The builds the pool holds otherwise than `residency` says, by tag (D272).
         self.residency_of: dict[str, str] = {}
-        #: The host out of service (D2ii): no build planned, nothing removed (`set_out_of_service`).
+        #: The host out of service (D306): no build planned, nothing removed (`set_out_of_service`).
         self.out_of_service = False
         #: Whether the pool has said its set since this agent started: nothing is removed before.
         self._told = False
@@ -405,7 +405,7 @@ class PytorchFacts:
         self.residency_of = dict(residency_of or {})
 
     def set_out_of_service(self, out_of_service: bool) -> None:
-        """Whether the pool took this host out of service (D2ii): the plan then names no build — not
+        """Whether the pool took this host out of service (D306): the plan then names no build — not
         even one held on demand, which it otherwise always names — so the server is stopped and its
         keeper starts none; and no weights directory is removed meanwhile."""
         self.out_of_service = out_of_service
@@ -1080,7 +1080,7 @@ class PytorchFacts:
         tasks = pytorch_builds.tasks()
         specs, released = dict(self.specs), set(self._released)
         # Every pinned build the pool holds, and every build held on demand, which loads on its first
-        # request (D272): each as its own residency says. None while the host is out of service (D2ii).
+        # request (D272): each as its own residency says. None while the host is out of service (D306).
         wanted = set() if self.out_of_service else (
             (self._wanted | {tag for tag in specs if not self._pinned(tag)}) & set(specs))
         for tag in sorted(wanted):
@@ -1291,7 +1291,7 @@ class PytorchFacts:
         """Remove each weights directory this agent made for this engine that no build the pool
         names any more — never before the pool has said its set, never one being fetched, never
         where the machine's owner set `allow_delete: false`, never while the host is out of service
-        (D2ii)."""
+        (D306)."""
         if (not self._told or self.out_of_service or getattr(self.settings, "allow_delete", True) is False
                 or not self._models_dir.is_dir()):
             return
