@@ -3024,9 +3024,10 @@ class PoolConfig(BaseModel):
 
         policies = {"offer_policy": self.rented.offer_policy,
                     **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
-        # Every profile's engine, not only those rented for the shared pool: a workload on a profile
-        # rents under the same search.
-        engines = [*self.rented_engines(), *(self.profile_engine(name) for name in self.rented.model_profiles)]
+        # Every profile's engine, not only those rented for the shared pool, and `rented.engine`'s
+        # where profiles are rented: a workload on a profile, or on none, rents under the same search.
+        engines = [*self.rented_engines(), self.rented_engine(),
+                   *(self.profile_engine(name) for name in self.rented.model_profiles)]
         for engine in dict.fromkeys(engines):
             try:
                 runs_on = getattr(get_engine(engine), "accelerators", None)

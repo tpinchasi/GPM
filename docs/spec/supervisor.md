@@ -562,8 +562,8 @@ model set. **Parked hosts are tried first** (§8).
    say *the machine for X cannot be sized: …*, before any market is asked, until a `size_gb` is
    written or a host holds it; the event log says it (`rent_refused`) once for each machine asked
    for until it changes. The next machine's profile passes over such a profile while another can be
-   sized, unless requests wait for it alone — for a model no host serves, a hold and requests
-   waiting, not for the fewest hosts, so a lease's share for it is never bought as another's.
+   sized, unless requests wait for it alone — by every rule, the fewest hosts included, so a
+   lease's machines are bought as the other profiles' and it never stops them.
    Disk adds 13 GB
    for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,

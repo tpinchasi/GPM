@@ -226,6 +226,23 @@ def workloads_only_drawing(*accelerators):
     })
 
 
+def the_lease_engine_beside_its_profiles(*accelerators):
+    """`rented.engine` pytorch while only an Ollama profile is rented: a workload created on no
+    profile still rents `rented.engine`'s builds, under the same search."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["drawing", "chat"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"drawing": {"variants": [DRAWER]},
+                    "chat": {"variants": [{"tag": "chat:7b", "engine": "ollama", "size_gb": 5.0}]}},
+        "hosts": [{"id": "box", "kind": "local", "engine": "pytorch", "models": ["drawing"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:1"},
+                   "agent": {"url": "http://127.0.0.1:2", "bearer_env": "TEST_AGENT_KEY"}}],
+        "rented": {"provider": "fake", "engine": "pytorch", "workers": 2,
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": list(accelerators)},
+                   "model_profiles": {"chat": ["chat"]}, "rent_profiles": ["chat"]},
+    })
+
+
 def rented_side_by_side(rent):
     def build(*accelerators):
         return profiles_config(rent, offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0,
@@ -234,7 +251,7 @@ def rented_side_by_side(rent):
 
 
 @pytest.mark.parametrize("build", [rented_side_by_side(("chat", "draw")), rented_side_by_side(("draw", "chat")),
-                                   workloads_only_drawing])
+                                   workloads_only_drawing, the_lease_engine_beside_its_profiles])
 def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build):
     """Several engines rented at once, the one on CUDA alone named whichever comes first; and a
     profile no shared machine is rented as, which a workload still rents under the same search."""
@@ -401,22 +418,28 @@ async def test_a_profile_that_cannot_be_sized_is_passed_over_and_the_others_stil
 
 
 @pytest.mark.parametrize("rent", [("draw", "chat"), ("chat", "draw")])
-async def test_a_profile_passed_over_keeps_its_share_of_the_lease_and_says_why(make_fleet, rent):
-    """A lease of 4 workers, 2 a machine: one machine of each profile. Once `chat` has its machine,
-    `draw` has the fewest and comes up — refused and said — rather than a second `chat` machine
-    bought for its share, for nobody."""
-    fleet = make_fleet(profiles_config(rent), [card("good"), card("other")])
-    lease = fleet.leases.open(workers=4, max_hours=4, max_spend=10.0, allow_rent=True,
+async def test_a_profile_that_cannot_be_sized_is_said_where_requests_wait_for_it(make_fleet, rent):
+    """A lease of 6 workers, 2 a machine: its machines are bought as `chat`, the profile that can be
+    sized — `draw`, never having a host, would otherwise have the fewest for ever and stop every
+    later machine. Requests waiting for `draw` alone choose it: refused and said, once."""
+    fleet = make_fleet(profiles_config(rent), [card("good"), card("other"), card("third")])
+    lease = fleet.leases.open(workers=6, max_hours=4, max_spend=10.0, allow_rent=True,
                               pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
-    assert (await fleet.rent_one(lease, [])).profile == "chat", "a model no host serves: the one that can be sized"
+    for _ in range(3):
+        host = await fleet.rent_one(lease, [])
+        assert host is not None and host.profile == "chat", fleet.last_refusal
+    assert fleet.profile_for_new_host() == "chat", "more as its load grows: never the profile it cannot buy"
+    assert fleet.events.recent(kind="rent_refused") == []
+
+    fleet._waiting_by_model = {"drawing": 2}
     for _ in range(2):
         assert await fleet.rent_one(lease, []) is None
-    assert [h.profile for h in fleet.hosts.values()] == ["chat"]
     said = fleet.events.recent(kind="rent_refused")
     assert len(said) == 1 and said[0]["summary"].startswith("the machine for drawing cannot be sized")
     preview = await fleet.market_preview()
     assert preview["next_host"]["profile"] == "draw"
     assert preview["next_host"]["cannot_size"] == fleet.last_refusal
+    assert [h.profile for h in fleet.hosts.values()] == ["chat"] * 3
 
 
 async def test_with_every_profile_unsized_the_choice_is_over_all_and_nothing_is_rented(make_fleet):

@@ -1830,9 +1830,9 @@ class Fleet:
         instead, and the choice is the profile waited for, whose machine the pass then waits for.
         With every profile's machine on its way, the choice is made over all of them, and nothing is
         rented until one lands. A profile whose builds cannot be sized (D301) is passed over the same
-        way, whatever the one-at-a-time rule, by the first three rules: it would rent nothing, and the
-        others would wait on it. The fourth is over every profile, so its share of the lease is never
-        bought as another's: it is chosen, and refused.
+        way, whatever the one-at-a-time rule: it would rent nothing, and the others would wait on it —
+        so the lease's machines are bought as the others', and it is chosen, and refused and said, only
+        where requests wait for it alone.
 
         With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
         shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
@@ -1850,12 +1850,9 @@ class Fleet:
             return [name for name in among if name not in coming] or among
 
         # A profile whose builds cannot be sized (D301) is passed over while another can be, the way
-        # one with a machine on its way is, for a model no host serves, a hold and requests waiting:
-        # nothing is rented as it, and choosing it would stop the other profiles' rentals with it.
-        # Requests waiting for it alone still choose it, and so does the last rule, the fewest hosts,
-        # which is over every profile: its share of the lease is not bought as another profile, for
-        # nobody — it is refused, and the refusal says why.
-        balanced = not_coming(every)
+        # one with a machine on its way is: nothing is rented as it, and choosing it would stop the
+        # other profiles' rentals with it — never having a host, it would have the fewest for ever.
+        # Requests waiting for it alone still choose it, and the refusal says why.
         names = not_coming([name for name in every if not self._profile_cannot_be_sized(name, profiles[name])]
                            or every)
         held = [name for name in self._holds(lease_id, profiles) if name in names] if holds else []
@@ -1880,8 +1877,8 @@ class Fleet:
             # meet them, and one of another profile would be bought for nobody.
             return max(every, key=lambda name: (demand[name], -every.index(name)))
 
-        count = {name: sum(1 for host in live if host.profile == name) for name in balanced}
-        return min(balanced, key=lambda name: (count[name], balanced.index(name)))
+        count = {name: sum(1 for host in live if host.profile == name) for name in names}
+        return min(names, key=lambda name: (count[name], names.index(name)))
 
     def _profile_cannot_be_sized(self, name: str, builds: Mapping[str, str]) -> bool:
         """Is a machine of this profile one no machine is rented as, its builds' size not known (D301)?

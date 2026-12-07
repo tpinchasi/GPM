@@ -292,7 +292,7 @@ class Offer:
             self,
             all_in_hourly=all_in,
             storage_hourly=storage,
-            parked_storage_hourly=(None if self.parked_storage_per_gb_hourly is None
+            parked_storage_hourly=(self.parked_storage_hourly if self.parked_storage_per_gb_hourly is None
                                    else self.parked_storage_per_gb_hourly * billed),
             # A fixed price has no floor apart from itself.
             min_bid_hourly=self.min_bid_hourly if self.interruptible else all_in,
