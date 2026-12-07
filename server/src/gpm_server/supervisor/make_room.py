@@ -220,7 +220,8 @@ class RoomMaker:
             return []
         if shortfall <= 0:
             log.info("no room made for %s's refusal (request %s): it was refused for its engine's own budget, "
-                     "which no other engine's memory counts in", refusal.host_id, refusal.row_id)
+                     "which no other engine's memory counts in, or its engine's own idle builds would make the room",
+                     refusal.host_id, refusal.row_id)
             return []
         began = self.rounds_at.get(machine)
         if began is not None and now - began < settings.cooldown_s:

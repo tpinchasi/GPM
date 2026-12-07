@@ -709,7 +709,8 @@ machine's memory), less the owner's reserve and what this server's loaded builds
 and what the machine has available now (on macOS, the share of memory the kernel counts free,
 `kern.memorystatus_level`, of the machine's total — what macOS can give by dropping its file cache
 and compressing — less what this server's loaded builds hold idle and what a build loading now was
-let in at, memory the kernel takes for free;
+let in at, memory the kernel may take for free: it counts a build just loaded largely free, and one
+it has compressed as used, which is then taken off twice — erring toward refusing (D305);
 free, inactive and purgeable pages from `vm_stat` only where the level cannot be read (D251); the
 facts read the same figures, nothing taken off) less the reserve and the working memory of the loaded
 builds. **Each loaded build is counted at its figure, not at what it holds idle**, since any of them
@@ -719,11 +720,25 @@ The reserve is `reserve_memory_gb` in the agent's settings; unset, a fifth of th
 and at least 4 GB. Where it does not fit, this server's builds that may yield are unloaded first,
 least recently used first: only one the pool did not pin — the pool pins a build where its residency
 is `pinned`, its own or the host's (D272) — never one serving a request (D215 (3));
-each gives back its figure to the budget, what it holds to the machine (counted even before the
-system shows it) and its working memory. Nothing is unloaded for a build that would not fit even
-with every such build gone. Then, if it still does not fit, it is refused as `does_not_fit`, with
-the numbers — what it needs, what the budget has left and what is available beyond the reserve and
-the loaded builds' working memory — as the build's error, never loaded. PyTorch itself is held to
+each gives back its figure to the budget, its working memory, and what it holds to the machine.
+Where what is available leaves this server's memory out — a card's free memory, `vm_stat`'s pages
+— what it holds is counted given back at once, before the system shows it. Where it is the
+kernel's level less what this server's builds hold, an unload gives back from nothing to all a
+build holds beyond the level as read, since the level counts a build just loaded largely free and
+one macOS has compressed as used (D305): builds are unloaded only where the build would fit were all
+of what they hold given back beyond the level as read, one at a time, and after each the figure is
+read again each second for up to 30 s (D222's wait; ended, `504 cancelled`, when its caller goes)
+until the build fits — read afresh each time, never kept from before the wait; the next is unloaded
+only once that wait ends, and none past the request's deadline. Meanwhile every other load waits. Nothing is unloaded for a build that would not fit even with every such build gone so
+counted. Then, if it still does not fit, it is refused as `does_not_fit`, with the numbers — what
+it needs (for a load sized by its picture, that picture's need, and the build's whole figure where
+the budget, which is checked at it, is short too), what the budget has left, what is available
+beyond the reserve and the loaded builds' working memory, what unloading the builds that may yield
+would give back (their figure to the budget; their figure to what is available beyond the reserve,
+up to what they hold more where the level is read), how many were unloaded for it first, and whether
+the request's deadline came before more could be — as
+the build's error, never loaded. Its `need_bytes` is that picture's need unless the budget would not
+have the whole figure even with those builds gone, and `yielding_bytes` their figures (D273). PyTorch itself is held to
 the same working set (`set_per_process_memory_fraction(1.0)`; its default lets allocations pass
 it), so a load the check let through and that grows past it fails rather than swaps.
 
@@ -839,7 +854,7 @@ taken cannot be told apart. Where it has not, the figure is read again each seco
 pages from active to inactive, some 20 seconds later. Only then, or when the request's deadline
 comes, is it answered `503 does_not_fit` with the numbers rather than run into swap — in words, and as
 figures under `error.memory` (`need_bytes`, `available_bytes`, `reserve_bytes`, `kept_bytes`; a refused
-load adds `budget_bytes` and `counted_bytes`), which the router writes into the request log (D261); a caller that
+load adds `budget_bytes`, `counted_bytes` and `yielding_bytes`), which the router writes into the request log (D261); a caller that
 goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. For 5 seconds after
 a request was refused at the end of a whole wait, the requests queued behind it on the same build
 are checked once and refused at once, not made to wait in turn. A build with no request seen goes

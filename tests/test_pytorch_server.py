@@ -740,6 +740,8 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
     # The kernel takes what this server's builds hold for free; it is counted less that (D251) ...
     assert pytorch_server.available_memory(lambda: 20 * GB) == 48 * GB * 78 // 100 - 20 * GB
     assert pytorch_server.available_memory(lambda: 48 * GB) == 0
+    assert pytorch_server.read_available(lambda: 20 * GB) == (48 * GB * 78 // 100 - 20 * GB, True), \
+        "said to be the level less what the builds hold: an unload's room is read, not assumed (D305)"
     # ... and the server reads it so unless it was given a reading of its own.
     made = Server(str(tmp_path / "plan.json"), runtime=Runtime(40 * GB), loader=None)
     made.held = lambda: 15 * GB
@@ -750,6 +752,7 @@ def test_a_mac_counts_what_it_can_free_and_falls_back_to_its_pages(monkeypatch, 
         ran.clear()
         assert pytorch_server.available_memory(lambda: 20 * GB) == 330000 * 16384
         assert ran == [["sysctl", "-n", "kern.memorystatus_level"], ["vm_stat"]]
+        assert pytorch_server.read_available(lambda: 20 * GB) == (330000 * 16384, False)
 
 
 
@@ -776,6 +779,281 @@ def test_a_build_loading_and_a_build_loaded_are_not_counted_free(monkeypatch, tm
     assert made.builds["a"].held == 9 * GB
     assert made.available() == 40 * GB - 9 * GB, "loaded: at what it holds"
     assert made._loading_need == 0
+
+
+# --- an unload's room on a Mac is read, not assumed (D305) ---
+
+#: The checked Mac's memory (48 GiB), and its figures on 2026-12-07: an idle build of 12.7 GB, a
+#: picture build holding 21.1 GB, whose 1024x1024 load needs 29.4 GB and whose whole figure is
+#: 31.14 GB; Metal's budget and the reserve.
+MAC_TOTAL = 51539607552
+IDLE_HOLDS, PICTURE_HOLDS = 12_700_000_000, 21_100_000_000
+PICTURE_WHOLE, PICTURE_1024 = 31_140_000_000, 29_400_000_000
+MAC_BUDGET = 38_600_000_000
+
+
+class Kernel:
+    """`kern.memorystatus_level` as macOS answers it (D251): the share of memory the kernel counts
+    free. What of each build it counts as used — once it has compressed it — comes back to the level
+    when the build is unloaded; what it still counts free comes back as nothing (D305). `lag` reads
+    pass after an unload before the level shows it."""
+
+    def __init__(self, level, lag=0):
+        self.level, self.lag, self.reads = level, lag, 0
+        #: Points of the level each build is counted used at.
+        self.used: dict[str, int] = {}
+        self.rise, self.rises_at = 0, 0
+
+    def run(self, argv, **_):
+        assert argv == ["sysctl", "-n", "kern.memorystatus_level"], argv
+        if self.rise and self.reads >= self.rises_at:
+            self.level, self.rise = self.level + self.rise, 0
+        self.reads += 1
+        return subprocess.CompletedProcess(argv, 0, f"{self.level}\n", "")
+
+    def unloaded(self, tag):
+        self.rise += self.used.pop(tag, 0)
+        self.rises_at = self.reads + self.lag
+
+    def compressed(self, tag, points):
+        """macOS compressed the build through later peaks: the level counts it used."""
+        self.level -= points
+        self.used[tag] = points
+
+
+def on_a_mac(monkeypatch, kernel, *, settle_s=0.0, clock=None, sleep=None, budget=MAC_BUDGET):
+    """A server reading the kernel's level as it does on macOS, its builds' memory taken off it."""
+    monkeypatch.setattr(pytorch_server.sys, "platform", "darwin")
+    monkeypatch.setattr(pytorch_server.subprocess, "run", kernel.run)
+    monkeypatch.setattr(pytorch_server, "total_memory", lambda: MAC_TOTAL)
+    runtime = Runtime(budget)
+    machine = Machine(runtime)
+    made = Server(None, runtime=runtime, loader=machine.loader, total=lambda: MAC_TOTAL, settle_s=settle_s,
+                  **({"clock": clock} if clock else {}), **({"sleep": sleep} if sleep else {}))
+    original = made._unload
+
+    def unload(build):
+        if build.pipeline is not None:
+            runtime.allocated_now -= build.pipeline.size
+            kernel.unloaded(build.tag)
+        original(build)
+
+    made._unload = unload
+    return made
+
+
+def idle_and_picture(made, *, pinned=False, idle=IDLE_HOLDS):
+    """The idle build loaded by a request (or pinned), and the picture build planned, its 1024x1024
+    load measured before (D234)."""
+    made.apply_plan(plan(reserve=2 * GB, idle=entry("idle", idle, pinned=pinned),
+                         picture=entry("picture", PICTURE_WHOLE, size=PICTURE_HOLDS)))
+    if not pinned:
+        made.predict("idle", {"prompt": "x", "steps": 1}, never_gone)
+    picture = made.builds["picture"]
+    picture.known_held = picture.known_load = PICTURE_HOLDS
+    picture.by_pixels = {1024 * 1024: PICTURE_1024 - PICTURE_HOLDS}
+    assert picture.load_need(1024 * 1024) == PICTURE_1024
+    return made.builds["idle"], picture
+
+
+def test_an_idle_build_the_kernel_counts_used_is_unloaded_for_a_load_that_then_fits(monkeypatch):
+    """The 2026-12-07 check: an idle build of 12.7 GB, compressed by macOS through earlier peaks,
+    and a picture build asked for. The level, 58, counted it used, and the server took it off again:
+    every request was refused and the idle build never unloaded. Unloaded, the level rose to 81."""
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded and not idle.loaded, "the idle build made room, and the picture loaded"
+    assert picture.pipeline.calls[-1]["width"] == 1024 and kernel.level == 81
+
+
+def test_after_an_unload_the_figure_is_read_again_until_it_shows_the_room(monkeypatch):
+    settling = Settling(types.SimpleNamespace(free=0), back_after=0, to=0)
+    kernel = Kernel(81, lag=3)
+    made = on_a_mac(monkeypatch, kernel, settle_s=30.0, clock=settling.clock, sleep=settling.sleep)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded and not idle.loaded
+    assert settling.sleeps == 3, "read again each second until the level showed what the unload gave back"
+    # Not waited for, the level not yet risen: the load is refused, its idle build gone for the next.
+    kernel = Kernel(81, lag=1)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    with pytest.raises(DoesNotFit, match="1 idle build unloaded for it first"):
+        made.predict("picture", BIG, never_gone)
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded
+
+
+def test_the_wait_for_an_unloads_room_ends_when_the_caller_goes(monkeypatch):
+    settling = Settling(types.SimpleNamespace(free=0), back_after=0, to=0)
+    kernel = Kernel(81, lag=10**6)
+    made = on_a_mac(monkeypatch, kernel, settle_s=30.0, clock=settling.clock, sleep=settling.sleep)
+    _, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    asked = {"n": 0}
+
+    def goes_after_two():
+        asked["n"] += 1
+        return asked["n"] > 2
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("picture", BIG, goes_after_two)
+    assert settling.now == pytest.approx(2.0) and not picture.loaded and picture.error is None, \
+        "not the build's fault: nothing of it loaded"
+
+
+def test_an_idle_build_the_kernel_counts_free_is_unloaded_once_at_most_and_the_load_refused(monkeypatch):
+    """The level already counted the idle build free: unloading it gives back nothing beyond the
+    level as read. The load is refused after that one unload, and the next is refused at once."""
+    kernel = Kernel(58)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made)
+    with pytest.raises(DoesNotFit, match=r"does_not_fit: needs 29.4 GB for this picture \(31.1 GB for the largest\); "
+                                         r"the machine has 27.9 GB available beyond its reserve \(29.9 GB available, "
+                                         r"2.0 GB reserved\); 1 idle build unloaded for it first$"):
+        made.predict("picture", BIG, never_gone)
+    assert not idle.loaded and not picture.loaded
+    reads = kernel.reads
+    with pytest.raises(DoesNotFit):
+        made.predict("picture", BIG, never_gone)
+    assert kernel.reads == reads + 1, "read once and refused: nothing left to unload, no loop"
+
+
+def test_a_pinned_build_or_one_serving_a_request_is_never_unloaded_for_a_load(monkeypatch):
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made, pinned=True)
+    assert idle.loaded
+    kernel.compressed("idle", 23)
+    with pytest.raises(DoesNotFit, match=r"needs 29.4 GB for this picture") as refused:
+        made.predict("picture", BIG, never_gone)
+    assert idle.loaded and "unload" not in str(refused.value) and refused.value.figures["yielding_bytes"] == 0
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    idle.busy += 1  # a request in it now
+    with pytest.raises(DoesNotFit):
+        made.predict("picture", BIG, never_gone)
+    assert idle.loaded and not picture.loaded
+    idle.busy -= 1
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded and not idle.loaded
+
+
+def two_idle_and_picture(made, kernel, points):
+    """Two idle builds of 6 GB, `a` the least recently used, each compressed to `points` of the level."""
+    made.apply_plan(plan(reserve=2 * GB, a=entry("a", 6 * GB), b=entry("b", 6 * GB),
+                         picture=entry("picture", PICTURE_WHOLE, size=PICTURE_HOLDS)))
+    made.predict("a", {"prompt": "x", "steps": 1}, never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    picture = made.builds["picture"]
+    picture.known_held = picture.known_load = PICTURE_HOLDS
+    picture.by_pixels = {1024 * 1024: PICTURE_1024 - PICTURE_HOLDS}
+    for tag in ("a", "b"):
+        kernel.compressed(tag, points)
+    return made.builds["a"], made.builds["b"], picture
+
+
+def test_idle_builds_are_unloaded_least_recently_used_first_and_only_until_the_load_fits(monkeypatch):
+    clock = Clock()
+    kernel = Kernel(86)
+    made = on_a_mac(monkeypatch, kernel, clock=clock, budget=40 * GB)
+    a, b, picture = two_idle_and_picture(made, kernel, 12)
+    assert kernel.level == 62
+    made.predict("picture", BIG, never_gone)
+    assert picture.loaded and not a.loaded and b.loaded, "a, the least recently used, was enough"
+
+
+def test_memory_something_else_took_during_the_wait_is_not_counted_as_still_there(monkeypatch):
+    """From review: a figure kept from before an unload's wait let a second build be unloaded and the
+    load start on memory another process had taken meanwhile."""
+    kernel = Kernel(78)
+    made = on_a_mac(monkeypatch, kernel)
+    a, b, picture = two_idle_and_picture(made, kernel, 6)
+    assert kernel.level == 66
+    kernel.used["a"] = -20  # as a is unloaded, something else on the machine takes 10 GB
+    with pytest.raises(DoesNotFit, match="1 idle build unloaded for it first") as refused:
+        made.predict("picture", BIG, never_gone)
+    assert not a.loaded and b.loaded and not picture.loaded, "b is not unloaded for a load that cannot fit"
+    assert refused.value.figures["available_bytes"] == MAC_TOTAL * 46 // 100 - 6 * GB
+
+
+def test_past_the_requests_deadline_nothing_more_is_unloaded(monkeypatch):
+    """From review: once the deadline cut a wait short, the rest were unloaded back to back."""
+    settling = Settling(types.SimpleNamespace(free=0), back_after=0, to=0)
+    kernel = Kernel(78, lag=10**6)
+    made = on_a_mac(monkeypatch, kernel, settle_s=30.0, clock=settling.clock, sleep=settling.sleep)
+    made.deadline_s = 5.0
+    a, b, picture = two_idle_and_picture(made, kernel, 6)
+    with pytest.raises(DoesNotFit, match="1 idle build unloaded for it first; the request's deadline came before "
+                                         "more could be unloaded; unloading the idle build that may yield"):
+        made.predict("picture", BIG, never_gone)
+    assert not a.loaded and b.loaded and not picture.loaded
+    assert settling.now <= 5.0, "never past the request's deadline"
+
+
+def test_a_request_is_still_let_in_by_the_level_less_what_the_builds_hold(monkeypatch):
+    """The request's check is unchanged (D251): a build the level counts used is still taken off it,
+    which errs toward refusing — and nothing is unloaded for a request (D220)."""
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel)
+    small, picture = idle_and_picture(made, idle=3 * GB)
+    made.predict("picture", BIG, never_gone)
+    calls = len(picture.pipeline.calls)
+    kernel.compressed("picture", 23)
+    with pytest.raises(DoesNotFit, match=r"does_not_fit: a request to picture needs 8.3 GB beyond what the build holds "
+                                         r"for a 1024x1024 picture; the machine has 3.8 GB available beyond its reserve "
+                                         r"\(5.8 GB available, 2.0 GB reserved\)$"):
+        made.predict("picture", BIG, never_gone)
+    assert len(picture.pipeline.calls) == calls and small.loaded and picture.loaded
+
+
+def test_a_load_refused_says_what_its_picture_needs_and_what_unloading_would_give_back(monkeypatch):
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 51)  # the level at 30: even all it holds given back would not do
+    with pytest.raises(DoesNotFit) as refused:
+        made.predict("picture", BIG, never_gone)
+    assert str(refused.value) == (
+        "does_not_fit: needs 29.4 GB for this picture (31.1 GB for the largest, which the budget is checked at); "
+        "the budget has 23.9 GB left (38.6 GB, less the 2.0 GB reserve and the 12.7 GB this server's loaded builds "
+        "may use); the machine has 0.8 GB available beyond its reserve (2.8 GB available, 2.0 GB reserved); "
+        "unloading the idle build that may yield would give back 12.7 GB to the budget and 12.7 GB to what the "
+        "machine has beyond its reserve, up to 25.4 GB where the kernel counts the 12.7 GB it holds as used")
+    assert idle.loaded, "not unloaded for nothing"
+    figures = refused.value.figures
+    assert figures["need_bytes"] == PICTURE_1024, "the budget would have the whole figure with the idle build gone"
+    assert figures["yielding_bytes"] == IDLE_HOLDS and figures["counted_bytes"] == IDLE_HOLDS
+    # Where the budget would not have it even then, its figure is the one that binds.
+    kernel = Kernel(81)
+    made = on_a_mac(monkeypatch, kernel, budget=30 * GB)
+    idle, picture = idle_and_picture(made)
+    kernel.compressed("idle", 23)
+    with pytest.raises(DoesNotFit, match=r"^does_not_fit: needs 29.4 GB for this picture \(31.1 GB for the largest, "
+                                         r"which the budget is checked at\); the budget has 15.3 GB left") as refused:
+        made.predict("picture", BIG, never_gone)
+    assert refused.value.figures["need_bytes"] == PICTURE_WHOLE and idle.loaded
+
+
+def test_where_the_reading_leaves_this_servers_memory_out_an_unload_gives_back_what_it_holds_once():
+    """A card's free memory, or `vm_stat`'s pages: what an unload gives back is what the build
+    holds, and nothing is unloaded where that would not be enough."""
+    made, _ = server(budget=100 * GB, available=30 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 10 * GB), new=entry("new", 25 * GB)))
+    made.predict("a", {"prompt": "x", "steps": 1}, never_gone)
+    with pytest.raises(DoesNotFit) as refused:
+        made.predict("new", {"prompt": "x", "steps": 1}, never_gone)
+    assert made.builds["a"].loaded
+    assert str(refused.value).endswith("; unloading the idle build that may yield would give back 10.0 GB to the "
+                                       "budget and 10.0 GB to what the machine has beyond its reserve")
+
 
 # --- over HTTP, on loopback ---
 
