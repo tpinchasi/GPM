@@ -101,7 +101,10 @@ installed would start empty and pull every model again:
 ```
 
 and rename each engine's state file beside the settings to `agent.state.<engine>.json`. The agent
-refuses to start, saying so, where an engine's models were plainly kept somewhere else.
+refuses to start, naming the directory, where an engine named without its `models_path` has models
+its state file says were kept in another one — or, for a file from before that was recorded, where
+the directory it would now be given is not there. A restart, a reboot or a deleted models directory
+never is, nor an engine whose models are not files there (`container`).
 
 One agent has one key for all its engines: to keep two engines apart, run an
 agent for each, as before — still a first-class way to run, not a deprecated one. Until the pool

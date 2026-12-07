@@ -120,10 +120,15 @@ sends go beside them, as they always have. The turn keeps different engines off 
 and such an agent has no other — holding its install behind its own models would only make a
 machine the pool rents bill longer before it serves, and a file sent meanwhile wait out the pool's
 retries. So that no stalled transfer holds a turn — or a half-written file — for ever, on any agent
-each ends as a failure once it has sent nothing for five minutes — a file from the hub, one the pool
-sends, an installer's own download (pip, fetching a locked set's wheels, gives up sooner on its own)
-— or, for Ollama's pull, which is quiet while it checks a large file's digest, fifteen; what arrived
-of a file from the hub is kept, and the next attempt resumes it.
+each ends as a failure once it has moved no further for five minutes: no byte of a file from the
+hub, of one the pool sends, of an installer's own download (pip, fetching a locked set's wheels,
+gives up sooner on its own); for Ollama's pull, no more bytes and no new step — Ollama sends the
+same line every 60 ms while its download does not move, and tries a stalled part again for as long
+as it takes. Once every byte is there, Ollama reads the whole model back to check its digest,
+saying nothing until it is done: that step has 30 seconds more for each gigabyte of the model, so
+only a disk that has stopped answering outlasts it (stopped then, the check goes on in Ollama, which
+may keep the model as one this agent never recorded fetching). What arrived of a file from the hub
+is kept, and the next attempt resumes it.
 
 **Ports, from one table with a fixed band per engine.** Each engine has a hundred ports: Ollama
 11434–11533 (beginning at Ollama's own), vLLM 18000–18099, whisper.cpp 18100–18199, ONNX
@@ -159,8 +164,16 @@ its `engine_env_file` and `restart_command` — copied under its name. Left out,
 defaults of `engines:`, which are not those of an agent of one engine: an Ollama the agent installed
 would start on an empty store and pull every model again, and one it installed on another port
 would be installed again. So an agent refuses to start where an engine names no `models_path`, its
-state file holds models it pinned or fetched, and the directory it would now be given is not there —
-until its owner writes the old directory under its name, or the new one, to start afresh. Three
+state file holds models it pinned or fetched, and those were kept in another directory — until its
+owner writes the old directory under its name, or the new one, to start afresh. Where they were
+kept, the state file says: the agent writes the `models_path` it keeps them under with what the file
+holds, and, on an agent of several engines, into a file that does not say it yet as it starts. So a
+restart, a reboot or a models directory deleted to free room is never refused. A file from before
+that — carried over from an agent of one engine, or renamed by its owner — is refused only where the
+directory it would now be given is not there, nor Ollama's own store. An engine whose models are not
+files under its `models_path` — `container`, whose builds are images in Docker's own store — is never
+refused; a build's weights, where it has any (D208), are fetched again into the new directory, and
+the old copy is its owner's to remove. Three
 agents set up by `gpm-agent init --install-engines`, for Ollama, whisper.cpp and `pytorch`, become:
 
 ```json
@@ -1331,7 +1344,7 @@ silent override in either direction.
 
 | May, when the pool asks | Why it is bounded |
 |---|---|
-| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs — and, on an agent of several engines, none beside an engine's install or a file the pool sends; one that sends nothing for five minutes (Ollama's: fifteen) is stopped as a failure |
+| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs — and, on an agent of several engines, none beside an engine's install or a file the pool sends; one that moves no further for five minutes (Ollama's check of a model's digest: 30 s more per gigabyte) is stopped as a failure |
 | **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
 | **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
 | **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes and whether this agent fetched each (D289) |
