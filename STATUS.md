@@ -26,6 +26,7 @@ S21 and S22 merged; S23 step 1 merged (#163); **S24 stages 2–4 merged** (the v
 speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 and 2 merged** (video
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
+**S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
 `main` is at **gpm-server 0.104.0, gpm-client 0.19.1, gpm-agent 0.55.0** (6db56c5, after #200),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
@@ -58,18 +59,35 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **AMD cards, first stage — the facts (D2ff, a placeholder number): built against fakes**
-  (2026-12-07), on branch `feat/amd-card-facts`, committed locally, **not pushed**; no package's
-  version is raised yet and CHANGELOG's two rows say `next (D2ff)` — both are set at the merge. The
+- **AMD cards, first stage — the facts (D302; gpm-agent 0.58.0, gpm-server 0.107.0): built against
+  fakes** (2026-12-07), on branch `feat/amd-card-facts`, committed locally, **not pushed**, with
+  `main` at 22e55f9 (one agent of several engines, D298) merged into it. The numbers assume the
+  `pytorch` renting branch merges first as D299–D301 and gpm-server 0.106.0. The
   agent's facts list each AMD card the `amdgpu` driver holds, and that the agent was given, with its
   memory from the kernel's own files (`/sys/bus/pci/devices`), its name and LLVM target from
   `amd-smi` where it is installed (`rocm-smi` for a name where it is not), in the order of the PCI
   addresses; an AMD card that cannot be read is told from none (D289 (7) amended for cards of two
-  makes); `ROCR_*` now reaches an engine. **Nothing runs an engine on an AMD card yet** — the
-  engines' installs, launch, one-Ollama-per-card and renting are the stages after. Before merging:
-  the owner's answers below (open decisions), the rebase onto `main` (another branch rewrites parts
-  of `facts.py`, `app.py` and `models.py`; the hunks made here are few and listed in the hand-over),
-  the decision's number and the versions.
+  makes; what was read before is the machine's, kept in every engine's state file); `ROCR_*` now
+  reaches an engine. **Nothing runs an engine on an AMD card yet** — the engines' installs, launch,
+  one-Ollama-per-card and renting are the stages after, and the first of them settles how a build
+  is chosen on a machine whose processor's graphics makes it `rocm` (D302's named limit). Before
+  merging: the owner's word to push, and `main` merged again if the renting branch lands first.
+- **A frame rate per model, and sound in clips — built against fakes** (2026-12-07; worktree branch
+  `feat/video-sound`, two local commits, not pushed). **D296** (the owner's "yes" to a
+  frame rate per model): a `pytorch` text-to-video build's catalog entry may state `fps`; a job for
+  that model asks its seconds at it and its clip is encoded at it (gpm-server 0.105.0). **D297**
+  (the owner's "lets go with what you propose"): `Kandinsky6TI2VAPipeline` on the task's list — in turns (Qwen2.5-VL and CLIP its text
+  half, each prompt cut to its own tokens), a picture or none by its own call (`start_picture.optional`),
+  its distilled builds drawn at a guidance of 1 (`unguided`), and its sound put in the clip as AAC
+  (Opus in a WebM), cut to the frames and fed after each frame so the file interleaves them; a build
+  without its `audio_vae` or `vocoder` refused at the check (gpm-agent 0.56.0). Nothing new in the API. Checked on the
+  CPU with stock diffusers 0.43.0: every class matches the published weights' headers (the audio
+  VAE's file carries an unused copy of the vocoder), the mask cut draws as the mask does, and a tiny
+  random pipeline made an MP4 with sound through the server's own code. Next: renumber D296/D297
+  (another branch holds D2aa/D2bb) and bump versions at merge; then, at the owner's word, the
+  catalog entry (`kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers` @ `4c487e8…`, 26.7 GB,
+  `fps: 24`; in turns about 21.7 GB, its text half the larger) and a first 1 s clip on the Mac.
+
 - **VACE 14B on the Mac in 8 bits: it runs** (2026-12-06). The bfloat16 build ran out of memory on
   its first 1 s clip (its drawing half 36.58 GB, about 3 GiB of Metal's 40.2 GB budget left). The
   owner chose 8-bit weights first: **D292** (`quantized: int8`) and **D293** (a clip's task deadline
@@ -414,7 +432,8 @@ balance is counted down from (a typed balance can be older than the retention).
   for every agent host for a while (until the supervisor reads each agent again; cause not traced),
   while serving is unaffected.
 - **S20 stages 3–10 still to do** ([docs/stories/S20-pytorch-engine.md](docs/stories/S20-pytorch-engine.md)):
-  3, the agent made per engine inside (D214); 4, the pool's side (several hosts on one agent);
+  3, the agent made per engine inside (D214) — built on `feat/agent-several-engines` (local commits, not
+  pushed; the owner's word for a PR, and D298's answers, wanted); 4, the pool's side (several hosts on one agent);
   5, memory across engines (the router's check of cold models); 6, adding an engine from the
   console; 7, the Add model card (D217); 8, Linux with an NVIDIA card and rented machines (its first
   part, one card on Linux, merged as #200; renting next, above); 9, the
@@ -460,21 +479,34 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **AMD cards in the facts (D2ff, asked 2026-12-07)** — three choices made in the build that the
-  owner may reverse. (1) **A processor's own AMD graphics is listed as a card**, so outside a
+- **AMD cards in the facts (D302, asked 2026-12-07)** — three choices made in the build, kept as
+  built when the branch was prepared for merging and stated in D302; the owner may reverse any.
+  (1) **A processor's own AMD graphics is listed as a card**, so outside a
   container a machine with an NVIDIA card and a Ryzen's graphics derives `["cuda", "rocm"]`: a host
   typed `capabilities: [cuda]` gets a `capability_conflict` line in its plan, a catalog's `rocm`
   builds become eligible there after those listed before them, and a machine with that graphics
-  alone has the console judge its models against a card of half a gigabyte. Proposed: keep listing
-  every card (the owner's "all AMD cards"), and in the stage that runs engines on AMD choose a build
-  by the card's memory, not by the platform's name alone — and say no conflict where the typed list
-  is part of what was found; that gives up the plan's line telling an operator the machine has a
-  platform they did not type. (2) **In a container only the cards given to it are listed** (by
+  alone has the console judge its models against a card of half a gigabyte. Kept: every card is
+  listed (the owner's "all AMD cards") and the plan's line is left as it is — what it says is true;
+  the stage that runs engines on AMD is to choose a build by the card's memory, not by the
+  platform's name alone (D302's named limit). (2) **In a container only the cards given to it are listed** (by
   `/dev/kfd` and the card's render node), which is not the literal "every card the kernel lists":
   without it an NVIDIA container on a host whose processor has AMD graphics would call itself
   `rocm`. It gives up listing a card on a machine whose kernel has no `/dev/kfd`. (3)
   **`memory_used_bytes` is given for an AMD card and not for an NVIDIA one**; proposed to leave
   NVIDIA's entry alone until something reads it.
+- **D298, what D214's agent side left open** (proposed 2026-12-07, S20 stage 3, in [docs/decisions.md](docs/decisions.md)): the port bands' numbers and that an owner's port outside them is kept; `models_root`; an agent of several engines refusing to start on an old pins file it cannot place, and merging one an older agent wrote again since; `GET /agent/v1/facts` kept on such an agent so an older pool refuses it in words; the unload verb scoped by engine; the agent ID minted only by `init`/`--rotate`; `container_in_place` refused beside `engines:`; one large write at a time for pulls, installs and files the pool sends on an agent of several engines (a file refused `busy` after 2 s; an agent of one engine as before), each stopped after 5 minutes moving no further (Ollama's pull by bytes and steps, its digest check 30 s more per GB); an engine whose models were kept elsewhere, by the `models_path` its state file records, refused until its owner names where; the v2 facts' shape; `init` writing today's shape only. Each built as the first option; numbered at merge.
+- **Kandinsky 6 and sound** (2026-12-07, D297): whether to add the Lite distilled build
+  (26.7 GB download); its steps — its pipeline's own default is 50, its card says 10, and an app
+  that sends none (gpm-chat) gets 50: a per-model `steps` default beside `fps` would fix that, or
+  apps send 10; whether a distilled build should refuse a `negative_prompt` (as built) or ignore it;
+  the name `start_picture.optional`; LTX-2 later or not (its pipelines name the wrong rate for their
+  sound, its text encoder is about 24 GB). **The pool is not told a build is unguided** (a stated
+  limit): a job with a `guidance` over 1 or a `negative_prompt` for a distilled build is accepted,
+  then fails `engine_refused`, and with a guided and a distilled build of one model it may land on
+  the distilled one. Options: the agent reports `unguided: true` per tag and the pool treats
+  guidance as something a job carries (D143's machinery: refused `400` at creation where no ready
+  build takes it, steered to a guided build otherwise; an agent that says nothing read as taking
+  it), or the operator states it in the catalog, or the engine ignores guidance rather than refusing.
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
 - **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B runs in 8 bits (above). The bfloat16
   hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the owner's "ok";
@@ -505,7 +537,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
-- **D2ff (AMD cards in the agent's facts):** tested only against made-up kernel files and made-up
+- **D302 (AMD cards in the agent's facts):** tested only against made-up kernel files and made-up
   `amd-smi` and `rocm-smi` output, written from the kernel's and AMD's documentation and the tools'
   source; no machine with an AMD card was at hand. First run: `gpm-agent`'s facts on any Linux
   machine with an AMD card — a rented one costs cents — once on the machine itself and once in a
@@ -516,6 +548,9 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   releases; `rocm-smi`'s `Device Rev` against the kernel's `revision`; that the tools answer within
   the probe's five seconds; and the cards' order against `ROCR_VISIBLE_DEVICES`' numbering, which
   nothing may rely on until it is measured.
+- **D296 and D297 (a frame rate per model; sound in clips, Kandinsky 6):** against fakes, and D297 on
+  the CPU with tiny random weights of the stock classes; never on Kandinsky 6's real weights. Unverified:
+  its quality, its Hebrew speech, its memory on MPS, and its processor's load (decisions.md).
 - **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** tested only against a fake
   `nvidia-smi` and a fake `torch.cuda`; the owner has no Linux machine. First run: the rented check
   after S20's renting stage (above). Unverified there: how much host memory a load takes before
@@ -671,7 +706,9 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
-| 2026-12-07 | **AMD cards in the agent's facts built against fakes** (D2ff, a placeholder; branch `feat/amd-card-facts`, committed locally, not pushed; no version raised). The first stage of AMD support, at the owner's "all AMD cards, not only the data-center line": the facts list every AMD card the `amdgpu` driver holds and the agent was given — kind, name, memory and memory in use from the kernel's files, PCI address, device id, the packaged driver's version, the LLVM target — in PCI-address order, with `amd-smi` and `rocm-smi` asked only for the name and the target, their answer kept and parsed as another program's output. D289 (7) amended for cards of two makes (a flag for each make, `capabilities: null` where one make is unread beside another read, the supervisor never narrowing on such an answer), found necessary once a processor's AMD graphics is listed beside an NVIDIA card. `ROCR_*` added to the settings passed on to an engine (a fix). Reviewed independently once; its findings fixed (which devices count as a card on the bus, `rocm-smi`'s names by device id and revision, the cards a container was given, asking a silent tool less often, the older agent on a machine of two makes), one left to the owner (a processor's graphics makes a machine `rocm`). Nothing was rented and no pool or agent on the laptop was touched. |
+| 2026-12-07 | **AMD cards in the agent's facts built against fakes** (D302; gpm-agent 0.58.0, gpm-server 0.107.0; branch `feat/amd-card-facts`, committed locally, not pushed; `main` at 22e55f9 merged into it, where the memory of the cards read went into every engine's state file as the machine's, carried over and merged with `cards_read`). The first stage of AMD support, at the owner's "all AMD cards, not only the data-center line": the facts list every AMD card the `amdgpu` driver holds and the agent was given — kind, name, memory and memory in use from the kernel's files, PCI address, device id, the packaged driver's version, the LLVM target — in PCI-address order, with `amd-smi` and `rocm-smi` asked only for the name and the target, their answer kept and parsed as another program's output. D289 (7) amended for cards of two makes (a flag for each make, `capabilities: null` where one make is unread beside another read, the supervisor never narrowing on such an answer), found necessary once a processor's AMD graphics is listed beside an NVIDIA card. `ROCR_*` added to the settings passed on to an engine (a fix). Reviewed independently once; its findings fixed (which devices count as a card on the bus, `rocm-smi`'s names by device id and revision, the cards a container was given, asking a silent tool less often, the older agent on a machine of two makes), one left as a named limit for the stage that runs engines on AMD (a processor's graphics makes a machine `rocm`). Nothing was rented and no pool or agent on the laptop was touched. |
+| 2026-12-07 | **S20 stage 3 built on `feat/agent-several-engines`** (local commits, not pushed): one agent may run several engines (D214 (1), (4), (5); gpm-agent 0.57.0). Settings may name `engines:`; a file of today's shape is read and written as before and serves protocol 1 unchanged (its facts gain `agent.protocols` and `agent.id`); each engine keeps its own desired set, pins file, keeper, installer and restart lock; one pull at a time across engines; ports in bands; v2 routes by engine; an agent of several engines reports protocol 2, which today's pool refuses in its words. The old pins file is carried into its engine's on first start, the new one synced before the old goes. Open questions recorded as D298. Separate agents per engine stay first-class, said in host-agent §2.1. The pool's side is stage 4. A second review's fixes, the same day: a transfer that sends nothing for 5 minutes (Ollama's pull 15) ends, so no stalled download holds every engine's turn; installs and files the pool sends take the same turn (a file refused `busy` after 2 s); a tag dropped while its pull waited is not pulled; an engine whose models were kept elsewhere is refused until its owner names where; links and case told apart in the shared-directory check; plainer carry-over words. Then, at the coordinator's word: an agent of one engine installs and takes files beside its pulls exactly as on main (the turn for installs and uploads only with several engines), and one engine whose facts fail says so in its own section while the others answer. A third review's fixes: a moved store is told by the `models_path` each state file records, so an agent of several engines running `container` (whose builds are images, its directory never made) or with a models directory deleted is no longer refused at every restart; Ollama's pull is stopped when its bytes and steps stop moving, not its lines (repeated every 60 ms), and its silent digest check has 30 s more per GB; the hub's deadline is per read, not per 1 MiB; tests for a transport's read timeout, Ollama's own store, a sender gone mid-upload and a null `engine_env_file`. A fourth review's: an Ollama that takes a pull and never answers is stopped too (round 4's regression); the record of where an engine's models are is written at every start, one engine or several, and compared through links and case; the hub's progress is said each 1 MiB; what Ollama does that this rests on is in the tables, its status text as unverified for other versions. |
+| 2026-12-07 | **D296 and D297 built against fakes** (gpm-server 0.105.0, gpm-agent 0.56.0; worktree branch `feat/video-sound`, two local commits, not pushed; numbers and versions to be settled at merge). A frame rate per model (`fps` in a text-to-video build's entry), and sound in clips: Kandinsky 6's TI2VA pipeline on the task — in turns, a picture or none, distilled builds unguided — its sound muxed by PyAV as AAC (Opus in WebM), interleaved with the frames. diffusers 0.43.0's Kandinsky 6 and LTX-2 pipelines read; the published weights' headers checked against the stock classes on the meta device; a tiny random pipeline run through the server on the CPU. After review: a job naming a build by its tag is asked at that build's `fps`; the test fakes round frames as the real pipelines do (8 asked, 9 made), and a clip's frames in the server's memory are counted at one more than asked; the pool's not knowing a build is unguided stated as a limit. |
 | 2026-12-06 | **Deployed, VACE in 8 bits run, #200 merged.** At the owner's "deploy" the pool moved to abda605 (gpm-server 0.104.0, gpm-agent 0.54.0) and the 8-bit VACE entry went in with `videos: { fps: 16, max_run_s: 43200 }`. VACE 14B in 8 bits ran on the Mac through the pool: 1 s at 4 steps (682 s, 18.34 GB held, 31 GB peak footprint), 5 s at 2 steps (1,876 s, 32 GB peak, free memory ≥ 19%; the clip sent), and 5 s at 20 steps started 22:39. In parallel, S20 stage 8's first part — the `pytorch` engine on Linux with an NVIDIA card — was planned, built by an agent, and reviewed independently twice (round 1: floor per processor, one qualifying card, a kernel check after install, Linux revisions' own pins, sets missing fields refused; round 2: `CUDA_VISIBLE_DEVICES` read as CUDA reads it, pinning only in PCI order, the true peak on a card, the Mac not reading Linux sets); numbered D294 and D295; full suite 5107 passed, 2 skipped; **#200 merged** on green CI at the owner's "go" (gpm-agent 0.55.0). The owner has no Linux machine: the owned-machine check is dropped and the first live run is the rented one after the renting stage. |
 | 2026-12-06 | **#199 merged** (D292 `quantized: int8`, D293 a clip's 24-hour deadline; gpm-agent 0.54.0, gpm-server 0.104.0; CI green), at the owner's "push and merge when review passes, then convert". **VACE 14B converted to 8 bits** on the Mac (`tools/pytorch-int8`, 46 s, 4 GB peak; 489 layers; transformer 34.68 → 17.65 GB; checked tensor by tensor against the source and by the agent's own check) and uploaded, at the owner's "go", to the private `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…`. **The bfloat16 build removed** ("cleanup the old model that we cant use"): out of `pool.yaml` by `gpm config apply`, its 46.6 GB deleted by its agent, the conversion's source copy deleted; 83 GiB free after. The hub's bfloat16 repository kept, its deletion asked. Not deployed; nothing run on the GPU. |
 | 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |

@@ -140,6 +140,9 @@ class ContainerFacts:
     #: it; and a build's weights directory is named from declarations the pool stops sending once the
     #: build leaves the set, so the build is no longer known here to remove.
     records_what_it_fetched = False
+    #: Its builds are images, kept in Docker's own store wherever its `models_path` is: a state file
+    #: holding them says nothing of where that path was (`engine_state.refuse_a_moved_store`).
+    keeps_models_in_models_path = False
 
     def __init__(self, settings: Any = None, *, docker_transport: Optional[httpx.AsyncBaseTransport] = None,
                  docker_config: Optional[Path] = None, hub_transport: Optional[httpx.AsyncBaseTransport] = None) -> None:

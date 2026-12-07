@@ -102,7 +102,7 @@ def test_away_from_windows_there_is_no_memory_call_to_make():
 
 def test_linux_and_macos_are_asked_about_nvidias_cards_as_before():
     """And about no other maker's by a command: an AMD card is read on Linux from the kernel's
-    files (D2ff), and its tools are asked only about a card those list — none, here."""
+    files (D302), and its tools are asked only about a card those list — none, here."""
     asked = []
 
     def run(command):

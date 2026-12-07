@@ -119,7 +119,7 @@ class Probes:
     #: Total and available memory on Windows, or None.
     windows_memory: Callable[[], Optional[tuple[int, int]]] = _windows_memory
     #: Where the kernel's files about devices are (`SYSFS`), and its device nodes (`DEV`), read
-    #: for AMD's cards (D2ff).
+    #: for AMD's cards (D302).
     sysfs: str = dataclasses.field(default_factory=lambda: SYSFS)
     dev: str = dataclasses.field(default_factory=lambda: DEV)
     #: What AMD's tools last said of the cards here, and by this clock when (`amd_cards`).
@@ -239,7 +239,7 @@ def nvidia_cards(probes: Probes) -> Optional[list[dict[str, Any]]]:
     return cards
 
 
-# --- AMD's cards (D2ff) ---
+# --- AMD's cards (D302) ---
 
 #: AMD's PCI vendor id, and the kernel's driver for its cards — the one ROCm computes through.
 AMD_VENDOR = 0x1002
@@ -537,7 +537,7 @@ def _amd_tools_said(
 
 
 def amd_cards(probes: Probes) -> list[dict[str, Any]]:
-    """The AMD cards of this Linux machine (D2ff): every card the kernel's `amdgpu` driver holds
+    """The AMD cards of this Linux machine (D302): every card the kernel's `amdgpu` driver holds
     that this agent's surroundings were given (`_amd_cards_given`), in the order of their PCI
     addresses, as an NVIDIA card is reported where the two have the same thing to say — `kind`
     (`rocm`), `name`, `memory_bytes`, `unified`, `driver` — and with its own where they do not:
@@ -587,7 +587,7 @@ def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
         could_tell = True
         found.extend(nvidia)
 
-    # AMD's cards are read on Linux alone (D2ff), from the kernel's files. On Windows NVIDIA's
+    # AMD's cards are read on Linux alone (D302), from the kernel's files. On Windows NVIDIA's
     # cards are all this asks about — `nvidia-smi` ships with the driver there too — and nothing
     # else is claimed: there a machine without NVIDIA's answer is one this could not tell about,
     # since it may hold a card of another make, not one with none.
@@ -659,7 +659,8 @@ def machine_identity(probes: Probes) -> Optional[str]:
     return hashlib.sha256(_MACHINE_SALT + mixed.encode()).hexdigest()[:16]
 
 
-def gather(probes: Probes, models_path: str) -> dict[str, Any]:
+def machine(probes: Probes) -> dict[str, Any]:
+    """What the machine is, whatever engines it runs: its system, memory and accelerators."""
     found = accelerators(probes)
     return {
         "os": probes.system(),
@@ -667,8 +668,12 @@ def gather(probes: Probes, models_path: str) -> dict[str, Any]:
         "memory": memory(probes),
         "accelerators": found,
         "capabilities": derive_capabilities(found),
-        "disk": disk(probes, models_path),
     }
+
+
+def gather(probes: Probes, models_path: str) -> dict[str, Any]:
+    """The machine, and the disk where one engine keeps its models."""
+    return {**machine(probes), "disk": disk(probes, models_path)}
 
 
 # --- what the engine's image carries (D146) ---

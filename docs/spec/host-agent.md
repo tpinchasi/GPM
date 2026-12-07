@@ -45,11 +45,13 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
   the agents" is this: the console changes configuration through validate → plan → apply, and
   the supervisor's next pass carries it to every agent.
 - **The agent is all but stateless about the pool.** It persists its own settings and a few
-  things more, in an owner-only file beside them: which models *it* pinned — or it would forget
+  things more, in an owner-only file per engine beside them (`<settings>.state.<engine>.json`,
+  §2.1): which models *it* pinned — or it would forget
   across its own restart and never release them — which models *it* fetched, the only ones it
   ever deletes without an operator's act, once the pool's set no longer names them (§4, D289),
   and whether it has read NVIDIA cards on this machine — and, apart from that, AMD cards — so a
-  look that cannot read them is told for a fault (§3, D289 (7), D2ff).
+  look that cannot read them is told for a fault (§3, D289 (7), D302); that is the machine's,
+  written alike in every engine's file.
   A remembered pin the engine has since dropped is forgotten, not re-asserted; a fetched model
   found gone from the disk is forgotten too. Desired state lives in the pool's configuration, the
   single source of truth, and is said again every pass.
@@ -58,6 +60,143 @@ supervisor ──(the host's own transport: http on loopback · https + bearer �
 
 The agent carries a small class per engine, named by its own settings — it installs on hosts
 without the pool's server package, so it cannot share the pool's adapters.
+
+**One agent runs one engine, or several** (D214). Its settings say which, in one of two shapes:
+
+- **One engine** — `engine: <name>`, that engine's settings beside the machine's. Every agent set
+  up before, every agent on a machine the pool rents (always one engine, §9), and every agent
+  `gpm-agent init` writes. Its defaults are what they always were — Ollama's own store
+  (`~/.ollama/models`), the engine's usual address — so an agent of this shape needs no change and
+  fetches nothing again. **A machine may run an agent per engine** — Ollama in one, whisper.cpp in
+  another, each with its own settings file, key, port and start-up entry — as a first-class way to
+  run, not a deprecated one: it keeps each engine's key, restarts and upgrades apart, and the pool
+  counts the memory such agents share by their machine's identity (D273).
+- **Several engines** — `engines: {<name>: {<that engine's settings>}, …}`, beside the machine's
+  own. `engine: auto` (D161) chooses one engine as the agent starts, so it is never written with
+  `engines:`, nor `auto` named under it.
+
+```json
+{
+  "key_hash": "…", "agent_id": "…", "host": "127.0.0.1", "port": 8095,
+  "min_free_disk_gb": 20, "allow_delete": true, "reserve_memory_gb": 6,
+  "models_root": "~/gpm-agent-models",
+  "engines": {
+    "ollama":  { "install_engines": true },
+    "pytorch": { "install_engines": true },
+    "whisper-cpp": { "engine_url": "http://127.0.0.1:8178", "models_path": "~/whisper-models",
+                     "engine_binary": "/opt/homebrew/bin/whisper-server" }
+  }
+}
+```
+
+| An engine's own — under its name | The machine's — at the top level, shared by every engine |
+|---|---|
+| `engine_url`, `models_path`, `restart_command`, `restart_timeout_s`, `engine_env_file`, `engine_binary`, `install_engines`; and, in the engines directory, the versions it installed | the key, the listener (`host`, `port`) and its TLS, `allow_insecure`, `min_free_disk_gb`, `allow_delete`, `heartbeat_file`, `engines_path`, `run_containers`, `docker_socket`, `reserve_memory_gb` (one reserve and one budget for the machine, D215), `models_root`, `agent_id` |
+
+An engine's setting written at the top level beside `engines:` is refused, as is a name not in the
+agent's own list (`ollama`, `vllm`, `whisper-cpp`, `onnx`, `container`, `pytorch`) or a machine's
+setting under an engine. Each engine's settings are checked as an agent of one engine's are — an
+engine the agent starts on loopback, `install_engines` without the owner's own command, and so on —
+each refusal naming the engine.
+
+**Defaults under `engines:`, and only there.** An engine whose entry names no `engine_url` answers
+on its band's first port (below). One that names no `models_path` keeps its models in
+`<models_root>/<engine>` (`models_root` unset: `~/gpm-agent-models`) — but an Ollama the agent does
+not start keeps Ollama's own store, which is where an Ollama its owner runs keeps them; an Ollama
+the agent starts (`install_engines`) is started with `OLLAMA_MODELS` at its own directory. Two
+engines never share a models directory, nor keep theirs inside another's, nor share an
+`engine_env_file`: each would take the other's models, records or settings for its own.
+
+**What an engine keeps is its own**: the pool's desired set for it, its state file, the task that
+keeps its server running (§2.3), its installer and the versions it installed, the lock its
+restarts take, its models path. **What the machine has is shared**: the key and the listener; the
+disk floor, which holds because **one large write runs at a time on the machine** — a model's pull,
+an engine's install, a file the pool sends, whichever engine's — each waiting for the one before and
+finding the floor as it left it; the memory, with one reserve (D215); and the ports. A pull waits
+its turn; a tag the pool drops from the set meanwhile is not pulled when the turn comes. An install
+waits too, saying so (`working.step: waiting`, §2.3). A file the pool sends that cannot have the
+turn within two seconds is refused (`409 busy`), and sent again on a later pass. **An agent of one
+engine takes the turn for its pulls alone**, one at a time as ever: its install and a file the pool
+sends go beside them, as they always have. The turn keeps different engines off the disk at once,
+and such an agent has no other — holding its install behind its own models would only make a
+machine the pool rents bill longer before it serves, and a file sent meanwhile wait out the pool's
+retries. So that no stalled transfer holds a turn — or a half-written file — for ever, on any agent
+each ends as a failure once it has moved no further for five minutes: no byte of a file from the
+hub, of one the pool sends, of an installer's own download (pip, fetching a locked set's wheels,
+gives up sooner on its own); for Ollama's pull, no answer to it at all, or no more bytes and no new
+step — Ollama sends the same line every 60 ms while its download does not move, and tries a stalled
+part again for as long as it takes. Once every byte is there, Ollama reads the whole model back to check its digest,
+saying nothing until it is done: that step has 30 seconds more for each gigabyte of the model, so
+only a disk that has stopped answering outlasts it (stopped then, the check goes on in Ollama, which
+may keep the model as one this agent never recorded fetching). What arrived of a file from the hub
+is kept, and the next attempt resumes it.
+
+**Ports, from one table with a fixed band per engine.** Each engine has a hundred ports: Ollama
+11434–11533 (beginning at Ollama's own), vLLM 18000–18099, whisper.cpp 18100–18199, ONNX
+18200–18299, a container 18300–18399, `pytorch` 18400–18499 — clear of the pool's (8080, 8081) and
+the agent's (8095) defaults, vLLM's own 8000 and the addresses `init` gives whisper.cpp, ONNX, a
+container and `pytorch` in an agent of one engine (8178, 8190–8192). The servers an engine
+starts above its own port — an Ollama server per card (§2.4), vLLM's process per model behind its
+router (§2.2) — land in its band, from an engine on its band's first port. A port the machine's owner wrote is the owner's, and kept where it
+is; refused only where it would collide: two engines on one port, an engine on the agent's own
+port, an engine on a port in another of its engines' bands, or the agent listening in the band of
+an engine it runs. An agent of one engine uses no band.
+
+**Each engine's state file.** `<settings>.state.<engine>.json`, beside the settings, owner-only.
+An agent from before kept one, `<settings>.state.json`; on the agent's first start it is carried
+into its engine's — for an agent of `auto`, the engine it ran before — so no pin is forgotten and
+no model it fetched is taken for someone else's. The engine's file is written whole — a draft,
+flushed to the disk, renamed into place — before the old one is removed, so a stop at any step
+leaves the old file, or both alike; a start that finds both alike finishes by removing the old.
+The agent never writes the old file, so one found again beside its engine's, and different, was
+written since by an agent from before — rolled back to, or still running: the engine's file is made
+what both hold, every pin and fetched model either names (one the engine has since dropped, or gone
+from the disk, is forgotten as ever) and each make's cards read where either read them (D302), then
+the old removed, said in the log.
+Settings that name several engines cannot say whose an old file is: such an agent refuses to start,
+saying so, until its owner renames the file to its engine's (`<settings>.state.ollama.json`) or —
+where that file is there already — starts the agent once with that engine alone, which merges the
+two. An old file or an engine's that cannot be read is refused too, saying where it is. An agent
+taken back below 0.57 reads no engine's file: it forgets its pins and fetched models until it is
+upgraded again, when the old file it wrote meanwhile is merged in.
+
+**Making agents of one engine into one.** Each engine moves with what it had: its `models_path`,
+its `engine_url` (an engine the agent installed is known by its port, `<engines>/<engine>/<port>`),
+its `engine_env_file` and `restart_command` — copied under its name. Left out, an engine takes the
+defaults of `engines:`, which are not those of an agent of one engine: an Ollama the agent installed
+would start on an empty store and pull every model again, and one it installed on another port
+would be installed again. So an agent refuses to start where an engine names no `models_path`, its
+state file holds models it pinned or fetched, and those were kept in another directory — until its
+owner writes the old directory under its name, or the new one, to start afresh. Where they were
+kept, the state file says: the agent writes the `models_path` it keeps them under with what the file
+holds, and again as it starts, so the file names the directory its settings give now — that of an
+agent of one engine whose owner moved its models included. Two names of one directory are one, as
+the system finds them: through a link, or in another case where names ignore it (macOS, Windows). So
+a restart, a reboot or a models directory deleted to free room is never refused. A file from before
+that — carried over from an agent of one engine, or renamed by its owner — is refused only where the
+directory it would now be given is not there, nor Ollama's own store. An engine whose models are not
+files under its `models_path` — `container`, whose builds are images in Docker's own store — is never
+refused; a build's weights, where it has any (D208), are fetched again into the new directory, and
+the old copy is its owner's to remove. Three
+agents set up by `gpm-agent init --install-engines`, for Ollama, whisper.cpp and `pytorch`, become:
+
+```json
+"engines": {
+  "ollama":      { "install_engines": true, "engine_url": "http://127.0.0.1:11434", "models_path": "~/.ollama/models" },
+  "whisper-cpp": { "install_engines": true, "engine_url": "http://127.0.0.1:8178",  "models_path": "~/gpm-whisper-models" },
+  "pytorch":     { "install_engines": true, "engine_url": "http://127.0.0.1:8192",  "models_path": "~/gpm-pytorch-models" }
+}
+```
+
+with the key of one of them (the pool's file names the one agent's key) and each engine's state file
+renamed to `<settings>.state.<engine>.json` beside the one settings file. `gpm-agent merge` (D214
+(8)) will write this; until it does, it is written by hand — and only for a pool that drives an
+agent of several engines (§8).
+
+**Its identity.** `gpm-agent init` mints an agent ID — 32 hex digits, not a secret — kept in its
+settings and reported in its facts (`agent.id`), so a pool can tell two agents apart however it
+reaches them. An agent set up before has none until `gpm-agent init --rotate`, which keeps an ID it
+has and mints one it lacks.
 
 | Engine | Fetching a model | Holding one |
 |---|---|---|
@@ -220,8 +359,8 @@ together with `install_engines`); the pool never sends a path or a command. Its 
   name a client gave its recording.
 
 The agent starts it only with these fixed arguments — as it starts an engine it installed
-(§2.3), and nothing else. One machine running Ollama and whisper.cpp runs two agents, each with its own port and
-key.
+(§2.3), and nothing else. One machine running Ollama and whisper.cpp runs both in one agent
+(`engines:`, §2.1), or two agents, each with its own port and key.
 
 ### vLLM's audio extra and each model's length (D146)
 
@@ -379,8 +518,9 @@ fields that decide how it is loaded and of no other, so a new ability never forg
 **A clip, for a video job** (D257, D262). The router's job runner asks one run of a job as
 `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`. The `text-to-video`
 task's pipelines are named on its list — `WanPipeline`, `WanImageToVideoPipeline`, the one that
-starts from a picture (`start_picture`), and `WanVACEPipeline`, which draws from reference pictures
-(`reference_pictures`, below); diffusers keeps no list of its video pipelines, so the task names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
+starts from a picture (`start_picture`), `WanVACEPipeline`, which draws from reference pictures
+(`reference_pictures`, below), and `Kandinsky6TI2VAPipeline`, which makes the clip's sound with its
+frames and starts from a picture or none (below); diffusers keeps no list of its video pipelines, so the task names them. Its inputs, each bounded by the task's shape: `prompt` (1 to 4,000 characters),
 `negative_prompt`, `width` and `height` (64 to 1,920, multiples of 16), `frames` (1 to 241), `fps`
 (1 to 120; 24 unsaid), `steps` (1 to 100), `guidance` (0 to 50), `seed`, and `image` — one picture,
 read as a reference picture is (D242: at most 4 MB of base64, 16 megapixels declared, scaled down to a
@@ -389,7 +529,8 @@ picture answers `400` `this build takes no picture to start from`, and one whose
 from a picture answers `400` to a request without one (it is warmed up with a plain picture); and
 `images`, the reference pictures a build that draws from them takes (below). The answer's
 `outputs`: `video` (base64), `format` (`mp4`), `frames` (what the pipeline made — Wan rounds a count to
-one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds`.
+one more than a multiple of four), `fps`, `width`, `height`, `seed`, `steps`, `seconds` — and, only
+for a clip with sound, `audio_rate` and `audio_channels`.
 
 **A text-to-video build that also starts from a picture** (D282). Some text-to-video pipelines belong
 to a family whose picture pipeline works with the very same components, where the model takes the
@@ -446,6 +587,49 @@ The server's `/v1/models` says on its row `inputs` `["reference_images"]` (after
 also takes a picture to start from), and the pool sends a job with reference pictures only to a
 build that says so.
 
+**A text-to-video build that makes sound** (D297). A pipeline on the task's `sound` list makes the
+clip's sound with its frames, by the `components` the list names for it — which its library holds
+optional, so the check refuses a build whose `model_index.json` leaves one out (for
+`Kandinsky6TI2VAPipeline`, `audio_vae` and `vocoder`). The server's table `CLIP_SOUND` (held equal
+to the list by a test) names, for each, the attribute of the loaded pipeline that says the rate of the sound it hands back — each
+pipeline's own decision, since a pipeline may name another rate than its vocoder makes. Such a build is
+given the clip's `fps` as `frame_rate`, which sets its sound's length; the first clip's `audio` is
+read — one waveform, or one or two channels, every sample a number, clipped to −1 to 1, at a rate from
+8 to 192 kHz, or the build's fault (`model_fault`, nothing handed back) — and encoded into the same
+file as a stream of its own, by the sound encoder beside `CLIP_CODEC` (`CLIP_ENCODERS`' `audio`: AAC
+in an MP4, Opus in a WebM, at its own rate where the encoder takes it, else the next it takes up —
+Opus's 48 kHz — 128 kb/s a channel), cut to the frames' length (`frames × rate / fps` samples, the
+tail a pipeline makes past its frames dropped) and never lengthened. It is fed to its encoder after
+each frame, as far as the frames so far last, each piece stamped at its own sample, so the file holds
+sound and frames side by side however long the clip — a muxer holds packets for a stream only up to
+10 s, past which all the sound after all the frames would lie seconds apart. Any other build is never given a
+frame rate nor read for sound, and its clip is as it was. **Its picture**: the task's
+`start_picture.optional` names pipelines whose own call starts a clip from a picture or from none,
+where each named component's `config.json` holds each `configs` setting (a setting left out read as
+null) — for `Kandinsky6TI2VAPipeline`, a transformer with `visual_cond: true` and
+`visual_token_type_num_embeddings: 2`, what its call requires of a picture. The check says so per
+build (`optional_picture`) and the agent plans it `start_picture: true` with no `picture_pipeline`;
+the server (its table `PICTURE_OR_NONE`, held equal to the list) takes a picture or none by the build's
+own pipeline, warms it up from words, and counts and measures a clip from a picture as a clip of 4
+frames more — the picture is drawn as one latent frame after the clip's. A build whose files say
+otherwise refuses a picture before it is loaded. **Its prompts in turns**: Qwen2.5-VL and CLIP are its
+text half (`in_turns.encoders`), loaded with their processor and tokenizer for each clip; the drawing
+half holds the transformer, both VAEs and the vocoder. Its own encoding runs at its own longest
+sequence; its call takes no padding mask with embeddings, so each is cut to its prompt's own tokens —
+what the mask would have hidden from every attention — and a mask other than one prompt's tokens
+first, then padding, is the build's fault. **A build distilled to draw without guidance**: the task's
+`unguided.schedulers` lists the schedulers of such builds (`PiflowScheduler`); the agent plans a build
+whose `model_index.json` names one `unguided: true`, and the server draws each of its clips at a
+guidance of 1 — its warm-up too — answers `400` to a `guidance` over 1 (`this build is distilled to
+draw without guidance`) or a `negative_prompt` before it is loaded, and measures its clips though
+they run unguided. A plan saying `unguided` of anything but a clip's build, or as anything but true,
+is the build's fault. **The pool is not told**: `unguided` stays between the agent's plan and its
+server — the agent's report and the server's `/v1/models` say nothing of it — so the router neither
+refuses such a job when it is created nor steers it to another build of the model; a job asking a
+`guidance` over 1 or a `negative_prompt` of a distilled build is sent, refused here, and fails
+`engine_refused`, not run again (the engine's refusal the backstop, as for a picture sent to a build
+the catalog says nothing of, D143).
+
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of
 `videos.max_run_s` and that deadline, and waits a minute longer, so the engine's own is said. Asked with `progress`, it is answered
@@ -467,7 +651,11 @@ minutes later on a slow machine.
 runs, the machine must have available, beyond the reserve and the working memory of other builds' running
 requests, what the clip takes on the GPU and what its frames take in the server's own memory — 32 bytes
 for each pixel of each frame, the most the frames take as the pipeline hands them back and as they are
-encoded, which Metal's figure does not see. What it takes on the GPU is kept by **pixels and frames**:
+encoded, which Metal's figure does not see, counted at one frame more than asked (D297): each pipeline
+on the task's list rounds the count asked to one more than a multiple of its VAE's temporal factor from
+below (`frames // 4 * 4 + 1`: 80 asked, 81 made), so it hands back at most one more. The clip, its
+`frames` and its sound are what it handed back. What it takes on the GPU is kept by **pixels and frames**
+— the frames asked, each size measured from what that count drew:
 a size measured, at what it took; one with no more pixels and no more frames than a size measured, the
 nearest such size's figure scaled down by pixels alone (not by frames), never below what a smaller clip
 took, never above the build's working memory or the most a clip was measured to take. **A size never
@@ -478,7 +666,8 @@ queued, and another build's clip, loaded or not, waits for it up to its own dead
 build's whole working memory and its frames, and what it took is then that size's figure, kept across
 a restart in the sizes file (`by_clip`, keyed `pixels:frames`) under the same rules as a picture's —
 what the process grew by from just before the run, kept whether or not the build's load was measured. A
-clip that ran unguided, failed or was cancelled is kept nowhere. A clip's build is always loaded in
+clip that ran unguided — unless its build never draws with guidance (`unguided`, D297) — failed or was
+cancelled is kept nowhere. A clip's build is always loaded in
 turns (`in_turns.always`) where its halves fit, whichever is the larger — counted at the larger half's
 figure, the half it holds at what its catalog entry states where it states one (D290) — its text encoder (UMT5) loaded alone for each clip: both prompts are encoded,
 the encoder freed, and the frames drawn from the embeddings — so a Wan build in turns takes a
@@ -488,7 +677,8 @@ the encoder freed, and the frames drawn from the embeddings — so a Wan build i
 engine's locked set carries, one frame at a time, to H.264 (`libx264`, quality 18, `yuv420p`) in an MP4
 whose index is at its front, written to a temporary file of the server's own and read back; the codec
 is one named constant (`CLIP_CODEC`; `libvpx-vp9` in WebM and `libsvtav1` in MP4 are the others it
-knows). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
+knows), each with its sound encoder beside it for a build that makes sound (D297: AAC, or Opus in a
+WebM). A clip over 1 GiB fails rather than being handed back. An environment without PyAV — an
 owner's own Python — makes every clip build that build's error, before it is loaded.
 
 **A build loaded in turns** (D235): a pipeline on the task's `in_turns` list whose estimate from all its
@@ -778,8 +968,8 @@ commit, with `cmake` from PyPI's official wheels where the machine has none, at 
 directory — `~/Library/Application Support/gpm/engines/<engine>/<port>/<version>` on macOS,
 `~/.local/share/gpm/engines/…` on Linux, `%LOCALAPPDATA%\gpm\engines\…` on Windows — beside the
 agent's record of which is running, which is staged and which came before, and of the server it
-started. By the engine URL's port, so two agents on one machine (two Ollamas, or two whisper.cpp
-servers, one build each) never share a record nor remove a version the other runs. The running
+started. By engine and by the engine URL's port, so two agents on one machine (two Ollamas, or two whisper.cpp
+servers, one build each), or two engines of one agent, never share a record nor remove a version the other runs. The running
 version and the previous one are kept; older ones are removed — in a thread, so the agent keeps
 answering while gigabytes go. *Set engine version* names the version wanted; the agent resolves
 `latest` from the repository at most every six hours, stages a newer version in the background
@@ -973,7 +1163,7 @@ needs a loopback engine URL with a port; `engines_path` moves the engines direct
 
 **Facts** add, under `engine.install`: `allowed`, `engine`, `running`, `staged`, `previous`,
 `latest` and `latest_checked_at`, `wanted`, `working` (`{step, version, done, total}` while
-resolving, downloading, verifying, unpacking, building or switching), `error`, `signature`
+resolving, waiting its turn at the disk, downloading, verifying, unpacking, building or switching), `error`, `signature`
 (`checked` or `not checked`), and `switch_bound_s`: the longest, in seconds, one switch or start of
 the engine may take from its beginning until it has an outcome, sized for a switch that fails — the
 version stopped, started and waited for, then stopped again and the one before started and waited
@@ -1120,7 +1310,7 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
-**AMD cards** (D2ff), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
+**AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
 under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —
 that the agent was given is one accelerator of kind `rocm`. Nothing else decides: not a name, a
 device id, a PCI class or an amount of memory, so a data-center card, a desktop card and a
@@ -1178,6 +1368,20 @@ the same at every start. It is not established that ROCm numbers cards so for
 `ROCR_VISIBLE_DEVICES`, or HIP for `HIP_VISIBLE_DEVICES` (decisions, Unverified assumptions):
 nothing may choose a card for an engine by its place in this list. `pci_address` says which card
 an entry is.
+
+**The machine's, and each engine's.** `agent` says the agent's `version`, the `protocol` of this
+answer, every protocol it speaks (`protocols`: `["1","2"]` for an agent of one engine, `["2"]` for
+one of several) and its identity (`id`, §2.1; `null` until minted). In protocol 1 the machine and
+its one engine stand side by side, as they always have: `disk`, `engine`, `allows`,
+`engine_environment` and `engine_settings` beside the machine's. In protocol 2 the machine's are
+said once — the system, memory, accelerators and capabilities, `cards_unread` and
+`cards_unread_by_kind`, `machine_id`,
+`min_free_disk_bytes`, `allows.delete` — and each engine's under its name in `engines`: its
+`disk`, `engine`, `allows`, `engine_environment` and `engine_settings`, as protocol 1 says them.
+An engine whose facts cannot be read says so in its own section — `engine` as `{name, answers:
+false, detail}`, the reason also in `error`, `disk` null — and the others' stand as they are, so one
+engine's fault never takes the agent's answer, or the other engines, with it. An agent of one engine
+answers protocol 1 as it always has.
 
 **`machine_id`** (D273): a hash identifying the booted machine the agent runs on — the same for every
 agent on one machine, so the pool can tell which of its hosts share memory. It is sha256 of a fixed
@@ -1240,8 +1444,8 @@ set without the cards, and its agent would delete the builds that need them. So:
 agent names no platform, the platform it found before since the supervisor started is kept; another
 platform named is a change, and so is "none" from Linux where the agent says `cards_unread: false`
 — no driver left whose cards it read: the driver was removed — after platforms whose driver that
-agent tells from none: each kind its `cards_unread_by_kind` gives as `false` (D2ff), and `cuda`
-alone from an agent that says no kind (before D2ff an AMD card was found through `rocm-smi`, whose
+agent tells from none: each kind its `cards_unread_by_kind` gives as `false` (D302), and `cuda`
+alone from an agent that says no kind (before D302 an AMD card was found through `rocm-smi`, whose
 failure such an agent does not tell from no card). And
 `cards_unread: true` in the facts says that an NVIDIA driver is there (`nvidia-smi` on the PATH, or
 `/proc/driver/nvidia/version`) whose cards this look could not read — the test the agent makes at
@@ -1252,7 +1456,7 @@ the builds without a card. Where its agent says so, names no platform, and no pl
 otherwise (typed in configuration, or found before), the pool sends that host no set until the cards
 are read (`set_held_for_cards`, once, naming whose cards), and the plan names no deletion for it.
 
-The same holds for AMD's cards (D2ff), by a flag of their own. `cards_unread_by_kind` — on Linux
+The same holds for AMD's cards (D302), by a flag of their own. `cards_unread_by_kind` — on Linux
 `{"cuda": …, "rocm": …}`, anywhere else `{}` — says it for each make, and `cards_unread` is true
 where either is. AMD's is true where an AMD card or its driver is there — a device of AMD's on the
 PCI bus whose `class` is a display controller's or a processing accelerator's (`0x03…`, `0x12…`)
@@ -1268,8 +1472,19 @@ make's cards are unread while another's were read, the agent says `capabilities:
 could not tell — and still lists the cards it read: on a machine with an NVIDIA card and a
 processor's AMD graphics, an `nvidia-smi` that fails would otherwise leave `["rocm"]`, another
 platform named, and the pool would take the NVIDIA card for gone. The pool holds the same line
-for an agent from before D2ff, which does name what it could still read: an answer with
+for an agent from before D302, which does name what it could still read: an answer with
 `cards_unread: true` that names part of what was found before changes nothing.
+
+**The cards are the machine's, whatever engines the agent runs** (D302). `cards_unread`,
+`cards_unread_by_kind` and the `capabilities: null` above are in the machine's part of the facts,
+said once in either protocol and the same for every engine. What the agent has read before —
+`cards_read`, `amd_cards_read` — has no file of the machine's to be kept in, so it is written in
+every engine's state file (§2.1) when a look reads a card of that make, and is true where any
+engine's file says so: an engine added to the agent later, or taken out of it, does not make the
+machine forget its cards while an engine it ran before stays (an agent whose engines are all
+changed at once starts with none read, as one newly installed does). An older single state file
+carried into its engine's takes both with it as written, and two files merged keep each where
+either says it.
 
 A capability typed in configuration that the facts contradict is an error shown in plan, not a
 silent override in either direction.
@@ -1278,7 +1493,7 @@ silent override in either direction.
 
 | May, when the pool asks | Why it is bounded |
 |---|---|
-| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time |
+| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs — and, on an agent of several engines, none beside an engine's install or a file the pool sends; one that moves no further for five minutes (Ollama's check of a model's digest: 30 s more per gigabyte) is stopped as a failure |
 | **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
 | **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
 | **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes and whether this agent fetched each (D289) |
@@ -1310,6 +1525,13 @@ as built. Its remaining risk is a bug in a parser that reads those files — saf
 tokenizers, sentencepiece, image decoding — the same kind of risk ONNX Runtime's carries (threat
 model T43).
 
+**Several engines change none of it** (D214). Each engine's verbs are the same closed list, scoped
+by the engine's name — a name from the agent's own settings, never a path, a URL or a command — and
+nothing the pool says can add an engine to an agent or move one engine's models into another's
+directory. One agent answers to one key for every engine it runs: whoever holds it reaches each of
+them within these bounds. An owner who wants an engine's key, restarts or upgrades apart from
+another's runs an agent for each (§2.1).
+
 ## 5. Keys and enrolment
 
 A third key role, **agent key** (`gpmg_…`), never interchangeable with the other two: the agent
@@ -1319,7 +1541,8 @@ refuses app and admin keys by name, and the control API and router refuse an age
 # on the host
 uv tool install gpm-agent   # a lasting install; a start at login is refused from uvx's cache
 gpm-agent init              # mints the key, prints it once, stores only its hash (0600 on
-                            # macOS and Linux; on Windows, only under the user's profile, §2.3)
+                            # macOS and Linux; on Windows, only under the user's profile, §2.3),
+                            # and mints the agent's ID (§2.1)
 gpm-agent serve             # loopback by default
 ```
 
@@ -1359,14 +1582,33 @@ today. The console says the agent is unreachable; nothing is inferred from its s
 
 ## 7. The protocol
 
-Eight verbs, all under `/agent/v1`, all behind the agent key. The list is closed, and a test
-fails until it is edited on purpose to admit another.
+Eight verbs, all behind the agent key, in two versions of one protocol (D214 (4)). The list is
+closed, and a test fails until it is edited on purpose to admit another.
+
+| | Protocol 1 | Protocol 2 |
+|---|---|---|
+| The machine's: `GET /facts`, `POST /heartbeat` | `/agent/v1/…` | `/agent/v2/…` |
+| An engine's: `PUT /models`, `DELETE /models`, `POST /models/unload`, `PUT /model-file`, `POST /engine`, `PUT /engine/version` | `/agent/v1/…`, for the agent's one engine | `/agent/v2/engines/{engine}/…` |
+
+Protocol 2 is a scope and a version, not a verb: the same verbs, bodies and answers, each engine's
+under its name. `{engine}` is one of the engines the agent's settings name — the closed list — and
+anything else is `404 no_such_engine`, said only to the agent's key. **An agent of one engine
+speaks both**: protocol 1 exactly as before, its facts saying `agent.protocol: "1"` — which a pool
+that speaks only 1 requires — beside `agent.protocols: ["1","2"]`; and protocol 2 for that one
+engine. **An agent of several engines speaks 2 alone**: every protocol 1 path is
+`404 several_engines` but `GET /agent/v1/facts`, which still answers, with protocol 2's facts and
+`agent.protocol: "2"` — so a pool that speaks only protocol 1 reads it and refuses the agent in its
+own words (*the agent speaks protocol 2; this pool speaks 1*). A pool uses protocol 2 only where an
+agent's `protocols` offer it; an agent from before says no `protocols`, and speaks 1.
+
+The table below names each verb as protocol 1 does; in protocol 2 the engine's are under
+`/agent/v2/engines/{engine}`.
 
 | Verb | Body | Does |
 |---|---|---|
 | `GET /facts` | — | §3 |
 | `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; and `memory_in_turns_bytes`, what it needs loaded in turns as its catalog entry states it — D290, a whole number of bytes, sent only where the entry states one, and refused for a task whose builds are never in turns; and `quantized`, `int8` for a build of GPM's own 8-bit linear layers — D292, sent only where the entry says it, and refused for a task of another library than diffusers, a precision other than `bfloat16` or `float16`, or with a `variant`; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time — deleting, in the same pass, each model it fetched itself that the state no longer names (§4, D289) — and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error, `fetched_by_agent`), free disk, the owner's floor, `deletes_what_it_fetched` (false where the owner set `allow_delete: false`, and for a container build), `deletes_after_s` (how long such a model is out of every set before it is deleted; 0 where its engine removes its own at once, `pytorch`), and the surplus, each with `fetched_by_agent`, while it waits out that time `delete_in_s`, and, where its automatic deletion failed, `delete_error`. `fetched_by_agent` is left out for an engine that keeps no record (a container build). A tag that failed is left alone for a minute, not retried every pass |
-| `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands |
+| `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands. On an agent of several engines, refused `409 busy` while a pull or an install has the machine's disk past two seconds; on any agent, `408 upload_stalled` once nothing of the file has come for five minutes (§2.1) |
 | `DELETE /models` | `{tag}` | §4's deletion by an operator, inside its bounds |
 | `POST /models/unload` | `{tag}` and nothing else (D274) | Unloads that model from memory now, if it is loaded, and answers `{tag, unloaded, freed_bytes}` — `unloaded: false` where it was not loaded — and, from an Ollama agent, `freed_from`: `footprint` where `freed_bytes` is the runner's physical footprint on a Mac, `disk` where any server's copy was counted at the model's size on disk, Ollama's figure being under half of it, else `engine`, Ollama's own figure (D288, as in §3). Nothing is deleted. Refused: `400 bad_tag`; `404 not_in_set` (not a tag the pool gave this host); `409 model_pinned` (pinned by the pool's residency, by the agent, or by the machine's owner — an Ollama model kept for ever); `409 model_busy` (being pulled, the agent loading a model now, or — for the `pytorch` server — serving a request); `409 cannot_unload_alone`, with the engine's reason, for an engine that cannot unload one model alone; `502 engine_refused`. The supervisor asks it only for D273's room. Per engine: Ollama — a request with `keep_alive: 0` and no prompt, on every server of the machine (§2.4), which Ollama carries out once the model's running requests end; what each server's copy frees is counted as §3 counts it — on a Mac its runner's physical footprint, read before the model is let go and only where one server holds it, else its `/api/ps` figure; elsewhere that figure, or the model's size on disk by `/api/tags` where the figure is under half of it (`/api/tags` asked of the first server, at most 3 s; where it does not answer, Ollama's figures alone); `pytorch` — its server's `/v1/unload`; whisper.cpp — refused, one model is held for the life of the process; ONNX — refused, the server holds the whole set and would be restarted without it; vLLM and a container — refused, the model is the process |
 | `POST /heartbeat` | — | Touches the dead-man timer's file on a host the pool created (D63). No body, and no other bound: it can only *postpone* a shutdown the pool could equally cause by going silent. A machine nobody rented carries no timer, and the verb says so |
@@ -1407,6 +1649,12 @@ loaded for their own reasons is not the pool's to unload.
 
 Still not built, and still waiting on a package index: installing the agent over SSH onto a
 *configured* host that someone else owns.
+
+One agent for several engines (D214) is built in S20's stages: the agent's side — its settings
+naming its engines, each engine's own and the machine's shared, protocol 2 beside 1 — in stage 3
+(gpm-agent 0.57.0); the pool's side — its agents named once, several hosts on one agent, the pool's
+ID — in stage 4; adding an engine from the console and `gpm-agent merge` in stage 6. Until stage 4
+the pool speaks protocol 1 alone, so it drives an agent of one engine and refuses one of several.
 
 Stages 1 to 4 are built. Every stage is tested against a real agent app and the fake engine: no GPU, no cloud account.
 

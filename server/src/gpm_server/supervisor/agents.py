@@ -450,7 +450,7 @@ def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozen
     says neither.
 
     And an agent that says it cannot read its cards (`cards_unread: true`) while it names part of
-    what it found before has not lost the rest: an agent before D2ff, on a machine with cards of
+    what it found before has not lost the rest: an agent before D302, on a machine with cards of
     two makes, names the make it could still read (one since says it could not tell)."""
     derived = view.derived_capabilities if view else None
     if found_before and view is not None and view.reachable:
@@ -470,7 +470,7 @@ CARD_MAKERS = {"cuda": "NVIDIA", "rocm": "AMD"}
 
 def _drivers_not_here(facts: dict[str, Any]) -> frozenset[str]:
     """The platforms whose driver an agent's answer says is not on its machine with cards it read
-    there before: each kind its `cards_unread_by_kind` gives as false (D2ff: NVIDIA's and AMD's) —
+    there before: each kind its `cards_unread_by_kind` gives as false (D302: NVIDIA's and AMD's) —
     or, from an agent that says `cards_unread` alone, NVIDIA's, the one driver such an agent tells
     from none: its "none" after an AMD card may be a `rocm-smi` that failed."""
     by_kind = facts.get("cards_unread_by_kind")

@@ -1248,7 +1248,7 @@ class Supervisor:
         host.agent = await agents.ask(host.agent_endpoint, transport=self._agent_transport)
         if host.agent.derived_capabilities:
             # Kept while its answers name none (D289), or part of it from an agent that says it
-            # cannot read its cards (D2ff): see `agents.platform_of`.
+            # cannot read its cards (D302): see `agents.platform_of`.
             host.platform_found = agents.platform_of(host.agent, host.platform_found) or host.platform_found
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)
@@ -1453,7 +1453,7 @@ class Supervisor:
         """Why a host's set is not sent its agent, or None: its agent names no platform while it
         says it cannot read the NVIDIA or AMD cards it has read on this machine before, and no
         platform is known otherwise — not typed in its configuration, not found by its agent since
-        this supervisor started (D289 (7), D2ff). Its platform is then unknown, not "none": a set
+        this supervisor started (D289 (7), D302). Its platform is then unknown, not "none": a set
         resolved without the cards would drop the builds that need them, and its agent would delete
         them. Sent again once the cards are read."""
         if (host.config.agent is None or not host.config.agent.manage_models

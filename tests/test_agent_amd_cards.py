@@ -1,4 +1,4 @@
-"""An AMD card in the agent's facts, described as fully as an NVIDIA one (D2ff).
+"""An AMD card in the agent's facts, described as fully as an NVIDIA one (D302).
 
 The kernel's own files are the source — the PCI devices its `amdgpu` driver holds, each with its
 memory in bytes — so a machine with none of AMD's tools says the same; `amd-smi`, where it is
@@ -20,6 +20,7 @@ import pytest
 from fakes.fake_ollama import FakeOllama
 from fakes.harness import BackgroundLoop
 from gpm_agent import app as agent_app
+from gpm_agent import engine_state
 from gpm_agent import facts as agent_facts
 from gpm_agent.models import ModelWork
 from gpm_agent.platform import program_environment
@@ -723,7 +724,7 @@ def test_an_amd_card_or_its_driver_here_with_no_card_read_is_unread_only_where_i
     probes, _ = machine(kernel)
     work = Remembered()
     unread = lambda which=no_tools: agent_app._unread_by_kind(  # noqa: E731
-        probes, agent_facts.gather(probes, "/models"), work, which)
+        probes, agent_facts.gather(probes, "/models"), [work], which)
 
     assert unread() == {"cuda": False, "rocm": False} and work.amd_cards_read, "read, and remembered as read"
     assert work.cards_read is False, "no NVIDIA card was"
@@ -764,17 +765,17 @@ def test_an_amd_card_or_its_driver_here_with_no_card_read_is_unread_only_where_i
     # tool installed, is no fault — that machine is given the builds without a card.
     kernel.module()
     never = Remembered()
-    flagged = agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), never, lambda name: "/usr/bin/" + name)
+    flagged = agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), [never], lambda name: "/usr/bin/" + name)
     assert flagged["rocm"] is False
     # And with no model work to remember by, nothing is flagged, as before.
-    assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), None, no_tools) == {
+    assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "/models"), [], no_tools) == {
         "cuda": False, "rocm": False}
 
 
 def test_away_from_linux_no_kind_is_told_from_none(kernel):
     probes, _ = machine(kernel, {"nvidia-smi": CARDS}, system="Windows")
     work = Remembered()
-    assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "C:\\models"), work, no_tools) == {}
+    assert agent_app._unread_by_kind(probes, agent_facts.gather(probes, "C:\\models"), [work], no_tools) == {}
     assert work.cards_read is True, "still remembered as read"
 
 
@@ -997,11 +998,12 @@ def test_the_facts_an_agent_answers_carry_an_amd_card_and_what_it_remembers(tmp_
     kernel.module("6.12.12")
     kernel.device("0000:c1:00.0", **MI300X)
     monkeypatch.setattr("gpm_agent.app.shutil.which", no_tools)
-    state_file = tmp_path / "agent.state.json"
+    # Each engine keeps its own state file, named from the one beside the settings (D298).
+    beside, state_file = tmp_path / "agent.state.json", tmp_path / "agent.state.ollama.json"
     probes, _ = machine(kernel, {"amd-smi": amd_smi(("0000:c1:00.0", "AMD Instinct MI300X", "gfx942"))})
 
     def agent():
-        return agent_app.create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=probes, state_path=state_file,
+        return agent_app.create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=probes, state_path=beside,
                                     engine_transport=httpx.ASGITransport(app=FakeOllama().app))
 
     loop = BackgroundLoop()
@@ -1030,3 +1032,124 @@ def test_the_facts_an_agent_answers_carry_an_amd_card_and_what_it_remembers(tmp_
         assert answer["cards_unread"] is True and answer["cards_unread_by_kind"] == {"cuda": False, "rocm": True}
     finally:
         loop.stop()
+
+
+# --- the cards are the machine's, whatever engines the agent runs (D214, D298) ---
+
+
+async def asked_of(app, path="/agent/v1/facts"):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent") as http:
+        return (await http.get(path, headers={"Authorization": f"Bearer {AGENT_KEY}"})).json()
+
+
+def agent_of_one(probes, beside):
+    return agent_app.create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=probes, state_path=beside,
+                                engine_transport=httpx.ASGITransport(app=FakeOllama().app))
+
+
+def agent_of_two(probes, tmp_path):
+    """One agent of two engines, Ollama and vLLM, each over a fake, each with a state file of its own."""
+    idle = {"/v1/models": {"data": []}, "/version": {"version": "0.0.0-fake"}}
+    vllm = httpx.MockTransport(lambda request: httpx.Response(200, json=idle[request.url.path])
+                               if request.url.path in idle else httpx.Response(404))
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"ollama": {}, "vllm": {}})
+    return agent_app.create_app(settings, probes=probes, state_path=tmp_path / "agent.state.json",
+                                engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm})
+
+
+async def test_the_one_state_file_of_an_agent_from_before_takes_the_amd_cards_it_read_into_its_engines(
+        tmp_path, monkeypatch, kernel):
+    """An agent from before kept one state file; this one keeps a file for each engine and carries
+    the old one into its engine's (D298). What it says of AMD's cards goes with the rest — so a
+    look that then cannot read them is a fault, not a machine with no card."""
+    monkeypatch.setattr("gpm_agent.app.shutil.which", no_tools)
+    kernel.module()  # AMD's driver loaded, and holding no card
+    probes, _ = machine(kernel)
+    old, own = tmp_path / "agent.state.json", tmp_path / "agent.state.ollama.json"
+    old.write_text(json.dumps({"pinned_by_agent": [], "fetched_by_agent": [], "cards_read": False,
+                               "amd_cards_read": True}))
+
+    app = agent_of_one(probes, old)
+    assert not old.exists()
+    carried = json.loads(own.read_text())
+    assert carried["amd_cards_read"] is True and carried["cards_read"] is False
+    assert "models_path" in carried, "where its models are kept is written into it after, and nothing lost by that"
+    assert app.state.work.amd_cards_read is True and app.state.work.cards_read is False
+    answer = await asked_of(app)
+    assert answer["cards_unread"] is True and answer["cards_unread_by_kind"] == {"cuda": False, "rocm": True}
+
+    # An agent from before, run again since, wrote the old file anew and says nothing of AMD's
+    # cards: the two are merged, and what the engine's file remembers of them is kept.
+    old.write_text(json.dumps({"pinned_by_agent": [], "fetched_by_agent": [], "cards_read": True}))
+    app = agent_of_one(probes, old)
+    assert not old.exists()
+    assert app.state.work.amd_cards_read is True and app.state.work.cards_read is True
+    assert json.loads(own.read_text())["amd_cards_read"] is True
+
+
+def test_two_state_files_of_one_engine_merged_keep_each_makes_cards_where_either_read_them():
+    def merged(held, old):
+        return json.loads(engine_state.merged(json.dumps(held).encode(), json.dumps(old).encode()))
+
+    both = merged({"cards_read": False, "amd_cards_read": True}, {"cards_read": True})
+    assert both["cards_read"] is True and both["amd_cards_read"] is True
+    assert merged({"cards_read": True}, {"amd_cards_read": True})["amd_cards_read"] is True, "the old file's too"
+    neither = merged({"cards_read": True}, {"pinned_by_agent": ["m1"]})
+    assert neither["cards_read"] is True and neither["amd_cards_read"] is False, "one make's is not the other's"
+    # Only `true` says read, as the agent reads the file; a file that is not JSON holds nothing.
+    assert merged({"amd_cards_read": "yes"}, {"amd_cards_read": 1})["amd_cards_read"] is False
+    assert json.loads(engine_state.merged(b"not json", b'{"amd_cards_read": true}'))["amd_cards_read"] is True
+
+
+async def test_an_agent_of_several_engines_says_the_cards_once_and_remembers_them_in_every_engines_file(
+        tmp_path, monkeypatch, kernel):
+    """The cards are the machine's: the flags stand in the machine's part of the facts, beside the
+    accelerators, whatever engines the agent runs; a card read is remembered in every engine's
+    state file, and is read before where any engine's file says so."""
+    monkeypatch.setattr("gpm_agent.app.shutil.which",
+                        lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    kernel.module()
+    kernel.device("0000:c5:00.0", **PROCESSOR_GRAPHICS)
+    outputs = {"nvidia-smi": CARDS}
+    probes, _ = machine(kernel, outputs)
+    files = {name: tmp_path / f"agent.state.{name}.json" for name in ("ollama", "vllm")}
+
+    app = agent_of_two(probes, tmp_path)
+    answer = await asked_of(app, "/agent/v2/facts")
+    assert answer["agent"]["protocol"] == "2" and set(answer["engines"]) == {"ollama", "vllm"}
+    assert answer["capabilities"] == ["cuda", "rocm"]
+    assert answer["cards_unread"] is False and answer["cards_unread_by_kind"] == {"cuda": False, "rocm": False}
+    for engine in answer["engines"].values():
+        assert not {"accelerators", "capabilities", "cards_unread", "cards_unread_by_kind"} & set(engine)
+    for path in files.values():
+        kept = json.loads(path.read_text())
+        assert kept["cards_read"] is True and kept["amd_cards_read"] is True
+
+    # NVIDIA's cards unread beside AMD's read: the machine could not tell — said once, for both
+    # engines, on either path — and the card it did read is still listed.
+    del outputs["nvidia-smi"]
+    for path in ("/agent/v2/facts", "/agent/v1/facts"):
+        answer = await asked_of(app, path)
+        assert answer["capabilities"] is None and [card["kind"] for card in answer["accelerators"]] == ["rocm"]
+        assert answer["cards_unread"] is True and answer["cards_unread_by_kind"] == {"cuda": True, "rocm": False}
+
+    # An engine added to the agent since, its file saying nothing yet: the machine's AMD card is
+    # remembered by the other engine's file, and a look that cannot read it is a fault.
+    outputs["nvidia-smi"] = CARDS
+    files["vllm"].unlink()
+    kernel.unbind("0000:c5:00.0")
+    app = agent_of_two(probes, tmp_path)
+    assert app.state.engines["ollama"].work.amd_cards_read is True
+    assert app.state.engines["vllm"].work.amd_cards_read is False
+    answer = await asked_of(app, "/agent/v2/facts")
+    assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": True} and answer["capabilities"] is None
+    assert [card["kind"] for card in answer["accelerators"]] == ["cuda"]
+    added = json.loads(files["vllm"].read_text())
+    assert added["cards_read"] is True and added["amd_cards_read"] is False, "what this look read, and no more"
+
+    # No engine's file remembers an AMD card: its driver here with no card is no fault.
+    for path in files.values():
+        path.unlink()
+    answer = await asked_of(agent_of_two(probes, tmp_path), "/agent/v2/facts")
+    assert answer["cards_unread_by_kind"] == {"cuda": False, "rocm": False} and answer["capabilities"] == ["cuda"]

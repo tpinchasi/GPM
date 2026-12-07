@@ -4,7 +4,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import gpm_agent.facts
 import pytest
+
+#: Every test sees the same machine wherever it runs: facts gathered in a test read no AMD card
+#: from this machine's own kernel files (D302), which on a Linux machine with one they otherwise
+#: would. Set here, as this file is imported, and not in a fixture: a test module may make its
+#: probes as it is imported, before any fixture runs. A test of AMD's cards hands the facts a
+#: tree of its own (`Probes.sysfs`).
+gpm_agent.facts.SYSFS = str(Path(__file__).parent / "fixtures" / "no-kernel-files")
 
 
 def pytest_configure(config):
@@ -48,14 +56,6 @@ def _no_runner_reading(monkeypatch):
     runner's memory from this machine's processes (D288), which on a Mac it otherwise would. A test
     of that hands the agent stand-ins of its own (`OllamaFacts.runners`)."""
     monkeypatch.setattr("gpm_agent.runner_memory.for_this_system", lambda sys_platform=None: None)
-
-
-@pytest.fixture(autouse=True)
-def _no_card_reading(monkeypatch):
-    """Every test sees the same machine wherever it runs: facts gathered in a test read no AMD card
-    from this machine's own kernel files (D2ff), which on a Linux machine with one they otherwise
-    would. A test of that hands the facts a tree of its own (`Probes.sysfs`)."""
-    monkeypatch.setattr("gpm_agent.facts.SYSFS", str(Path(__file__).parent / "fixtures" / "no-kernel-files"))
 
 
 @pytest.fixture

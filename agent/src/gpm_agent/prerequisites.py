@@ -559,15 +559,20 @@ def auto_choice(models_path: str, probes: Any = None, vllm: Optional[ForVllm] = 
 
 def run_for(machine: Machine, settings: Any, *, admin: bool, probes: Any = None, vllm: Optional[ForVllm] = None,
             pytorch: Optional[ForPytorch] = None) -> int:
-    """`run` for the agent's settings: under `auto`, for the engine it would choose here, said
-    first with why not vLLM — a driver to upgrade, a Python the agent carries no set for."""
-    engine = settings.engine
-    if engine == AUTO:
-        engine, reasons = auto_choice(settings.models_path, probes, vllm)
-        print(f"engine: auto — on this machine the agent runs {engine}"
-              + (f"; not vLLM: {'; '.join(reasons)}" if reasons else ""))
-    return run(machine, engine=engine, install_engines=bool(getattr(settings, "install_engines", False)),
-               admin=admin, vllm=vllm, pytorch=pytorch)
+    """`run` for the agent's settings, for each engine they name (D214 (1)): under `auto`, for the
+    engine it would choose here, said first with why not vLLM — a driver to upgrade, a Python the
+    agent carries no set for."""
+    outcome = 0
+    for name in settings.engine_names():
+        own = settings.for_engine(name)
+        engine = own.engine
+        if engine == AUTO:
+            engine, reasons = auto_choice(own.models_path, probes, vllm)
+            print(f"engine: auto — on this machine the agent runs {engine}"
+                  + (f"; not vLLM: {'; '.join(reasons)}" if reasons else ""))
+        outcome |= run(machine, engine=engine, install_engines=bool(getattr(own, "install_engines", False)),
+                       admin=admin, vllm=vllm, pytorch=pytorch)
+    return outcome
 
 
 # --- the command line ---

@@ -210,7 +210,7 @@ NVIDIA = {"kind": "cuda", "name": "NVIDIA RTX 6000 Ada Generation", "memory_byte
     ([{**RADEON, "memory_bytes": None}], None),      # a card whose memory the kernel did not say
 ])
 def test_the_view_reads_an_amd_cards_memory_as_any_cards(pool, cards, largest):
-    """A card's own memory is the same fact whoever made the card (D2ff): the largest among the
+    """A card's own memory is the same fact whoever made the card (D302): the largest among the
     machine's cards, with no least size and nothing read from a card's kind or name."""
     supervisor, url, path = pool
     supervisor.hosts["laptop"].agent = AgentView(True, facts={
