@@ -642,29 +642,106 @@ def test_a_returned_host_left_out_is_seen_from_its_agents_answer_by_a_supervisor
     assert memory["memory"] == "left_out" and "its agent has not said which engine it runs" in memory["detail"]
 
 
-def test_an_agent_that_cannot_write_its_state_file_says_so_when_its_host_returns(pool):
-    """Found in review: a return the agent refused, its state file unwritable, read as a set not sent."""
+def restart_agent(pool, tmp_path):
+    """The machine's agent restarted: a new one over the same engine, reading the same state file."""
+    pool.agent = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=probes("Linux", "x86_64"),
+                            engine_transport=httpx.ASGITransport(app=pool.engine.app),
+                            state_path=tmp_path / "agent.state.json")
+    pool.supervisor._agent_transport = httpx.ASGITransport(app=pool.agent)
+
+
+def agent_status(pool):
+    status = pool.http.get("/pool/status").json()
+    return next(h for h in status["hosts"] if h["host_id"] == "mac")["agent"]
+
+
+def no_room(work):
+    """A state file that cannot be written — a full disk — until the returned function is called."""
+    writes = work._write_state
+
+    def full():
+        raise OSError(28, "No space left on device", str(work.state_path))
+
+    work._write_state = full
+
+    def room_again():
+        work._write_state = writes
+
+    return room_again
+
+
+def test_a_host_returns_though_its_agent_cannot_write_its_state_file_and_says_so_until_it_can(pool, tmp_path):
+    """The owner: "it needs to be fault tolerant… if i pull it back to the pool… it should start". A full
+    disk does not keep a host out of service: the return is taken, said, and written once it can be."""
     given_back(pool)
     work = pool.agent.state.work
-    keeps = work._remember
+    room_again = no_room(work)
+    pool.service(disabled=False)
 
-    def read_only():
-        if not work.out_of_service:
-            raise OSError(30, "Read-only file system", str(work.state_path))
-        keeps()
+    pool.a_pass()
 
-    work._remember = read_only
+    assert work.out_of_service is False and pool.engine.pinned == {"small:4b", "big:27b"}, "returned all the same"
+    assert pool.memory() is None
+    said = agent_status(pool)["state_not_written"]
+    assert "No space left on device" in said and "in service all the same" in said
+    file = tmp_path / "agent.state.ollama.json"
+    assert json.loads(file.read_text())["out_of_service"] is True, "the file still says the word before"
+
+    room_again()  # written at the next set
+    pool.a_pass()
+    assert agent_status(pool)["state_not_written"] is None
+    assert "out_of_service" not in json.loads(file.read_text())
+
+
+def test_an_agent_restarted_on_a_state_file_left_out_of_service_is_returned_by_the_pools_next_set(pool, tmp_path):
+    """The file's older word, read by an agent restarted before it could be written, is corrected by the
+    pool's next set — the word is sent at every pass."""
+    given_back(pool)
+    no_room(pool.agent.state.work)
     pool.service(disabled=False)
     pool.a_pass()
+    assert pool.engine.pinned == {"small:4b", "big:27b"}
 
-    memory = pool.memory()
-    assert memory["memory"] == "left_out" and "could not write its state file" in memory["detail"], memory
-    assert "Read-only file system" in memory["detail"] and work.out_of_service is True
-    assert pool.engine.resident == set()
-
-    work._remember = keeps
+    restart_agent(pool, tmp_path)
+    assert pool.agent.state.work.out_of_service is True, "the word the file still holds"
     pool.a_pass()
-    assert pool.memory() is None and pool.engine.pinned == {"small:4b", "big:27b"}
+
+    assert pool.agent.state.work.out_of_service is False and pool.memory() is None
+    assert pool.engine.pinned == {"small:4b", "big:27b"}
+    assert "out_of_service" not in json.loads((tmp_path / "agent.state.ollama.json").read_text())
+
+
+def test_an_agent_that_cannot_write_its_state_file_out_of_service_gives_its_memory_back_and_says_so(pool):
+    pool.a_pass()
+    pool.a_pass()
+    work = pool.agent.state.work
+    no_room(work)
+    pool.service(disabled=True)
+    pool.a_pass()
+    time.sleep(0.15)
+    pool.router_counts(busy=0)
+    pool.a_pass()
+    pool.a_pass()
+
+    assert work.out_of_service is True and pool.engine.resident == set()
+    memory = pool.memory()
+    assert memory["memory"] == "given_back" and "No space left on device" in memory["detail"]
+    assert "out of service all the same" in memory["detail"]
+
+
+def test_an_agent_restarted_out_of_service_is_not_said_again_once_its_memory_is_given_back(pool, tmp_path):
+    """Found in review: an agent restarted while out reads the word from its file and gives its memory
+    back again — said once more as being given back, then given back, though nothing changed. The
+    decision log is told where it ends, once (D306 (5))."""
+    given_back(pool)
+    said = len(pool.said())
+    restart_agent(pool, tmp_path)
+    assert pool.agent.state.work.out_of_service is True
+
+    pool.a_pass()
+    pool.a_pass()
+
+    assert pool.memory()["memory"] == "given_back" and len(pool.said()) == said
 
 
 class OlderAgent(httpx.AsyncBaseTransport):

@@ -320,15 +320,17 @@ how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-ag
 D154), `kept` (no agent, `manage_models: false`, an agent older than this, a set held back for its
 engine or its cards, or every model still loaded one its agent cannot unload — the machine owner's
 own pin, a vLLM its owner runs — each with why) — and plain words for it, under the host's state on
-the Hosts screen. An event, `out_of_service_memory`, says each time it comes to be given back,
-being given back or kept; never once per pass, nor again after an agent that stopped answering
-for a while. With the router's counts older than its looks would make them, the wait says the
+the Hosts screen. An event, `out_of_service_memory`, says each time it comes to be given back
+or kept — not while it is being given back, so an agent that restarts while out, or stops
+answering for a while, and gives it back again is not said again; never once per pass. With the router's counts older than its looks would make them, the wait says the
 router may not be running. **Returned**, the pass sends the set as before; the agent loads its
 pinned models again and starts its engine at once, whatever stopped it — beside a download from
 before, never behind it. A host returned whose agent has not taken its set — not sent it (its
-engine unsettled, its cards unread, `manage_models` switched off) or refusing it (its state file
-cannot be written) — says `left_out`, with why: its agent keeps its models unloaded and its engine
-stopped until it takes it. The agent says so at every look (`out_of_service` in its facts), so a
+engine unsettled, its cards unread, `manage_models` switched off) or refusing it — says
+`left_out`, with why: its agent keeps its models unloaded and its engine stopped until it takes it.
+An agent whose state file cannot be written (a full disk) takes the change all the same; the
+status says so in words (`agent.state_not_written`, and in its memory's words while out):
+restarted before the file is written, it reads the word before, until the pool's next set. The agent says so at every look (`out_of_service` in its facts), so a
 supervisor restarted meanwhile says it too. The plan of removing a host out of service, or its agent, or switching `manage_models` off
 while it is out, says the same: its agent will not be told it is back.
 

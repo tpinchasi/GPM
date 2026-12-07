@@ -455,6 +455,7 @@ class EngineUnit:
                 pull_lock=pull_lock,
                 models_path=settings.models_path,
                 on_return=installer.start_now if installer is not None and hasattr(installer, "start_now") else None,
+                before_return=self.look_again if installer is not None else None,
             )
             if engine is not None else None
         )
@@ -497,6 +498,19 @@ class EngineUnit:
         task = self.look()
         if not self.runs_vllm:
             await asyncio.shield(task)
+
+    async def look_again(self) -> None:
+        """A look begun now, once any look in flight has ended — for a return to service (D306), since
+        one begun while out decided to start nothing. Waited for as `before_pass` waits; for vLLM, whose
+        start takes minutes, not: its look begins when the one in flight ends."""
+        before = self.looking
+        if before is not None and not before.done():
+            if self.runs_vllm:
+                before.add_done_callback(lambda ended: None if ended.cancelled() else self.look())
+                return
+            with contextlib.suppress(Exception):
+                await asyncio.shield(before)
+        await self.before_pass()
 
     async def keep_running(self) -> None:
         """Start the engine this agent runs when the agent starts, and again whenever it stops."""

@@ -98,11 +98,15 @@ class ModelWork:
         pull_lock: Optional[asyncio.Lock] = None,
         models_path: Optional[str] = None,
         on_return: Optional[Callable[[], None]] = None,
+        before_return: Optional[Callable[[], Awaitable[None]]] = None,
     ):
         self.engine, self.client = engine, client
         #: Called when the pool returns this host to service (D306): for an engine this agent runs,
         #: its server is then started at once, whatever wait an earlier failed start left.
         self.on_return = on_return
+        #: Run as a return begins, in place of `before_pass`: the keeper's look, begun afresh once any
+        #: look in flight has ended — that one decided on the host as it was out of service.
+        self.before_return = before_return
         #: Where this engine's models are kept, as its settings say it: written into the state file
         #: with what it holds, so a later start can tell an engine whose models were kept elsewhere
         #: (`engine_state.refuse_a_moved_store`, D298).
@@ -161,6 +165,10 @@ class ModelWork:
         #: has, nothing loaded is not memory given back — a server still starting holds the card
         #: before it says it serves anything.
         self._given_back = False
+        #: Why the state file does not say what this agent holds now — out of service or not — where
+        #: it could not be written (a full disk): the change is taken all the same, and said until a
+        #: write succeeds (D306).
+        self.state_not_written: Optional[str] = None
         told = getattr(engine, "set_out_of_service", None)
         if told is not None:
             told(self.out_of_service)
@@ -193,6 +201,20 @@ class ModelWork:
         return found
 
     def _remember(self) -> None:
+        """Write the state file — and where it cannot be written (a full disk), go on all the same:
+        what changed is taken, and said in `state_not_written` until a write succeeds (D306). An agent
+        restarted before then reads the file's older word, which the pool's next set corrects; a pin or
+        a fetch it forgets errs toward leaving a model loaded, and on disk."""
+        try:
+            self._write_state()
+        except OSError as exc:
+            why = str(exc) or type(exc).__name__
+            if why != self.state_not_written:
+                log.warning("could not write the state file; what changed is taken all the same, and written once "
+                            "it can be: %s", why)
+            self.state_not_written = why
+
+    def _write_state(self) -> None:
         if self.state_path is None:
             return
         draft = self.state_path.with_name(self.state_path.name + ".new")
@@ -208,6 +230,7 @@ class ModelWork:
         with os.fdopen(descriptor, "w") as handle:
             json.dump(body, handle)
         os.replace(draft, self.state_path)
+        self.state_not_written = None
 
     def note_cards_read(self) -> None:
         """This agent has read NVIDIA cards on this machine: remembered, once (D289 (7))."""
@@ -315,17 +338,9 @@ class ModelWork:
         self.desired = Desired(tuple(sorted(set(tags))), residency,
                                {tag: said for tag, said in residency_of.items() if said != residency})
         returned = False
-        if out_of_service != self.out_of_service:
+        flipped = out_of_service != self.out_of_service
+        if flipped:
             self.out_of_service = out_of_service
-            try:
-                self._remember()
-            except OSError as exc:
-                # Not written: not taken either, so the pool's next set makes the change again — and
-                # the pool is told why, rather than left to guess.
-                self.out_of_service = not out_of_service
-                raise Refused(500, "state_not_written", "this agent could not write its state file, so it has not "
-                              f"taken the host {'out of' if out_of_service else 'back into'} service: "
-                              f"{str(exc) or type(exc).__name__}") from exc
             log.info("the pool %s", "took this host out of service: every model of its set is unloaded and kept on "
                      "disk until it returns" if out_of_service else "returned this host to service")
             self.left_loaded = {}
@@ -338,6 +353,11 @@ class ModelWork:
                 self.errors.clear()
                 if self.on_return is not None:
                     self.on_return()
+        if flipped or self.state_not_written is not None:
+            # Taken whether or not it is written: a full disk must not keep a host out of service, nor
+            # in it. Tried again at every set until it is; an agent restarted meanwhile reads the
+            # file's older word, which the pool's next set — the word sent at every pass — corrects.
+            self._remember()
         told_out = getattr(self.engine, "set_out_of_service", None)
         if told_out is not None:
             told_out(out_of_service)
@@ -435,6 +455,8 @@ class ModelWork:
             # Said back, so the pool tells an agent that gives memory back out of service (D306) from
             # one older, which keeps its models loaded.
             "out_of_service": self.out_of_service,
+            # Why the state file does not say what it holds now, where it could not be written.
+            **({"state_not_written": self.state_not_written} if self.state_not_written else {}),
             # Out of service, whether its memory has been given back once since: until then, a model
             # not loaded may be one whose server is still starting.
             **({"given_back": self._given_back} if self.out_of_service else {}),
@@ -656,8 +678,11 @@ class ModelWork:
         if self.out_of_service:
             return
         try:
-            if self.before_pass is not None:
-                await self.before_pass()  # its keeper: the server started, whatever stopped it
+            # Its keeper: the server started, whatever stopped it — by a look begun now, not one begun
+            # while out, which decided on what was so then.
+            look = self.before_return or self.before_pass
+            if look is not None:
+                await look()
             state = await self.engine.describe(self.client)
             if getattr(self.engine, "loads_by_restart", False) or not (
                     state.get("answers") or getattr(self.engine, "fetches_without_engine", False)):

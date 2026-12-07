@@ -642,6 +642,7 @@ function agentPanel(host) {
   const engine = facts.engine || {};
   return el("div", { class: "panel" }, head,
     agent.capability_conflict ? el("p", { class: "error" }, agent.capability_conflict) : null,
+    agent.state_not_written ? el("p", { class: "error" }, agent.state_not_written) : null,
     el("div", { class: "kv" },
       el("div", { class: "k" }, "machine"), el("div", {}, `${facts.os} · ${facts.arch}`),
       el("div", { class: "k" }, "accelerators"), el("div", {}, accelerators),

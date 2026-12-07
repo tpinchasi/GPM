@@ -456,9 +456,23 @@ def bring_back(view: Optional[AgentView]) -> Optional[str]:
 
 
 #: Where an out-of-service host's memory stands that the decision log is told of when it comes to
-#: be so (D306); waiting on requests, unloading and an agent not answering are said in the status
-#: alone — the agent's own silence has its event (`agent_unreachable`).
-MEMORY_SAID = frozenset({"giving_back", "given_back", "kept"})
+#: be so (D306): where it ends — given back, or kept. Waiting on requests, unloading and an agent not
+#: answering are said in the status alone, so an agent that restarts or falls silent meanwhile and
+#: gives its memory back again is not said again; its silence has its own event (`agent_unreachable`).
+MEMORY_SAID = frozenset({"given_back", "kept"})
+
+
+def state_not_written(view: Optional[AgentView]) -> Optional[str]:
+    """Where an agent could not write its state file (a full disk), in plain words — None where it
+    could, or did not say (D306). It holds what it was last sent all the same; restarted before the
+    file is written, it reads the older word, which the pool's next set corrects."""
+    report = view.models if view is not None and view.reachable and isinstance(view.models, dict) else None
+    why = report.get("state_not_written") if report is not None else None
+    if not why:
+        return None
+    holds = "out of service" if report.get("out_of_service") is True else "in service"
+    return (f"its agent could not write its state file ({printable(why)}): it holds the host {holds} all the same, "
+            "and restarted before the file is written it reads the word before, until the pool's next set")
 
 
 def older_than_out_of_service(view: Optional[AgentView]) -> bool:
@@ -504,6 +518,13 @@ def memory_out_of_service(
     if not isinstance(report, dict) or report.get("out_of_service") is not True:
         refused = f"its agent refused it: {view.refused}" if view.refused else "its agent did not say where its models stand"
         return {"memory": "unknown", "detail": f"{refused}; asked again next pass", "loaded": []}
+    found = _memory_said(report)
+    unwritten = state_not_written(view)
+    return {**found, "detail": f"{found['detail']}; {unwritten}"} if unwritten else found
+
+
+def _memory_said(report: dict[str, Any]) -> dict[str, Any]:
+    """Where the memory stands, from the answer of an agent that took the host out of service."""
     left = report.get("left_loaded") if isinstance(report.get("left_loaded"), dict) else {}
     # Each model of its set loaded, and each its agent says it left loaded — a model of the pool's
     # outside the set, or one whose engine could not be stopped while it was still starting.

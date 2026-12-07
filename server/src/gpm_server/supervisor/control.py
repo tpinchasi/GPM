@@ -887,6 +887,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "detail": view.detail if view else "not asked yet",
                     # An agent that does not answer, and how to bring it back: the pool cannot (D306).
                     "bring_back": agents.bring_back(view),
+                    # Its state file not written (a full disk): what it holds is taken all the same (D306).
+                    "state_not_written": agents.state_not_written(view),
                     "asked_at": view.asked_at if view else None,
                     "facts": view.facts if view and view.reachable else None,
                     "manages_models": host.config.agent.manage_models,

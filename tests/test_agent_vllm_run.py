@@ -708,6 +708,39 @@ async def test_out_of_service_vllm_is_stopped_kept_stopped_across_a_restart_and_
     assert await machine.serving() == {CHAT} and len(machine.launches()) == 3
 
 
+async def test_a_return_starts_vllm_by_a_look_begun_after_it_not_by_one_begun_while_out(machine):
+    """Found in review: the return reused a look of the keeper's begun while out, which had decided to
+    start nothing — so vLLM waited for the next look, up to 30 s. A look begins once that one ends."""
+    machine.downloaded(CHAT)
+    installer = machine.installer()
+    await installer.want("latest", False)
+    await installer.finished()
+    app = create_app(machine.settings(), installer=installer, state_path=machine.root / "agent.state.json")
+    held = {"tags": [CHAT], "residency": "pinned"}
+    assert (await call(app, "PUT", "/agent/v1/models", {**held, "out_of_service": True})).status_code == 200
+    await app.state.work._giving_back
+
+    real, decided, rest = installer.ensure_running, asyncio.Event(), asyncio.Event()
+
+    async def decided_then_slow():
+        await real()  # out of service: nothing to start
+        decided.set()
+        await rest.wait()  # the rest of its look takes a while
+
+    installer.ensure_running = decided_then_slow
+    looking = app.state.look()
+    await decided.wait()
+    installer.ensure_running = real
+    assert machine.launches() == []
+
+    await call(app, "PUT", "/agent/v1/models", held)  # returned while that look is still under way
+    rest.set()
+    await looking
+
+    await wait_until(lambda: machine.launches(), 10.0)
+    assert await machine.serving() == {CHAT}
+
+
 async def test_a_vllm_the_machines_owner_runs_cannot_be_stopped_out_of_service_and_says_so(machine):
     engine = VllmFacts(Settings(key_hash=fingerprint(AGENT_KEY), engine="vllm", engine_url=machine.url,
                                 models_path=str(machine.models)))
