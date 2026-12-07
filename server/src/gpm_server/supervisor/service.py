@@ -1247,8 +1247,9 @@ class Supervisor:
         models_before = host.agent.models if host.agent else None
         host.agent = await agents.ask(host.agent_endpoint, transport=self._agent_transport)
         if host.agent.derived_capabilities:
-            # Kept while its answers name none (D289): see `agents.platform_of`.
-            host.platform_found = host.agent.derived_capabilities
+            # Kept while its answers name none (D289), or part of it from an agent that says it
+            # cannot read its cards (D2ff): see `agents.platform_of`.
+            host.platform_found = agents.platform_of(host.agent, host.platform_found) or host.platform_found
         if host.agent.reachable:
             self._keep_measurements(host.host_id, host.agent.facts)
         if host.agent.reachable is not was_reachable:
@@ -1450,18 +1451,21 @@ class Supervisor:
     @staticmethod
     def _held_for_cards(host: SupervisedHost) -> Optional[str]:
         """Why a host's set is not sent its agent, or None: its agent names no platform while it
-        says it cannot read the NVIDIA cards it has read on this machine before, and no platform is
-        known otherwise — not typed in its configuration, not found by its agent since this
-        supervisor started (D289 (7)). Its platform is then unknown, not "none": a set resolved
-        without the cards would drop the builds that need them, and its agent would delete them.
-        Sent again once the cards are read."""
+        says it cannot read the NVIDIA or AMD cards it has read on this machine before, and no
+        platform is known otherwise — not typed in its configuration, not found by its agent since
+        this supervisor started (D289 (7), D2ff). Its platform is then unknown, not "none": a set
+        resolved without the cards would drop the builds that need them, and its agent would delete
+        them. Sent again once the cards are read."""
         if (host.config.agent is None or not host.config.agent.manage_models
                 or frozenset(host.config.capabilities) & agents.PLATFORM_CAPABILITIES or host.platform_found
                 or not agents.cards_unread(host.agent)):
             return None
-        return ("its agent cannot read the NVIDIA cards it has read on this machine before, so its models are not "
+        makers = agents.unread_cards_of(host.agent)
+        # AMD's tools on the PATH are what says its driver is installed where the module is not loaded.
+        tools = " (AMD's `amd-smi` and `rocm-smi` with it)" if "AMD" in makers else ""
+        return (f"its agent cannot read the {makers} cards it has read on this machine before, so its models are not "
                 "sent to it until it can — taking that for no card would drop, and its agent delete, the builds "
-                "that need them; repair the driver — or, where the card was taken out, remove the driver too")
+                f"that need them; repair the driver — or, where the card was taken out, remove the driver too{tools}")
 
     def _engine_unsettled(self, host: SupervisedHost) -> Optional[str]:
         """Why the pool cannot yet say which engine this host runs, or None when it can: an

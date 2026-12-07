@@ -50,6 +50,14 @@ def _no_runner_reading(monkeypatch):
     monkeypatch.setattr("gpm_agent.runner_memory.for_this_system", lambda sys_platform=None: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_card_reading(monkeypatch):
+    """Every test sees the same machine wherever it runs: facts gathered in a test read no AMD card
+    from this machine's own kernel files (D2ff), which on a Linux machine with one they otherwise
+    would. A test of that hands the facts a tree of its own (`Probes.sysfs`)."""
+    monkeypatch.setattr("gpm_agent.facts.SYSFS", str(Path(__file__).parent / "fixtures" / "no-kernel-files"))
+
+
 @pytest.fixture
 def allow_size_lookups():
     """Asked for by a test of the supervisor's own size lookups (D207), which points them at

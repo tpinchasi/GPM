@@ -232,6 +232,41 @@ def _cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callable[[s
     )
 
 
+def _amd_cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callable[[str], Optional[str]]) -> bool:
+    """On Linux, is an AMD card or its driver there — a card of AMD's on the PCI bus that no other
+    driver holds; the kernel's `amdgpu` module loaded; or one of AMD's own tools on the PATH —
+    while this look read no AMD card (D2ff)? The card on the bus is what tells a driver being
+    loaded again, or one that would not load, from a card taken out: a module is gone in both."""
+    if probes.system() != "Linux":
+        return False
+    if any(card.get("kind") == "rocm" for card in machine.get("accelerators") or []):
+        return False
+    return (facts_module.amd_card_on_bus(probes) or facts_module.amd_driver_loaded(probes)
+            or which("amd-smi") is not None or which("rocm-smi") is not None)
+
+
+def _unread_by_kind(
+    probes: Probes, machine: Mapping[str, Any], work: Any, which: Callable[[str], Optional[str]],
+) -> dict[str, bool]:
+    """For each kind of card whose driver this agent tells from none — NVIDIA's and AMD's, on
+    Linux; none anywhere else — whether that driver is here while its cards, which this agent has
+    read on this machine before, could not be read by this look (D289 (7), D2ff). A kind this look
+    did read is remembered as read here."""
+    kinds = {card.get("kind") for card in machine.get("accelerators") or [] if isinstance(card, dict)}
+    if work is not None and "cuda" in kinds:
+        work.note_cards_read()
+    if work is not None and "rocm" in kinds:
+        work.note_amd_cards_read()
+    if probes.system() != "Linux":
+        return {}
+    return {
+        "cuda": bool("cuda" not in kinds and work is not None and work.cards_read
+                     and _cards_unread(probes, machine, which)),
+        "rocm": bool("rocm" not in kinds and work is not None and work.amd_cards_read
+                     and _amd_cards_unread(probes, machine, which)),
+    }
+
+
 def _patient(probes: Probes) -> Probes:
     """The same probes, given `PATIENT_PROBE_S` in all for the commands they run — or a test's own
     probes as they are, which run nothing."""
@@ -494,19 +529,22 @@ def create_app(
             described["choice"] = {"engine": choice["engine"], "reasons": list(choice["reasons"])}
         applied = control.applied() if control is not None else None
         gathered = gather(probes, settings.models_path)
-        cards_read = any(isinstance(card, dict) and card.get("kind") == "cuda" for card in gathered.get("accelerators") or [])
-        if cards_read and work is not None:
-            work.note_cards_read()
+        unread = _unread_by_kind(probes, gathered, work, shutil.which)
+        if any(unread.values()) and gathered.get("capabilities"):
+            # Cards of one make read while another make's could not be (D2ff): what this look did
+            # read is not said as all the machine has — the pool would take the rest for gone.
+            gathered["capabilities"] = None
         body: dict[str, Any] = {
             "agent": {"version": __version__, "protocol": PROTOCOL_VERSION},
             **gathered,
-            # An NVIDIA driver here whose cards this agent has read before and this look could not
-            # (D289 (7)): "none" in `capabilities` is then a fault, not a machine with no card, and
-            # the pool does not narrow this machine's set on it — the builds that need the cards
-            # would be dropped and deleted. A driver whose cards were never read here (installed on
-            # a machine without one) is not flagged: that machine is given the builds without a card.
-            "cards_unread": (not cards_read and work is not None and work.cards_read
-                             and _cards_unread(probes, gathered, shutil.which)),
+            # An NVIDIA or AMD driver here whose cards this agent has read before and this look
+            # could not (D289 (7), D2ff): "none" in `capabilities` is then a fault, not a machine
+            # with no card, and the pool does not narrow this machine's set on it — the builds that
+            # need the cards would be dropped and deleted. A driver whose cards were never read here
+            # (installed on a machine without one) is not flagged: that machine is given the builds
+            # without a card. By kind too: a kind given as false is one whose driver is not here so.
+            "cards_unread": any(unread.values()),
+            "cards_unread_by_kind": unread,
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),

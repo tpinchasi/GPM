@@ -443,24 +443,56 @@ def platform_of(view: Optional[AgentView], found_before: frozenset[str] = frozen
     lasts, and taking that for a change would narrow the host's set and have its agent delete the
     builds that need the cards (D289). None where the agent is silent or could not tell.
 
-    One answer of "none" is taken at its word: from Linux, after `cuda` alone, where the agent says
-    in so many words that no NVIDIA driver is left whose cards it read (`cards_unread: false`,
-    gpm-agent 0.50.0) — the driver was removed. A failed `nvidia-smi` with the driver still there
-    says `true`, and an older agent says neither."""
+    One answer of "none" is taken at its word: from Linux, where the agent says in so many words
+    that no driver is left whose cards it read (`cards_unread: false`, gpm-agent 0.50.0), after
+    platforms whose drivers that agent tells from none (`_drivers_not_here`) — the driver was
+    removed. A failed `nvidia-smi` with the driver still there says `true`, and an older agent
+    says neither.
+
+    And an agent that says it cannot read its cards (`cards_unread: true`) while it names part of
+    what it found before has not lost the rest: an agent before D2ff, on a machine with cards of
+    two makes, names the make it could still read (one since says it could not tell)."""
     derived = view.derived_capabilities if view else None
-    if not derived and found_before and view is not None and view.reachable:
+    if found_before and view is not None and view.reachable:
         facts = view.facts or {}
-        driver_gone = (derived == frozenset() and found_before == {"cuda"} and facts.get("os") == "Linux"
-                       and facts.get("cards_unread") is False)
-        return derived if driver_gone else found_before
+        if not derived:
+            driver_gone = (derived == frozenset() and facts.get("os") == "Linux" and facts.get("cards_unread") is False
+                           and found_before <= _drivers_not_here(facts))
+            return derived if driver_gone else found_before
+        if facts.get("cards_unread") is True and derived < found_before:
+            return found_before
     return derived
 
 
+#: Whose cards each platform's are, as an operator knows them.
+CARD_MAKERS = {"cuda": "NVIDIA", "rocm": "AMD"}
+
+
+def _drivers_not_here(facts: dict[str, Any]) -> frozenset[str]:
+    """The platforms whose driver an agent's answer says is not on its machine with cards it read
+    there before: each kind its `cards_unread_by_kind` gives as false (D2ff: NVIDIA's and AMD's) —
+    or, from an agent that says `cards_unread` alone, NVIDIA's, the one driver such an agent tells
+    from none: its "none" after an AMD card may be a `rocm-smi` that failed."""
+    by_kind = facts.get("cards_unread_by_kind")
+    if isinstance(by_kind, dict):
+        return frozenset(kind for kind, unread in by_kind.items() if unread is False)
+    return frozenset({"cuda"})
+
+
 def cards_unread(view: Optional[AgentView]) -> bool:
-    """Whether an answering agent names no platform while it says it cannot read the NVIDIA cards
-    it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault, not none."""
+    """Whether an answering agent names no platform while it says it cannot read cards — NVIDIA's
+    or AMD's — it has read on this machine before (`cards_unread`, gpm-agent 0.50.0) — a fault,
+    not none."""
     facts = view.facts if view is not None and view.reachable else None
     return bool(isinstance(facts, dict) and facts.get("cards_unread") is True and not view.derived_capabilities)
+
+
+def unread_cards_of(view: Optional[AgentView]) -> str:
+    """Whose cards an agent says it cannot read, in words: "NVIDIA", "AMD" or "NVIDIA and AMD", by
+    its `cards_unread_by_kind` — NVIDIA's from an agent that says `cards_unread` alone."""
+    by_kind = (view.facts or {}).get("cards_unread_by_kind") if view is not None else None
+    makers = [maker for kind, maker in CARD_MAKERS.items() if isinstance(by_kind, dict) and by_kind.get(kind) is True]
+    return " and ".join(makers) or "NVIDIA"
 
 
 def effective_capabilities(typed: Iterable[str], view: Optional[AgentView],

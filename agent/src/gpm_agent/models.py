@@ -123,6 +123,9 @@ class ModelWork:
         #: driver and cannot read them is then a fault, said as `cards_unread` — not a machine with no
         #: card, as one with the driver installed and no card ever read may be. Remembered too.
         self.cards_read: bool = remembered.get("cards_read") is True
+        #: The same of AMD cards (D2ff), remembered apart: a machine may hold cards of both makes,
+        #: and one make's driver with no card of it ever read here is no fault.
+        self.amd_cards_read: bool = remembered.get("amd_cards_read") is True
         #: Why the last automatic deletion of a model failed, by tag: shown with it, and logged
         #: once rather than on every pass that tries again.
         self.delete_errors: dict[str, str] = {}
@@ -149,6 +152,7 @@ class ModelWork:
             tags = said.get(key) if isinstance(said, dict) else None
             found[key] = {tag for tag in tags if valid(tag)} if isinstance(tags, list) else set()
         found["cards_read"] = isinstance(said, dict) and said.get("cards_read") is True
+        found["amd_cards_read"] = isinstance(said, dict) and said.get("amd_cards_read") is True
         return found
 
     def _remember(self) -> None:
@@ -159,13 +163,19 @@ class ModelWork:
         with os.fdopen(descriptor, "w") as handle:
             json.dump({"pinned_by_agent": sorted(self.pinned_by_agent),
                        "fetched_by_agent": sorted(self.fetched_by_agent),
-                       "cards_read": self.cards_read}, handle)
+                       "cards_read": self.cards_read, "amd_cards_read": self.amd_cards_read}, handle)
         os.replace(draft, self.state_path)
 
     def note_cards_read(self) -> None:
         """This agent has read NVIDIA cards on this machine: remembered, once (D289 (7))."""
         if not self.cards_read:
             self.cards_read = True
+            self._remember()
+
+    def note_amd_cards_read(self) -> None:
+        """This agent has read AMD cards on this machine: remembered, once (D2ff)."""
+        if not self.amd_cards_read:
+            self.amd_cards_read = True
             self._remember()
 
     def _keeps_record(self) -> bool:

@@ -15,16 +15,24 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import hashlib
+import json
 import os
 import platform
 import re
 import shutil
 import subprocess
-from typing import Any, Callable, Optional, Sequence
+import time
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .platform import CREATE_NO_WINDOW, program_environment
 
 _TIMEOUT_S = 5
+
+#: Where the kernel's files about this machine's devices are: always `/sys`, by the kernel's own
+#: rule for programs that read them. A test points a `Probes` at a tree of its own.
+SYSFS = "/sys"
+#: Where the kernel's device nodes are, read for which AMD cards this agent was given.
+DEV = "/dev"
 
 
 def _run(
@@ -110,6 +118,13 @@ class Probes:
     disk_usage: Callable[[str], Any] = shutil.disk_usage
     #: Total and available memory on Windows, or None.
     windows_memory: Callable[[], Optional[tuple[int, int]]] = _windows_memory
+    #: Where the kernel's files about devices are (`SYSFS`), and its device nodes (`DEV`), read
+    #: for AMD's cards (D2ff).
+    sysfs: str = dataclasses.field(default_factory=lambda: SYSFS)
+    dev: str = dataclasses.field(default_factory=lambda: DEV)
+    #: What AMD's tools last said of the cards here, and by this clock when (`amd_cards`).
+    kept: dict[str, Any] = dataclasses.field(default_factory=dict)
+    clock: Callable[[], float] = time.monotonic
 
 
 def _int(text: Optional[str]) -> Optional[int]:
@@ -224,6 +239,335 @@ def nvidia_cards(probes: Probes) -> Optional[list[dict[str, Any]]]:
     return cards
 
 
+# --- AMD's cards (D2ff) ---
+
+#: AMD's PCI vendor id, and the kernel's driver for its cards — the one ROCm computes through.
+AMD_VENDOR = 0x1002
+AMD_DRIVER = "amdgpu"
+#: The PCI classes a card says it is of: a display controller, or — AMD's data-center cards — a
+#: processing accelerator. Read only to tell whether a card is on the bus at all
+#: (`amd_card_on_bus`); which devices are listed as cards is the driver's to say, not the class's.
+CARD_CLASSES = (0x03, 0x12)
+
+#: AMD's own tool, where it is installed: each card's marketing name and LLVM target, with the
+#: card's PCI address to tell which card each is. Nothing else is taken from it: what it says of
+#: a card's memory and of the driver's version it reads from the kernel's files, read here too.
+AMD_SMI = ["amd-smi", "static", "--asic", "--bus", "--json"]
+#: The tool `amd-smi` replaces, asked only for a name `amd-smi` did not give.
+ROCM_SMI = ["rocm-smi", "--showproductname", "--csv"]
+
+#: How long what AMD's tools said is kept: a card's name and target do not change while the
+#: machine runs, and `amd-smi` is a program slow to start. A look they did not answer whole — a
+#: card left without a name or a target — is asked again sooner, and less and less often while
+#: the answer stays the same.
+AMD_TOOLS_KEPT_S = 300.0
+AMD_TOOLS_ASKED_AGAIN_S = 60.0
+
+#: A PCI address as the kernel names a device's directory: domain, bus, slot and function, in hex.
+_PCI_ADDRESS = re.compile(r"([0-9a-f]{4,8}):([0-9a-f]{2}):([0-9a-f]{2})\.([0-7])")
+#: A card's render node as the kernel names it (`renderD128`).
+_RENDER_NODE = re.compile(r"renderD\d{1,6}")
+#: An LLVM target as AMD's tools print one ("gfx942", "gfx90a", "gfx1100"). `amd-smi` prints
+#: `gfxffffffffffffffff` for a card whose target it could not read, which is not one.
+_TARGET = re.compile(r"gfx[0-9a-f]{3,5}")
+#: The `amdgpu` module's own version, where it states one ("6.12.12", or with a packager's suffix).
+_MODULE_VERSION = re.compile(r"\d+(\.\d+)+[0-9A-Za-z.+~-]{0,40}")
+#: A bare number is no name: `amd-smi` prints a card's id where it knows no name for it.
+_BARE_NUMBER = re.compile(r"0x[0-9a-fA-F]+|\d+")
+#: The longest name kept, and the most of one of the kernel's files that is read.
+_NAME_LENGTH = 100
+_FILE_BYTES = 256
+#: How many places a tool's output is tried as JSON from: its start, and the lines after it
+#: that open a list or an object.
+_JSON_STARTS = 8
+#: How far above a device's directory its parent is looked for.
+_PARENTS = 32
+
+
+def _said(path: str) -> Optional[str]:
+    """The first line of one of the kernel's files, stripped — None where it cannot be read or
+    says nothing. Bytes that are not text are replaced rather than raised on: a card's product
+    name is read from the card's own memory chip."""
+    try:
+        with open(path, "rb") as handle:
+            lines = handle.read(_FILE_BYTES).decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    return (lines[0].strip() if lines else "") or None
+
+
+def _hex(text: Optional[str]) -> Optional[int]:
+    try:
+        return int(str(text).strip(), 16)
+    except (TypeError, ValueError):
+        return None
+
+
+def _name(value: Any) -> Optional[str]:
+    """A card's name as a tool or the kernel said it: one line of printable text, cut to
+    `_NAME_LENGTH` — None for anything else, for the tools' "N/A" and for a bare number."""
+    if not isinstance(value, str):
+        return None
+    name = " ".join("".join(c if c.isprintable() else " " for c in value).split())[:_NAME_LENGTH].strip()
+    return None if not name or name.upper() == "N/A" or _BARE_NUMBER.fullmatch(name) else name
+
+
+def _pci_order(address: str) -> tuple[int, ...]:
+    return tuple(int(part, 16) for part in address.replace(".", ":").split(":"))
+
+
+def _amd_pci_devices(root: str) -> list[tuple[str, str]]:
+    """AMD's devices on the PCI bus — each one's address and its directory, in the order of the
+    addresses — by the kernel's own list of the bus's devices and each one's `vendor` file. A
+    card is among them, and so are its sound device and its own bridges."""
+    devices = os.path.join(root, "bus", "pci", "devices")
+    try:
+        addresses = sorted((name for name in os.listdir(devices) if _PCI_ADDRESS.fullmatch(name)), key=_pci_order)
+    except OSError:
+        return []
+    return [(address, os.path.join(devices, address)) for address in addresses
+            if _hex(_said(os.path.join(devices, address, "vendor"))) == AMD_VENDOR]
+
+
+def _driver_of(device: str) -> Optional[str]:
+    """The driver that holds a device — the last element of its `driver` link — or None."""
+    link = os.path.join(device, "driver")
+    return os.path.basename(os.path.realpath(link)) if os.path.lexists(link) else None
+
+
+def amd_driver_loaded(probes: Probes) -> bool:
+    """Whether the kernel has its driver for AMD's cards loaded — with a card or without one."""
+    return os.path.isdir(os.path.join(probes.sysfs, "module", AMD_DRIVER))
+
+
+def amd_card_on_bus(probes: Probes) -> bool:
+    """Whether a card of AMD's is on this machine's PCI bus for the `amdgpu` driver to hold: a
+    device of AMD's whose `class` is a card's (`CARD_CLASSES`) and which no other driver holds. It
+    is there while the driver is being loaded again, or would not load — and gone once the card
+    is taken out. A card another driver has — one passed through to a virtual machine, or one
+    only the older `radeon` drives — is not this driver's to read."""
+    for _, device in _amd_pci_devices(probes.sysfs):
+        kind = _hex(_said(os.path.join(device, "class")))
+        if kind is not None and (kind >> 16) in CARD_CLASSES and _driver_of(device) in (None, AMD_DRIVER):
+            return True
+    return False
+
+
+def _amd_kernel_cards(root: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The cards the kernel's `amdgpu` driver holds, in the order of their PCI addresses, each
+    with what the kernel's own files say of it — and, aside, what is read of it and not reported:
+    its directory, its PCI device id and revision as numbers, and the product name some cards
+    carry. A PCI device is one of them where its `vendor` file says AMD and its `driver` link
+    ends in `amdgpu`: a card another driver holds (the old `radeon`), or none, is not one ROCm
+    computes on, and a card's sound device is not a card. Nothing else decides — not a name, not
+    how much memory it has."""
+    version = _said(os.path.join(root, "module", AMD_DRIVER, "version"))
+    cards = []
+    for address, device in _amd_pci_devices(root):
+        if _driver_of(device) != AMD_DRIVER:
+            continue
+        total, used = (_int(_said(os.path.join(device, name))) for name in ("mem_info_vram_total", "mem_info_vram_used"))
+        card: dict[str, Any] = {
+            "kind": "rocm", "name": None,
+            "memory_bytes": total if total is not None and total >= 0 else None, "unified": False,
+            "pci_address": address,
+        }
+        model = _hex(_said(os.path.join(device, "device")))
+        if model is not None and 0 <= model <= 0xFFFF:
+            card["device_id"] = f"0x{model:04x}"
+        if used is not None and used >= 0:
+            card["memory_used_bytes"] = used
+        if version is not None and _MODULE_VERSION.fullmatch(version):
+            card["driver"] = version
+        cards.append((card, {
+            "home": os.path.realpath(device),
+            "model": model, "revision": _hex(_said(os.path.join(device, "revision"))),
+            "product_name": _name(_said(os.path.join(device, "product_name"))),
+        }))
+    return cards
+
+
+def _render_nodes(root: str) -> dict[str, list[str]]:
+    """The kernel's render nodes (`renderD128`), by the directory of the PCI device each belongs
+    to: the nearest directory above the node's own whose subsystem is `pci` — how the kernel's
+    rules for reading its files say a device's parent is found."""
+    listing, top = os.path.join(root, "class", "drm"), os.path.realpath(os.path.join(root, "devices"))
+    try:
+        names = sorted(name for name in os.listdir(listing) if _RENDER_NODE.fullmatch(name))
+    except OSError:
+        return {}
+    found: dict[str, list[str]] = {}
+    for name in names:
+        at = os.path.dirname(os.path.realpath(os.path.join(listing, name)))
+        for _ in range(_PARENTS):
+            if not at.startswith(top + os.sep):
+                break
+            if os.path.basename(os.path.realpath(os.path.join(at, "subsystem"))) == "pci":
+                found.setdefault(at, []).append(name)
+                break
+            at = os.path.dirname(at)
+    return found
+
+
+def _amd_cards_given(
+    probes: Probes, cards: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Of the cards the kernel lists, those this agent's own surroundings were given. The kernel's
+    files say what the whole machine holds, to a container as well; a program reaches a card to
+    compute on through the kernel's device nodes — `/dev/kfd`, the one ROCm computes through,
+    shared by every card, and the card's own render node in `/dev/dri` — and a container holds
+    only the nodes it was given. So: none where `/dev/kfd` is not there, and of the rest each
+    card one of whose render nodes is — or whose render node the kernel's files do not name,
+    which is then not held against it."""
+    if not cards or not os.path.exists(os.path.join(probes.dev, "kfd")):
+        return []
+    nodes = _render_nodes(probes.sysfs)
+    return [(card, aside) for card, aside in cards
+            if not nodes.get(aside["home"])
+            or any(os.path.exists(os.path.join(probes.dev, "dri", name)) for name in nodes[aside["home"]])]
+
+
+def _asked(probes: Probes, command: Sequence[str]) -> Optional[str]:
+    """What one of AMD's tools printed, or None — also where what it printed is not text, which
+    is raised as it is read."""
+    try:
+        return probes.run(command)
+    except ValueError:
+        return None
+
+
+def _json(text: Optional[str]) -> Any:
+    """What a tool printed, as JSON — read whole, or from a later line that opens a list or an
+    object where it printed a warning before it — or None."""
+    if not text:
+        return None
+    starts, at = [0], 0
+    for line in text.splitlines(keepends=True):
+        if at and line[:1] in ("[", "{"):
+            starts.append(at)
+        at += len(line)
+    for start in starts[:_JSON_STARTS]:
+        try:
+            return json.loads(text[start:])
+        except (ValueError, RecursionError):
+            continue
+    return None
+
+
+def _amd_smi_said(text: Optional[str]) -> dict[str, dict[str, str]]:
+    """What `amd-smi static --asic --bus --json` says of each card, by the card's PCI address
+    (`bus.bdf`): its `asic.market_name` as `name` and its `asic.target_graphics_version` as
+    `target`. Its cards are a list — under `gpu_data`, or bare from an older release. A key that
+    is missing, renamed or of another shape yields nothing for that fact; a card without an
+    address, or an address given twice with different answers, yields nothing at all."""
+    said = _json(text)
+    rows = said.get("gpu_data") if isinstance(said, dict) else said
+    found: dict[str, dict[str, str]] = {}
+    twice: set[str] = set()
+    for row in rows if isinstance(rows, list) else []:
+        bus, asic = (row.get(key) if isinstance(row, dict) else None for key in ("bus", "asic"))
+        address = bus.get("bdf") if isinstance(bus, dict) else None
+        address = address.strip().lower() if isinstance(address, str) else ""
+        if not _PCI_ADDRESS.fullmatch(address) or not isinstance(asic, dict):
+            continue
+        entry: dict[str, str] = {}
+        name, target = _name(asic.get("market_name")), asic.get("target_graphics_version")
+        if name is not None:
+            entry["name"] = name
+        if isinstance(target, str) and _TARGET.fullmatch(target.strip().lower()):
+            entry["target"] = target.strip().lower()
+        if found.setdefault(address, entry) != entry:
+            twice.add(address)
+    return {address: entry for address, entry in found.items() if address not in twice}
+
+
+def _rocm_smi_names(text: Optional[str]) -> dict[tuple[int, int], str]:
+    """The name `rocm-smi --showproductname --csv` gives each product, by the product's PCI device
+    id and revision: its `Card Series` column by its `Card Model` and `Device Rev` columns, found
+    by the header line. By product, not by row — which card a row is, is not said in a way this
+    can hold to — and by the revision too, since AMD sells cards of different names under one
+    device id. Nothing where the header or a row does not read so (a release that prints no
+    revision names no card), or where one product is given two names."""
+    rows = [[cell.strip() for cell in line.split(",")] for line in (text or "").splitlines() if line.strip()]
+    start = next((at for at, cells in enumerate(rows) if cells[0].lower() == "device"), None)
+    if start is None:
+        return {}
+    header = [cell.lower() for cell in rows[start]]
+    if any(column not in header for column in ("card series", "card model", "device rev")):
+        return {}
+    series, model, revision = (header.index(column) for column in ("card series", "card model", "device rev"))
+    names: dict[tuple[int, int], str] = {}
+    twice: set[tuple[int, int]] = set()
+    for cells in rows[start + 1:]:
+        if len(cells) <= max(series, model, revision):
+            continue
+        device, version, name = _hex(cells[model]), _hex(cells[revision]), _name(cells[series])
+        if device is None or version is None or name is None or not 0 <= device <= 0xFFFF or not 0 <= version <= 0xFF:
+            continue
+        if names.setdefault((device, version), name) != name:
+            twice.add((device, version))
+    return {product: name for product, name in names.items() if product not in twice}
+
+
+def _amd_tools_said(
+    probes: Probes, cards: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+) -> dict[str, dict[str, str]]:
+    """What AMD's tools add to the kernel's cards, by PCI address: a name, and from `amd-smi` the
+    LLVM target. Kept for these cards (`AMD_TOOLS_KEPT_S`), so the tools are not started at every
+    look; asked again sooner where a card was left without either (`AMD_TOOLS_ASKED_AGAIN_S`) —
+    a tool installed since, or one that failed — and each time they say the same again, after
+    twice as long, up to as long as a whole answer is kept: a card that has no target to give, or
+    a tool that hangs, is not asked about every minute for ever."""
+    key = [(card["pci_address"], aside["model"], aside["revision"]) for card, aside in cards]
+    now, kept = probes.clock(), probes.kept.get("amd")
+    if kept is not None and kept["cards"] == key and 0 <= now - kept["at"] < kept["for"]:
+        return kept["said"]
+    said = _amd_smi_said(_asked(probes, AMD_SMI))
+    if any("name" not in said.get(address, {}) for address, _, _ in key):
+        names = _rocm_smi_names(_asked(probes, ROCM_SMI))
+        for address, model, revision in key:
+            if (model, revision) in names:
+                said.setdefault(address, {}).setdefault("name", names[(model, revision)])
+    wait = AMD_TOOLS_KEPT_S
+    if not all({"name", "target"} <= said.get(address, {}).keys() for address, _, _ in key):
+        same_again = kept is not None and kept["cards"] == key and kept["said"] == said
+        wait = min(AMD_TOOLS_KEPT_S, 2 * kept["for"]) if same_again else AMD_TOOLS_ASKED_AGAIN_S
+    probes.kept["amd"] = {"cards": key, "at": now, "said": said, "for": wait}
+    return said
+
+
+def amd_cards(probes: Probes) -> list[dict[str, Any]]:
+    """The AMD cards of this Linux machine (D2ff): every card the kernel's `amdgpu` driver holds
+    that this agent's surroundings were given (`_amd_cards_given`), in the order of their PCI
+    addresses, as an NVIDIA card is reported where the two have the same thing to say — `kind`
+    (`rocm`), `name`, `memory_bytes`, `unified`, `driver` — and with its own where they do not:
+    `pci_address`, `device_id`, `memory_used_bytes`, and its LLVM `target` (`gfx942`) where
+    NVIDIA's has a compute capability.
+
+    The kernel's files are the source, read with no program and no privilege, so a machine with
+    none of AMD's tools — a container that was given a card — says the same: the card's total
+    and used memory in bytes (`mem_info_vram_total`, `mem_info_vram_used`), its PCI device id,
+    and the version the driver's module states (`/sys/module/amdgpu/version`: a packaged driver
+    states one, the kernel's own does not, and nothing is said for it). AMD's tools add what the
+    kernel does not say, to the cards the kernel lists and no others: `amd-smi` the marketing
+    name and the target, `rocm-smi` a name where `amd-smi` gave none. A card no tool named is
+    named by the kernel's `product_name` (some server cards carry one), else by its PCI ids.
+
+    No card is left out for its name or its size: a processor's own graphics is listed with the
+    memory the kernel says it has."""
+    cards = _amd_cards_given(probes, _amd_kernel_cards(probes.sysfs))
+    if not cards:
+        return []  # the tools read the same files: with no card there, there is nothing to ask them
+    said = _amd_tools_said(probes, cards)
+    for card, aside in cards:
+        tools = said.get(card["pci_address"], {})
+        ids = f" {AMD_VENDOR:04x}:{card['device_id'][2:]}" if "device_id" in card else ""
+        card["name"] = tools.get("name") or aside["product_name"] or f"AMD card{ids}"
+        if "target" in tools:
+            card["target"] = tools["target"]
+    return [card for card, _ in cards]
+
+
 def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
     """Accelerators found, or None when this machine gave no way to tell."""
     found: list[dict[str, Any]] = []
@@ -243,18 +587,12 @@ def accelerators(probes: Probes) -> Optional[list[dict[str, Any]]]:
         could_tell = True
         found.extend(nvidia)
 
-    # On Windows NVIDIA's cards are all this asks about — `nvidia-smi` ships with the driver there
-    # too — and nothing else is claimed: there a machine without NVIDIA's answer is one this could
-    # not tell about, since it may hold a card of another make, not one with none.
-    rocm = None if probes.system() == "Windows" else probes.run(["rocm-smi", "--showproductname", "--csv"])
-    if rocm is not None:
-        could_tell = True
-        for line in rocm.splitlines()[1:]:
-            cells = [cell.strip() for cell in line.split(",")]
-            if len(cells) > 1 and cells[1]:
-                found.append({"kind": "rocm", "name": cells[1], "memory_bytes": None, "unified": False})
-
+    # AMD's cards are read on Linux alone (D2ff), from the kernel's files. On Windows NVIDIA's
+    # cards are all this asks about — `nvidia-smi` ships with the driver there too — and nothing
+    # else is claimed: there a machine without NVIDIA's answer is one this could not tell about,
+    # since it may hold a card of another make, not one with none.
     if probes.system() == "Linux":
+        found.extend(amd_cards(probes))
         could_tell = True  # on Linux, none of the above answering means there is none we can use
     return found if could_tell else None
 

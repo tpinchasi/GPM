@@ -191,6 +191,38 @@ def test_the_view_reads_the_agents_facts_and_its_model_report(pool):
     assert held["state"] == "downloading" and held["completed"] == 1_000_000_000 and held["total"] == 5_000_000_000
 
 
+MIB = 1024 * 1024
+INSTINCT = {"kind": "rocm", "name": "AMD Instinct MI300X", "memory_bytes": 196288 * MIB, "unified": False,
+            "pci_address": "0000:c1:00.0", "device_id": "0x74a1", "memory_used_bytes": 283 * MIB, "target": "gfx942"}
+RADEON = {"kind": "rocm", "name": "AMD card 1002:744c", "memory_bytes": 24560 * MIB, "unified": False,
+          "pci_address": "0000:03:00.0", "device_id": "0x744c", "memory_used_bytes": 1215 * MIB}
+PROCESSOR_GRAPHICS = {"kind": "rocm", "name": "AMD Radeon 780M Graphics", "memory_bytes": 512 * MIB,
+                      "unified": False, "pci_address": "0000:c5:00.0", "device_id": "0x15bf"}
+NVIDIA = {"kind": "cuda", "name": "NVIDIA RTX 6000 Ada Generation", "memory_bytes": 49140 * MIB, "unified": False}
+
+
+@pytest.mark.parametrize("cards, largest", [
+    ([INSTINCT], 196288 * MIB),
+    ([RADEON], 24560 * MIB),
+    ([RADEON, INSTINCT], 196288 * MIB),              # two AMD cards: the larger
+    ([PROCESSOR_GRAPHICS], 512 * MIB),               # a processor's graphics alone: what it has, however little
+    ([NVIDIA, PROCESSOR_GRAPHICS], 49140 * MIB),     # beside an NVIDIA card
+    ([{**RADEON, "memory_bytes": None}], None),      # a card whose memory the kernel did not say
+])
+def test_the_view_reads_an_amd_cards_memory_as_any_cards(pool, cards, largest):
+    """A card's own memory is the same fact whoever made the card (D2ff): the largest among the
+    machine's cards, with no least size and nothing read from a card's kind or name."""
+    supervisor, url, path = pool
+    supervisor.hosts["laptop"].agent = AgentView(True, facts={
+        "memory": {"total_bytes": 64_000_000_000, "available_bytes": 50_000_000_000},
+        "accelerators": cards, "capabilities": sorted({card["kind"] for card in cards}),
+        "disk": {"path": "~/.ollama", "free_bytes": 100_000_000_000},
+    })
+    with admin(url) as http:
+        view = http.get("/pool/config/hosts/laptop/models").json()
+    assert view["machine"]["card_memory_bytes"] == largest
+
+
 def test_a_model_on_disk_on_an_on_demand_machine_is_on_disk_not_loading(pool):
     supervisor, url, path = pool
     with admin(url) as http:
