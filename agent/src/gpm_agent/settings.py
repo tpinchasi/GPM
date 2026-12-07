@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
@@ -98,9 +99,12 @@ _AGENT_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _place(path: str) -> str:
-    """A path as the system finds it, for telling two apart: `~` expanded, `.` and `..` folded, and
-    the case of a system whose names ignore it."""
-    return os.path.normcase(os.path.normpath(os.path.expanduser(path)))
+    """A path as the system finds it, for telling two apart: `~` expanded, links followed as far as
+    the path exists, `.` and `..` folded, and its case folded where the system's names usually
+    ignore it — on Windows (`normcase`) and on macOS, whose volumes are case-insensitive unless
+    made otherwise (where two names differing only in case are then refused, which is safe)."""
+    found = os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+    return found.casefold() if sys.platform == "darwin" else found
 
 
 def _within(path: str, directory: str) -> bool:
@@ -323,8 +327,10 @@ class Settings:
                     f"engines.{name} has settings that are not an engine's: {unknown}. An engine's are "
                     f"{', '.join(ENGINE_FIELDS)}; the rest are the machine's, at the top level"
                 )
-            for field in ("engine_url", "models_path"):
-                if field in said and not (isinstance(said[field], str) and said[field]):
+            for field in ("engine_url", "models_path", "engine_env_file"):
+                # An engine_env_file may say null, its default; the others are left out for theirs.
+                if field in said and not (isinstance(said[field], str) and said[field]) and not (
+                        field == "engine_env_file" and said[field] is None):
                     raise SettingsError(f"engines.{name}.{field} must be text; leave it out for the default")
             timeout = said.get("restart_timeout_s", 1)
             if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:

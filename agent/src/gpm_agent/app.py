@@ -531,8 +531,11 @@ def create_app(
         # An earlier agent's one state file is its one engine's — for an agent of `auto`, the
         # engine it ran before; with several engines, not to be told (D214 (5)).
         engine_state.carry_over(state_path, names, (recorded or names[0]) if len(names) == 1 else None)
+        # An engine named under `engines:` whose models were kept elsewhere before (D214 (1)).
+        engine_state.refuse_a_moved_store(state_path, settings)
 
-    #: One pull at a time on the machine, whichever engine's (D214 (5)): the disk floor holds.
+    #: The machine's one turn at its disk (D214 (5)): one large write at a time — a pull, an engine's
+    #: install, a file the pool sends — whichever engine's, so the disk floor holds.
     pull_lock = asyncio.Lock()
     units: dict[str, EngineUnit] = {
         name: EngineUnit(

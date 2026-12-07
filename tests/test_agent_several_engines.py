@@ -16,7 +16,9 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import stat
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -234,6 +236,8 @@ def test_an_engines_own_setting_at_the_top_level_beside_engines_is_refused(tmp_p
     ({"ollama": {"engine_url": 11434}}, "must be text"),
     ({"pytorch": {"engine_url": "http://0.0.0.0:18400"}}, "engines.pytorch: engine_url"),
     ({"ollama": {"restart_command": "systemctl restart ollama"}}, "engines.ollama: restart_command"),
+    ({"ollama": {"engine_env_file": 5}}, "engines.ollama.engine_env_file must be text"),
+    ({"ollama": {"engine_env_file": 5}, "onnx": {"engine_env_file": 6}}, "engines.ollama.engine_env_file must be text"),
 ])
 def test_what_an_engines_entry_may_say_is_its_own_and_checked_as_today(engines, words):
     with pytest.raises(SettingsError, match=words):
@@ -274,6 +278,24 @@ def test_each_engine_keeps_its_own_models_directory_and_environment_file(engines
         Settings(key_hash="x", engines=engines).check()
     # Beside each other, in one root, as the defaults put them: each its own.
     Settings(key_hash="x", models_root="/m", engines={"vllm": {}, "onnx": {}, "pytorch": {}}).check()
+
+
+def test_one_directory_reached_through_a_link_or_named_in_another_case_is_still_one(tmp_path):
+    (tmp_path / "real").mkdir()
+    try:
+        (tmp_path / "link").symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("this system makes no links for this user")
+    with pytest.raises(SettingsError, match="keep their models in one directory"):
+        Settings(key_hash="x", engines={"vllm": {"models_path": str(tmp_path / "real")},
+                                        "onnx": {"models_path": str(tmp_path / "link" / "onnx")}}).check()
+    with pytest.raises(SettingsError, match="name one engine_env_file"):
+        Settings(key_hash="x", engines={"ollama": {"engine_env_file": str(tmp_path / "real" / "env")},
+                                        "onnx": {"engine_env_file": str(tmp_path / "link" / "env")}}).check()
+    if sys.platform == "darwin" or os.name == "nt":  # names that ignore case, as these systems' volumes usually do
+        with pytest.raises(SettingsError, match="keep their models in one directory"):
+            Settings(key_hash="x", engines={"vllm": {"models_path": str(tmp_path / "Models")},
+                                            "onnx": {"models_path": str(tmp_path / "models")}}).check()
 
 
 def test_a_port_the_owner_wrote_outside_any_band_is_kept():
@@ -430,6 +452,46 @@ def test_a_carry_over_that_cannot_write_says_so_and_leaves_the_old_file(tmp_path
     assert old.read_bytes() == OLD_STATE and not (tmp_path / "agent.state.ollama.json").exists()
 
 
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="permission bits keep no one out here")
+def test_an_old_state_file_that_cannot_be_read_is_refused_in_plain_words(tmp_path):
+    old = tmp_path / "agent.state.json"
+    old.write_bytes(OLD_STATE)
+    old.chmod(0)
+    try:
+        with pytest.raises(SettingsError) as refused:
+            one_engine_app(old)
+    finally:
+        old.chmod(0o600)
+    said = str(refused.value)
+    assert str(old) in said and "could not be read" in said and "Let this agent's own user read it" in said
+    assert old.read_bytes() == OLD_STATE, "nothing is removed"
+
+
+def test_an_engine_whose_models_were_kept_elsewhere_is_refused_until_its_owner_names_where(tmp_path):
+    """An agent that installed its Ollama, made one of several: under engines:, its models would
+    move to <models_root>/ollama — pulled again, the old copies never deleted."""
+    (tmp_path / "agent.state.ollama.json").write_text('{"pinned_by_agent": ["chat:4b"], "fetched_by_agent": ["chat:4b"]}')
+    (tmp_path / "old-store").mkdir()
+
+    def agent(**ollama):
+        settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                            engines={"ollama": {"install_engines": True, **ollama}, "vllm": {}})
+        return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
+                          installer={"ollama": Keeper(), "vllm": None},
+                          engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm_engine()})
+
+    with pytest.raises(SettingsError, match="engines.ollama names no models_path") as refused:
+        agent()
+    assert str(tmp_path / "models" / "ollama") in str(refused.value) and "fetch every model again" in str(refused.value)
+    # Its owner names the store it had, or the new one to start afresh: either is taken.
+    assert agent(models_path=str(tmp_path / "old-store")).state.engines["ollama"].work.pinned_by_agent == {"chat:4b"}
+    agent(models_path=str(tmp_path / "models" / "ollama"))
+    # An engine with nothing recorded, or whose directory is there, starts as it is.
+    (tmp_path / "models" / "ollama").mkdir(parents=True)
+    agent()
+
+
 def two_engines_settings(tmp_path, **machine) -> Settings:
     return Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
                     engines={"ollama": {}, "vllm": {}}, **machine)
@@ -441,6 +503,8 @@ def test_settings_of_several_engines_never_guess_whose_the_old_state_file_is(tmp
     with pytest.raises(SettingsError, match="cannot be told") as refused:
         create_app(two_engines_settings(tmp_path), probes=LINUX, state_path=old)
     assert "agent.state.<engine>.json" in str(refused.value)
+    assert "where that file is there already, start this agent once with that engine alone" in str(refused.value)
+    assert "merges the two" in str(refused.value)
     assert old.read_bytes() == OLD_STATE and sorted(p.name for p in tmp_path.iterdir()) == ["agent.state.json"]
 
     # Its owner renames it to the engine it ran: carried, and nothing refused.

@@ -29,7 +29,7 @@ import os
 from pathlib import Path
 from typing import Optional, Sequence
 
-from .settings import SettingsError
+from .settings import OLLAMA_STORE, Settings, SettingsError
 
 log = logging.getLogger("gpm_agent")
 
@@ -48,7 +48,12 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
     except FileNotFoundError:
         return
     except OSError as exc:
-        raise SettingsError(f"{state_path} could not be read, to carry its pins into its engine's file: {exc}") from exc
+        raise SettingsError(
+            f"{state_path} — the pins and fetched models of this agent before it kept a file for each engine — "
+            f"could not be read ({exc.strerror or exc}), so they cannot be carried into its engine's file. Let this "
+            "agent's own user read it — or, if nothing in it is wanted, move it out of the way — then start the "
+            "agent again"
+        ) from exc
     for engine in ([into] if into is not None else list(engines)):
         new = path_for(state_path, engine)
         try:
@@ -56,7 +61,10 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
         except FileNotFoundError:
             continue
         except OSError as exc:
-            raise SettingsError(f"{new} could not be read: {exc}") from exc
+            raise SettingsError(
+                f"{new}, the state file of {engine}, could not be read ({exc.strerror or exc}): let this agent's own "
+                "user read it, then start the agent again"
+            ) from exc
         if held == old:
             # Carried already; the old file's removal was all that was left.
             _remove(state_path)
@@ -72,13 +80,45 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
         raise SettingsError(
             f"{state_path} holds what this agent pinned and fetched for the one engine it ran before, and these "
             f"settings name several ({', '.join(engines)}), so which engine it belongs to cannot be told. Rename it "
-            f"to {path_for(state_path, '<engine>').name} for the engine it ran — or start this agent once with that "
-            "engine alone (engine: <engine>), which carries it over — then start it again"
+            f"to {path_for(state_path, '<engine>').name} for the engine it ran — or, where that file is there already, "
+            "start this agent once with that engine alone (engine: <engine>), which carries the old file over and "
+            "merges the two — then start it again"
         )
     new = path_for(state_path, into)
     _write(new, old)
     _remove(state_path)
     log.info("carried %s into %s, the state file of %s", state_path.name, new.name, into)
+
+
+def refuse_a_moved_store(state_path: Path, settings: Settings) -> None:
+    """Settings that name their engines give an engine whose entry names no `models_path` a
+    directory of its own under the models root — which is not where an agent of one engine kept
+    its models (Ollama's own store, say, for an Ollama it installed). An engine whose state file
+    holds models it pinned or fetched, and whose directory so given is not there, kept them
+    somewhere else: started as it is, it would pull every model again and never delete the old
+    copies. Refused, saying so, until its owner names the directory under its name — the old one,
+    or the new one, to start afresh."""
+    if settings.engines is None:
+        return
+    for name in settings.engine_names():
+        if "models_path" in (settings.engines.get(name) or {}):
+            continue
+        given = settings.for_engine(name).models_path
+        if given == OLLAMA_STORE or Path(given).expanduser().exists():
+            continue  # Ollama's own store is where an agent of one engine kept them too
+        own = path_for(state_path, name)
+        try:
+            body = json.loads(own.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if isinstance(body, dict) and (body.get("pinned_by_agent") or body.get("fetched_by_agent")):
+            raise SettingsError(
+                f"engines.{name} names no models_path, so its models would be kept in {given} — which is not there, "
+                f"while {own.name} holds models this agent pinned or fetched for {name}, kept somewhere else. Started "
+                "so, it would fetch every model again and never delete the old copies. Write under "
+                f"engines.{name} the models_path it had (and its engine_url, and its engine_env_file if it had one) — "
+                f"or {given} itself, to start it afresh there — then start the agent again"
+            )
 
 
 def merged(held: bytes, old: bytes) -> bytes:
