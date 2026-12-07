@@ -114,12 +114,16 @@ an engine's install, a file the pool sends, whichever engine's — each waiting 
 finding the floor as it left it; the memory, with one reserve (D215); and the ports. A pull waits
 its turn; a tag the pool drops from the set meanwhile is not pulled when the turn comes. An install
 waits too, saying so (`working.step: waiting`, §2.3). A file the pool sends that cannot have the
-turn within two seconds is refused (`409 busy`), and sent again on a later pass. So that no stalled
-transfer holds the turn for ever, each ends as a failure once it has sent nothing for five minutes —
-a file from the hub, one the pool sends, an installer's own download (pip, fetching a locked set's
-wheels, gives up sooner on its own) — or, for Ollama's pull, which is
-quiet while it checks a large file's digest, fifteen; what arrived of a file from the hub is kept,
-and the next attempt resumes it.
+turn within two seconds is refused (`409 busy`), and sent again on a later pass. **An agent of one
+engine takes the turn for its pulls alone**, one at a time as ever: its install and a file the pool
+sends go beside them, as they always have. The turn keeps different engines off the disk at once,
+and such an agent has no other — holding its install behind its own models would only make a
+machine the pool rents bill longer before it serves, and a file sent meanwhile wait out the pool's
+retries. So that no stalled transfer holds a turn — or a half-written file — for ever, on any agent
+each ends as a failure once it has sent nothing for five minutes — a file from the hub, one the pool
+sends, an installer's own download (pip, fetching a locked set's wheels, gives up sooner on its own)
+— or, for Ollama's pull, which is quiet while it checks a large file's digest, fifteen; what arrived
+of a file from the hub is kept, and the next attempt resumes it.
 
 **Ports, from one table with a fixed band per engine.** Each engine has a hundred ports: Ollama
 11434–11533 (beginning at Ollama's own), vLLM 18000–18099, whisper.cpp 18100–18199, ONNX
@@ -1245,6 +1249,10 @@ its one engine stand side by side, as they always have: `disk`, `engine`, `allow
 said once — the system, memory, accelerators and capabilities, `cards_unread`, `machine_id`,
 `min_free_disk_bytes`, `allows.delete` — and each engine's under its name in `engines`: its
 `disk`, `engine`, `allows`, `engine_environment` and `engine_settings`, as protocol 1 says them.
+An engine whose facts cannot be read says so in its own section — `engine` as `{name, answers:
+false, detail}`, the reason also in `error`, `disk` null — and the others' stand as they are, so one
+engine's fault never takes the agent's answer, or the other engines, with it. An agent of one engine
+answers protocol 1 as it always has.
 
 **`machine_id`** (D273): a hash identifying the booted machine the agent runs on — the same for every
 agent on one machine, so the pool can tell which of its hosts share memory. It is sha256 of a fixed
@@ -1323,7 +1331,7 @@ silent override in either direction.
 
 | May, when the pool asks | Why it is bounded |
 |---|---|
-| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs, and none beside an engine's install or a file the pool sends; one that sends nothing for five minutes (Ollama's: fifteen) is stopped as a failure |
+| **Pull a tag** | Only a tag the supervisor names, which is only ever a variant in the pool's catalog for this host's capabilities. Never from a request. Refused if free disk would fall below a floor. One pull at a time on the machine, across every engine its agent runs — and, on an agent of several engines, none beside an engine's install or a file the pool sends; one that sends nothing for five minutes (Ollama's: fifteen) is stopped as a failure |
 | **Load, pin, or unload a model** | To make `residency` true, model by model (D272): a `pinned` model is loaded and pinned; an `on_demand` one is left to the engine |
 | **Unload one idle model when the pool asks** (D274) | Only a tag of the set the pool gave this host, only `on_demand` there, never one the agent or the machine's owner pinned, never one being pulled or loaded; on an engine that can unload one model alone. It frees memory and nothing else: no file is deleted, and the engine loads the model again on its next request |
 | **Report surplus models** | Models on disk that no pool configuration names are *listed*, with sizes and whether this agent fetched each (D289) |
@@ -1438,7 +1446,7 @@ The table below names each verb as protocol 1 does; in protocol 2 the engine's a
 |---|---|---|
 | `GET /facts` | — | §3 |
 | `PUT /models` | `{tags, residency, residency_of?, specs?}` — `residency_of`, by tag, a model's residency where it differs from `residency`, the host's (D272); each tag one of `tags`, each value `pinned` or `on_demand`, else `400 bad_residency`; `specs`, by tag, the declarations of `onnx` and `container` builds as data (D179): enumerations, bounded numbers, label strings, a port — and of `pytorch` builds (D216: `task`, `dtype`, `variant`, `weights` as a list of `{hub, revision, include, role}`, and `memory_bytes`, the memory the build needs loaded as a whole number of bytes — D215 (2), sent only where the pool knows it; and `memory_in_turns_bytes`, what it needs loaded in turns as its catalog entry states it — D290, a whole number of bytes, sent only where the entry states one, and refused for a task whose builds are never in turns; and `quantized`, `int8` for a build of GPM's own 8-bit linear layers — D292, sent only where the entry says it, and refused for a task of another library than diffusers, a precision other than `bfloat16` or `float16`, or with a `variant`; an agent of another engine is sent what it always was) — the **whole** desired state | Starts working toward it in the background, one pull at a time — deleting, in the same pass, each model it fetched itself that the state no longer names (§4, D289) — and answers at once with where each tag stands (on disk, loaded, pulling with bytes, last error, `fetched_by_agent`), free disk, the owner's floor, `deletes_what_it_fetched` (false where the owner set `allow_delete: false`, and for a container build), `deletes_after_s` (how long such a model is out of every set before it is deleted; 0 where its engine removes its own at once, `pytorch`), and the surplus, each with `fetched_by_agent`, while it waits out that time `delete_in_s`, and, where its automatic deletion failed, `delete_error`. `fetched_by_agent` is left out for an engine that keeps no record (a container build). A tag that failed is left alone for a minute, not retried every pass |
-| `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands. Refused `409 busy` while a pull or an install has the machine's disk past two seconds, and `408 upload_stalled` once nothing of the file has come for five minutes (§2.1) |
+| `PUT /model-file` | The file's bytes; one header, `X-GPM-SHA256` (D182) | Writes it under the models directory as `upload/<sha256>`, kept only if the hash matches and the disk floor holds; answers where it stands. On an agent of several engines, refused `409 busy` while a pull or an install has the machine's disk past two seconds; on any agent, `408 upload_stalled` once nothing of the file has come for five minutes (§2.1) |
 | `DELETE /models` | `{tag}` | §4's deletion by an operator, inside its bounds |
 | `POST /models/unload` | `{tag}` and nothing else (D274) | Unloads that model from memory now, if it is loaded, and answers `{tag, unloaded, freed_bytes}` — `unloaded: false` where it was not loaded — and, from an Ollama agent, `freed_from`: `footprint` where `freed_bytes` is the runner's physical footprint on a Mac, `disk` where any server's copy was counted at the model's size on disk, Ollama's figure being under half of it, else `engine`, Ollama's own figure (D288, as in §3). Nothing is deleted. Refused: `400 bad_tag`; `404 not_in_set` (not a tag the pool gave this host); `409 model_pinned` (pinned by the pool's residency, by the agent, or by the machine's owner — an Ollama model kept for ever); `409 model_busy` (being pulled, the agent loading a model now, or — for the `pytorch` server — serving a request); `409 cannot_unload_alone`, with the engine's reason, for an engine that cannot unload one model alone; `502 engine_refused`. The supervisor asks it only for D273's room. Per engine: Ollama — a request with `keep_alive: 0` and no prompt, on every server of the machine (§2.4), which Ollama carries out once the model's running requests end; what each server's copy frees is counted as §3 counts it — on a Mac its runner's physical footprint, read before the model is let go and only where one server holds it, else its `/api/ps` figure; elsewhere that figure, or the model's size on disk by `/api/tags` where the figure is under half of it (`/api/tags` asked of the first server, at most 3 s; where it does not answer, Ollama's figures alone); `pytorch` — its server's `/v1/unload`; whisper.cpp — refused, one model is held for the life of the process; ONNX — refused, the server holds the whole set and would be restarted without it; vLLM and a container — refused, the model is the process |
 | `POST /heartbeat` | — | Touches the dead-man timer's file on a host the pool created (D63). No body, and no other bound: it can only *postpone* a shutdown the pool could equally cause by going silent. A machine nobody rented carries no timer, and the verb says so |
