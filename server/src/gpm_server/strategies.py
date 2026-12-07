@@ -478,6 +478,19 @@ def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
     return f"this machine says neither its driver nor the CUDA it runs, and CUDA {least} is required"
 
 
+def accelerator_refusal(offer: Offer, allowed: Sequence[str]) -> Optional[str]:
+    """Why this machine's cards are not of a platform the engine's image runs on (D298, D2gg), or
+    None: another maker's card runs none of its libraries, and one whose maker the provider does
+    not say is not guessed. The same words wherever it is refused — in a search's hard filters,
+    and again where a machine's image is chosen."""
+    said = ", ".join(allowed) or "none"
+    if offer.accelerator is None:
+        return f"accelerator: this machine does not say who made its cards, and {said} is required"
+    if offer.accelerator not in allowed:
+        return f"accelerator: {offer.accelerator}, not {said}, which the engine runs on"
+    return None
+
+
 def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0) -> list[str]:
     """Hard filters. **Never relaxed unattended** — an empty result means stay paused."""
     # Each reason is "<filter>: <what happened>". The filter name is stable, so the console
@@ -533,15 +546,9 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
                 f"driver: this machine does not say, and {policy.min_driver_version} is required"
             )
     if policy.accelerators is not None:
-        # The platform the engine's libraries are built for (D298): another maker's card runs none
-        # of them, and one whose maker the provider does not say is not guessed.
-        allowed = ", ".join(policy.accelerators) or "none"
-        if offer.accelerator is None:
-            reasons.append(
-                f"accelerator: this machine does not say who made its cards, and {allowed} is required"
-            )
-        elif offer.accelerator not in policy.accelerators:
-            reasons.append(f"accelerator: {offer.accelerator}, not {allowed}, which the engine runs on")
+        refused = accelerator_refusal(offer, policy.accelerators)
+        if refused:
+            reasons.append(refused)
     if policy.min_cuda_version is not None:
         refused = _cuda_refusal(offer, policy.min_cuda_version)
         if refused:

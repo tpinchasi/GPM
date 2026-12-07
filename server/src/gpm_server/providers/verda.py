@@ -411,6 +411,8 @@ class VerdaProvider:
         kinds = [spot for spot, wanted in ((True, query.interruptible), (False, query.on_demand)) if wanted]
         if not kinds:
             return []
+        if query.accelerators is not None and not query.accelerators:
+            return []  # no cards' platform is allowed (D2gg): nothing could pass, so nothing is asked
         # Prices in dollars only: a row in another currency read as dollars would loosen every cap.
         types = {str(t.get("instance_type")): t for t in await self._instance_types()
                  if t.get("instance_type") and str(t.get("currency") or "usd").lower() == "usd"}
@@ -445,6 +447,12 @@ class VerdaProvider:
         machine = f"{location}:{type_name}"
         if machine in query.avoid_machines:
             return None
+        # The instance type's `manufacturer` — its cards' maker on a type with cards; a CPU type,
+        # whose maker is its processor's, never reaches here. Another maker's than the search asks
+        # for, or one the catalog does not say, is not offered: the pool would refuse it (D2gg).
+        accelerator = accelerator_of(row.get("manufacturer"))
+        if query.accelerators is not None and accelerator not in query.accelerators:
+            return None
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)
         all_in = price + storage
@@ -466,9 +474,7 @@ class VerdaProvider:
             storage_per_gb_hourly=per_gb_hourly,
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
-            # The instance type's `manufacturer` — its cards' maker on a type with cards; a CPU
-            # type, whose maker is its processor's, never reaches here.
-            accelerator=accelerator_of(row.get("manufacturer")),
+            accelerator=accelerator,
             driver_version=None,
             reliability=self.assumed_reliability,
             # The provider's own data centers: read as verified, an interpretation said to be assumed.

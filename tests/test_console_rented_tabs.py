@@ -194,6 +194,63 @@ def test_each_providers_search_quota_is_named_above_the_market(tmp_path):
 
 
 @pytest.mark.timeout(180)
+def test_the_market_says_the_cards_platform_asked_for_and_why_nothing_is_searched(tmp_path):
+    """D2gg: a search asks for cards of the maker the engine's image runs on, and the screen says
+    it beside what was rejected for it. Where the operator's own list leaves no platform, no
+    provider is asked — opening the tab says why, in place of offers."""
+    from gpm_server.providers import default_offer
+
+    config_path = tmp_path / "pool.yaml"
+    config_path.write_text(POOL_YAML + f"\nrequest_log: {tmp_path / 'gpm.sqlite3'}\n")
+    loop = BackgroundLoop()
+    database = Database(tmp_path / "gpm.sqlite3")
+    supervisor = Supervisor(load_config(config_path), database, config_path=str(config_path))
+    provider = supervisor.fleet.provider
+    provider.offers = [default_offer("amd", "m-amd", accelerator="rocm"),
+                       default_offer("unsaid", "m-unsaid", accelerator=None), default_offer("nvidia", "m-nvidia")]
+    server = ServerHandle(create_control_app(supervisor, supervisor.config), loop)
+    screen = "document.getElementById('screen').textContent"
+    try:
+        with open_page(f"{server.base_url}/ui/#rented/finding") as page:
+            page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+            page.js(HELPERS)
+            page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                    "document.getElementById('key-form').requestSubmit(); true")
+            page.until("__headings().includes('Live market — the real offer pipeline, read-only')", within=30, what="Finding")
+            page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Search the market').click(); true")
+            page.until(f"{screen}.includes(' pass · ')", within=30, what="the search's offers")
+            text = page.js(screen)
+            assert "1 pass · 2 rejected" in text
+            assert "The provider was asked for only:" in text and "cuda cards only" in text
+            assert "Only cuda cards are searched for: the platform its engine's image runs on." in text
+            rejected = page.js("[...document.querySelectorAll('#screen td')].map((td) => td.textContent)")
+            assert "accelerator" in rejected, "the reason both were rejected for, by its name"
+
+            # The operator's own list and the engine's share no platform: nothing could pass.
+            supervisor.config.rented.offer_policy.accelerators = ["rocm"]
+            asked_before = len(provider.queries)
+            page.js("location.hash = '#rented/scaling'; true")
+            page.until("__headings().includes('How capacity is decided')", within=30, what="Scaling")
+            page.js("location.reload(); true")
+            page.until("(document.getElementById('key-dialog') || {}).open === false && !!document.querySelector('#screen h1')",
+                       within=30, what="the console again")
+            page.js("location.hash = '#rented/finding'; true")
+            page.until(f"{screen}.includes('No provider was asked: no offer could pass this search.')",
+                       within=30, what="the reason nothing is searched")
+            assert ("machines rented for ollama run on cuda, `offer_policy.accelerators` allows rocm"
+                    in page.js(screen))
+            # Pressing Search asks no provider either: the answer is the reason again.
+            page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Search the market').click(); true")
+            page.until(f"{screen}.includes('no provider asked')", within=30, what="the press's answer")
+            assert "No provider was asked: no offer could pass this search." in page.js(screen)
+            assert len(provider.queries) == asked_before, "and no provider was asked"
+    finally:
+        server.stop()
+        loop.stop()
+        database.close()
+
+
+@pytest.mark.timeout(180)
 def test_a_page_from_an_older_release_reloads_itself_unless_the_operator_is_busy(served, monkeypatch):
     """D122: a forgotten tab must not keep running an older release's code after a deploy."""
     from gpm_server.supervisor import control

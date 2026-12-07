@@ -26,12 +26,16 @@ from gpm_agent import volume as model_volume
 from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..config import (
+    PLATFORM_CAPABILITIES,
     TEXT_TO_VIDEO,
     BiddingConfig,
     OfferPolicy,
     PoolConfig,
     RentedConfig,
     TransportConfig,
+    engine_accelerators,
+    rented_accelerators_of,
+    rented_capabilities_of,
 )
 from ..deadman import heartbeat_command, onstart_script
 from ..directory import (
@@ -71,6 +75,7 @@ from ..strategies import (
     HostView,
     LeaseView,
     Load,
+    accelerator_refusal,
     all_in_ceiling,
     decide_eviction,
     decide_ramp,
@@ -217,6 +222,12 @@ class RentedHost:
     #: prepared and restarted as what it is. Empty for a row from before this was recorded.
     engine: str = ""
     engine_port: int = 0
+    #: The accelerator platform this machine was rented as (D2gg) — the one its offer said its
+    #: cards run — fixed when it was bought: what its builds are resolved against, beside
+    #: `rented.capabilities`' own labels. Empty on a host rented before this was recorded, whose
+    #: builds stay resolved against `rented.capabilities` as typed, as they were when its disk and
+    #: card were sized — a release never changes the builds of a machine already paid for.
+    platform: str = ""
     agent_detail: Optional[str] = None
 
     @property
@@ -462,6 +473,11 @@ def describe_query(query: OfferQuery) -> list[str]:
         said.append(f"≤ {query.max_gpus} card{'s' if query.max_gpus > 1 else ''}")
     if query.whole_cards:
         said.append("whole cards, no slice")
+    if query.accelerators is not None:
+        # The cards' platform the machine's engine runs on (D2gg): asked of the provider, and
+        # checked again on every offer it returns.
+        said.append(f"{', '.join(query.accelerators)} cards only" if query.accelerators
+                    else "cards of no platform: none the engine and its builds run on is allowed")
     if query.min_cuda_version is not None:
         said.append(f"CUDA ≥ {query.min_cuda_version}")
     if query.min_compute_capability is not None:
@@ -1506,7 +1522,8 @@ class Fleet:
         The first capacity profile the offer matches decides; with none, the rented default,
         which is per card like a profile that names the card (D88, D107).
         """
-        capabilities = set(self.rented.capabilities)
+        # A machine's platform is its offer's (D2gg), never one typed in `rented.capabilities`.
+        capabilities = set(self.capabilities_for(accelerator=offer.accelerator))
         for profile in self.config.capacity_profiles:
             match = profile.match
             if match.hardware is not None and match.hardware.strip().lower() != offer.hardware.strip().lower():
@@ -1572,6 +1589,77 @@ class Fleet:
         """The engine this machine was rented to run, whatever the pool buys now."""
         return self._engine_named(host.engine or self.config.rented_engine())
 
+    def accelerators_of(self, engine: Optional[str] = None) -> tuple[str, ...]:
+        """The accelerator platforms a machine rented for this engine may be (D2gg), the first the
+        one a search is for: what the engine says its rented image runs on — `cuda` for one that
+        says none — held to the platforms `rented.capabilities` names where it names any.
+        `rented.engine`'s where none is said."""
+        return rented_accelerators_of(self._engine_named(engine or self.config.rented_engine()),
+                                      self.rented.capabilities)
+
+    def capabilities_for(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
+        """What a rented machine's builds are resolved against (D2gg): `rented.capabilities`' own
+        labels and the machine's platform — its offer's (`accelerator`), or, before there is an
+        offer, the one a machine of this engine is searched for on. Never a platform typed in
+        `rented.capabilities`: no machine is made one by that list."""
+        platform = accelerator or next(iter(self.accelerators_of(engine)), None)
+        return rented_capabilities_of(self.rented.capabilities, platform)
+
+    def capabilities_of(self, host: "RentedHost") -> frozenset[str]:
+        """What this machine has (D2gg): `rented.capabilities`' own labels and the platform it was
+        rented as — the one its offer said its cards run, fixed at the rent. A machine rented
+        before that was recorded keeps `rented.capabilities` exactly as typed, which is what its
+        builds were chosen and its disk sized by: a host alive across the upgrade is not handed
+        another build."""
+        if not host.platform:
+            return frozenset(self.rented.capabilities)
+        return rented_capabilities_of(self.rented.capabilities, host.platform)
+
+    def accelerators_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                         base: Optional[OfferPolicy] = None) -> list[str]:
+        """The one platform a machine holding these builds is searched for (D2gg), as the list an
+        offer's cards are checked against: the first its engine's machines may be
+        (`accelerators_of`) — the one its builds, disk and card were chosen for
+        (`capabilities_for`) — where the operator's own list allows it. That list narrows, never
+        widens, and never picks another platform: `rented.capabilities` is where one is named.
+        Empty where the list leaves it out, or where a build chosen for the machine requires
+        another platform: nothing passes, and no market is asked (`no_platform_refusal`).
+        One platform, never two: a machine's builds are chosen before its offer (D111), and for one."""
+        base = base or self.rented.policy_in_force
+        allowed = [a for a in self.accelerators_of(self.engine_name_for(builds))[:1]
+                   if base.accelerators is None or a in base.accelerators]
+        required = {c for v in self._chosen_variants(models, builds).values()
+                    for c in v.requires if c in PLATFORM_CAPABILITIES}
+        return allowed if required <= set(allowed) else []
+
+    def no_platform_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                            base: Optional[OfferPolicy] = None) -> Optional[str]:
+        """Why no machine is searched for to hold these builds, where no accelerator platform is
+        left to search for (D2gg) — or None. Said before any market is asked: a search no offer
+        could pass costs a provider's quota, and on some its price by the row, for nothing."""
+        if self.accelerators_for(models, builds, base):
+            return None
+        base = base or self.rented.policy_in_force
+        engine = self.engine_name_for(builds)
+        runs_on = engine_accelerators(self._engine_named(engine))
+        said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
+        held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
+        if held and self.accelerators_of(engine) != runs_on:
+            # Said only where it leaves a platform of the engine's out.
+            said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
+        searched = self.accelerators_of(engine)[:1]
+        if searched and len(runs_on) > 1:
+            # An engine of more than one platform: its machines are searched for on the first.
+            said.append(f"one is searched for on {searched[0]}")
+        if base.accelerators is not None:
+            said.append(f"`offer_policy.accelerators` allows {', '.join(base.accelerators) or 'none'}")
+        required = sorted({c for v in self._chosen_variants(models, builds).values()
+                           for c in v.requires if c in PLATFORM_CAPABILITIES})
+        if required:
+            said.append(f"a build of {', '.join(models)} requires {', '.join(required)}")
+        return (f"no machine is searched for: {', '.join(said)} — no accelerator platform is left to search "
+                "for, and nothing is rented until they agree")
+
     def port_of(self, host: "RentedHost") -> int:
         return host.engine_port or self.engine_port
 
@@ -1605,10 +1693,10 @@ class Fleet:
         builds name (D211), or `rented.engine`."""
         from ..catalog import variants_for_host
 
-        variants = variants_for_host(
-            list(models), self.config.catalog, frozenset(self.rented.capabilities),
-            engine or self.engine_name_for(builds),
-        )
+        runs = engine or self.engine_name_for(builds)
+        # As on the machine the search is for (D2gg): of the platform its engine's machines are
+        # searched for on, never one typed in `rented.capabilities`.
+        variants = variants_for_host(list(models), self.config.catalog, self.capabilities_for(runs), runs)
         chosen = {model: group[0].tag for model, group in variants.items() if group}
         chosen.update({model: tag for model, tag in (builds or {}).items() if model in chosen or model in models})
         return chosen
@@ -1748,13 +1836,12 @@ class Fleet:
                     raised[key] = floor
             elif said is None or driver_below(said, floor) is True:
                 raised[key] = floor
-        # The accelerator platforms the engine runs on (D298), where its class says them: the
-        # operator's list narrowed to those, never widened. Unset for an engine that says none.
-        runs_on = getattr(self._engine_named(self.engine_name_for(builds)), "accelerators", None)
-        if runs_on:
-            narrowed = [a for a in runs_on if base.accelerators is None or a in base.accelerators]
-            if base.accelerators is None or narrowed != list(base.accelerators):
-                raised["accelerators"] = narrowed
+        # The one accelerator platform the machine's engine and builds run on (D298, D2gg) — for
+        # every engine, whichever image the machine would start from: the operator's list narrowed
+        # to it, never widened, and never left unset.
+        searched = self.accelerators_for(models, builds, base)
+        if base.accelerators is None or searched != list(base.accelerators):
+            raised["accelerators"] = searched
         return base.model_copy(update=raised) if raised else base
 
     @property
@@ -1964,6 +2051,13 @@ class Fleet:
         needs an image with its audio extra, known before the bid as the driver floor is.
         """
         engine = self.engine_name_for(builds)
+        # Whichever way its image is chosen below — a container build's own, the pool's only one,
+        # a listed one, a followed line's — the machine's cards are of a platform its engine's
+        # image runs on (D2gg). The search refused every other already; this holds it here too,
+        # where the image is chosen, so no path to an image goes round it.
+        wrong_maker = accelerator_refusal(offer, self.accelerators_of(engine))
+        if wrong_maker is not None:
+            return None, wrong_maker
         container = self.container_build_for(builds) if builds else None
         if container is not None:
             # A container profile's build is its image (D183), whatever `rented.engine` is (D211).
@@ -2560,18 +2654,26 @@ class Fleet:
         unsized = (self.unsized_refusal(self.models_for_new_host(), self.builds_for_new_host(),
                                         self.cards_per_copy_for_new_host)
                    if decision.rent and refusal is None else None)
+        # Nor is one no accelerator platform is left to search for (D2gg).
+        no_platform = (self.no_platform_refusal(self.models_for_new_host(), self.builds_for_new_host())
+                       if decision.rent and refusal is None and unsized is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
-            "would_rent": bool(decision.rent and refusal is None and unsized is None),
+            "would_rent": bool(decision.rent and refusal is None and unsized is None and no_platform is None),
             "reasons": decision.reasons,
         }
         if refusal:
             step["refused_by_caps"] = refusal
         if unsized:
             step["cannot_size"] = unsized
-        if decision.rent and refusal is None and unsized is None and lease is not None:
+        if no_platform:
+            step["no_platform"] = no_platform
+        if decision.rent and refusal is None and unsized is None and no_platform is None and lease is not None:
             policy = self.next_host_policy()
+            # The cards' platform the search is for (D2gg): every offer of another, or that does
+            # not say, is among the rejected below, in the same words a rental refuses it with.
+            step["accelerators"] = list(policy.accelerators or [])
             offers = await self._offers(policy)
             ranked, rejected = rank_offers(
                 offers, self._policy_with_avoided(policy), self.rented.bidding,
@@ -2647,6 +2749,10 @@ class Fleet:
             if unknown:
                 raise ValueError(f"not a provider this pool searches now: {', '.join(unknown)}")
         chosen = list(connections) if connections is not None else searchable
+        # No accelerator platform left to search for (D2gg): no offer could pass, so no market is
+        # asked — as a rental would not ask it — and the reason is said in place of offers.
+        no_platform = self.no_platform_refusal(next_models, next_builds, typed)
+        search = search and no_platform is None
         offers = await self._offers(policy, kinds, connections=chosen) if search else []
         ranked, rejected = rank_offers(
             offers, self._policy_with_avoided(policy), bid_config, hours,
@@ -2738,6 +2844,7 @@ class Fleet:
                 "why_not": None if asked else (
                     "turned off" if not settings.enabled
                     else "not running — it needs a credential, or a change to it could not be applied" if name not in self.providers
+                    else "not asked: no offer could pass" if no_platform
                     else "no search yet" if not search else "not chosen for this search"),
                 "error": state.error if asked and state is not None and state.error else None,
                 "seen": len(mine),
@@ -2747,6 +2854,9 @@ class Fleet:
             }
         return {
             "searched": search,
+            # Why no market was asked, where no accelerator platform is left to search for (D2gg):
+            # the next machine's engine, the operator's list and its builds do not agree on one.
+            "no_platform": no_platform,
             # What this search, and the day's others, have used of the provider's quota (D121).
             "search_quota": self.search_quota(),
             "seen": len(offers),
@@ -2777,10 +2887,13 @@ class Fleet:
                 "models": list(next_models),
                 "builds": self.builds_of(next_models, next_builds),
                 "needs": needs.as_dict(),
+                # The cards' platform beside them (D2gg): the one its engine's image runs on, which
+                # the operator's own list — None where there is none — only narrows.
                 "searched": {"min_gpu_memory_gb": policy.min_gpu_memory_gb, "min_disk_gb": policy.min_disk_gb,
-                             "gpus_multiple_of": policy.gpus_multiple_of},
+                             "gpus_multiple_of": policy.gpus_multiple_of,
+                             "accelerators": list(policy.accelerators or [])},
                 "typed": {"min_gpu_memory_gb": typed.min_gpu_memory_gb, "min_disk_gb": typed.min_disk_gb,
-                          "gpus_multiple_of": typed.gpus_multiple_of},
+                          "gpus_multiple_of": typed.gpus_multiple_of, "accelerators": typed.accelerators},
             },
             "policy": {
                 "max_all_in_hourly": policy.max_all_in_hourly,
@@ -3431,7 +3544,8 @@ class Fleet:
         variants = variants_for_host(
             self.models_of(host) if host is not None else self.rented_models,
             self.config.catalog,
-            frozenset(self.rented.capabilities),
+            # A machine's own platform (D2gg); before there is one, the one it is searched for on.
+            self.capabilities_of(host) if host is not None else self.capabilities_for(),
             self.engine_of(host).name if host is not None else self.config.rented_engine(),
         )
         return frozenset(group[0].tag for group in variants.values() if group)
@@ -3553,6 +3667,7 @@ class Fleet:
             "launch_workers": host.launch_workers,
             "engine": host.engine,
             "engine_port": host.engine_port,
+            "platform": host.platform,
             # What it was bought to hold. Left out once, so a restarted supervisor read every
             # host bought for one model as holding the whole rented set.
             "models": list(host.models),
@@ -3690,6 +3805,7 @@ class Fleet:
                 engine_seen_at=ref.get("engine_seen_at"),
                 engine=str(ref.get("engine") or ""),
                 engine_port=int(ref.get("engine_port") or 0),
+                platform=str(ref.get("platform") or ""),
             )
             if host.idle_since is not None:
                 # Paused for idleness: load, not the lease, brings it back.
@@ -4947,6 +5063,12 @@ class Fleet:
             self.last_refusal = unsized
             reasons.append(unsized)
             return None
+        no_platform = self.no_platform_refusal(for_this_host, builds)
+        if no_platform is not None:
+            # Stay paused, before any market is asked (D2gg): no offer's cards could pass.
+            self.last_refusal = no_platform
+            reasons.append(no_platform)
+            return None
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
             policy = policy.model_copy(
@@ -5259,6 +5381,8 @@ class Fleet:
                 disk_gb=policy.min_disk_gb,
                 engine=self.engine_name_for(builds),
                 engine_port=self.port_for(builds),
+                # Its offer's, which the search and the image choice held to its engine's (D2gg).
+                platform=offer.accelerator or "",
                 image=image,
             )
             if instance.volume_id is not None and spec is not None and instance_spec.volume is not None:
@@ -6113,6 +6237,10 @@ class Fleet:
             min_compute_capability=policy.min_compute_capability,
             min_cuda_version=policy.min_cuda_version,
             min_ram_gb=policy.min_ram_gb,
+            # The cards' platform (D2gg): a provider may leave the others out at the source — one
+            # that bills a search by the row is not paid for rows the pool refuses — and the pool
+            # checks it again on every offer returned, a provider that ignores it included.
+            accelerators=tuple(policy.accelerators) if policy.accelerators is not None else None,
         )
 
     # --- the provider's daily search quota (D121) ---

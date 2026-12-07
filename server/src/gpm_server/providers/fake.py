@@ -131,6 +131,12 @@ class FakeProvider:
         self.home_account = "home"
         self.credential: Optional[str] = None
         self.credentials_handed: list[Optional[str]] = []
+        #: Scripted: the market leaves out, at the source, offers whose cards are not of a platform
+        #: the search asks for (`OfferQuery.accelerators`, D2gg) — as a provider that filters by
+        #: card maker does. Off: every maker's offers are returned, and the pool refuses them.
+        self.filters_by_maker = False
+        #: Every query a search was asked with, for a test to read what the pool asked for.
+        self.queries: list[OfferQuery] = []
         #: Scripted: the next instance comes up without the start-up material it was given.
         self.drop_startup_material = False
         #: Hand the same engines out again rather than running out of them, for a long run.
@@ -251,6 +257,7 @@ class FakeProvider:
 
     async def search_offers(self, query: OfferQuery) -> list[Offer]:
         self._guard("search_offers")
+        self.queries.append(query)
         found = [
             offer
             for offer in self.offers
@@ -267,6 +274,9 @@ class FakeProvider:
             and offer.machine_id not in query.avoid_machines
             and (query.max_gpus is None or offer.gpus <= query.max_gpus)
             and (offer.ram_gb is None or offer.ram_gb >= query.min_ram_gb)
+            # Only where a test says this market filters by card maker (D2gg): by default every
+            # maker's offers come back, so the pool's own refusal of them is what a test sees.
+            and (not self.filters_by_maker or query.accelerators is None or offer.accelerator in query.accelerators)
             # Two listings, as on a real marketplace: a query gets only the ones it asked for.
             and (query.interruptible if offer.interruptible else query.on_demand)
         ]

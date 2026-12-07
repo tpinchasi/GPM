@@ -250,6 +250,22 @@ the offer carries it in `assumed` (D138): the market marks it (download speed as
 rental's event names what was assumed. RunPod's are `assumed_download_mbps` (1000) and
 `assumed_reliability` (0.99); *verified* there means its Secure Cloud.
 
+**Who made an offer's cards is never assumed** (D298, D2gg). Every offer says the platform its
+cards run (`Offer.accelerator`: `cuda` for NVIDIA's, `rocm` for AMD's) from the maker its provider
+names — RunPod's catalog row's `manufacturer`, Verda's instance type's `manufacturer`, Vast's
+`gpu_arch` — never from a card's name; where the provider names none, the offer says none. Every
+search for a machine to rent names the one platform its engine's image runs on (supervisor §6.1),
+so an offer of another maker's cards, or of no maker said, is refused whatever the engine. The
+search asks the provider too (`OfferQuery.accelerators`, D123's rule): Vast's search is asked for
+those makers by `gpu_arch`, so rows the pool would refuse are not returned against its quota;
+RunPod's and Verda's plug-ins leave out types of another maker and types of none said; an empty
+list asks no provider anything. The pool checks every offer returned again, and the host rented is
+of the platform its offer said. What the source filter costs: an offer left out by the provider is
+never counted among the rejected, so a row that did not say its maker — or spelled it as the
+condition does not — is passed over unseen rather than refused in words (for Vast, unverified
+beyond the rows of one search: decisions, Unverified assumptions). A provider plug-in whose offers
+say no `accelerator` rents nothing for any engine until they do.
+
 **A download speed is the one measured** (D208). An advertised speed has been twenty-five times the
 truth, so each rental's download is measured and recorded (`download_measured`), and an offer is
 judged by that machine's median measured speed where there is one and the provider's identifier
@@ -333,6 +349,10 @@ of the decision log.
   - **"Would rent"** marks the row the §6 rule picks, across connections.
   - **Rent** on a row rents that offer from that connection.
 - **Rejections by reason**, with a column per connection.
+- **What the providers were asked for only** names the cards' platform (*cuda cards only*, D2gg);
+  an offer of another maker's cards a provider returned anyway is counted under `accelerator`.
+  Where no platform is left to search for — the operator's `accelerators` and the engine's share
+  none — no provider is asked, searched or not, and the reason stands in place of the offers.
 - **The offer policy stays one, pool-wide**, and is edited beside the market as now.
 
 ### 7.3 Elsewhere
@@ -451,7 +471,8 @@ hosted` host and catalog builds.
   (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
   run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's
   `manufacturer`, Verda's instance type's `manufacturer`, Vast's `gpu_arch`; the fake provider's
-  offers say `cuda` — and an offer that says no maker is refused for these builds. **Vast** reports each machine's driver, which the pool judges, and
+  offers say `cuda` — and an offer that says no maker is refused, for these builds as for every
+  engine's (§6, D2gg). **Vast** reports each machine's driver, which the pool judges, and
   its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
   `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
   (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at

@@ -123,7 +123,7 @@ def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fle
     assert reject_reasons(card("any"), fleet.next_host_policy(other))[0].startswith("accelerator: cuda, not none")
 
 
-def test_another_engines_search_is_left_as_it_was(make_fleet):
+def test_another_engines_search_takes_none_of_the_one_card_floors(make_fleet):
     cfg = PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
         "auth": {"app_keys": ["gpma_t"]}, "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
@@ -132,8 +132,12 @@ def test_another_engines_search_is_left_as_it_was(make_fleet):
     })
     policy = make_fleet(cfg, []).next_host_policy()
     assert (policy.max_gpus, policy.min_cuda_version, policy.min_compute_capability, policy.min_ram_gb,
-            policy.accelerators, policy.whole_cards) == (None, None, None, 0, None, False)
-    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [], "another engine's search is unchanged"
+            policy.whole_cards) == (None, None, None, 0, False)
+    # The cards' maker is every engine's (D2gg): its image is NVIDIA's, so another's card is refused
+    # for it too — this once passed, and the machine billed for an engine that could not use it.
+    assert policy.accelerators == ["cuda"]
+    assert reject_reasons(card("amd", accelerator="rocm"), policy) == [
+        "accelerator: rocm, not cuda, which the engine runs on"]
 
 
 @pytest.mark.parametrize(("offer", "filter_name"), [

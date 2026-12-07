@@ -40,6 +40,7 @@ from .base import (
     ProviderUnavailable,
     SelfTerminateRequest,
     accelerator_of,
+    makers_of,
     redacted,
 )
 
@@ -296,6 +297,10 @@ class VastProvider:
 
     async def search_offers(self, query: OfferQuery) -> list[Offer]:
         found: list[Offer] = []
+        if query.accelerators is not None and not makers_of(query.accelerators):
+            # No card maker's platform is allowed (D2gg): nothing could pass, so nothing is asked —
+            # every row returned would be spent from the day's quota for the pool to refuse.
+            return found
         if query.interruptible:
             raw = await self._listing("bid", query)
             on_demand = await self._on_demand_prices(raw)
@@ -357,6 +362,11 @@ class VastProvider:
             body["compute_cap"] = {"gte": _capability_number(query.min_compute_capability)}
         if query.min_ram_gb:
             body["cpu_ram"] = {"gte": query.min_ram_gb * 1024}
+        if query.accelerators is not None:
+            # Only the makers whose cards run the platforms asked for (D2gg), by the offer's own
+            # `gpu_arch` — the field `Offer.accelerator` is read from, so a row left out here is
+            # one the pool would refuse: another maker's, or one that says none.
+            body["gpu_arch"] = {"in": makers_of(query.accelerators)}
         # Not `min_cuda_version`: each offer says its driver, which the pool judges (D298), and the
         # provider's own CUDA figure, read from that driver, is not asked to agree with it.
         avoided = [int(m) for m in query.avoid_machines if str(m).isdigit()]

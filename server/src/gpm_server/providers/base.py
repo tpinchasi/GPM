@@ -11,7 +11,7 @@ A provider states what it can do; the pool adapts rather than assumes.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, ClassVar, Optional, Protocol, runtime_checkable
+from typing import Any, ClassVar, Iterable, Optional, Protocol, runtime_checkable
 
 
 class ProviderError(Exception):
@@ -74,6 +74,13 @@ ACCELERATOR_OF_MAKER = {"nvidia": "cuda", "amd": "rocm"}
 def accelerator_of(maker: Any) -> Optional[str]:
     """The accelerator platform of a card maker's name ("NVIDIA", "amd"), or None for one unknown."""
     return ACCELERATOR_OF_MAKER.get(str(maker or "").strip().lower())
+
+
+def makers_of(accelerators: Iterable[str]) -> list[str]:
+    """The card makers whose cards run these platforms, as `ACCELERATOR_OF_MAKER` names them
+    (lower case) — what a provider whose search filters by maker is asked for (D2gg)."""
+    wanted = set(accelerators)
+    return [maker for maker, platform in ACCELERATOR_OF_MAKER.items() if platform in wanted]
 
 
 #: Fields of a provider's answer that are credentials, by name. Anything the pool writes down
@@ -203,7 +210,9 @@ class Offer:
     download_basis: str = ""
     #: The accelerator platform its cards run (D298), in the words of the agent's facts and the
     #: catalog's platforms: `cuda` for NVIDIA's, `rocm` for AMD's (`accelerator_of`). None where the
-    #: provider does not say who made them: refused wherever the pool asks for a platform.
+    #: provider does not say who made them: refused wherever the pool asks for a platform — every
+    #: search for a machine to rent (D2gg). It is also the platform of the host rented from it:
+    #: what its builds are resolved against, kept with the host's record.
     accelerator: Optional[str] = None
     #: Its card is a slice of a physical card (NVIDIA's Multi-Instance GPU), where the provider names
     #: it so (D298): memory and compute fenced off on a card the machine's tools may still show
@@ -470,6 +479,13 @@ class OfferQuery:
     #: its offers to it and says so in each offer's `ram_gb`; one that reports each machine's leaves
     #: out those below it. An offer that says no memory is refused where this is set.
     min_ram_gb: float = 0.0
+    #: The accelerator platforms a machine's cards may run (D2gg), as `Offer.accelerator` says them
+    #: (`cuda`, `rocm`): a provider that knows who made each offer's cards leaves out another
+    #: maker's, and those whose maker it does not know — the pool refuses both. One whose search
+    #: filters by maker asks for these alone (`makers_of`), so rows the pool would only refuse are
+    #: never returned against a quota. None: not asked — the search for a machine already held.
+    #: Empty: no platform is allowed, and nothing can pass.
+    accelerators: Optional[tuple[str, ...]] = None
 
 
 @runtime_checkable

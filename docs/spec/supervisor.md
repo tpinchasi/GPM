@@ -431,7 +431,8 @@ model set. **Parked hosts are tried first** (§8).
 
 1. **Hard filters** — memory, memory-bandwidth band, provider verification, reliability,
    download speed, disk, excluded hardware, per-gigabyte download-price ceiling, all-in hourly
-   ceiling, "the model set fits at the pool's context length", and the machine avoid list —
+   ceiling, the cards' maker (below, D2gg), "the model set fits at the pool's context length",
+   and the machine avoid list —
    which always includes every machine the pool already rents: it is still listed, to be outbid,
    and the tenant it would outbid is the pool (D59).
    **Never relaxed unattended** — an empty result means stay paused. The filters are also asked
@@ -528,14 +529,59 @@ model set. **Parked hosts are tried first** (§8).
    the weights plus a tenth, plus 10 GB for the engine's image, logs and caches. The disk searched
    for is still the disk rented, so the host is rented with the raised figure.
 
+   **A machine's cards are the maker's its engine's image is built for (D298, D2gg).** Every
+   engine a machine is rented for says the accelerator platforms its rented image runs on
+   (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — each engine
+   rented today says `cuda` alone, and one that says none is taken to. Every search that leads
+   to a rental names **one** platform in `accelerators` (rejection reason `accelerator`), never
+   left unset: the first its engine's machines may be — the first the engine says, or the first
+   of those `rented.capabilities` names where it names any — which is the one the machine's
+   builds, disk and card were chosen for. The operator's own `offer_policy.accelerators`, where
+   there is one, narrows and never widens: it may leave that platform out, and then nothing is
+   searched for (below), but it never picks another of the engine's — `rented.capabilities` is
+   where another is named. So for every engine,
+   and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
+   driver, a container build's own), an offer of another maker's card is refused — *accelerator:
+   rocm, not cuda, which the engine runs on* — and so is one whose provider does not say who made
+   its cards (`Offer.accelerator`): *this machine does not say who made its cards, and cuda is
+   required*. The same refusal, in the same words, stands where the machine's image is chosen,
+   before any way of choosing one. It holds for the shared pool's machines, a profile's (by its
+   own engine), a workload's and its plan, a second machine, a replacement and an offer an
+   operator names. A resume and a re-bid build no search — they are for the machine a host is
+   on — and ask the market broadly, as before. The provider is asked for the platform too
+   (`OfferQuery.accelerators`, providers §11), and what it was asked is said (*cuda cards only*).
+   **Where no platform is left** — the operator's list and the engine's share none, or a build
+   chosen for the machine requires another — nothing is searched for: the rental is refused
+   before any market is asked, and the refusal, the plan's acquire step (`no_platform`), a
+   workload's plan and the renting screen say *no machine is searched for: machines rented for X
+   run on cuda, `offer_policy.accelerators` allows rocm — no accelerator platform is left to
+   search for, and nothing is rented until they agree*. The plan's acquire step also says the
+   platform searched for (`accelerators`). An image's platform is its engine's: an operator who
+   pins an image pins one for that maker, and a container build that requires `rocm` has no
+   rented machine yet (refused when the file loads); saying it per image and per build is not
+   built.
+
+   **A rented host's platform is its offer's (D2gg).** The platform its offer said its cards run
+   is fixed at the rent — kept with the host's record (`platform`, beside its engine), read back
+   when a restarted supervisor adopts it — and is what its builds are resolved against, with
+   `rented.capabilities`' own labels: the capabilities and variants published for the router
+   (hosts §4.2), the builds it must hold, the workers a capacity profile gives it by `capability`
+   (§2.1). A build that requires `cuda` is never resolved on a `rocm` machine, nor the reverse.
+   Before there is an offer — the builds a machine is searched and sized for, a workload's
+   build — the platform is the one searched for. **A host rented before its platform was
+   recorded keeps the builds it was rented with**: it stays resolved against
+   `rented.capabilities` exactly as typed — what its builds were chosen and its disk sized by —
+   until it is replaced, so an upgrade never sends a ready host back to pull another build. A
+   platform typed in `rented.capabilities`
+   makes no machine one: `cuda` or `rocm` there holds the search to it, `apple-silicon` is
+   refused when the file loads, and a list that holds an engine's machines to a platform they
+   never run on is refused at load once renting is set up.
+
    **A machine for `pytorch` builds is searched for and sized by its one card (D298).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a
-   machine is raised, never lowered, on filters each a rejection reason of its own:
-   `accelerators` `[cuda]` (`accelerator`) — the platforms the engine's class says it runs on
-   (`accelerators`), the operator's list narrowed to them, never widened; an offer whose provider
-   does not say who made its cards (`Offer.accelerator`) refused: *this machine does not say who
-   made its cards, and cuda is required*; an engine that says none, every engine but `pytorch` for
-   now, leaves the list unset; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
+   machine is raised, never lowered, on filters each a rejection reason of its own, beside the
+   cards' maker above:
+   `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
    (MIG, `Offer.card_slice`), on which the card's memory the agent reads is not known to be the
    slice's; `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
    reports one, against the least driver of that CUDA major (580.65.06 for 13, NVIDIA's
