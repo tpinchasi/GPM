@@ -74,4 +74,41 @@ like vLLM that serves only what it was started with, when every model the pool a
 and the engine serves none of them yet (D160). Without `engine_env_file`, that restart is your
 command alone, with no numbers.
 
+**One agent, or one for each engine.** An agent runs the engine `init` gave it. To run several
+from one agent, name them in `agent.json` in place of `engine` and its settings — each engine's
+own settings under its name, the key, listener, disk floor and `allow_delete` the machine's for
+all of them:
+
+```json
+"engines": {
+  "pytorch":     { "install_engines": true },
+  "whisper-cpp": { "install_engines": true }
+}
+```
+
+An engine named there without an address takes the first port of its own band, and its models go
+under `~/gpm-agent-models/<engine>` (`models_root` changes the root; an Ollama you run yourself
+keeps its own store). That suits an engine added new. **To make agents you already run into one**,
+copy each engine's own settings from its file under its name — at least `models_path` and
+`engine_url`, and `engine_env_file` and `restart_command` where it has them — or an Ollama the agent
+installed would start empty and pull every model again:
+
+```json
+"engines": {
+  "ollama":      { "install_engines": true, "engine_url": "http://127.0.0.1:11434", "models_path": "~/.ollama/models" },
+  "whisper-cpp": { "install_engines": true, "engine_url": "http://127.0.0.1:8178",  "models_path": "~/gpm-whisper-models" }
+}
+```
+
+and rename each engine's state file beside the settings to `agent.state.<engine>.json`. The agent
+refuses to start, naming the directory, where an engine named without its `models_path` has models
+its state file says were kept in another one — or, for a file from before that was recorded, where
+the directory it would now be given is not there. A restart, a reboot or a deleted models directory
+never is, nor an engine whose models are not files there (`container`).
+
+One agent has one key for all its engines: to keep two engines apart, run an
+agent for each, as before — still a first-class way to run, not a deprecated one. Until the pool
+learns to drive several engines on one agent (S20 stage 4), an agent of several is refused by the
+pool, which says so.
+
 The full design: [docs/spec/host-agent.md](../docs/spec/host-agent.md).

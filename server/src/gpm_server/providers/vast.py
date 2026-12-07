@@ -298,7 +298,7 @@ class VastProvider:
     async def search_offers(self, query: OfferQuery) -> list[Offer]:
         found: list[Offer] = []
         if query.accelerators is not None and not makers_of(query.accelerators):
-            # No card maker's platform is allowed (D2gg): nothing could pass, so nothing is asked —
+            # No card maker's platform is allowed (D303): nothing could pass, so nothing is asked —
             # every row returned would be spent from the day's quota for the pool to refuse.
             return found
         if query.interruptible:
@@ -363,11 +363,11 @@ class VastProvider:
         if query.min_ram_gb:
             body["cpu_ram"] = {"gte": query.min_ram_gb * 1024}
         if query.accelerators is not None:
-            # Only the makers whose cards run the platforms asked for (D2gg), by the offer's own
+            # Only the makers whose cards run the platforms asked for (D303), by the offer's own
             # `gpu_arch` — the field `Offer.accelerator` is read from, so a row left out here is
             # one the pool would refuse: another maker's, or one that says none.
             body["gpu_arch"] = {"in": makers_of(query.accelerators)}
-        # Not `min_cuda_version`: each offer says its driver, which the pool judges (D298), and the
+        # Not `min_cuda_version`: each offer says its driver, which the pool judges (D301), and the
         # provider's own CUDA figure, read from that driver, is not asked to agree with it.
         avoided = [int(m) for m in query.avoid_machines if str(m).isdigit()]
         if avoided:
@@ -430,13 +430,13 @@ class VastProvider:
             download_per_gb=float(entry.get("inet_down_cost") or 0),
             download_mbps=float(entry.get("inet_down") or 0),
             # Who made its cards, as the offer says (`gpu_arch`: `nvidia`, `amd`); not guessed from
-            # the card's name where it does not (D298).
+            # the card's name where it does not (D301).
             accelerator=accelerator_of(entry.get("gpu_arch")),
             # What the engine image will find when it looks for the card (D81) — NVIDIA's driver or
             # AMD's, by the machine's maker.
             driver_version=str(entry["driver_version"]) if entry.get("driver_version") else None,
             # The newest CUDA its driver runs, as the provider reads it from the driver; its card's
-            # compute capability, kept a hundred times over; and the machine's memory (D298).
+            # compute capability, kept a hundred times over; and the machine's memory (D301).
             cuda_version=_cuda_words(entry.get("cuda_max_good")),
             compute_capability=_capability_words(entry.get("compute_cap")),
             ram_gb=_gb(entry["cpu_ram"]) if entry.get("cpu_ram") else None,

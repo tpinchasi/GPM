@@ -4191,6 +4191,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   const next = market.next_host;
   if (!next || !next.needs) return null;
   const { searched, typed, needs } = next;
+  // A next host whose builds cannot be sized is not rented (D301): said whatever the minimums.
+  if (next.cannot_size) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.cannot_size}.`);
+  }
   const raised = searched.min_gpu_memory_gb > typed.min_gpu_memory_gb || searched.min_disk_gb > typed.min_disk_gb
     || (searched.gpus_multiple_of || 1) > (typed.gpus_multiple_of || 1);
   if (onlyWhenRaised && !raised) return null;
@@ -4202,7 +4206,7 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
     needs.unknown.length ? ` (${needs.unknown.join(", ")} not measured, not counted)` : "",
     raised ? ` — so the search asks for ≥ ${searched.min_gpu_memory_gb} GB of card and ${searched.min_disk_gb} GB of disk, above the ${typed.min_gpu_memory_gb} and ${typed.min_disk_gb} set here.`
       : " — within the minimums set here.",
-    // The cards' platform its engine's image runs on (D2gg): asked for whatever is set here.
+    // The cards' platform its engine's image runs on (D303): asked for whatever is set here.
     (searched.accelerators || []).length ? ` Only ${searched.accelerators.join(", ")} cards are searched for: the platform its engine's image runs on.` : "");
 }
 
@@ -4535,7 +4539,7 @@ function stampMarket() {
   if (!marketView.stamp) return;
   marketView.stamp.textContent = marketView.busy
     ? " asking the provider…"
-    // No platform left to search for (D2gg): the press asked no provider, and says so.
+    // No platform left to search for (D303): the press asked no provider, and says so.
     : marketView.at && marketView.last && marketView.last.no_platform ? " no provider asked"
     : marketView.at ? ` searched at ${new Date(marketView.at).toLocaleTimeString()}` : " not searched yet";
 }
@@ -4601,7 +4605,7 @@ function hostLimitControl(current) {
 
 const marketPanel = (market) => {
   if (market.error) return el("p", { class: "error" }, market.error);
-  // No accelerator platform is left to search for (D2gg): the engine's, the policy's list and
+  // No accelerator platform is left to search for (D303): the engine's, the policy's list and
   // the builds' do not agree on one, so no offer could pass and no provider was asked.
   if (market.no_platform) {
     return el("div", { class: "panel" },

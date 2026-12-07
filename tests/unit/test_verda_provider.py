@@ -186,7 +186,7 @@ async def test_card_memory_is_per_card_and_cpu_types_are_never_offered():
 
 
 async def test_an_offer_says_the_platform_its_cards_run_by_its_instance_types_maker():
-    """D298: the instance type's `manufacturer`; its fixture's AMD type is a CPU type, never offered."""
+    """D301: the instance type's `manufacturer`; its fixture's AMD type is a CPU type, never offered."""
     offers = await provider(Api()).search_offers(SPOT)
     assert offers and {o.accelerator for o in offers} == {"cuda"}
     nvidia = next(t for t in TYPES if t["instance_type"] == "1H100.80S.30V")
@@ -198,7 +198,7 @@ async def test_an_offer_says_the_platform_its_cards_run_by_its_instance_types_ma
 
 
 def test_every_type_with_cards_in_the_recorded_catalog_says_nvidia():
-    """D2gg refuses an offer that does not say who made its cards, for every engine. Pinned to the
+    """D303 refuses an offer that does not say who made its cards, for every engine. Pinned to the
     recorded catalog, so that refusal loses no machine rented before it: each of its six types with
     cards names NVIDIA and reads as `cuda`; the one AMD row is a processor's, with no card."""
     from gpm_server.providers.base import accelerator_of
@@ -213,7 +213,7 @@ def test_every_type_with_cards_in_the_recorded_catalog_says_nvidia():
 
 async def test_a_search_for_cuda_loses_no_machine_with_cards_and_never_offers_the_processor_type():
     """Every type of the recorded catalog in stock, searched with no maker asked and then for
-    `cuda` (D2gg): the same offers, each saying `cuda`; nothing for `rocm`; the CPU type in neither."""
+    `cuda` (D303): the same offers, each saying `cuda`; nothing for `rocm`; the CPU type in neither."""
     everywhere = [{"location_code": "FIN-01", "availabilities": [t["instance_type"] for t in TYPES]}]
     api = Api(**{"GET /v1/instance-availability": everywhere})
     every = await provider(api).search_offers(SPOT)
@@ -559,7 +559,7 @@ async def test_the_first_tidy_runs_on_a_machine_booted_moments_ago(monkeypatch):
 
 
 async def test_its_offers_say_neither_driver_nor_cuda_so_none_is_rented_for_pytorch_builds():
-    """D298: its machines boot an image the provider chooses, whose driver no offer reports — so a
+    """D301: its machines boot an image the provider chooses, whose driver no offer reports — so a
     search at a least CUDA refuses every one, in the same words, and a pytorch machine is never
     rented here."""
     from gpm_server.config import OfferPolicy

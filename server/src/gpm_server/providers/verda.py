@@ -412,7 +412,7 @@ class VerdaProvider:
         if not kinds:
             return []
         if query.accelerators is not None and not query.accelerators:
-            return []  # no cards' platform is allowed (D2gg): nothing could pass, so nothing is asked
+            return []  # no cards' platform is allowed (D303): nothing could pass, so nothing is asked
         # Prices in dollars only: a row in another currency read as dollars would loosen every cap.
         types = {str(t.get("instance_type")): t for t in await self._instance_types()
                  if t.get("instance_type") and str(t.get("currency") or "usd").lower() == "usd"}
@@ -449,7 +449,7 @@ class VerdaProvider:
             return None
         # The instance type's `manufacturer` — its cards' maker on a type with cards; a CPU type,
         # whose maker is its processor's, never reaches here. Another maker's than the search asks
-        # for, or one the catalog does not say, is not offered: the pool would refuse it (D2gg).
+        # for, or one the catalog does not say, is not offered: the pool would refuse it (D303).
         accelerator = accelerator_of(row.get("manufacturer"))
         if query.accelerators is not None and accelerator not in query.accelerators:
             return None

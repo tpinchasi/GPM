@@ -163,7 +163,7 @@ class OnnxEngine(TrainedModelEngine):
     image_words: ClassVar[tuple[str, ...]] = ("python", "onnx")
     #: The host's agent installs what runs this engine — on a rented machine too.
     installed_by_agent: ClassVar[bool] = True
-    #: The accelerator platforms a rented machine's cards may run (D2gg): the agent's locked sets
+    #: The accelerator platforms a rented machine's cards may run (D303): the agent's locked sets
     #: are CUDA's or the processor's, so on another maker's card it would install the processor's
     #: and serve from the processor at the card's price.
     accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
@@ -221,7 +221,7 @@ class ContainerEngine(TrainedModelEngine):
     #: One image per machine, published at the agent's engine port: several images are several
     #: hosts, as for whisper.cpp (D180).
     serves_one_model: ClassVar[bool] = True
-    #: The accelerator platforms a rented machine's cards may run (D2gg). The image is the
+    #: The accelerator platforms a rented machine's cards may run (D303). The image is the
     #: operator's own and could be built for either maker's cards; until a build can say which,
     #: it is taken to be for NVIDIA's, as every rented machine was taken to have (D147) — so a
     #: build that requires `rocm` has no rented machine yet, refused when the file loads.
@@ -243,7 +243,7 @@ class PytorchEngine(TrainedModelEngine):
 
     The server runs on an Apple-silicon Mac, or on Linux on one NVIDIA card (D294, D295), with its
     own memory fit check (D215) — on a rented machine too, from a plain Python image its agent
-    installs PyTorch's locked set on (D297), sized and searched for by that card (D298). It loads a
+    installs PyTorch's locked set on (D300), sized and searched for by that card (D301). It loads a
     build on its first request where the host is `on_demand` (D39), so such a host may be."""
 
     name: ClassVar[str] = "pytorch"
@@ -265,7 +265,7 @@ class PytorchEngine(TrainedModelEngine):
     builds_on_hub: ClassVar[bool] = False
     installed_by_agent: ClassVar[bool] = True
     #: A rented machine starts from a plain Python, and its agent installs PyTorch's locked CUDA set
-    #: from the package index there (D297) — CUDA's libraries come as wheels, so the image needs only
+    #: from the package index there (D300) — CUDA's libraries come as wheels, so the image needs only
     #: Python 3.11 to 3.14 with `venv`, on a glibc of 2.28 or later. Pinned, as every shipped image is
     #: (D147). Known by "python", as ONNX's is: the same image serves either, and not "pytorch" — a
     #: PyTorch base image is also where another engine's start may install that engine.
@@ -274,17 +274,17 @@ class PytorchEngine(TrainedModelEngine):
     #: Its server runs on one card (D295): a machine is rented with one, sized by its own fit check —
     #: the build's figure and a 1 GB reserve (`sizing.pytorch_needs_for`) — and searched for at the
     #: CUDA its locked sets are built for and the compute capability they run on, the bfloat16 floor
-    #: where a build loads in bfloat16 (D298). The agent's own figures (`pytorch_sets/*.json`
+    #: where a build loads in bfloat16 (D301). The agent's own figures (`pytorch_sets/*.json`
     #: `min_capability`, `cuda_runtime`; `pytorch_engine.BFLOAT16_CAPABILITY`), held equal by a test.
     runs_on_one_card: ClassVar[bool] = True
     min_cuda_version: ClassVar[str] = "13.0"
     min_compute_capability: ClassVar[str] = "7.5"
     bfloat16_compute_capability: ClassVar[str] = "8.0"
-    #: The accelerator platforms a rented machine's cards may run for its builds (D298, D2gg): its
+    #: The accelerator platforms a rented machine's cards may run for its builds (D301, D303): its
     #: Linux sets are built for CUDA alone (D294).
     accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: On a rented machine its agent fetches builds into the pool's models directory — the disk the
-    #: machine was sized for, a provider's kept volume where it has one — not its own default (D298).
+    #: machine was sized for, a provider's kept volume where it has one — not its own default (D301).
     fetches_into_models_dir: ClassVar[bool] = True
     build_tag: ClassVar[re.Pattern[str]] = re.compile(rf"^(?!.*\.\.)(?=.{{1,128}}$){_NAME}(?:/{_NAME})?$")
     build_tag_hint: ClassVar[str] = (

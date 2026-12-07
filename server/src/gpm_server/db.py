@@ -177,9 +177,10 @@ CREATE TABLE IF NOT EXISTS directory_refresh (
 -- What a build was measured to take on a machine that held it (D207), one row per build, digest
 -- and platform: the same tag pushed again is a new digest, measured again. `disk_gb` is its files;
 -- `memory_gb` what the engine said it took loaded — weights, cache and working space — at
--- `context` tokens. `platform` is where a `pytorch` build's figure was measured (D296):
+-- `context` tokens. `platform` is where a `pytorch` build's figure was measured (D299):
 -- `macos-aarch64-mps`, `linux-x86_64-cuda`, … — a Mac's unified memory never sizes an NVIDIA card,
--- nor the reverse; empty for every other engine, whose figures are not kept apart. The supervisor
+-- nor the reverse; empty for every other engine, whose figures are not kept apart, and for a
+-- `pytorch` row kept from before platforms with its files' size alone (no `memory_gb`). The supervisor
 -- writes it from what host agents report; both processes read.
 CREATE TABLE IF NOT EXISTS build_measurements (
     engine       TEXT NOT NULL,
@@ -536,13 +537,16 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 
 def _measurements_by_platform(conn: sqlite3.Connection) -> None:
-    """`build_measurements` keyed by platform too (D296). A file from before has the old key, which a
+    """`build_measurements` keyed by platform too (D299). A file from before has the old key, which a
     column added in place cannot widen, so the table is made again once: in one transaction taken
     before anything is read, so a router and a supervisor opening the file together make it once and
-    either finds it done. Every other engine's row is kept, with no platform. A `pytorch` row is
-    dropped: where it was measured cannot be told — gpm-agent 0.55.0 runs the engine on Linux with an
-    NVIDIA card too, and the old key kept the largest figure any host reported, a Mac's or a card's —
-    so each build is sized by its estimate until a host of each platform measures it again."""
+    either finds it done. Every other engine's row is kept, with no platform. A `pytorch` row keeps
+    its files' size alone, with no platform and no memory figure: where its figure was measured cannot
+    be told — gpm-agent 0.55.0 runs the engine on Linux with an NVIDIA card too, and the old key kept
+    the largest figure any host reported, a Mac's or a card's — so each build is sized by its estimate
+    until a host of each platform measures it again, while its files' size, the same everywhere, still
+    sizes the disk (the size readers take any platform's row; the memory readers find no figure in it).
+    A row with neither is dropped."""
     if "platform" in {row[1] for row in conn.execute("PRAGMA table_info(build_measurements)")}:
         return
     conn.execute("BEGIN IMMEDIATE")
@@ -555,8 +559,10 @@ def _measurements_by_platform(conn: sqlite3.Connection) -> None:
                 "PRIMARY KEY (engine, tag, digest, platform))")
             conn.execute(
                 "INSERT INTO build_measurements_by_platform (engine, tag, digest, platform, disk_gb, memory_gb, "
-                "context, host_id, measured_at) SELECT engine, tag, digest, '', disk_gb, memory_gb, context, "
-                "host_id, measured_at FROM build_measurements WHERE engine != 'pytorch'")
+                "context, host_id, measured_at) SELECT engine, tag, digest, '', disk_gb, "
+                "CASE WHEN engine = 'pytorch' THEN NULL ELSE memory_gb END, "
+                "CASE WHEN engine = 'pytorch' THEN NULL ELSE context END, host_id, measured_at "
+                "FROM build_measurements WHERE engine != 'pytorch' OR disk_gb IS NOT NULL")
             conn.execute("DROP TABLE build_measurements")
             conn.execute("ALTER TABLE build_measurements_by_platform RENAME TO build_measurements")
         conn.execute("COMMIT")

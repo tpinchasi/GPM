@@ -1231,7 +1231,7 @@ class Supervisor:
     def _keep_measurements(self, host_id: str, facts: Optional[dict]) -> None:
         """What the host's engine says each build it holds takes, kept by digest (D207) — what
         the next machine for that build is sized from — and a `pytorch` build's by the machine's
-        platform too, read from the same facts (D296)."""
+        platform too, read from the same facts (D299)."""
         try:
             record_measurements(self.db, (facts or {}).get("engine"), host_id, machine_platform(facts))
         except Exception:  # noqa: BLE001 — what a host says must never stop a pass
@@ -1296,7 +1296,7 @@ class Supervisor:
     def with_memory_figures(self, specs: dict[str, dict[str, Any]],
                             platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
         """Each `pytorch` build's declarations with the memory it needs loaded (D215 (2)), for a
-        machine of `platform` (D296): `directory.with_memory_figures`."""
+        machine of `platform` (D299): `directory.with_memory_figures`."""
         sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
         return with_memory_figures(self.db, specs, sizes, platform)
 
@@ -1964,7 +1964,7 @@ class Supervisor:
         if rented is not None and rented.rent_profiles:
             return frozenset(tag for models in rented.profiles_rented().values() for tag in models.values())
         engine = self.config.rented_engine()
-        # As on the machine a search is for (D2gg): the platform its engine's machines run on.
+        # As on the machine a search is for (D303): the platform its engine's machines run on.
         variants = variants_for_host(
             self._rented_models(), self.config.catalog, self.config.rented_capabilities(engine), engine
         )
@@ -1977,7 +1977,7 @@ class Supervisor:
 
         def shared(engine: str, capabilities: frozenset[str]) -> dict:
             # What a shared host of this engine may be asked for (D211): each engine's own builds,
-            # resolved for a machine of this platform (D2gg).
+            # resolved for a machine of this platform (D303).
             key = (engine, capabilities)
             if key not in by_engine:
                 by_engine[key] = variants_for_host(self._rented_models(), self.config.catalog, capabilities, engine)
@@ -1989,7 +1989,7 @@ class Supervisor:
                 continue
             live.add(host_id)
             engine = self.fleet.engine_of(host).name
-            # What this machine has (D2gg): `rented.capabilities`' own labels and the platform its
+            # What this machine has (D303): `rented.capabilities`' own labels and the platform its
             # offer said its cards run — never one typed in the configuration, so a build that
             # requires another platform's cards is not resolved on it.
             capabilities = self.fleet.capabilities_of(host)
@@ -2031,7 +2031,7 @@ class Supervisor:
         """What the router may resolve each model to on this rented host: the build its profile
         named, where it was bought as one (D111) — the same model may be a different build on
         another host — and otherwise every build the catalog offers rented hosts. `capabilities`:
-        the machine's own (D2gg); a machine of its engine's platform where none is given."""
+        the machine's own (D303); a machine of its engine's platform where none is given."""
         builds = getattr(host, "builds", None) or {}
         runs = engine or self.config.rented_engine()
         if capabilities is None:

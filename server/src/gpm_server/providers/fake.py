@@ -132,7 +132,7 @@ class FakeProvider:
         self.credential: Optional[str] = None
         self.credentials_handed: list[Optional[str]] = []
         #: Scripted: the market leaves out, at the source, offers whose cards are not of a platform
-        #: the search asks for (`OfferQuery.accelerators`, D2gg) — as a provider that filters by
+        #: the search asks for (`OfferQuery.accelerators`, D303) — as a provider that filters by
         #: card maker does. Off: every maker's offers are returned, and the pool refuses them.
         self.filters_by_maker = False
         #: Every query a search was asked with, for a test to read what the pool asked for.
@@ -274,7 +274,7 @@ class FakeProvider:
             and offer.machine_id not in query.avoid_machines
             and (query.max_gpus is None or offer.gpus <= query.max_gpus)
             and (offer.ram_gb is None or offer.ram_gb >= query.min_ram_gb)
-            # Only where a test says this market filters by card maker (D2gg): by default every
+            # Only where a test says this market filters by card maker (D303): by default every
             # maker's offers come back, so the pool's own refusal of them is what a test sees.
             and (not self.filters_by_maker or query.accelerators is None or offer.accelerator in query.accelerators)
             # Two listings, as on a real marketplace: a query gets only the ones it asked for.
@@ -479,7 +479,7 @@ def default_offer(
         gpus=1,
         gpu_memory_gb=48.0,
         disk_gb=100.0,
-        # A fake NVIDIA card, as a provider says its maker (D298); `accelerator=None` for one that
+        # A fake NVIDIA card, as a provider says its maker (D301); `accelerator=None` for one that
         # does not, or "rocm" for another maker's.
         accelerator="cuda",
         min_bid_hourly=min_bid_hourly,

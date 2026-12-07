@@ -1,4 +1,4 @@
-"""A rented machine's cards are the maker's its engine's image is built for (D2gg).
+"""A rented machine's cards are the maker's its engine's image is built for (D303).
 
 Every engine a machine is rented for says the accelerator platforms its rented image runs on, and
 every search that leads to a rental is for one of them: another maker's card, and one whose maker
@@ -63,7 +63,7 @@ PATHS = {
 }
 ENGINES = sorted(BUILDS)
 
-WRONG_MAKER = "accelerator: rocm, not cuda, which the engine runs on"
+WRONG_MAKER = "accelerator: rocm, not cuda"
 NO_MAKER = "accelerator: this machine does not say who made its cards, and cuda is required"
 ADMIN_KEY = "gpmx_maker_admin"
 
@@ -196,7 +196,10 @@ def test_the_refusal_is_in_the_same_fixed_words_wherever_it_is_made():
     assert accelerator_refusal(card("amd", "rocm"), ["cuda"]) == WRONG_MAKER
     assert accelerator_refusal(card("unsaid", None), ["cuda"]) == NO_MAKER
     assert accelerator_refusal(card("nvidia"), ["cuda"]) is None
-    assert accelerator_refusal(card("nvidia"), []) == "accelerator: cuda, not none, which the engine runs on"
+    assert accelerator_refusal(card("nvidia"), []) == (
+        "accelerator: none is allowed — the search's accelerators share none with the engine's platforms")
+    assert accelerator_refusal(card("unsaid", None), ["rocm", "cuda"]) == (
+        "accelerator: this machine does not say who made its cards, and one of rocm, cuda is required")
     policy = OfferPolicy(accelerators=["cuda"])
     assert reject_reasons(card("amd", "rocm"), policy) == [WRONG_MAKER]
     assert reject_reasons(card("unsaid", None), policy) == [NO_MAKER]
@@ -340,7 +343,7 @@ async def test_an_engine_built_for_amds_cards_is_rented_on_them_alone_and_its_ho
     fleet = supervisor.fleet
     policy = fleet.next_host_policy()
     assert policy.accelerators == ["rocm"]
-    assert reject_reasons(card("nvidia"), policy) == ["accelerator: cuda, not rocm, which the engine runs on"]
+    assert reject_reasons(card("nvidia"), policy) == ["accelerator: cuda, not rocm"]
     host = await fleet.rent_one(open_lease(fleet), [])
     assert (host.offer.offer_id, host.offer.accelerator) == ("amd", "rocm")
     assert fleet.capabilities_of(host) == {"rocm"}
@@ -366,17 +369,28 @@ async def test_an_engine_of_two_platforms_is_searched_for_on_its_first_unless_th
     host = await fleet.rent_one(open_lease(fleet), [])
     assert (host.offer.offer_id, fleet.tags_for(host)) == ("nvidia", {"chat:cuda"})
 
-    narrowed = make_fleet(config("ollama", catalog=catalog, policy={"accelerators": ["rocm"]}), mixed())
-    assert narrowed.builds_of([MODEL]) == {MODEL: "chat:cuda"}, "chosen for the first platform"
-    assert narrowed.next_host_policy().accelerators == [], "so the other is never searched for with these builds"
-    assert narrowed.no_platform_refusal([MODEL]) == (
+    # A list in the file that leaves out the platform searched for is refused when it loads (D301's
+    # check, against the platform searched for): it shares one with the engine, and still no machine
+    # bought for its builds could pass.
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and machines for the "
+                                         r"ollama engine are searched for on cuda, the platform their builds are "
+                                         r"chosen for: no machine bought for its builds could pass"):
+        config("ollama", catalog=catalog, policy={"accelerators": ["rocm"]})
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['cuda'\], and machines for the "
+                                         r"ollama engine are searched for on rocm"):
+        config("ollama", catalog=catalog, capabilities=["rocm"], policy={"accelerators": ["cuda"]})
+    # One sent with a preview request (D122) never went through the file's check: it narrows the search to nothing,
+    # and never moves it to the other platform behind the builds' back.
+    typed = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, accelerators=["rocm"])
+    assert fleet.builds_of([MODEL]) == {MODEL: "chat:cuda"}, "chosen for the first platform"
+    assert fleet.next_host_policy(typed).accelerators == [], "so the other is never searched for with these builds"
+    assert fleet.no_platform_refusal([MODEL], base=typed) == (
         "no machine is searched for: machines rented for ollama run on cuda, rocm, one is searched for on cuda, "
         "`offer_policy.accelerators` allows rocm, a build of chat requires cuda — no accelerator platform is left "
         "to search for, and nothing is rented until they agree")
-    assert await narrowed.rent_one(open_lease(narrowed), []) is None and narrowed.provider.queries == []
-
-    held = make_fleet(config("ollama", catalog=catalog, capabilities=["rocm"], policy={"accelerators": ["cuda"]}), [])
-    assert held.no_platform_refusal([MODEL]) == (
+    held = make_fleet(config("ollama", catalog=catalog, capabilities=["rocm"]), [])
+    assert held.no_platform_refusal([MODEL], base=OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0,
+                                                              accelerators=["cuda"])) == (
         "no machine is searched for: machines rented for ollama run on cuda, rocm, `rented.capabilities` holds them "
         "to rocm, one is searched for on rocm, `offer_policy.accelerators` allows cuda, a build of chat requires rocm "
         "— no accelerator platform is left to search for, and nothing is rented until they agree")
@@ -405,7 +419,8 @@ async def test_a_rented_hosts_platform_is_its_offers_and_never_the_configuration
         assert host.offer.offer_id == "nvidia"
         assert fleet.capabilities_of(host) == {"cuda", "fp8"}
         assert fleet.tags_for(host) == {"chat:fp8"}
-        assert fleet.published_ref(host)["offer"]["accelerator"] == "cuda", "kept with the host's record"
+        ref = fleet.published_ref(host)
+        assert (ref["platform"], ref["offer_beside"]["accelerator"]) == ("cuda", "cuda"), "kept with the host's record"
         host.dial_url = "http://127.0.0.1:1"
         supervisor._publish_rented()
         (row,) = [r for r in supervisor.table.all() if r.host_id == host.host_id]
@@ -447,7 +462,7 @@ async def test_a_host_rented_before_this_keeps_the_builds_it_was_rented_with(mak
     host = await first.rent_one(open_lease(first), [])
     for said_by_its_offer in ("cuda", None):
         ref = {k: v for k, v in first.published_ref(host).items() if k != "platform"}
-        ref["offer"] = {**ref["offer"], "accelerator": said_by_its_offer}
+        ref["offer_beside"] = {**ref["offer_beside"], "accelerator": said_by_its_offer}
         row = HostRow(host_id=host.host_id, kind="rented-interruptible", transport_type="http", priority=20,
                       dial_url="http://x", state="ready", workers=host.workers, capabilities=(), variants={},
                       resident=frozenset(), lease_id=host.lease_id, provider_ref=ref, hourly_rate=host.bid_hourly)
@@ -490,6 +505,30 @@ def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_run
     assert not not_set_up.rented.set_up
 
 
+def test_an_engine_naming_no_platform_an_offer_says_is_refused_in_its_own_words(monkeypatch):
+    """A plug-in whose `accelerators` names only platforms no offer can say: no machine could be
+    rented for it, and that is what is said — with a list of the operator's or without, never
+    as a list that should name a platform there is none of."""
+    monkeypatch.setattr(OllamaEngine, "accelerators", ("metal",))
+    assert engine_accelerators(get_engine("ollama")) == ()
+    refusal = "machines rented for ollama could be of no platform an offer says: its engine names none of cuda, rocm"
+    for policy in (None, {"accelerators": ["rocm"]}, {"accelerators": ["cuda"]}):
+        with pytest.raises(ValueError, match=refusal):
+            config("ollama", policy=policy)
+
+    # Before renting is set up (D172) a list is still refused, as D301 refuses one no machine
+    # could pass; with none, the engine is judged once renting is set up.
+    def not_set_up(**offer_policy):
+        return PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": [MODEL]}, "auth": {"app_keys": ["gpma_t"]}, "hosts": [],
+            "rented": {"provider": "fake", "engine": "ollama", "offer_policy": offer_policy},
+        })
+
+    with pytest.raises(ValueError, match=refusal):
+        not_set_up(accelerators=["rocm"])
+    assert not not_set_up().rented.set_up
+
+
 def test_a_platform_typed_in_rented_capabilities_narrows_the_search_and_makes_no_machine_one():
     assert config("ollama").rented_accelerators() == ("cuda",)
     assert config("ollama").rented_capabilities() == {"cuda"}
@@ -529,14 +568,41 @@ NO_PLATFORM = ("no machine is searched for: machines rented for ollama run on cu
                "allows rocm — no accelerator platform is left to search for, and nothing is rented until they agree")
 
 
+def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads(monkeypatch):
+    """D301's check, for every engine now: each says a platform, and one that says none is `cuda`."""
+    for engine in ENGINES:
+        with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} "
+                                             r"engine runs only on \['cuda'\]: no machine bought for its builds "
+                                             "could pass"):
+            config(engine, policy={"accelerators": ["rocm"]})
+        assert config(engine, policy={"accelerators": ["rocm", "cuda"]})
+    with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
+        config("vllm", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,
+                                                "accelerators": ["rocm"]}})
+    monkeypatch.delattr(OllamaEngine, "accelerators")
+    with pytest.raises(ValueError, match=r"and the ollama engine runs only on \['cuda'\]"):
+        config("ollama", policy={"accelerators": ["rocm"]})
+
+
+def past_the_files_check(cfg):
+    """A list that reached the pool without the file's check: nothing a file can say — it is refused
+    when it loads — so set behind it, to show the refusal before the market holds by itself."""
+    cfg.rented.offer_policy.accelerators = ["rocm"]
+    return cfg
+
+
 async def test_a_search_no_platform_is_left_for_rents_nothing_and_asks_no_market(make_fleet):
-    fleet = make_fleet(config("ollama", policy={"accelerators": ["rocm"]}), mixed())
+    fleet = make_fleet(past_the_files_check(config("ollama")), mixed())
     assert fleet.next_host_policy().accelerators == [], "the operator's list narrows the engine's, never widens it"
     assert fleet.no_platform_refusal([MODEL]) == NO_PLATFORM
     lease = open_lease(fleet)
     reasons: list[str] = []
     assert await fleet.rent_one(lease, reasons) is None
     assert reasons == [NO_PLATFORM] and fleet.last_refusal == NO_PLATFORM
+    assert await fleet.rent_one(lease, []) is None
+    said = fleet.events.recent(kind="rent_refused")
+    assert [e["summary"] for e in said] == [NO_PLATFORM], "written down once, not on every pass"
+    assert said[0]["numbers"]["no_platform"] == [MODEL]
     step = await acquire_step(fleet)
     assert step["would_rent"] is False and step["no_platform"] == NO_PLATFORM, "the plan says so too"
     preview = await fleet.market_preview(hours=1)
@@ -546,10 +612,77 @@ async def test_a_search_no_platform_is_left_for_rents_nothing_and_asks_no_market
 
 
 async def test_a_workloads_plan_says_it_too_and_asks_no_market(make_supervisor):
-    supervisor = make_supervisor(config("ollama", policy={"accelerators": ["rocm"]}), mixed())
+    supervisor = make_supervisor(past_the_files_check(config("ollama")), mixed())
     plan = await supervisor.workloads.plan(WorkloadRequest.of("research", [ModelTarget(MODEL, 30, 1)], 1, max_spend=5.0))
     assert plan["refused"] == NO_PLATFORM and plan["offers_passed"] == 0
     assert supervisor.fleet.provider_for("fake").queries == []
+
+
+async def test_a_list_sent_with_a_preview_that_leaves_no_platform_asks_no_market(make_fleet):
+    """A preview request's unsaved values (D122, `POST /pool/market/preview`) never go through the
+    file's check: a list sent there that leaves the next machine no platform is answered with the
+    reason, and no market. The renting screen's own form carries no such list."""
+    fleet = make_fleet(config("ollama"), mixed())
+    preview = await fleet.market_preview(hours=1, offer_policy={"accelerators": ["rocm"]})
+    assert preview["no_platform"] == NO_PLATFORM and preview["searched"] is False and preview["seen"] == 0
+    assert preview["next_host"]["typed"]["accelerators"] == ["rocm"]
+    assert preview["next_host"]["searched"]["accelerators"] == []
+    assert fleet.provider.queries == []
+    with pytest.raises(ValueError, match="at least 1 item"):
+        await fleet.market_preview(hours=1, offer_policy={"accelerators": []})
+    both = await fleet.market_preview(hours=1, offer_policy={"accelerators": ["rocm", "cuda"]})
+    assert both["no_platform"] is None and [o["offer_id"] for o in both["best"]] == ["nvidia"]
+
+
+def two_engines(rent):
+    """Two profiles of two engines: `chat`, Ollama's, and `big`, vLLM's."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": [MODEL, "big"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {MODEL: {"variants": [{"tag": "chat:7b", "engine": "ollama", "size_gb": 5.0}]},
+                    "big": {"variants": [{"tag": "org/Big-26B", "engine": "vllm", "size_gb": 17.0}]}},
+        "hosts": [],
+        "rented": {"provider": "fake", "engine": "vllm", "image": "vastai/vllm:v0.29.0-cuda-12.9", "workers": 2,
+                   "bidding": {"premium": 0.02}, "scale": {"scale_up_after_s": 0},
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00},
+                   "engine_setup": {"ollama": {"image": "ollama/ollama:0.40.15"}},
+                   "model_profiles": {MODEL: [MODEL], "big": ["big"]}, "rent_profiles": list(rent)},
+    })
+
+
+@pytest.mark.parametrize("rent", [(MODEL, "big"), ("big", MODEL)])
+async def test_a_profile_no_platform_is_left_for_is_passed_over_and_the_others_still_rent(make_fleet, rent):
+    """As a profile that cannot be sized is (D301): listed first or second, one no machine is
+    searched for never stops another's rental — never having a host, it would have the fewest for
+    ever. Requests waiting for it alone choose it, and it is refused and said, once."""
+    cfg = two_engines(rent)
+    fleet = make_fleet(cfg, [card("nvidia"), card("nvidia-2", min_bid_hourly=0.40), card("amd", "rocm")])
+    # Nothing a file can say — a profile naming a build for another platform is refused when it
+    # loads — so set behind it, to show the rule holds by itself.
+    chat_only_on_amd = cfg.catalog[MODEL].variants[0].model_copy(update={"requires": ["rocm"]})
+    cfg.catalog[MODEL].variants[0] = chat_only_on_amd
+    refusal = fleet.no_platform_refusal((MODEL,), {MODEL: "chat:7b"})
+    assert refusal == ("no machine is searched for: machines rented for ollama run on cuda, a build of chat "
+                       "requires rocm — no accelerator platform is left to search for, and nothing is rented "
+                       "until they agree")
+    assert fleet.profile_for_new_host() == "big"
+    lease = open_lease(fleet, workers=4)
+    for _ in range(2):
+        host = await fleet.rent_one(lease, [])
+        assert host is not None and host.profile == "big", fleet.last_refusal
+    assert fleet.profile_for_new_host() == "big", "more as its load grows: never the profile it cannot buy"
+    assert fleet.events.recent(kind="rent_refused") == []
+
+    fleet._waiting_by_model = {MODEL: 2}
+    assert fleet.profile_for_new_host() == MODEL
+    asked = len(fleet.provider.queries)
+    for _ in range(2):
+        assert await fleet.rent_one(lease, []) is None
+    assert fleet.last_refusal == refusal and len(fleet.provider.queries) == asked, "no market asked for it"
+    said = fleet.events.recent(kind="rent_refused")
+    assert [e["summary"] for e in said] == [refusal], "written down once"
+    assert said[0]["numbers"] == {"no_platform": [MODEL], "workload": None, "profile": MODEL}
+    assert [h.profile for h in fleet.hosts.values()] == ["big"] * 2
 
 
 def test_a_build_chosen_for_a_machine_that_requires_another_platform_leaves_none(make_fleet):

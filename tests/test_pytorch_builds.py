@@ -159,6 +159,93 @@ def test_two_names_for_one_pytorch_build_state_one_figure_in_turns():
         })
 
 
+# --- the frame rate a clip's model makes (D296) ---
+
+
+def clips_config(*variants, videos=None):
+    """A pool whose model `clips` has the text-to-video builds given."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter"], **({"videos": videos} if videos else {})},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"clips": {"variants": list(variants), "workloads_only": True},
+                    "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+    })
+
+
+def test_a_clips_model_states_its_own_frame_rate_and_one_that_states_none_takes_the_pools():
+    loaded = clips_config({**CLIP_BUILD, "fps": 24}, videos={"fps": 16})
+    assert loaded.video_fps("clips") == 24, "its own, past the pool's"
+    assert clips_config(CLIP_BUILD, videos={"fps": 16}).video_fps("clips") == 16, "none stated: the pool's"
+    assert loaded.video_fps("chatter") == 16 and loaded.video_fps("never-catalogued") == 16
+    assert "fps" not in loaded.trained_build_specs(["clipper"])["clipper"], \
+        "the agent is told nothing new: each job carries its frame rate in its inputs"
+
+
+def test_a_clip_asked_of_a_build_by_its_tag_is_at_the_frame_rate_that_build_states():
+    """A request may name a build's tag, as dispatch takes it (D143): it is served by that build,
+    so it is asked at that build's rate — never the pool's, which would play it in slow motion."""
+    loaded = clips_config({**CLIP_BUILD, "fps": 24}, videos={"fps": 16})
+    assert (loaded.video_fps("clips"), loaded.video_fps("clipper")) == (24, 24)
+    assert clips_config(CLIP_BUILD, videos={"fps": 16}).video_fps("clipper") == 16, "the build states none"
+    # A catalogued name is resolved before a tag, as dispatch resolves it.
+    shadowed = PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["chatter"], "videos": {"fps": 16}}, "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"clips": {"variants": [{**CLIP_BUILD, "fps": 24}], "workloads_only": True},
+                    "clipper": {"variants": [{**CLIP_BUILD, "tag": "clipper-8bit", "fps": 12}], "workloads_only": True},
+                    "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+        "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+    })
+    assert (shadowed.video_fps("clipper"), shadowed.video_fps("clipper-8bit")) == (12, 12)
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"fps": 0}, "greater than or equal to 1"),
+    ({"fps": 121}, "less than or equal to 120"),
+    ({"fps": 24.5}, "a whole number of frames a second, written as a number"),
+    ({"fps": "24"}, "a whole number of frames a second, written as a number"),
+    ({"fps": True}, "a whole number of frames a second, written as a number"),
+    ({"task": "text-to-image", "dtype": "float16", "fps": 24}, "a text-to-image build makes no clip"),
+])
+def test_a_frame_rate_outside_its_shape_is_refused_in_words(change, said):
+    with pytest.raises(ValueError, match=said):
+        config({**CLIP_BUILD, **change})
+
+
+def test_a_frame_rate_is_a_pytorch_clip_builds_alone():
+    with pytest.raises(ValueError, match="trained model's build"):
+        config({"tag": "chatter:8b", "fps": 24})
+    with pytest.raises(ValueError, match="are a pytorch build's"):
+        config({"tag": "registry.example/me/drawer@sha256:" + "a" * 64, "engine": "container", "port": 8080,
+                "fps": 24}, containers={"enabled": True})
+
+
+def test_every_clip_build_of_a_model_states_one_frame_rate_or_none_does():
+    other = {**CLIP_BUILD, "tag": "clipper-8bit"}
+    assert clips_config({**CLIP_BUILD, "fps": 24}, {**other, "fps": 24}).video_fps("clips") == 24
+    with pytest.raises(ValueError, match=r"state different `fps` \(16, 24\)"):
+        clips_config({**CLIP_BUILD, "fps": 24}, {**other, "fps": 16})
+    with pytest.raises(ValueError, match=r"state different `fps` \(unset, 24\)"):
+        clips_config({**CLIP_BUILD, "fps": 24}, other)
+
+
+def test_a_models_frame_rate_holds_the_pools_default_length_within_its_most_frames():
+    with pytest.raises(ValueError, match=r"videos.default_seconds \(4\) at it is 480 frames, past videos.max_frames"):
+        clips_config({**CLIP_BUILD, "fps": 120})
+    assert clips_config({**CLIP_BUILD, "fps": 120}, videos={"default_seconds": 2}).video_fps("clips") == 120
+
+
+def test_two_names_for_one_clip_build_state_one_frame_rate():
+    with pytest.raises(ValueError, match="declare it differently"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chatter"]}, "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"a": {"variants": [{**CLIP_BUILD, "fps": 24}], "workloads_only": True},
+                        "b": {"variants": [{**CLIP_BUILD, "fps": 16}], "workloads_only": True},
+                        "chatter": {"variants": [{"tag": "chatter:7b"}]}},
+            "hosts": [{"id": "mac", "kind": "local", "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        })
+
+
 def test_two_names_for_one_pytorch_build_declare_it_alike():
     with pytest.raises(ValueError, match="declare it differently"):
         PoolConfig.model_validate({
@@ -202,8 +289,8 @@ def test_a_pytorch_host_still_needs_its_agent_and_loopback_or_a_tunnel():
 
 
 def test_a_rented_machine_may_run_pytorch():
-    """D298: the refusal of S20's earlier stages is lifted — a rented machine starts from a plain
-    Python image, and its agent installs PyTorch's locked set there (D297)."""
+    """D301: the refusal of S20's earlier stages is lifted — a rented machine starts from a plain
+    Python image, and its agent installs PyTorch's locked set there (D300)."""
     loaded = config(BUILD)
     assert loaded._why_not_rented("pytorch") is None
     assert loaded.rented_image("pytorch") == "python:3.12.16-slim-bookworm"
@@ -243,7 +330,7 @@ def test_the_shared_lease_may_rent_machines_on_pytorch_from_its_plain_image():
 
 
 def test_a_machine_may_be_rented_on_pytorch_by_an_engines_setup_or_a_profile():
-    """D298: by an engine's setup, or a profile the shared lease rents — each from the engine's own
+    """D301: by an engine's setup, or a profile the shared lease rents — each from the engine's own
     plain image unless its setup names one."""
     assert renting({"engine": "ollama", "engine_setup": {"pytorch": {"image": "registry.example/base:1"}}}) \
         .rented_image("pytorch") == "registry.example/base:1"
@@ -696,10 +783,11 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
 
 
 def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds():
-    """D262: `text-to-video` names Wan's pipelines (diffusers registers no video pipelines), its own
-    deadline, the pipelines that start from a picture, and every input bounded."""
+    """D262: `text-to-video` names its pipelines — Wan's, and Kandinsky 6's (D297); diffusers
+    registers no video pipelines — its own deadline, the pipelines that start from a picture, and
+    every input bounded."""
     task = pytorch_builds.tasks()["text-to-video"]
-    assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline"]
+    assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"]
     assert task["deadline_s"] == 24 * 3600 and task["in_turns"]["always"] is True, "D293: a clip of hours"
     assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"])
     assert set(task["reference_pictures"]["pipelines"]) <= set(task["in_turns"]["pipelines"]), \
@@ -771,6 +859,113 @@ def test_a_text_to_video_build_whose_model_takes_a_picture_as_its_first_frame_st
     assert {rule["pipeline"] for rule in built_from.values()} <= set(task["start_picture"]["pipelines"])
     assert all(c in json.loads(texts["model_index.json"]) for rule in built_from.values() for c in rule["configs"]), \
         "each component a rule reads is one the build has"
+
+
+def kandinsky6_pipeline(transformer=None):
+    """A Kandinsky 6 TI2VA repository's listing and the class fields of its JSON files, as its
+    diffusers repository lays one out: Qwen2.5-VL in five shards and CLIP as its text encoders, a
+    video and an audio VAE, a vocoder, the distilled PiflowScheduler — and pictures and a README
+    beside them, which no machine fetches."""
+    index = {"_class_name": "Kandinsky6TI2VAPipeline", "_diffusers_version": "0.40.0.dev0",
+             "transformer": ["diffusers", "Kandinsky6Transformer3DModel"],
+             "vae": ["diffusers", "AutoencoderKLHunyuanVideo"], "scheduler": ["diffusers", "PiflowScheduler"],
+             "text_encoder": ["transformers", "Qwen2_5_VLForConditionalGeneration"],
+             "tokenizer": ["transformers", "Qwen2_5_VLProcessor"], "text_encoder_2": ["transformers", "CLIPTextModel"],
+             "tokenizer_2": ["transformers", "CLIPTokenizer"],
+             "_kandinsky6": {"format_version": 1, "processor": "tokenizer"},
+             "audio_vae": ["diffusers", "MMAudioVAE"], "vocoder": ["diffusers", "MMAudioVocoder"]}
+    shards = [f"model-0000{n}-of-00005.safetensors" for n in range(1, 6)]
+    files = {"model_index.json": 995, "README.md": 11884, "assets/promo.webp": 11737244,
+             "scheduler/scheduler_config.json": 580,
+             **{f"text_encoder/{shard}": 3_864_726_320 for shard in shards},
+             "text_encoder/model.safetensors.index.json": 57619, "text_encoder/config.json": 1374,
+             "text_encoder/generation_config.json": 216, "text_encoder/chat_template.json": 1050,
+             "text_encoder/preprocessor_config.json": 350, "text_encoder/tokenizer.json": 7031645,
+             "text_encoder/tokenizer_config.json": 5702, "text_encoder/vocab.json": 2776833,
+             "text_encoder/merges.txt": 1671839, "text_encoder/README.md": 18574,
+             "text_encoder_2/config.json": 944, "text_encoder_2/model.safetensors": 492263008,
+             "tokenizer/chat_template.jinja": 1017, "tokenizer/processor_config.json": 1262,
+             "tokenizer/tokenizer.json": 11421892, "tokenizer/tokenizer_config.json": 736,
+             "tokenizer_2/tokenizer.json": 3642073, "tokenizer_2/tokenizer_config.json": 349,
+             "transformer/config.json": 720, "transformer/diffusion_pytorch_model.safetensors": 6381599096,
+             "vae/config.json": 718, "vae/diffusion_pytorch_model.safetensors": 985943868,
+             "audio_vae/config.json": 826, "audio_vae/diffusion_pytorch_model.safetensors": 1711158920,
+             "vocoder/config.json": 483, "vocoder/diffusion_pytorch_model.safetensors": 488692656}
+    if transformer is None:
+        transformer = {"in_visual_dim": 16, "out_visual_dim": 160, "visual_cond": True,
+                       "visual_token_type_num_embeddings": 2, "text_token_padding": True}
+    processor = {"processor_class": "Qwen2_5_VLProcessor",
+                 "image_processor": {"image_processor_type": "Qwen2VLImageProcessor"},
+                 "video_processor": {"video_processor_type": "Qwen2VLVideoProcessor"}}
+    texts = {"model_index.json": json.dumps(index),
+             "scheduler/scheduler_config.json": json.dumps({"_class_name": "PiflowScheduler", "n_grid": 10}),
+             "text_encoder/model.safetensors.index.json": json.dumps(
+                 {"metadata": {}, "weight_map": {f"layer.{n}": shard for n, shard in enumerate(shards)}}),
+             "text_encoder/config.json": json.dumps({"architectures": ["Qwen2_5_VLForConditionalGeneration"]}),
+             "text_encoder/generation_config.json": "{}", "text_encoder/chat_template.json": "{}",
+             "text_encoder/preprocessor_config.json": json.dumps({"image_processor_type": "Qwen2VLImageProcessor",
+                                                                  "processor_class": "Qwen2_5_VLProcessor"}),
+             "text_encoder/tokenizer.json": "{}", "text_encoder/vocab.json": "{}",
+             "text_encoder/tokenizer_config.json": json.dumps({"tokenizer_class": "Qwen2Tokenizer"}),
+             "text_encoder_2/config.json": json.dumps({"architectures": ["CLIPTextModel"]}),
+             "tokenizer/processor_config.json": json.dumps(processor), "tokenizer/tokenizer.json": "{}",
+             "tokenizer/tokenizer_config.json": json.dumps({"processor_class": "Qwen2_5_VLProcessor",
+                                                            "tokenizer_class": "Qwen2Tokenizer"}),
+             "tokenizer_2/tokenizer.json": "{}", "tokenizer_2/tokenizer_config.json": "{}",
+             "transformer/config.json": json.dumps(transformer),
+             "vae/config.json": json.dumps({"_class_name": "AutoencoderKLHunyuanVideo", "temporal_compression_ratio": 4}),
+             "audio_vae/config.json": json.dumps({"_class_name": "MMAudioVAE", "sample_rate": 44100}),
+             "vocoder/config.json": json.dumps({"_class_name": "MMAudioVocoder"})}
+    return files, texts
+
+
+def test_a_clip_build_that_makes_sound_is_checked_with_both_its_text_encoders_and_its_picture_its_own():
+    """D297: a Kandinsky 6 TI2VA repository is a text-to-video build by its pipeline's name, every
+    class it names on the libraries' lists; both its text encoders are its text half; its own pipeline
+    takes a picture or none where its transformer takes the picture as its first frame."""
+    files, texts = kandinsky6_pipeline()
+    checked = check_repository("text-to-video", files, texts)
+    assert task_of(files, texts) == ("text-to-video", "Kandinsky6TI2VAPipeline")
+    assert checked.class_name == "Kandinsky6TI2VAPipeline"
+    assert checked.encoders == ("text_encoder", "text_encoder_2"), "Qwen2.5-VL and CLIP: loaded in turns"
+    assert checked.encoder_bytes == sum(size for path, size in files.items()
+                                        if path.startswith(("text_encoder/", "text_encoder_2/"))
+                                        and not path.endswith("README.md"))
+    assert ("diffusers", "PiflowScheduler") in checked.components and ("diffusers", "MMAudioVocoder") in checked.components
+    assert not any(path.startswith("assets/") or path.endswith("README.md") for path in checked.files)
+    assert "tokenizer/chat_template.jinja" in checked.files and "text_encoder/merges.txt" in checked.files
+    assert checked.optional_picture is True and checked.picture_pipeline is None, "its own pipeline takes the picture"
+    for transformer, why in (({"visual_cond": False, "visual_token_type_num_embeddings": 2}, "no picture channels"),
+                             ({"visual_cond": True, "visual_token_type_num_embeddings": 0}, "no picture frame type"),
+                             ({"visual_cond": True}, "a setting left out is null")):
+        files, texts = kandinsky6_pipeline(transformer)
+        assert check_repository("text-to-video", files, texts).optional_picture is False, why
+    wan_files, wan_texts = wan_pipeline()
+    assert check_repository("text-to-video", wan_files, wan_texts).optional_picture is False
+    task = pytorch_builds.tasks()["text-to-video"]
+    optional = task["start_picture"]["optional"]["pipelines"]
+    assert set(optional) <= set(task["pipelines"]) and not set(optional) & set(task["start_picture"]["pipelines"])
+    assert set(task["sound"]["pipelines"]) <= set(task["pipelines"])
+    assert all(name in task["classes"]["diffusers"] for name in task["unguided"]["schedulers"]), \
+        "each scheduler on the list is one the library ships"
+
+
+@pytest.mark.parametrize("left_out", [("audio_vae",), ("vocoder",), ("audio_vae", "vocoder")])
+def test_a_clip_build_whose_pipeline_makes_sound_is_refused_without_the_components_it_makes_it_with(left_out):
+    """Its library holds them optional — `[null, null]` loads the pipeline and fails its first clip —
+    so a build of a pipeline on the task's `sound` list must name each component the list says."""
+    files, texts = kandinsky6_pipeline()
+    index = json.loads(texts["model_index.json"])
+    for name in left_out:
+        index[name] = [None, None]
+        files = {path: size for path, size in files.items() if not path.startswith(f"{name}/")}
+        texts = {path: text for path, text in texts.items() if not path.startswith(f"{name}/")}
+    texts["model_index.json"] = json.dumps(index)
+    with pytest.raises(Refused, match=f"makes a clip's sound with its {', '.join(left_out)}, which model_index"):
+        check_repository("text-to-video", files, texts)
+    task = pytorch_builds.tasks()["text-to-video"]
+    for name, rule in task["sound"]["pipelines"].items():
+        assert set(rule) == {"components"} and rule["components"], name
 
 
 def wan_pipeline():

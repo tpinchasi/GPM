@@ -146,8 +146,9 @@ async def test_an_offer_maps_on_to_what_ranking_and_the_ceilings_need():
     assert secure.offer_id == secure.machine_id == "SECURE:NVIDIA Test 1:2"
     assert secure.hardware == "2x Test 1"  # Vast's "N x card" form
     assert secure.gpus == 2 and secure.gpu_memory_gb == 24  # per card
-    storage = 150 * 0.10 / 720
-    assert secure.storage_hourly == pytest.approx(storage)
+    # The disk asked for, and the 20 GB container disk every pod is given on top of it.
+    storage = (150 + 20) * 0.10 / 720
+    assert secure.storage_hourly == pytest.approx(storage) and secure.storage_beside_gb == 20
     assert secure.all_in_hourly == pytest.approx(0.5 * 2 + storage)
     assert secure.min_bid_hourly == secure.on_demand_hourly == secure.all_in_hourly
     assert secure.interruptible is False and secure.bidding is False
@@ -161,8 +162,11 @@ async def test_an_offer_is_repriced_for_the_disk_the_pool_rents():
     (offer, *_) = await provider(catalog(row(community=False))).search_offers(
         OfferQuery(on_demand=True, interruptible=False, min_disk_gb=10))
     priced = offer.priced_for(200)
-    assert priced.all_in_hourly == pytest.approx(0.5 + 200 * 0.10 / 720)
+    assert priced.all_in_hourly == pytest.approx(0.5 + (200 + 20) * 0.10 / 720), "the container disk on top"
     assert priced.min_bid_hourly == priced.all_in_hourly, "a fixed price has no floor apart from itself"
+    (alone,) = await provider(catalog(row(community=False)), volume_path=None).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_disk_gb=10))
+    assert alone.storage_beside_gb == 0 and alone.priced_for(200).all_in_hourly == pytest.approx(0.5 + 200 * 0.10 / 720)
 
 
 async def test_what_the_provider_does_not_report_is_said_to_be_assumed():
@@ -205,11 +209,11 @@ async def test_a_search_for_bids_only_finds_nothing_and_asks_nothing():
     assert seen == []
 
 
-# --- the cards' maker (D298, D2gg) ---
+# --- the cards' maker (D301, D303) ---
 
 
 def test_every_nvidia_card_in_the_recorded_catalog_says_its_maker():
-    """D2gg refuses an offer that does not say who made its cards, for every engine. Pinned to the
+    """D303 refuses an offer that does not say who made its cards, for every engine. Pinned to the
     recorded catalog, so that refusal loses no machine rented before it: every row of an NVIDIA
     card names NVIDIA and reads as `cuda`, and what is left is AMD's two types and one placeholder
     no cloud offers."""
@@ -230,7 +234,7 @@ def test_every_nvidia_card_in_the_recorded_catalog_says_its_maker():
 
 
 async def test_a_search_for_cuda_loses_no_nvidia_machine_and_offers_no_amd_one():
-    """The recorded catalog searched with no maker asked, then for `cuda` (D2gg): every offer says
+    """The recorded catalog searched with no maker asked, then for `cuda` (D303): every offer says
     its cards' platform, the search for `cuda` returns every NVIDIA offer the other did, and AMD's
     type in stock is never offered to it."""
     every = await provider(catalog()).search_offers(ON_DEMAND)
@@ -379,9 +383,10 @@ async def test_creating_asks_for_the_pod_the_offer_and_the_spec_describe():
     assert body["image"] == "ollama/ollama:0.12.0"
     assert body["cloud"] == "SECURE"
     assert body["gpu"] == {"id": "NVIDIA Test 1", "count": 2}
-    # The container disk is wiped at every stop; the rest of the disk is the volume a park keeps.
+    # The container disk is wiped at every stop, and given on top of the disk asked for, which is
+    # the volume a park keeps: the weights and their headroom, where the models directory is.
     assert body["disk"] == 20
-    assert body["mounts"] == {"persistent": {"size": 130, "path": "/opt/gpm/models"}}
+    assert body["mounts"] == {"persistent": {"size": 150, "path": "/opt/gpm/models"}}
     assert body["ports"] == ["11434/tcp", "22/tcp"]
     assert body["env"] == {"OLLAMA_NUM_PARALLEL": "2"}
     assert body["entrypoint"] == ["/bin/sh", "-c"]
@@ -403,12 +408,15 @@ async def test_a_small_disk_still_gets_the_providers_smallest_volume():
         return httpx.Response(201, json=pod())
 
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=15), None)
-    assert seen[0]["mounts"]["persistent"]["size"] == 10 and seen[0]["disk"] == 5
+    assert seen[0]["mounts"]["persistent"]["size"] == 15 and seen[0]["disk"] == 20
+    seen.clear()
+    await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=4), None)
+    assert seen[0]["mounts"]["persistent"]["size"] == 10, "never below the provider's floor"
     assert seen[0]["ports"] == ["22/tcp"] and "env" not in seen[0] and "cmd" not in seen[0]
 
 
 async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container_disk():
-    """D297: the agent's PyTorch environment goes on the container disk. However small the weights,
+    """D300: the agent's PyTorch environment goes on the container disk. However small the weights,
     that disk keeps the 20 GB floor — at least the environment and the image's room — and the
     volume its own; the total is raised, never the container disk shrunk to make it."""
     seen = []
@@ -422,7 +430,7 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
     assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 10), "once 13 GB beside the image"
     seen.clear()
     await provider(handler).create(await an_offer(), dataclasses.replace(small, disk_gb=100), None)
-    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 80)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 87), "the weights' part, whole"
     seen.clear()
     await provider(handler, container_disk_gb=10).create(await an_offer(), small, None)
     assert seen[0]["disk"] == 15, "never below the environment and the image's room, whatever the setting"
@@ -431,7 +439,78 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
     assert seen[0]["disk"] == 15 and "mounts" not in seen[0]
     seen.clear()
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=23), None)
-    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (13, 10), "another engine's as before"
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 23), "another engine's: all of it"
+
+
+async def test_the_volume_holds_the_weights_it_was_sized_for_with_the_container_disk_on_top():
+    """A machine sized for 50 GB of weights asks for 65 GB of disk (the weights, a tenth and 10 GB).
+    Its volume, where the models directory is, once got 65 less the container's 20: 45 GB, smaller
+    than the weights. It gets the 65, and the container its 20 beside them — priced so."""
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    offer = await an_offer(min_disk_gb=65)
+    await provider(handler).create(offer, InstanceSpec(label="l", image="i", disk_gb=65), None)
+    assert (seen[0]["mounts"]["persistent"]["size"], seen[0]["disk"]) == (65, 20)
+    billed = seen[0]["mounts"]["persistent"]["size"] + seen[0]["disk"]
+    assert offer.storage_hourly == pytest.approx(billed * 0.10 / 720), "the storage priced is the storage billed"
+
+
+async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
+    """The GB a pod is billed for running, and the GB its offer was priced for, at this disk."""
+    seen = []
+
+    def handler(request):
+        if request.url.path.startswith("/v2/catalog"):
+            return catalog(row(community=False))(request)
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    (offer,) = await provider(handler, **settings).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_disk_gb=disk_gb))
+    await provider(handler, **settings).create(
+        offer, InstanceSpec(label="l", image="i", disk_gb=disk_gb, install_disk_gb=install_gb), None)
+    (body,) = seen
+    billed = body["disk"] + (body["mounts"]["persistent"]["size"] if "mounts" in body else 0)
+    return billed, offer.storage_hourly / (0.10 / 720), offer
+
+
+@pytest.mark.parametrize(("disk_gb", "install_gb", "settings", "billed_gb", "priced_gb"), [
+    (0, 0.0, {}, 30, 30),                          # the volume's 10 GB floor, and the container's 20
+    (5, 0.0, {}, 30, 30),
+    (65, 0.0, {}, 85, 85),
+    (40, 13.0, {"container_disk_gb": 1}, 42, 42),  # the environment and the image's room, not the setting
+    (40, 13.0, {"container_disk_gb": 0}, 42, 42),
+    (40, 13.0, {}, 47, 60),                        # the environment only takes from the volume: above
+    (40, 0.0, {"volume_path": None}, 40, 40),
+])
+async def test_the_storage_priced_is_never_below_the_storage_billed(disk_gb, install_gb, settings, billed_gb,
+                                                                    priced_gb):
+    billed, priced, _ = await billed_and_priced(disk_gb, install_gb, **settings)
+    assert (billed, priced) == (billed_gb, pytest.approx(priced_gb))
+
+
+async def test_a_stopped_pod_is_priced_by_its_volume_alone_at_the_stopped_rate():
+    """82 GB of weights asks for 101 GB: stopped, the 101 GB volume bills $0.20 a GB-month."""
+    _, _, offer = await billed_and_priced(101)
+    assert offer.parked_hourly == pytest.approx(101 * 0.20 / 720)
+    assert offer.priced_for(5).parked_hourly == pytest.approx(10 * 0.20 / 720), "the volume's floor"
+    _, _, alone = await billed_and_priced(101, volume_path=None)
+    assert alone.parked_storage_hourly is None, "no volume: nothing a stop keeps, and never parked"
+
+
+async def test_a_pod_on_a_network_volume_is_priced_above_its_disk_by_the_container_part():
+    """With a network volume the pod has no persistent volume, and the disk asked for is all its
+    container disk: the offer, priced before it is known, is 20 GB above it — never below. The
+    network volume itself is priced apart (`volume_per_gb_hourly`)."""
+    api = Api()
+    offer = dataclasses.replace(await an_offer(min_disk_gb=150), locations=("US-KS-2",))
+    await provider(api).create(offer, with_volume(size_gb=40), None)
+    billed = api.body("POST", "/v2/pods")["disk"]
+    assert billed == 150 and offer.storage_hourly == pytest.approx((billed + 20) * 0.10 / 720)
 
 
 async def test_without_a_volume_path_everything_is_container_disk_and_nothing_parks():
@@ -1257,7 +1336,7 @@ async def test_a_registry_answer_that_is_not_json_is_a_provider_error():
                                        registry_login=RegistryLogin("ghcr.io", "me", "x", key="k" * 20))
 
 
-# --- a least CUDA version (D298) ---
+# --- a least CUDA version (D301) ---
 
 
 def cuda_row(gpu_id, versions, **more):
@@ -1307,7 +1386,7 @@ async def test_an_offer_says_the_platform_its_cards_run_by_their_maker():
 
 
 async def test_a_slice_of_a_card_says_so_and_is_left_out_where_whole_cards_are_asked():
-    """D298: the catalog names a MIG slice by its card and profile. A whole-card search — for an
+    """D301: the catalog names a MIG slice by its card and profile. A whole-card search — for an
     engine sized by its card's memory as `nvidia-smi` reads it — leaves every one out."""
     every = await provider(catalog()).search_offers(ON_DEMAND)
     slices = {o.offer_id.split(":")[1] for o in every if o.card_slice}
@@ -1340,7 +1419,7 @@ async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at
     assert "minCudaVersion" not in api.body("POST", "/v2/pods")["gpu"]
 
 
-# --- a card's compute capability, from NVIDIA's table (D298) ---
+# --- a card's compute capability, from NVIDIA's table (D301) ---
 
 
 def test_every_nvidia_type_in_the_real_catalog_has_its_compute_capability():
@@ -1353,6 +1432,21 @@ def test_every_nvidia_type_in_the_real_catalog_has_its_compute_capability():
     assert _compute_capability("NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb") == "12.0"
     assert _compute_capability("NVIDIA B300 SXM6 AC MIG 1g.34gb") == "10.3"
     assert _compute_capability("NVIDIA Some Card Not Yet Listed") is None
+
+
+#: One type of each generation the table names, with its capability as NVIDIA's own pages give it
+#: (developer.nvidia.com/cuda-gpus): an edit that moves a generation is caught, and a generation
+#: added to the table without one here fails the test below.
+ONE_OF_EACH = {"Tesla V100-PCIE-16GB": "7.0", "NVIDIA A100-SXM4-80GB": "8.0", "NVIDIA A40": "8.6",
+               "NVIDIA RTX 6000 Ada Generation": "8.9", "NVIDIA H100 80GB HBM3": "9.0", "NVIDIA B200": "10.0",
+               "NVIDIA B300 SXM6 AC": "10.3", "NVIDIA GeForce RTX 5090": "12.0"}
+
+
+def test_each_capability_the_table_names_is_pinned_by_one_type_of_its_generation():
+    from gpm_server.providers.runpod import _COMPUTE_CAPABILITY, _compute_capability
+
+    assert {gpu: _compute_capability(gpu) for gpu in ONE_OF_EACH} == ONE_OF_EACH
+    assert set(_COMPUTE_CAPABILITY.values()) == set(ONE_OF_EACH.values()), "a capability with no type pinned"
 
 
 async def test_an_offer_says_its_cards_compute_capability_and_a_search_with_a_floor_keeps_only_those_at_it():
@@ -1375,7 +1469,7 @@ async def test_a_type_not_in_the_table_is_not_offered_where_a_capability_is_aske
         "NVIDIA GeForce RTX 4090": "8.9", "NVIDIA Next Card": None}
 
 
-# --- the machine's own memory (D298) ---
+# --- the machine's own memory (D301) ---
 
 
 async def test_a_search_for_machine_memory_scopes_the_catalog_per_card_and_says_the_least_the_pod_gets():

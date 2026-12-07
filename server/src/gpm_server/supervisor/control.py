@@ -702,7 +702,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         for name, models in rented.model_profiles.items():
             sizes = fleet.build_sizes(list(models), models) if fleet is not None else {}
             cards = rented.cards_per_copy(name)
-            # The rule of the engine the profile runs (D298): one card and its reserve for `pytorch`.
+            # The rule of the engine the profile runs (D301): one card and its reserve for `pytorch`.
             needs = fleet.needs_of(list(models), models, cards) if fleet is not None else None
             view.append({
                 "name": name,
@@ -804,7 +804,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 models=view.models if isinstance(view.models, dict) else None,
                 allows_delete=allows.get("delete") if isinstance(allows.get("delete"), bool) else None,
                 held_for_cards=supervisor._held_for_cards(host) is not None,
-                # Which platform's figures size its builds (D296): a Mac's never an NVIDIA card's.
+                # Which platform's figures size its builds (D299): a Mac's never an NVIDIA card's.
                 platform=machine_platform(view.facts),
             )
         return found
@@ -888,7 +888,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             shared_variants: dict[frozenset[str], dict] = {}
 
             def rented_variants(capabilities: frozenset[str]) -> dict:
-                # The shared set on a machine of the pool's engine, by what the machine has (D2gg).
+                # The shared set on a machine of the pool's engine, by what the machine has (D303).
                 if capabilities not in shared_variants:
                     shared_variants[capabilities] = variants_for_host(
                         fleet.rented_models, supervisor.config.catalog, capabilities, supervisor.config.rented_engine())
@@ -896,7 +896,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
             for host in fleet.hosts.values():
                 counter = counters.get(host.host_id)
-                # Its own capabilities: its platform is its offer's, never the configuration's (D2gg).
+                # Its own capabilities: its platform is its offer's, never the configuration's (D303).
                 has = fleet.capabilities_of(host)
                 rented.append(
                     {
@@ -942,7 +942,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         # Which provider account, and how it is paid for: bid, spot or on demand (D129, D132).
                         "connection": host.connection_name,
                         "priced": _priced(host.offer),
-                        "storage_hourly": round(host.offer.storage_hourly, 5),
+                        # What its storage bills an hour now: a parked machine's as a stopped one is billed.
+                        "storage_hourly": round(host.offer.parked_hourly if host.state == "parked"
+                                                else host.offer.storage_hourly, 5),
                         "estimated_spend": round(host.estimate(), 4),
                         "reported_spend": round(host.reported_spend, 4),
                         "lease_id": host.lease_id,
@@ -1097,7 +1099,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "profiles": _profiles_view(),
                     # Every variant a profile can pick from, a model and its variant together.
                     "pool_variants": _pool_variants(),
-                    # What a rented machine has, as its builds are resolved (D2gg): the list typed in
+                    # What a rented machine has, as its builds are resolved (D303): the list typed in
                     # the file but for any platform in it, and the platform its engine's machines
                     # are searched for — what the profile editor offers builds by.
                     "rented_capabilities": sorted(supervisor.config.rented_capabilities()) if supervisor.config.rented else [],

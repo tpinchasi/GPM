@@ -72,7 +72,7 @@ class VllmEngine:
     #: The image a rented host starts from when the configuration names none: the project's own
     #: build, pinned (T10). It leaves out the audio extra; images that carry it say so (D146).
     default_image: ClassVar[str] = "vllm/vllm-openai:v0.33.0"
-    #: The accelerator platforms a rented machine's cards may run (D2gg): the image above and both
+    #: The accelerator platforms a rented machine's cards may run (D303): the image above and both
     #: release lines the pool follows (D177) are built for CUDA.
     accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
     #: What an image must carry for a kind (D146): speech needs vLLM's `audio` extra, which this

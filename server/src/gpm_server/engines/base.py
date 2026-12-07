@@ -113,8 +113,8 @@ class Engine(Protocol):
     #: up for the operator (D100). An engine with its own library of names leaves this False.
     builds_on_hub: ClassVar[bool] = False
 
-    #: The accelerator platforms the cards of a machine **rented** for this engine may run (D298,
-    #: D2gg), in the words an offer says them (`Offer.accelerator`): `cuda` for NVIDIA's, `rocm`
+    #: The accelerator platforms the cards of a machine **rented** for this engine may run (D301,
+    #: D303), in the words an offer says them (`Offer.accelerator`): `cuda` for NVIDIA's, `rocm`
     #: for AMD's — what the image it starts from, or the set its agent installs there, is built
     #: for. The pool searches for a machine of the first of them, the one its builds are chosen
     #: for — of another only where `rented.capabilities` names it — and no other: another maker's

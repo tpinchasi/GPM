@@ -228,7 +228,10 @@ browser once, typed in*, and is never sent back. Found by the architecture revie
 Every rental, shared pool and workloads alike, is chosen among **all enabled connections' offers
 by expected cost per worker-hour** over the hours the lease has left. This is the rental-kind
 rule of D115 (workloads.md §5), extended to every offer:
-- **the price**: a bid plus storage, a spot price, or the fixed all-in price;
+- **the price**: a bid plus storage, a spot price, or the fixed all-in price — its storage for the
+  disk rented, never below the least the provider bills (`Offer.storage_least_gb`), and for any
+  disk it gives on top (`Offer.storage_beside_gb`); a parked host's storage is what a stopped
+  machine is billed, where the provider says it differs (`Offer.parked_storage_hourly`);
 - **for an interruptible offer, the expected interruptions**: from the machine's own history on its
   connection (for spot, the instance type's in that region), else that connection's prior for
   that kind (`interruption_prior_per_hour` per connection and kind, since providers differ);
@@ -250,7 +253,7 @@ the offer carries it in `assumed` (D138): the market marks it (download speed as
 rental's event names what was assumed. RunPod's are `assumed_download_mbps` (1000) and
 `assumed_reliability` (0.99); *verified* there means its Secure Cloud.
 
-**Who made an offer's cards is never assumed** (D298, D2gg). Every offer says the platform its
+**Who made an offer's cards is never assumed** (D301, D303). Every offer says the platform its
 cards run (`Offer.accelerator`: `cuda` for NVIDIA's, `rocm` for AMD's) from the maker its provider
 names — RunPod's catalog row's `manufacturer`, Verda's instance type's `manufacturer`, Vast's
 `gpu_arch` — never from a card's name; where the provider names none, the offer says none. Every
@@ -349,10 +352,12 @@ of the decision log.
   - **"Would rent"** marks the row the §6 rule picks, across connections.
   - **Rent** on a row rents that offer from that connection.
 - **Rejections by reason**, with a column per connection.
-- **What the providers were asked for only** names the cards' platform (*cuda cards only*, D2gg);
+- **What the providers were asked for only** names the cards' platform (*cuda cards only*, D303);
   an offer of another maker's cards a provider returned anyway is counted under `accelerator`.
-  Where no platform is left to search for — the operator's `accelerators` and the engine's share
-  none — no provider is asked, searched or not, and the reason stands in place of the offers.
+  Where no platform is left to search for — a list of `accelerators` sent with a preview request
+  (`POST /pool/market/preview`; this form carries none) that leaves out the one the next machine
+  is searched for on; the same list in the file is refused when it loads — no provider is asked,
+  searched or not, and the reason stands in place of the offers.
 - **The offer policy stays one, pool-wide**, and is edited beside the market as now.
 
 ### 7.3 Elsewhere
@@ -460,19 +465,24 @@ hosted` host and catalog builds.
   locked set it carries, and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — and reads what the server loaded from the agent, as for whisper.cpp.
-- **A `pytorch` build** (D297, D298) rents the same way from the same plain Python image, by default:
+- **A `pytorch` build** (D300, D301) rents the same way from the same plain Python image, by default:
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
   PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
   container disk, which for such a machine is never below `container_disk_gb` (20 GB) nor below the
   13 GB the pool counts for the environment and 2 GB of room for the image, the total raised
-  rather than that disk shrunk (`InstanceSpec.install_disk_gb`). The machine is
+  rather than that disk shrunk (`InstanceSpec.install_disk_gb`). For every engine, RunPod's kept
+  volume, at `volume_path` where the models directory is, is the disk asked for less such an
+  environment, never below 10 GB, and the container disk is given on top of it; an offer is priced
+  with both (`Offer.storage_least_gb`, `Offer.storage_beside_gb`, which `Offer.priced_for` applies),
+  never below the storage billed — and a stopped pod by its volume alone at the stopped rate
+  (`Offer.parked_storage_hourly`), what a parked host is counted to spend. The machine is
   searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
   (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
   run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's
   `manufacturer`, Verda's instance type's `manufacturer`, Vast's `gpu_arch`; the fake provider's
   offers say `cuda` — and an offer that says no maker is refused, for these builds as for every
-  engine's (§6, D2gg). **Vast** reports each machine's driver, which the pool judges, and
+  engine's (§6, D303). **Vast** reports each machine's driver, which the pool judges, and
   its card's capability and memory, which its search is asked for (`compute_cap`, `cpu_ram`,
   `num_gpus`); **RunPod** reports no driver, so a search at a least CUDA scopes its catalog to it
   (`minCudaVersion`), keeps a GPU type only where it is NVIDIA's and one of its `cudaVersions` at

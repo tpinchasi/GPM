@@ -161,17 +161,17 @@ TEXT_TO_SPEECH = "text-to-speech"
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: The capabilities a machine's hardware decides (hosts §4.2): found on the machine, never an
 #: operator's statement about a build. Of those, the accelerator platforms an offer can say its
-#: cards run (D2gg, `Offer.accelerator`): `cuda` for NVIDIA's, `rocm` for AMD's.
+#: cards run (D303, `Offer.accelerator`): `cuda` for NVIDIA's, `rocm` for AMD's.
 PLATFORM_CAPABILITIES = frozenset({"apple-silicon", "cuda", "rocm"})
 OFFER_ACCELERATORS = ("cuda", "rocm")
 #: What an engine that does not say (`accelerators`) is taken to run on, on a rented machine
-#: (D2gg): NVIDIA's cards — what every rented machine was taken to have before an offer said who
+#: (D303): NVIDIA's cards — what every rented machine was taken to have before an offer said who
 #: made its cards (D147).
 DEFAULT_ACCELERATORS = ("cuda",)
 
 
 def engine_accelerators(engine: Any) -> tuple[str, ...]:
-    """The accelerator platforms a machine rented for this engine may run (D2gg), in the engine's
+    """The accelerator platforms a machine rented for this engine may run (D303), in the engine's
     own order: its class's `accelerators`, held to the platforms an offer can say; `cuda` for an
     engine that says none."""
     said = getattr(engine, "accelerators", None) or DEFAULT_ACCELERATORS
@@ -179,7 +179,7 @@ def engine_accelerators(engine: Any) -> tuple[str, ...]:
 
 
 def rented_accelerators_of(engine: Any, capabilities: Iterable[str]) -> tuple[str, ...]:
-    """The platforms a machine rented for this engine may be (D2gg): its engine's, held to those
+    """The platforms a machine rented for this engine may be (D303): its engine's, held to those
     `rented.capabilities` names where it names any — the operator's word narrows, never widens.
     The first is the one a search is for."""
     said = engine_accelerators(engine)
@@ -187,8 +187,15 @@ def rented_accelerators_of(engine: Any, capabilities: Iterable[str]) -> tuple[st
     return tuple(a for a in said if a in held) if held else said
 
 
+def _no_offer_platform(engine: str) -> str:
+    """Why no machine could be rented for an engine whose `accelerators` names no platform an
+    offer says (D303)."""
+    return (f"machines rented for {engine} could be of no platform an offer says: its engine names none of "
+            f"{', '.join(OFFER_ACCELERATORS)} (D303)")
+
+
 def rented_capabilities_of(capabilities: Iterable[str], platform: Optional[str]) -> frozenset[str]:
-    """What a rented machine's builds are resolved against (D2gg): `rented.capabilities`' own
+    """What a rented machine's builds are resolved against (D303): `rented.capabilities`' own
     labels — never a platform among them — and the machine's platform, where one is known."""
     own = frozenset(capabilities) - PLATFORM_CAPABILITIES
     return own | {platform} if platform else own
@@ -434,6 +441,11 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
+    #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D296,
+    #: proposed) — a job for this model asks `seconds` × this many frames, and its clip is encoded
+    #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
+    #: pool's `videos.fps`, as before.
+    fps: Optional[int] = Field(default=None, ge=1, le=120)
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
@@ -447,6 +459,15 @@ class Variant(BaseModel):
         # figure for the machine's memory to be counted by (D290).
         if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
             raise ValueError("memory_in_turns_gb is a number of GB, written as a number")
+        return value
+
+    @field_validator("fps", mode="before")
+    @classmethod
+    def _a_whole_number_of_frames(cls, value: Any) -> Any:
+        # A whole number written as one (D296): `true`, `24.5` or a quoted `"24"` is a mistake, not
+        # a frame rate a clip is asked and encoded at.
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError("fps is a whole number of frames a second, written as a number")
         return value
 
     @model_validator(mode="after")
@@ -466,7 +487,7 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "quantized", "memory_in_turns_gb")
+                                 "quantized", "memory_in_turns_gb", "fps")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -486,7 +507,8 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb") if getattr(self, k) is not None]
+        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps")
+                 if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
         if isinstance(self.weights, (PytorchWeights, list)):
@@ -546,6 +568,9 @@ class Variant(BaseModel):
         if self.memory_in_turns_gb is not None and not tasks[self.task].get("in_turns"):
             raise ValueError(f"{self.tag!r}: `memory_in_turns_gb` is the memory a build needs loaded in turns (D290), "
                              f"and a {self.task} build never is")
+        if self.fps is not None and self.task != TEXT_TO_VIDEO:
+            raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D296), and a {self.task} "
+                             "build makes no clip")
         repositories = self.repositories()
         if not repositories:
             raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
@@ -1631,7 +1656,7 @@ class WorkloadsConfig(BaseModel):
 
 #: The least NVIDIA driver that runs each CUDA major, by NVIDIA's minor-version compatibility: any
 #: 12.x on 525.60.13 or later, any 13.x on 580.65.06 or later — the drivers released with 12.0 and
-#: 13.0 (D298). The table the lock tools write each set's `driver_floor` from (`tools/vllm-lock`
+#: 13.0 (D301). The table the lock tools write each set's `driver_floor` from (`tools/vllm-lock`
 #: `DRIVER_FLOORS`), held equal to the agent's pytorch sets by a test.
 CUDA_DRIVER_FLOORS = {12: "525.60.13", 13: "580.65.06"}
 
@@ -1673,32 +1698,32 @@ class OfferPolicy(BaseModel):
     #: accelerator's price. Seen live: an A100-80GB on driver 535 under an image wanting
     #: 550, which loaded a 26B model at 100% CPU and was given up 30 minutes later.
     min_driver_version: Optional[str] = None
-    #: The least CUDA version, "major.minor", the machine's driver must run (D298): a driver the
+    #: The least CUDA version, "major.minor", the machine's driver must run (D301): a driver the
     #: offer reports is held to the least driver of that CUDA major (`CUDA_DRIVER_FLOORS`); a
     #: machine whose driver is not reported, to the CUDA version its offer says it runs; one that
     #: says neither is refused. Raised to 13.0 for a machine bought for `pytorch` builds, whose
     #: locked sets are built for CUDA 13.
     min_cuda_version: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d{1,2}$")
-    #: The least compute capability, "major.minor", of the card (D298): below it the engine's
+    #: The least compute capability, "major.minor", of the card (D301): below it the engine's
     #: libraries carry no code for the card, and a card whose offer does not say it is refused, as
     #: an unknown driver is. Raised to the agent's sets' floor for a
     #: machine bought for `pytorch` builds, and to 8.0 where one of them is in bfloat16.
     min_compute_capability: Optional[str] = Field(default=None, pattern=r"^\d{1,2}\.\d$")
-    #: The most cards a machine may have (D298). Set to 1 for a machine bought for `pytorch` builds,
+    #: The most cards a machine may have (D301). Set to 1 for a machine bought for `pytorch` builds,
     #: whose server runs on one card (D295): another would be paid for and never used.
     max_gpus: Optional[int] = Field(default=None, ge=1)
-    #: The least memory of the machine's own, in GB (D298): what a clip's frames need beside the
+    #: The least memory of the machine's own, in GB (D301): what a clip's frames need beside the
     #: card's (D262), with the agent's margin. A machine whose offer does not say its memory is
     #: refused where this is set.
     min_ram_gb: float = Field(default=0.0, ge=0)
-    #: The accelerator platforms a machine's cards may run (D298), in the agent's facts' words:
+    #: The accelerator platforms a machine's cards may run (D301), in the agent's facts' words:
     #: `cuda` (NVIDIA's), `rocm` (AMD's). An offer whose provider does not say its cards' maker is
-    #: refused wherever a list applies — and one applies to every search the pool makes (D2gg):
+    #: refused wherever a list applies — and one applies to every search the pool makes (D303):
     #: the one platform the machine's engine and builds run on (`PoolConfig.rented_accelerators`,
     #: `Fleet.accelerators_for`), which this list, where the operator writes one, only narrows,
-    #: never widens. None: no narrowing of the operator's own.
-    accelerators: Optional[list[Literal["cuda", "rocm"]]] = None
-    #: Whole cards only, never a slice of one (NVIDIA's MIG) (D298). Set for a machine bought for
+    #: never widens. None: no narrowing of the operator's own; an empty list is refused.
+    accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
+    #: Whole cards only, never a slice of one (NVIDIA's MIG) (D301). Set for a machine bought for
     #: `pytorch` builds: the agent sizes the server by the card's memory as `nvidia-smi` reads it,
     #: and on a slice that reading is not known to be the slice's.
     whole_cards: bool = False
@@ -2312,7 +2337,7 @@ class RentedConfig(BaseModel):
     workers: int = Field(default=1, ge=1)
     #: What every machine the pool rents is taken to have, beyond its cards' platform — a precision
     #: a card supports, say — matched against a build's `requires` as a configured host's are.
-    #: **A machine's platform is its offer's, never this list's** (D2gg): `cuda` or `rocm` written
+    #: **A machine's platform is its offer's, never this list's** (D303): `cuda` or `rocm` written
     #: here does not make a machine one — it holds the machines rented to that platform, an offer
     #: of another refused — and `apple-silicon`, which no offer says, is refused when the file loads.
     capabilities: list[str] = Field(default_factory=list)
@@ -2480,6 +2505,7 @@ class PoolConfig(BaseModel):
         self._rented_engine_is_said_where_the_default_moved()
         self._each_profile_runs_one_engine()
         self._rented_engine_is_one_a_rented_host_can_run()
+        self._searches_leave_each_engine_a_platform()
         self._rented_container_builds_can_start()
         self._engine_can_hold_what_the_pool_asks()
         self._rented_machines_have_a_platform()
@@ -2492,6 +2518,7 @@ class PoolConfig(BaseModel):
         self._agent_managed_engines_are_well_placed()
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
+        self._one_frame_rate_a_model()
         self._rented_images_carry_what_builds_need()
         # Declared models first: a host that declares one it cannot hold is refused naming it and
         # the build it lacks, not as a host with no usable build of anything.
@@ -2828,7 +2855,7 @@ class PoolConfig(BaseModel):
         # and one the profile's engine can serve (D211) — only catalogued builds are ever resolved.
         for profile, models in self.rented.model_profiles.items():
             engine = self.profile_engine(profile)
-            # As on the machine a search for this profile's engine is for (D2gg): the platform its
+            # As on the machine a search for this profile's engine is for (D303): the platform its
             # engine's rented machines run on, never one typed in `rented.capabilities`.
             caps = set(self.rented_capabilities(engine))
             for name, build in _profile_mapping(models).items():
@@ -3018,7 +3045,7 @@ class PoolConfig(BaseModel):
         return self.rented.engine_setup.get(engine) or EngineSetup()
 
     def rented_accelerators(self, engine: Optional[str] = None) -> tuple[str, ...]:
-        """The accelerator platforms a machine rented for this engine's builds may be (D2gg), the
+        """The accelerator platforms a machine rented for this engine's builds may be (D303), the
         first the one a search is for: what the engine says its rented image runs on
         (`accelerators`; `cuda` for one that says none), held to the platforms
         `rented.capabilities` names where it names any. Empty: no machine could be rented for it,
@@ -3034,7 +3061,7 @@ class PoolConfig(BaseModel):
         return rented_accelerators_of(found, self.rented.capabilities)
 
     def rented_capabilities(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
-        """What builds are resolved against on a rented machine (D2gg): `rented.capabilities`' own
+        """What builds are resolved against on a rented machine (D303): `rented.capabilities`' own
         labels and the machine's platform — its offer's (`accelerator`), or, before there is an
         offer, the first its engine's machines may be. Never a platform from `rented.capabilities`
         itself: that list holds the search to a platform, and no machine is made one by it."""
@@ -3044,7 +3071,7 @@ class PoolConfig(BaseModel):
         return rented_capabilities_of(self.rented.capabilities, platform)
 
     def _rented_machines_have_a_platform(self) -> None:
-        """A rented machine's platform is its offer's (D2gg): `rented.capabilities` cannot name one
+        """A rented machine's platform is its offer's (D303): `rented.capabilities` cannot name one
         no offer says, nor hold the search to one none of an engine's machines run on — either
         would rent nothing, or resolve builds on a machine as what it is not."""
         if self.rented is None:
@@ -3054,7 +3081,7 @@ class PoolConfig(BaseModel):
         if unsaid:
             raise ValueError(
                 f"rented.capabilities names {unsaid}, which no rented machine is: a rented machine's platform is "
-                f"what its offer says of its cards ({', '.join(OFFER_ACCELERATORS)}), never typed here (D2gg). Remove it"
+                f"what its offer says of its cards ({', '.join(OFFER_ACCELERATORS)}), never typed here (D303). Remove it"
             )
         if not self.rented.set_up:
             return  # judged once renting is set up (D172): an account added first rents nothing
@@ -3068,13 +3095,10 @@ class PoolConfig(BaseModel):
             except EngineNotFound:
                 continue
             if not runs_on:
-                raise ValueError(
-                    f"machines rented for {engine} could be of no platform an offer says: its engine names none of "
-                    f"{', '.join(OFFER_ACCELERATORS)} (D2gg)"
-                )
+                raise ValueError(_no_offer_platform(engine))
             raise ValueError(
                 f"rented.capabilities holds rented machines to {sorted(set(named))}, and machines rented for {engine} "
-                f"run on {', '.join(runs_on)}: no machine could be rented for it (D2gg). Remove the platform from "
+                f"run on {', '.join(runs_on)}: no machine could be rented for it (D303). Remove the platform from "
                 "rented.capabilities — a machine's platform is its offer's — or rent another engine"
             )
 
@@ -3096,6 +3120,54 @@ class PoolConfig(BaseModel):
                 and found.name not in TRAINED_ENGINES:
             return "its server is started by the agent of a machine its owner set up (D148)"
         return None
+
+    def _searches_leave_each_engine_a_platform(self) -> None:
+        """A search's accelerator platforms (D301) share one with each engine a machine may be rented
+        for — the shared pool's, and every profile's, a workload's included: narrowed to none, no
+        machine bought for its builds could pass, and the pool would search for ever and rent
+        nothing. Every engine has platforms to share (D303) — `cuda` for one that says none — and
+        the list must allow the one its machines are searched for on, the platform their builds
+        are chosen for: it narrows a search, and never picks another of the engine's."""
+        if self.rented is None:
+            return
+        from .engines import EngineNotFound, get_engine
+
+        policies = {"offer_policy": self.rented.offer_policy,
+                    **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
+        # Every profile's engine, not only those rented for the shared pool, and `rented.engine`'s
+        # where profiles are rented: a workload on a profile, or on none, rents under the same search.
+        engines = [*self.rented_engines(), self.rented_engine(),
+                   *(self.profile_engine(name) for name in self.rented.model_profiles)]
+        for engine in dict.fromkeys(engines):
+            try:
+                runs_on = engine_accelerators(get_engine(engine))
+            except EngineNotFound:
+                continue
+            if not runs_on:
+                # Its engine names no platform an offer says, so no list leaves it one: said in
+                # those words — as it is, list or no list, once renting is set up.
+                if any(policy.accelerators is not None for policy in policies.values()):
+                    raise ValueError(_no_offer_platform(engine))
+                continue
+            searched = self.rented_accelerators(engine)[:1]
+            for where, policy in policies.items():
+                if policy.accelerators is None:
+                    continue
+                if not set(policy.accelerators) & set(runs_on):
+                    raise ValueError(
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and the {engine} engine runs "
+                        f"only on {list(runs_on)}: no machine bought for its builds could pass — add "
+                        f"{' or '.join(runs_on)} to the list, or remove it"
+                    )
+                if searched and searched[0] not in policy.accelerators:
+                    # An engine of more than one platform (D303): the list allows one of them, but
+                    # not the one its machines are searched for on, which their builds were chosen for.
+                    raise ValueError(
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and machines for the {engine} "
+                        f"engine are searched for on {searched[0]}, the platform their builds are chosen for: no "
+                        f"machine bought for its builds could pass — add {searched[0]} to the list, remove it, or "
+                        f"name the platform to search for in rented.capabilities"
+                    )
 
     def _profile_variant(self, model: str, build: str) -> Optional[Variant]:
         """The catalog's variant a profile names, or None where the catalog does not list it."""
@@ -3797,13 +3869,49 @@ class PoolConfig(BaseModel):
                 needs = variant.needs or BuildNeeds()
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
-                        variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb)
+                        variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb,
+                        variant.fps)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
                         "differently; a file is served one way — give both the same declarations, or one of them its own file"
                     )
                 seen.setdefault(variant.tag, (name, said))
+
+    def _one_frame_rate_a_model(self) -> None:
+        """A model's clips are asked at one frame rate (D296): a job's frames are counted from its
+        seconds when it is accepted, before any build is chosen, so every text-to-video build of a
+        model states the same `fps`, or none does — and the pool's default length at it is within
+        `videos.max_frames`, as the pool's own `fps` is held."""
+        videos = self.pool.videos
+        for name, entry in self.catalog.items():
+            stated = {v.fps for v in entry.variants if v.engine == PYTORCH_ENGINE and v.task == TEXT_TO_VIDEO}
+            if len(stated) > 1:
+                said = ", ".join("unset" if fps is None else str(fps) for fps in sorted(stated, key=lambda f: f or 0))
+                raise ValueError(
+                    f"{name!r}'s text-to-video builds state different `fps` ({said}); a job's frames are counted "
+                    "before a build is chosen — give every one the same, or none (the pool's videos.fps)")
+            fps = next(iter(stated), None)
+            if fps is not None and videos.default_seconds * fps > videos.max_frames:
+                raise ValueError(
+                    f"{name!r} makes clips at {fps} fps: videos.default_seconds ({videos.default_seconds}) at it is "
+                    f"{videos.default_seconds * fps} frames, past videos.max_frames ({videos.max_frames})")
+
+    def video_fps(self, name: str) -> int:
+        """The frames a second a clip asked of `name` is asked and encoded at (D296): what the
+        text-to-video builds a request naming it is served by state, else the pool's `videos.fps`.
+        Those builds are found in the order dispatch resolves a name (`Dispatcher.variant_for`):
+        a catalogued name's own builds; else the one build a tag names — each build of one tag
+        declared alike under every name (`_one_build_one_declaration`), so any copy says it."""
+        entry = self.catalog.get(name)
+        if entry is not None:
+            builds: Iterable[Any] = entry.variants
+        else:
+            builds = next(([v] for e in self.catalog.values() for v in e.variants if v.tag == name), [])
+        for variant in builds:
+            if variant.engine == PYTORCH_ENGINE and variant.task == TEXT_TO_VIDEO and variant.fps is not None:
+                return variant.fps
+        return self.pool.videos.fps
 
     def _containers_only_where_enabled(self) -> None:
         """A container build runs its image's code on a machine: none is catalogued while

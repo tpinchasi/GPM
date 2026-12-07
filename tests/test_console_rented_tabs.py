@@ -195,7 +195,7 @@ def test_each_providers_search_quota_is_named_above_the_market(tmp_path):
 
 @pytest.mark.timeout(180)
 def test_the_market_says_the_cards_platform_asked_for_and_why_nothing_is_searched(tmp_path):
-    """D2gg: a search asks for cards of the maker the engine's image runs on, and the screen says
+    """D303: a search asks for cards of the maker the engine's image runs on, and the screen says
     it beside what was rejected for it. Where the operator's own list leaves no platform, no
     provider is asked — opening the tab says why, in place of offers."""
     from gpm_server.providers import default_offer

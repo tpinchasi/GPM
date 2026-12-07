@@ -635,7 +635,7 @@ class Workloads:
         # a search sized for every model on one card would hide the cards that hold one model.
         candidates = [models] + ([(m,) for m in models] if len(models) > 1 else [])
         needs = [fleet.policy_for(g, {m: builds[m] for m in g}, cards_per_copy=cards) for g in candidates]
-        # The cards' platform likewise (D2gg): every platform any group is searched for, so the
+        # The cards' platform likewise (D303): every platform any group is searched for, so the
         # provider leaves out no card a group would take — and each group's own is checked again
         # where it is priced.
         platforms = list(dict.fromkeys(a for p in needs for a in (p.accelerators or [])))
@@ -644,10 +644,13 @@ class Workloads:
             "min_disk_gb": min(p.min_disk_gb for p in needs),
             "accelerators": platforms,
         })
-        # No platform left to search for, for any group: no offer could pass, so no market is asked
-        # — as its rental would not ask one — and the plan says why.
-        no_platform = None if platforms else fleet.no_platform_refusal(models, dict(builds))
-        offers = await fleet._offers(search, kinds) if no_platform is None else []
+        # A build whose machine cannot be sized rents nothing (D301), and every placement holds
+        # each build: the plan is refused, and the market not asked. Nor is it asked where no
+        # platform is left to search for, for any group (D303): no offer could pass — as its
+        # rental would not ask one — and the plan says why.
+        cannot = fleet.unsized_refusal(models, builds, cards) or (
+            None if platforms else fleet.no_platform_refusal(models, dict(builds)))
+        offers = await fleet._offers(search, kinds) if cannot is None else []
         # Priced only on what it could rent: a provider with no dead-man timer serves no lease
         # longer than it may run, so its offers would quote a price the workload never pays (D129).
         short = [o for o in offers if (fleet.lease_hours_on(o.connection) or float("inf")) < req.hours]
@@ -658,9 +661,8 @@ class Workloads:
             "models": [t.as_dict() for t in targets], "builds": builds,
             "offers_seen": len(offers), "refused": None, "reasons": [],
         }
-        if no_platform is not None:
-            plan["refused"] = no_platform
-            plan["offers_passed"] = 0
+        if cannot is not None:
+            plan["refused"], plan["offers_passed"] = cannot, 0
             return plan
         if short and not offers:
             limit = min(fleet.lease_hours_on(o.connection) for o in short)

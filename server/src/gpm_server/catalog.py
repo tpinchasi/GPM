@@ -170,7 +170,7 @@ def workload_build(config: "PoolConfig", model: str) -> Optional[Variant]:
     if rented is None:
         return None
     engine = config.rented_engine()
-    # Resolved as on the machine it would be rented on (D2gg): of the first platform its engine's
+    # Resolved as on the machine it would be rented on (D303): of the first platform its engine's
     # machines may be, never one typed in `rented.capabilities`.
     variants = variants_for_host([model], config.catalog, config.rented_capabilities(engine), engine)
     can = config.engine_kinds(engine)

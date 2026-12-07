@@ -483,7 +483,7 @@ def test_every_model_on_one_host_starts_an_engine_each_behind_the_router(monkeyp
                     body = {"model": model, "input": ["x"]} if model == EMBED else {
                         "model": model, "messages": [{"role": "user", "content": "hi"}]}
                     # The rented machine's class: its platform is the one its offer said its cards
-                    # run (D2gg) — `unknown-vllm` while a rented machine's platform was whatever
+                    # run (D303) — `unknown-vllm` while a rented machine's platform was whatever
                     # `rented.capabilities` typed, here nothing.
                     answer = client.post(path, json=body, headers={"X-GPM-Runtime-Class": "cuda-vllm"})
                     assert answer.status_code == 200, (model, answer.text)

@@ -458,7 +458,7 @@ def image_for(offer: Offer, images: Sequence[EngineImage]) -> Optional[EngineIma
 
 
 def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
-    """Why this machine is not known to run CUDA `least`, in fixed words, or None (D298).
+    """Why this machine is not known to run CUDA `least`, in fixed words, or None (D301).
 
     A driver the offer reports is held to the least driver of that CUDA major — NVIDIA's own
     minor-version rule, the floor the agent's sets carry. A machine whose driver is not reported is
@@ -478,16 +478,20 @@ def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
     return f"this machine says neither its driver nor the CUDA it runs, and CUDA {least} is required"
 
 
-def accelerator_refusal(offer: Offer, allowed: Sequence[str]) -> Optional[str]:
-    """Why this machine's cards are not of a platform the engine's image runs on (D298, D2gg), or
-    None: another maker's card runs none of its libraries, and one whose maker the provider does
-    not say is not guessed. The same words wherever it is refused — in a search's hard filters,
-    and again where a machine's image is chosen."""
-    said = ", ".join(allowed) or "none"
+def accelerator_refusal(offer: Offer, applied: Sequence[str]) -> Optional[str]:
+    """Why this machine's cards are not of a platform the list applied allows (D301, D303), or
+    None: another maker's card runs none of the engine's libraries, and one whose maker the
+    provider does not say is not guessed. Said by the list applied — the operator's, or narrowed
+    to the engine's — never as the engine's own. The same words wherever it is refused: in a
+    search's hard filters, and again where a machine's image is chosen."""
+    allowed = applied[0] if len(applied) == 1 else f"one of {', '.join(applied)}"
+    if not applied:
+        return ("accelerator: none is allowed — the search's accelerators share none with the "
+                "engine's platforms")
     if offer.accelerator is None:
-        return f"accelerator: this machine does not say who made its cards, and {said} is required"
-    if offer.accelerator not in allowed:
-        return f"accelerator: {offer.accelerator}, not {said}, which the engine runs on"
+        return f"accelerator: this machine does not say who made its cards, and {allowed} is required"
+    if offer.accelerator not in applied:
+        return f"accelerator: {offer.accelerator}, not {allowed}"
     return None
 
 

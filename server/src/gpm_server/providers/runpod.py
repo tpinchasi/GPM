@@ -16,7 +16,11 @@ is said where it is decided:
   catalog price, and `create` takes no price.
 - **The container disk is wiped when a pod stops** (pricing and storage pages). What must survive
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
-  the pool asks for is split between the two, so the storage billed is the storage priced.
+  the pool asks for becomes the volume, less an environment the machine's agent installs on the
+  container disk (D300), and the container disk is given on top of it; an offer is priced with
+  both (`Offer.storage_beside_gb`), the volume never below its floor, so the price compared is
+  never below the storage billed for a disk asked for in whole GB — and a stopped pod's at its own
+  rate, its volume alone (`Offer.parked_storage_hourly`).
 - **The balance is not in v2.** It is read from the provider's GraphQL API (`myself {
   clientBalance }`), only there, and a failure to read it never marks the credential invalid.
 - **A model volume is a network volume** (D139): it belongs to one data center, mounts only on a
@@ -73,13 +77,15 @@ _CLOUDS = ("SECURE", "COMMUNITY")
 #: Container and volume disk on a running pod, per GB per month (pricing page, 2026-10-07). A
 #: stopped pod bills its volume disk at $0.20 and its container disk not at all.
 _DISK_PER_GB_MONTH = 0.10
+#: A stopped pod's volume disk, per GB per month (the same page); its container disk bills nothing.
+_STOPPED_VOLUME_PER_GB_MONTH = 0.20
 #: The provider bills storage per second at a monthly rate and does not say how many hours its
 #: month has. 720 is the shorter month, so the hourly figure is never below what is billed.
 _HOURS_PER_MONTH = 720.0
 #: The provider's own floor on a persistent volume (`PersistentMount.size`), and a network
 #: volume's (`CreateNetworkVolumeRequest.size`).
 _MIN_VOLUME_GB = 10
-#: Room on the container disk beside an environment the agent installs there (D297): the image's
+#: Room on the container disk beside an environment the agent installs there (D300): the image's
 #: own files, the SSH daemon the start-up script adds, the agent and its logs. A plain Python image
 #: is a fraction of a GB; this is a margin, not a measurement, and `container_disk_gb` (20 by
 #: default) stays the floor above it.
@@ -90,7 +96,7 @@ _MAX_NETWORK_VOLUME_GB = 4096
 #: page, 2026-10-07): $0.07 up to 1 TB, $0.05 beyond. The higher rate is used throughout, so
 #: the figure is never below what is billed.
 _NETWORK_VOLUME_PER_GB_MONTH = 0.07
-#: Each NVIDIA GPU type's compute capability, by the id RunPod's catalog gives it (D298): the
+#: Each NVIDIA GPU type's compute capability, by the id RunPod's catalog gives it (D301): the
 #: catalog says none, and a card whose capability is unknown is refused wherever a floor applies.
 #: Source: NVIDIA's own table, "CUDA GPUs — Compute Capability" (https://developer.nvidia.com/cuda-gpus),
 #: and for Volta its legacy table (https://developer.nvidia.com/cuda-legacy-gpus), read 2026-12-07.
@@ -434,20 +440,20 @@ class RunPodProvider:
         if not query.on_demand:
             return []  # nothing here can be bid for
         if query.accelerators is not None and not query.accelerators:
-            return []  # no cards' platform is allowed (D2gg): nothing could pass, so nothing is asked
+            return []  # no cards' platform is allowed (D303): nothing could pass, so nothing is asked
         gpus = max(1, int(query.min_gpus))
         if query.max_gpus is not None and gpus > query.max_gpus:
             return []
         params: dict[str, Any] = {"include": "AVAILABILITY", "product": "POD", "count": gpus}
         if query.min_cuda_version is not None:
-            # Stock and price scoped to hosts whose CUDA is this or later (D298): the pod is then
+            # Stock and price scoped to hosts whose CUDA is this or later (D301): the pod is then
             # created held to it (`gpu.minCudaVersion`), so each offer can say it.
             params["minCudaVersion"] = query.min_cuda_version
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         if ram_per_card is not None:
             # Stock scoped to hosts with this much of their own memory per card, as the pod is then
             # created held to (`gpu.minRamPerGpu`, the catalog multiplying it by `count` as the
-            # create does), so each offer can say it (D298).
+            # create does), so each offer can say it (D301).
             params["minRamPerGpu"] = ram_per_card
         answers: list[tuple[str, list[Any]]] = []
         for cloud in self.clouds:
@@ -531,14 +537,14 @@ class RunPodProvider:
             return None
         # A slice of a card (MIG), by its name: left out where whole cards are asked — an engine
         # whose server is sized by its card's memory, as `nvidia-smi` reads it, is not known to read
-        # a slice's there rather than the whole card's (D298).
+        # a slice's there rather than the whole card's (D301).
         card_slice = bool(_MIG_SLICE.search(gpu_id) or _MIG_SLICE.search(f" {name} "))
         if card_slice and query.whole_cards:
             return None
         # Who made the cards, as the catalog says (`manufacturer`): `UNKNOWN` is not guessed.
         accelerator = accelerator_of(row.get("manufacturer"))
         if query.accelerators is not None and accelerator not in query.accelerators:
-            # Another maker's cards, or a type whose maker the catalog does not say (D2gg): the
+            # Another maker's cards, or a type whose maker the catalog does not say (D303): the
             # pool would refuse it, so it is not offered.
             return None
         cuda = None
@@ -553,10 +559,19 @@ class RunPodProvider:
         capability = _compute_capability(gpu_id) if accelerator == "cuda" else None
         if query.min_compute_capability is not None and (
                 capability is None or _version_key(capability) < _version_key(query.min_compute_capability)):
-            return None  # below the floor, or not known to be at it: the pool would refuse it (D298)
+            return None  # below the floor, or not known to be at it: the pool would refuse it (D301)
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
-        storage = per_gb_hourly * float(query.min_disk_gb or 0)
+        # As `_split_disk` bills it: the volume, never below its floor, and the container disk on top
+        # — at the most a pod is given beside the disk asked for, an environment on it only taking
+        # from the volume. Stopped, the volume alone bills, at its own rate. Without a volume, the
+        # disk asked for is all container disk, and a pod is never stopped to keep it.
+        kept = self.volume_path is not None
+        beside = float(max(math.ceil(self.container_disk_gb), _IMAGE_ROOM_GB)) if kept else 0.0
+        least = float(_MIN_VOLUME_GB) if kept else 0.0
+        billed = max(float(query.min_disk_gb or 0), least)
+        storage = per_gb_hourly * (billed + beside)
+        parked_per_gb = _STOPPED_VOLUME_PER_GB_MONTH / _HOURS_PER_MONTH if kept else None
         all_in = price * gpus + storage
         if query.max_all_in_hourly is not None and all_in > query.max_all_in_hourly:
             return None
@@ -575,11 +590,15 @@ class RunPodProvider:
             on_demand_hourly=all_in,
             storage_hourly=storage,
             storage_per_gb_hourly=per_gb_hourly,
+            storage_beside_gb=beside,
+            storage_least_gb=least,
+            parked_storage_per_gb_hourly=parked_per_gb,
+            parked_storage_hourly=parked_per_gb * billed if parked_per_gb is not None else None,
             # "No fees for data ingress or egress" (pricing and billing pages).
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,
             # The catalog reports CUDA versions per GPU type (in `raw`), not a driver. Where the
-            # search asked for a least CUDA, the least the pod would be placed at (D298).
+            # search asked for a least CUDA, the least the pod would be placed at (D301).
             accelerator=accelerator,
             card_slice=card_slice,
             driver_version=None,
@@ -605,7 +624,7 @@ class RunPodProvider:
     @staticmethod
     def _least_cuda(row: dict[str, Any], least: str) -> Optional[str]:
         """The least CUDA version, `least` or later, this GPU type is free on now — from the catalog's
-        `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D298). A row
+        `cudaVersions`, asked with `minCudaVersion` — or None where it is free on none (D301). A row
         that lists none says nothing of the CUDA its hosts run — the catalog's AMD and `unknown`
         rows list none — and is None too: a scoped stock is no word that the type runs CUDA."""
         listed = row.get("cudaVersions")
@@ -628,20 +647,18 @@ class RunPodProvider:
     def _split_disk(self, disk_gb: float, install_gb: float = 0.0) -> tuple[int, Optional[int]]:
         """The disk asked for, as (container disk, persistent volume) in whole GB.
 
-        Where the machine's agent installs its engine's environment on the container disk
-        (`install_gb`, D297), that disk is never shrunk to make the total: it keeps at least
-        `container_disk_gb` and at least the environment and the image's room, and the volume its
-        own floor, the total raised where it must be — a 23 GB machine for small weights once left
-        13 GB beside the image for an installer that asks 12.9 GB free."""
+        The volume, at `volume_path` — where the pool's models directory is — is the disk asked for:
+        the weights and their headroom, as the pool sized it. Less, where the machine's agent installs
+        its engine's environment on the container disk (`install_gb`, D300), which that disk then
+        holds. The container disk is given on top: `container_disk_gb`, and at least the environment
+        and the image's room — never taken from the volume. The volume once got the disk asked for
+        less the container's 20 GB, smaller than the weights it was sized to hold."""
         total = max(1, math.ceil(disk_gb))
         least_container = math.ceil(install_gb + _IMAGE_ROOM_GB) if install_gb > 0 else 1
         if self.volume_path is None:
             return max(total, least_container), None
-        if install_gb > 0:
-            container = max(math.ceil(self.container_disk_gb), least_container)
-            return container, max(_MIN_VOLUME_GB, total - container)
-        volume = max(_MIN_VOLUME_GB, total - math.ceil(self.container_disk_gb))
-        return max(1, total - volume), volume
+        container = max(math.ceil(self.container_disk_gb), least_container)
+        return container, max(_MIN_VOLUME_GB, total - math.ceil(install_gb))
 
     async def create(self, offer: Offer, spec: InstanceSpec, bid: Optional[float], *,
                      registry_login: Any = None) -> Instance:
@@ -790,11 +807,11 @@ class RunPodProvider:
             "ports": ports,
         }
         if spec.min_cuda_version is not None:
-            # Placed only on a host whose CUDA is this or later (D298), as the offer was scoped.
+            # Placed only on a host whose CUDA is this or later (D301), as the offer was scoped.
             body["gpu"]["minCudaVersion"] = spec.min_cuda_version
         ram_per_card = self._ram_per_card(spec.min_ram_gb, count)
         if ram_per_card is not None:
-            # Placed only on a host with this much memory of its own per card (D298): a placement
+            # Placed only on a host with this much memory of its own per card (D301): a placement
             # filter, not what the pod is given, which may be more.
             body["gpu"]["minRamPerGpu"] = ram_per_card
         if network is not None:

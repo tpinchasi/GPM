@@ -26,13 +26,14 @@ S21 and S22 merged; S23 step 1 merged (#163); **S24 stages 2–4 merged** (the v
 speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 and 2 merged** (video
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
+**S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
 `main` is at **gpm-server 0.104.0, gpm-client 0.19.1, gpm-agent 0.55.0** (6db56c5, after #200),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
-**AMD support, stage 1 built against fakes** (2026-12-07; branch `feat/rented-maker-match`, stacked
-on the unmerged `feat/pytorch-rented`, committed locally, **not pushed**; placeholders **D2gg** and
-gpm-server **0.106.0**, numbered at the merge): a machine is rented only where its offer says its
+**AMD support, stage 1 built against fakes** (2026-12-07; branch `feat/rented-maker-match`, main
+merged into it after renting (#204), committed locally, **not pushed**; **D303**, gpm-server
+**0.108.0**): a machine is rented only where its offer says its
 cards are the maker's its engine's image is built for — every engine, every image path — and a
 rented host's platform is its offer's. Nothing AMD is rented yet (below).
 
@@ -64,26 +65,31 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **AMD (ROCm) support, stage 1: the cards' maker is matched for every engine rented today** (D2gg,
+- **AMD (ROCm) support, stage 1: the cards' maker is matched for every engine rented today** (D303,
   built 2026-12-07 against fakes and the recorded catalogs; the owner: "we need to support AMD all
   across. If AMD is supported, do we still have a gap; if so, close it"). The gap was that only a
-  `pytorch` machine was held to NVIDIA's cards (D298): Ollama, vLLM, `onnx` and `container` machines
+  `pytorch` machine was held to NVIDIA's cards (D301): Ollama, vLLM, `onnx` and `container` machines
   were searched for with no maker, so RunPod's AMD type (in stock, on demand) could be rented and a
   CUDA image started on it. Now every engine class says the platforms its rented image runs on
   (`accelerators`; each `("cuda",)`, and `cuda` for a plug-in that says none), every search for a
-  new machine names one, an offer of another maker or of none is refused in fixed words, and the
-  image choice refuses it again. `OfferQuery.accelerators` lets a provider leave the others out
+  new machine names one, an offer of another maker or of none is refused in D301's fixed words
+  (*accelerator: rocm, not cuda*), and the image choice refuses it again. D301's refusal at load
+  of an `offer_policy.accelerators` (or a search profile's) that leaves an engine no platform now
+  holds for every engine — a file whose list is `[rocm]` no longer loads for an Ollama, vLLM,
+  `onnx` or `container` pool, where D301 let it load — and a list sent with a preview request
+  (`POST /pool/market/preview`; the renting screen's form carries none), which that check never
+  sees, asks no market: with today's engines that refusal before the market is a backstop
+  nothing a loaded file reaches. `OfferQuery.accelerators` lets a provider leave the others out
   (Vast by `gpu_arch`, RunPod and Verda in code). A rented host's capabilities are
   `rented.capabilities` less any platform, plus its offer's, fixed at the rent (`platform` in its
   record) — so a machine rented from here on has the by-platform runtime class `cuda-<engine>`
   where it was `unknown-<engine>`; a host alive across the upgrade keeps the builds it has. No
   schema change, nothing on the request path.
-  **Before it merges**: (1) `feat/pytorch-rented` merges first, then this is rebased and D2gg and
-  0.106.0 take their numbers. This branch was written on that one at faee7c3, where its decisions
-  were D296–D298: where they are renumbered at its merge (main has since taken those numbers),
-  every D296, D297 and D298 this change writes — the amendment notes, the specs, the comments and
-  the tests' docstrings — is renumbered with them, and the version here is the one after the
-  renting branch's. (2) **Vast, checked** (read-only searches by the main session, 2026-12-07,
+  **Numbered at the merge of main into the branch** (2026-12-07, after renting merged as #204):
+  this is **D303** and gpm-server **0.108.0**; D302, gpm-agent 0.58.0 and gpm-server 0.107.0 are
+  the AMD card-facts branch's, which may merge before or after — the order is settled at the
+  merge. The renting decisions it amends are main's D299–D301 (numbered 296 to 298 when the
+  branch was written). **Vast, checked** (read-only searches by the main session, 2026-12-07,
   through this branch's `VastProvider`; nothing rented): `gpu_arch: {"in": ["nvidia"]}` is
   accepted, and at the floors Ollama machines are searched at (8 GB, 40 GB of disk; on demand and
   interruptible) and vLLM's (24 GB, 60 GB; on demand), unverified machines included, 64 rows
@@ -97,6 +103,22 @@ balance is counted down from (a typed balance can be older than the retention).
   floor per maker (Vast's `driver_version` is the maker's own numbering); the agent on an AMD card
   (D152's card check, per-card sizing that counts only `cuda` cards today); RunPod's create for an
   AMD type, never called.
+
+- **A frame rate per model, and sound in clips — built against fakes** (2026-12-07; worktree branch
+  `feat/video-sound`, two local commits, not pushed). **D296** (the owner's "yes" to a
+  frame rate per model): a `pytorch` text-to-video build's catalog entry may state `fps`; a job for
+  that model asks its seconds at it and its clip is encoded at it (gpm-server 0.105.0). **D297**
+  (the owner's "lets go with what you propose"): `Kandinsky6TI2VAPipeline` on the task's list — in turns (Qwen2.5-VL and CLIP its text
+  half, each prompt cut to its own tokens), a picture or none by its own call (`start_picture.optional`),
+  its distilled builds drawn at a guidance of 1 (`unguided`), and its sound put in the clip as AAC
+  (Opus in a WebM), cut to the frames and fed after each frame so the file interleaves them; a build
+  without its `audio_vae` or `vocoder` refused at the check (gpm-agent 0.56.0). Nothing new in the API. Checked on the
+  CPU with stock diffusers 0.43.0: every class matches the published weights' headers (the audio
+  VAE's file carries an unused copy of the vocoder), the mask cut draws as the mask does, and a tiny
+  random pipeline made an MP4 with sound through the server's own code. Next: renumber D296/D297
+  (another branch holds D2aa/D2bb) and bump versions at merge; then, at the owner's word, the
+  catalog entry (`kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers` @ `4c487e8…`, 26.7 GB,
+  `fps: 24`; in turns about 21.7 GB, its text half the larger) and a first 1 s clip on the Mac.
 
 - **VACE 14B on the Mac in 8 bits: it runs** (2026-12-06). The bfloat16 build ran out of memory on
   its first 1 s clip (its drawing half 36.58 GB, about 3 GiB of Metal's 40.2 GB budget left). The
@@ -442,7 +464,8 @@ balance is counted down from (a typed balance can be older than the retention).
   for every agent host for a while (until the supervisor reads each agent again; cause not traced),
   while serving is unaffected.
 - **S20 stages 3–10 still to do** ([docs/stories/S20-pytorch-engine.md](docs/stories/S20-pytorch-engine.md)):
-  3, the agent made per engine inside (D214); 4, the pool's side (several hosts on one agent);
+  3, the agent made per engine inside (D214) — built on `feat/agent-several-engines` (local commits, not
+  pushed; the owner's word for a PR, and D298's answers, wanted); 4, the pool's side (several hosts on one agent);
   5, memory across engines (the router's check of cold models); 6, adding an engine from the
   console; 7, the Add model card (D217); 8, Linux with an NVIDIA card and rented machines (its first
   part, one card on Linux, merged as #200; renting next, above); 9, the
@@ -488,7 +511,7 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **D2gg, the cards' maker matched for every rented engine** (asked 2026-12-07, with the build):
+- **D303, the cards' maker matched for every rented engine** (asked 2026-12-07, with the build):
   (a) a rented host's by-platform runtime class becomes `cuda-<engine>` where it was
   `unknown-<engine>` — an app pinning `X-GPM-Runtime-Class: unknown-vllm` for a rented host must
   change its pin; the alternative keeps the old name by leaving the offer's platform out of what
@@ -502,7 +525,27 @@ balance is counted down from (a typed balance can be older than the retention).
   loading and renting nothing. (f) A host alive across the upgrade keeps the builds it was rented
   with (its record names no platform) — or every host is resolved by its offer at once, one rule,
   at the price of a ready host re-preparing where the file typed no `cuda` and the catalog lists a
-  build requiring it first.
+  build requiring it first. (g) Raised by the merge with D301 (2026-12-07): D301 let an
+  `offer_policy.accelerators` of `[rocm]` load for an engine that said no platform (Ollama, vLLM,
+  `onnx`, `container`) and took the list as it was; with every engine saying one, that file is now
+  refused at load, in D301's words — or it loads and the pool rents nothing, saying why before
+  any market is asked, which is how this was first built. As D301's check does, it holds whether
+  or not renting is set up (D172): a pool that names no `rented.engine` and is not set up is
+  refused for `[rocm]` naming `vllm`, the default it never wrote — or the check waits for
+  set-up, as the one on `rented.capabilities` does, which would loosen D301's for `pytorch`.
+- **D298, what D214's agent side left open** (proposed 2026-12-07, S20 stage 3, in [docs/decisions.md](docs/decisions.md)): the port bands' numbers and that an owner's port outside them is kept; `models_root`; an agent of several engines refusing to start on an old pins file it cannot place, and merging one an older agent wrote again since; `GET /agent/v1/facts` kept on such an agent so an older pool refuses it in words; the unload verb scoped by engine; the agent ID minted only by `init`/`--rotate`; `container_in_place` refused beside `engines:`; one large write at a time for pulls, installs and files the pool sends on an agent of several engines (a file refused `busy` after 2 s; an agent of one engine as before), each stopped after 5 minutes moving no further (Ollama's pull by bytes and steps, its digest check 30 s more per GB); an engine whose models were kept elsewhere, by the `models_path` its state file records, refused until its owner names where; the v2 facts' shape; `init` writing today's shape only. Each built as the first option; numbered at merge.
+- **Kandinsky 6 and sound** (2026-12-07, D297): whether to add the Lite distilled build
+  (26.7 GB download); its steps — its pipeline's own default is 50, its card says 10, and an app
+  that sends none (gpm-chat) gets 50: a per-model `steps` default beside `fps` would fix that, or
+  apps send 10; whether a distilled build should refuse a `negative_prompt` (as built) or ignore it;
+  the name `start_picture.optional`; LTX-2 later or not (its pipelines name the wrong rate for their
+  sound, its text encoder is about 24 GB). **The pool is not told a build is unguided** (a stated
+  limit): a job with a `guidance` over 1 or a `negative_prompt` for a distilled build is accepted,
+  then fails `engine_refused`, and with a guided and a distilled build of one model it may land on
+  the distilled one. Options: the agent reports `unguided: true` per tag and the pool treats
+  guidance as something a job carries (D143's machinery: refused `400` at creation where no ready
+  build takes it, steered to a guided build otherwise; an agent that says nothing read as taking
+  it), or the operator states it in the catalog, or the engine ignores guidance rather than refusing.
 - **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
 - **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B runs in 8 bits (above). The bfloat16
   hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the owner's "ok";
@@ -533,11 +576,14 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
-- **D2gg (the cards' maker matched for every rented engine):** tested against the fake provider and
+- **D303 (the cards' maker matched for every rented engine):** tested against the fake provider and
   the recorded RunPod and Verda catalogs; Vast's `gpu_arch` condition and its rows' maker checked
   by read-only searches on 2026-12-07 (above; nothing rented). Not seen: an AMD row on Vast, so
   the value Vast names AMD's cards by is unverified. Never started: any shipped engine's image on an
   AMD card — the reason each says `cuda` alone.
+- **D296 and D297 (a frame rate per model; sound in clips, Kandinsky 6):** against fakes, and D297 on
+  the CPU with tiny random weights of the stock classes; never on Kandinsky 6's real weights. Unverified:
+  its quality, its Hebrew speech, its memory on MPS, and its processor's load (decisions.md).
 - **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** tested only against a fake
   `nvidia-smi` and a fake `torch.cuda`; the owner has no Linux machine. First run: the rented check
   after S20's renting stage (above). Unverified there: how much host memory a load takes before
@@ -693,7 +739,9 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
-| 2026-12-07 | **AMD support, stage 1 built against fakes: the cards' maker matched for every rented engine** (D2gg placeholder, gpm-server 0.106.0 placeholder; worktree branch `feat/rented-maker-match` on the unmerged `feat/pytorch-rented` at faee7c3, committed locally, not pushed). The owner asked that AMD be supported all across and any gap that leaves be closed. The gap: only `pytorch` machines were held to NVIDIA's cards, so an AMD machine could be rented for Ollama, vLLM, `onnx` or `container` and a CUDA image started on it. Built: `accelerators` on every engine class (each `("cuda",)`), one platform named by every search for a new machine (`Fleet.accelerators_for` through `policy_for`), the refusal words in one function (`strategies.accelerator_refusal`), the image choice refusing again, a search no platform could pass asking no provider (`no_platform`), `OfferQuery.accelerators` (Vast `gpu_arch`, RunPod and Verda in code), and a rented host's capabilities from its offer, fixed at the rent (`RentedHost.platform`, `Fleet.capabilities_of`; a host rented before keeps `rented.capabilities` as typed). An independent review found that hosts alive across the upgrade would have switched builds, that the Vast half of the proof rests on 8 live rows and no recorded catalog, and that a two-platform engine could be searched for on one platform and sized for the other; the first and third are fixed, the second is said. Proved from the recorded catalogs that no NVIDIA machine loses its maker: RunPod 47 of 47 NVIDIA types say `cuda` (36 of 37 one-card offers; the other is the AMD type), Verda 6 of 6. Two existing tests changed: the pytorch one that asserted another engine's search names no maker, and the vLLM one that pinned `unknown-vllm`. Vast checked the same day by the main session's read-only searches: the `gpu_arch` condition accepted, 192 of 192 rows at the Ollama and vLLM floors `nvidia`, 0 rows for `amd` — the two Vast assumptions moved to the verified facts, the AMD value listed as unverified. Left for later stages: an image's own platform, image tracks and driver floors per maker, the agent on AMD cards. |
+| 2026-12-07 | **AMD support, stage 1 built against fakes: the cards' maker matched for every rented engine** (D303, gpm-server 0.108.0; worktree branch `feat/rented-maker-match`, built on the renting branch at faee7c3 and merged with main at 4d79668 after renting landed as #204; committed locally, not pushed). The owner asked that AMD be supported all across and any gap that leaves be closed. The gap: only `pytorch` machines were held to NVIDIA's cards, so an AMD machine could be rented for Ollama, vLLM, `onnx` or `container` and a CUDA image started on it. Built: `accelerators` on every engine class (each `("cuda",)`), one platform named by every search for a new machine (`Fleet.accelerators_for` through `policy_for`), the refusal words in one function (`strategies.accelerator_refusal`), the image choice refusing again, a search no platform could pass asking no provider (`no_platform`), `OfferQuery.accelerators` (Vast `gpu_arch`, RunPod and Verda in code), and a rented host's capabilities from its offer, fixed at the rent (`RentedHost.platform`, `Fleet.capabilities_of`; a host rented before keeps `rented.capabilities` as typed). An independent review found that hosts alive across the upgrade would have switched builds, that the Vast half of the proof rests on 8 live rows and no recorded catalog, and that a two-platform engine could be searched for on one platform and sized for the other; the first and third are fixed, the second is said. Proved from the recorded catalogs that no NVIDIA machine loses its maker: RunPod 47 of 47 NVIDIA types say `cuda` (36 of 37 one-card offers; the other is the AMD type), Verda 6 of 6. Two existing tests changed: the pytorch one that asserted another engine's search names no maker, and the vLLM one that pinned `unknown-vllm`. Vast checked the same day by the main session's read-only searches: the `gpu_arch` condition accepted, 192 of 192 rows at the Ollama and vLLM floors `nvidia`, 0 rows for `amd` — the two Vast assumptions moved to the verified facts, the AMD value listed as unverified. **Main merged into the branch** (one merge commit; main at 4d79668: renting as D299–D301, gpm-server 0.106.0), and the branch numbered D303 and 0.108.0 (D302 and 0.107.0 are the AMD card-facts branch's); its references to the renting decisions renumbered on the lines it adds only. Where the two met, main's rules stand and this branch's extend them: the refusal's words are D301's (*accelerator: rocm, not cuda*), an empty list is refused by the policy itself, the offer's maker is kept beside the offer (`offer_beside`), and D301's refusal at load of a list that leaves an engine no platform now holds for every engine and against the platform searched for — so the refusal before the market is left for a list sent with a preview request and a build requiring another platform (a backstop: nothing a file that loads reaches it), is written once as `rent_refused`, and a profile it holds for is passed over as an unsized one is. Three of main's tests changed with it (the words; an Ollama pool with `accelerators: [rocm]`, which loaded and is now refused; the several-engines check, which named the pytorch engine because Ollama said nothing). Left for later stages: an image's own platform, image tracks and driver floors per maker, the agent on AMD cards. |
+| 2026-12-07 | **S20 stage 3 built on `feat/agent-several-engines`** (local commits, not pushed): one agent may run several engines (D214 (1), (4), (5); gpm-agent 0.57.0). Settings may name `engines:`; a file of today's shape is read and written as before and serves protocol 1 unchanged (its facts gain `agent.protocols` and `agent.id`); each engine keeps its own desired set, pins file, keeper, installer and restart lock; one pull at a time across engines; ports in bands; v2 routes by engine; an agent of several engines reports protocol 2, which today's pool refuses in its words. The old pins file is carried into its engine's on first start, the new one synced before the old goes. Open questions recorded as D298. Separate agents per engine stay first-class, said in host-agent §2.1. The pool's side is stage 4. A second review's fixes, the same day: a transfer that sends nothing for 5 minutes (Ollama's pull 15) ends, so no stalled download holds every engine's turn; installs and files the pool sends take the same turn (a file refused `busy` after 2 s); a tag dropped while its pull waited is not pulled; an engine whose models were kept elsewhere is refused until its owner names where; links and case told apart in the shared-directory check; plainer carry-over words. Then, at the coordinator's word: an agent of one engine installs and takes files beside its pulls exactly as on main (the turn for installs and uploads only with several engines), and one engine whose facts fail says so in its own section while the others answer. A third review's fixes: a moved store is told by the `models_path` each state file records, so an agent of several engines running `container` (whose builds are images, its directory never made) or with a models directory deleted is no longer refused at every restart; Ollama's pull is stopped when its bytes and steps stop moving, not its lines (repeated every 60 ms), and its silent digest check has 30 s more per GB; the hub's deadline is per read, not per 1 MiB; tests for a transport's read timeout, Ollama's own store, a sender gone mid-upload and a null `engine_env_file`. A fourth review's: an Ollama that takes a pull and never answers is stopped too (round 4's regression); the record of where an engine's models are is written at every start, one engine or several, and compared through links and case; the hub's progress is said each 1 MiB; what Ollama does that this rests on is in the tables, its status text as unverified for other versions. |
+| 2026-12-07 | **D296 and D297 built against fakes** (gpm-server 0.105.0, gpm-agent 0.56.0; worktree branch `feat/video-sound`, two local commits, not pushed; numbers and versions to be settled at merge). A frame rate per model (`fps` in a text-to-video build's entry), and sound in clips: Kandinsky 6's TI2VA pipeline on the task — in turns, a picture or none, distilled builds unguided — its sound muxed by PyAV as AAC (Opus in WebM), interleaved with the frames. diffusers 0.43.0's Kandinsky 6 and LTX-2 pipelines read; the published weights' headers checked against the stock classes on the meta device; a tiny random pipeline run through the server on the CPU. After review: a job naming a build by its tag is asked at that build's `fps`; the test fakes round frames as the real pipelines do (8 asked, 9 made), and a clip's frames in the server's memory are counted at one more than asked; the pool's not knowing a build is unguided stated as a limit. |
 | 2026-12-06 | **Deployed, VACE in 8 bits run, #200 merged.** At the owner's "deploy" the pool moved to abda605 (gpm-server 0.104.0, gpm-agent 0.54.0) and the 8-bit VACE entry went in with `videos: { fps: 16, max_run_s: 43200 }`. VACE 14B in 8 bits ran on the Mac through the pool: 1 s at 4 steps (682 s, 18.34 GB held, 31 GB peak footprint), 5 s at 2 steps (1,876 s, 32 GB peak, free memory ≥ 19%; the clip sent), and 5 s at 20 steps started 22:39. In parallel, S20 stage 8's first part — the `pytorch` engine on Linux with an NVIDIA card — was planned, built by an agent, and reviewed independently twice (round 1: floor per processor, one qualifying card, a kernel check after install, Linux revisions' own pins, sets missing fields refused; round 2: `CUDA_VISIBLE_DEVICES` read as CUDA reads it, pinning only in PCI order, the true peak on a card, the Mac not reading Linux sets); numbered D294 and D295; full suite 5107 passed, 2 skipped; **#200 merged** on green CI at the owner's "go" (gpm-agent 0.55.0). The owner has no Linux machine: the owned-machine check is dropped and the first live run is the rented one after the renting stage. |
 | 2026-12-06 | **#199 merged** (D292 `quantized: int8`, D293 a clip's 24-hour deadline; gpm-agent 0.54.0, gpm-server 0.104.0; CI green), at the owner's "push and merge when review passes, then convert". **VACE 14B converted to 8 bits** on the Mac (`tools/pytorch-int8`, 46 s, 4 GB peak; 489 layers; transformer 34.68 → 17.65 GB; checked tensor by tensor against the source and by the agent's own check) and uploaded, at the owner's "go", to the private `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…`. **The bfloat16 build removed** ("cleanup the old model that we cant use"): out of `pool.yaml` by `gpm config apply`, its 46.6 GB deleted by its agent, the conversion's source copy deleted; 83 GiB free after. The hub's bfloat16 repository kept, its deletion asked. Not deployed; nothing run on the GPU. |
 | 2026-12-06 | **Attention checked, VACE 14B run once.** Attention on the Mac does not build the whole matrix (1.07 GB extra at 32,760 tokens). VACE 14B downloaded, loaded in turns at 36.58 GB, and its 1 s clip ran out of Metal's memory before its first step (about 3 GiB left beside the half); unloaded, `videos.fps` back to 24. The 4 s clip that ran twice on the morning of 2026-12-06 was the agent restarting its server for a `git pull` mid-clip, which D281 (merged the same morning) prevents now. The Ollama desktop app was stopped (it is a login item again). |

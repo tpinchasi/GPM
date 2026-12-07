@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import re
 import socket
 import threading
@@ -40,8 +41,11 @@ CLASSES = {"pipelines": TASK["pipelines"], **TASK["classes"]}
 
 
 def wan_frames(count: int) -> int:
-    """The frames Wan makes for a count asked: one more than a multiple of four, as its pipeline rounds."""
-    return (count - 1) // 4 * 4 + 1
+    """The frames a clip's pipeline makes for a count asked, as diffusers 0.43.0's Wan and Kandinsky 6
+    pipelines round it: to one more than a multiple of four, `count // 4 * 4 + 1` — one more than
+    asked where the count is a multiple of four (8 asked, 9 made), fewer where it is two or three past
+    one (11 asked, 9 made)."""
+    return count // 4 * 4 + 1
 
 
 class FakeWan:
@@ -104,6 +108,28 @@ class FakeWanWhole(FakeWan):
         self.embedded = getattr(self, "embedded", []) + [(prompt_embeds, negative_prompt_embeds)]
         return super().__call__(prompt, negative_prompt, num_inference_steps, width, height, num_frames,
                                 guidance_scale, generator, callback_on_step_end, output_type)
+
+
+class FakeKandinsky6(FakeWan):
+    """Kandinsky 6's TI2VA pipeline, as diffusers 0.43.0's: its own call takes a picture to start from
+    or none, and the rate its frames play at; with its frames it hands back one mono waveform a clip at
+    `audio_sample_rate`, a little longer than its frames last (its audio latents rounded up)."""
+
+    audio_sample_rate = 44_100
+    channels = 1
+
+    def __call__(self, prompt=None, image=None, negative_prompt=None, height=512, width=768, num_frames=121,
+                 frame_rate=24.0, num_inference_steps=50, guidance_scale=5.0, generator=None, output_type="pil",
+                 callback_on_step_end=None):
+        self.frame_rates = getattr(self, "frame_rates", []) + [frame_rate]
+        self.pictures = getattr(self, "pictures", []) + [image]
+        made = super().__call__(prompt, negative_prompt, num_inference_steps, width, height, num_frames,
+                                guidance_scale, generator, callback_on_step_end, output_type)
+        count = made.frames.shape[1]
+        samples = math.ceil(count / frame_rate * self.audio_sample_rate / 1024) * 1024
+        wave = 0.5 * numpy.sin(2 * numpy.pi * 440 * numpy.arange(samples) / self.audio_sample_rate)
+        audio = numpy.stack([wave] * self.channels)[None].astype(numpy.float32)
+        return types.SimpleNamespace(frames=made.frames, audio=audio[:, 0] if self.channels == 1 else audio)
 
 
 class Picture:
@@ -173,6 +199,7 @@ class Machine:
         self.loaded.append(entry["path"])
         if entry["task"] == "text-to-video":
             kind = (FakeWanFromPicture if entry["pipeline"] == "WanImageToVideoPipeline"
+                    else FakeKandinsky6 if entry["pipeline"] == "Kandinsky6TI2VAPipeline"
                     else FakeWanWhole if entry.get("picture_pipeline") else FakeWan)
             made = kind(runtime, entry.get("takes", 0), entry.get("step_delay_s", 0.0))
         else:
@@ -797,8 +824,8 @@ def test_a_clip_is_drawn_with_the_tasks_inputs_encoded_and_reads_back_as_asked()
     assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)], "each step said as it ends, the first before it starts"
     assert set(out) == {"video", "format", "frames", "fps", "width", "height", "seed", "steps", "seconds"}
     assert (out["format"], out["frames"], out["width"], out["height"], out["fps"], out["seed"], out["steps"]) == \
-        ("mp4", 5, 96, 64, 8, 7, 3), "the frames the pipeline made (Wan rounds 8 to 5), not the count asked"
-    assert read_clip(base64.b64decode(out["video"])) == (5, 96, 64, "h264")
+        ("mp4", 9, 96, 64, 8, 7, 3), "the frames the pipeline made (Wan rounds 8 to 9), not the count asked"
+    assert read_clip(base64.b64decode(out["video"])) == (9, 96, 64, "h264")
 
 
 def test_the_clips_codec_is_one_name_and_each_named_encodes_a_clip_that_reads_back():
@@ -1034,10 +1061,10 @@ def test_a_clip_of_a_build_held_at_a_figure_stated_in_turns_is_counted_at_that_f
     """D290, at the owner's numbers: Wan 2.1 VACE 14B in turns at the 37.5 GB its entry states, the
     half it holds 35.0 GB, Metal's working set 40.2 GB, a 2 GB reserve, 42.3 GB available before it
     loads (82 % of 48 GiB). Its load fits (37.5 within 38.2 and 40.3); a clip of 832×480 of a size not
-    measured runs alone, counted at the build's working memory — 37.5 less the 35.0 it holds — and its
-    frames asked, 32 bytes a pixel a frame: 2.7 GB at 16 (1 s at 16 fps, 17 made), 3.5 GB at 80 (5 s
-    at 16 fps, 81 made), 4.0 GB at 120 (5 s at the pool's default 24); 5.3 GB is available beyond the
-    reserve."""
+    measured runs alone, counted at the build's working memory — 37.5 less the 35.0 it holds — and the
+    frames it hands back, one more than asked, 32 bytes a pixel a frame: 2.7 GB at 16 (1 s at 16 fps,
+    17 made), 3.5 GB at 80 (5 s at 16 fps, 81 made), 4.0 GB at 120 (5 s at the pool's default 24, 121
+    made); 5.3 GB is available beyond the reserve."""
     made, machine = server(available=int(42.3 * GB), reserve=2 * GB)
     machine.runtime.recommended = int(40.2 * GB)
     made.apply_plan(plan(reserve=2 * GB, vace=clip_entry("vace", need=int(37.5 * GB), size=int(35.0 * GB))))
@@ -1052,7 +1079,9 @@ def test_a_clip_of_a_build_held_at_a_figure_stated_in_turns_is_counted_at_that_f
             made.predict("vace", ask(width=832, height=480, frames=frames, steps=1), never_gone)
         counted[frames] = refused.value.figures["need_bytes"]
     assert counted == {frames: int(2.5 * GB) + pytorch_server.clip_frames_bytes(pixels, frames) for frames in counted}
-    assert [round(n / GB, 2) for n in counted.values()] == [2.70, 3.52, 4.03]
+    assert [round(n / GB, 2) for n in counted.values()] == [2.72, 3.54, 4.05]
+    assert pytorch_server.clip_frames_bytes(pixels, 16) == pixels * wan_frames(16) * 32, \
+        "the frames the pipeline hands back, 17 for 16 asked — never fewer than it makes"
     machine.free = int(42.3 * GB) - int(35.0 * GB)  # as it was once the build loaded: 5.3 GB beyond the reserve
     made_clip = made.predict("vace", ask(width=832, height=480, frames=16, steps=1), never_gone)
     assert made_clip["frames"] == wan_frames(16)
@@ -1144,6 +1173,280 @@ def test_every_pipeline_a_task_may_load_in_turns_has_its_encoding_here():
     for name, task in pytorch_builds.tasks().items():
         # A model package's task (speech, D265) loads nothing in turns.
         assert set(task.get("in_turns", {}).get("pipelines", ())) <= set(pytorch_server.ENCODERS), name
+
+
+# --- a clip's sound, a picture or none, and a build that draws unguided (D297) ---
+
+
+def kandinsky_entry(name="sound", **extra):
+    """A Kandinsky 6 TI2VA build's plan entry: its own pipeline takes a picture or none; distilled."""
+    return clip_entry(name, pipeline="Kandinsky6TI2VAPipeline", **{"start_picture": True, "unguided": True, **extra})
+
+
+def read_sound(data: bytes):
+    """A clip's sound read back with PyAV: its codec, rate, channels and samples — None where it has none."""
+    with av.open(io.BytesIO(data)) as container:
+        if not container.streams.audio:
+            return None
+        stream = container.streams.audio[0]
+        samples = sum(frame.samples for frame in container.decode(stream))
+        context = stream.codec_context
+        return context.name, context.sample_rate, len(context.layout.channels), samples
+
+
+def test_the_servers_sound_and_picture_tables_are_the_tasks_lists():
+    """Each a decision read in the library's source, said once in the task's list and held equal here."""
+    assert set(pytorch_server.CLIP_SOUND) == set(TASK["sound"]["pipelines"])
+    assert set(pytorch_server.PICTURE_OR_NONE) == set(TASK["start_picture"]["optional"]["pipelines"])
+    assert all(type(n) is int and n > 0 for n in pytorch_server.PICTURE_OR_NONE.values())
+    assert set(pytorch_server.CLIP_SOUND) | set(pytorch_server.PICTURE_OR_NONE) <= set(TASK["pipelines"])
+    assert {spec["audio"] for spec in pytorch_server.CLIP_ENCODERS.values()} <= {"aac", "libopus"}, \
+        "a sound encoder every player of its container reads"
+    assert (pytorch_server.sound_rate("aac", 44_100), pytorch_server.sound_rate("libopus", 44_100),
+            pytorch_server.sound_rate("aac", 50_000), pytorch_server.sound_rate("libopus", 96_000)) == \
+        (44_100, 48_000, 64_000, 48_000), "its own rate where the encoder takes it, else the next it takes up"
+
+
+def test_a_clip_from_a_build_that_makes_sound_carries_it_at_its_rate_cut_to_its_frames():
+    """The pipeline is told the clip's frame rate (a float, as its call takes it) and its sound — a
+    little longer than its frames, as Kandinsky 6's is — goes in the clip as AAC, cut to the frames."""
+    made, machine = server()
+    made.apply_plan(plan(sound=kandinsky_entry()))
+    out = made.predict("sound", ask(frames=8), never_gone)
+    pipeline = machine.pipelines["/models/sound"]
+    assert pipeline.frame_rates == [8.0, 8.0] and type(pipeline.frame_rates[-1]) is float, \
+        "warmed up and drawn at the clip's own rate"
+    clip = base64.b64decode(out["video"])
+    assert read_clip(clip) == (9, 64, 64, "h264"), "its frames as any clip's: 8 asked, 9 made"
+    assert read_sound(clip) == ("aac", 44_100, 1, round(9 * 44_100 / 8)), \
+        "AAC at its own rate, one channel, exactly as long as the 9 frames it made at 8 a second"
+    assert (out["audio_rate"], out["audio_channels"]) == (44_100, 1)
+    assert set(out) == {"video", "format", "frames", "fps", "width", "height", "seed", "steps", "seconds",
+                        "audio_rate", "audio_channels"}
+
+
+def test_a_clip_from_a_build_that_makes_no_sound_is_as_it_was():
+    made, machine = server()
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    out = made.predict("clip", ask(), never_gone)
+    assert read_sound(base64.b64decode(out["video"])) is None and "audio_rate" not in out
+    # A pipeline off the list is never told a frame rate nor read for sound, whatever it hands back.
+    noisy = FakeKandinsky6(Runtime())
+    out = pytorch_server.text_to_video(noisy, ask(), Runtime(), lambda *_: None)
+    assert noisy.frame_rates == [24.0], "its own default: never told the clip's rate"
+    assert read_sound(base64.b64decode(out["video"])) is None and "audio_channels" not in out
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_each_codecs_sound_encoder_carries_a_clips_sound_that_reads_back(channels):
+    """D264's codecs, each with its sound's: AAC beside H.264 and AV1, Opus beside VP9 (48 kHz, its own)."""
+    frames = numpy.zeros((6, 32, 48, 3), dtype=numpy.uint8)
+    wave = (0.5 * numpy.sin(numpy.linspace(0, 400, 30_000))).astype(numpy.float32)
+    sound = (numpy.stack([wave] * channels), 24_000)
+    for codec, (heard_as, rate) in {"libx264": ("aac", 24_000), "libvpx-vp9": ("opus", 48_000),
+                                    "libsvtav1": ("aac", 24_000)}.items():
+        try:
+            av.codec.Codec(codec, "w")
+            av.codec.Codec(pytorch_server.CLIP_ENCODERS[codec]["audio"], "w")
+        except Exception:  # noqa: BLE001 — an encoder this PyAV's build does not carry
+            continue
+        clip, _, count, *_ = pytorch_server.encode_clip(frames, 8, lambda: None, codec=codec, sound=sound)
+        name, heard_rate, heard_channels, samples = read_sound(clip)
+        assert (name, heard_rate, heard_channels) == (heard_as, rate, channels), codec
+        assert abs(samples / heard_rate - 6 / 8) < 0.01, f"{codec}: cut to its 6 frames at 8 a second"
+        assert count == 6 and read_clip(clip)[0] == 6
+
+
+def test_a_long_clips_sound_lies_beside_its_frames_in_the_file_and_is_exactly_as_long():
+    """Fed a frame's worth after each frame: past a muxer's 10 s interleaving window the file still
+    holds sound and frames side by side — a player streaming it never waits on one for the other —
+    and the sound, stamped at its own place, is cut exactly to the frames' 15 seconds."""
+    rate, frames = 16_000, numpy.zeros((120, 32, 32, 3), dtype=numpy.uint8)
+    wave = (0.5 * numpy.sin(numpy.arange(16 * rate) * 0.1)).astype(numpy.float32)[None]
+    clip, *_ = pytorch_server.encode_clip(frames, 8, lambda: None, sound=(wave, rate))
+    assert read_sound(clip) == ("aac", rate, 1, 15 * rate)
+    with av.open(io.BytesIO(clip)) as container:
+        # By their bytes' place in the file: the demuxer of a file it can seek reorders by time.
+        laid = sorted((packet.pos, packet.stream.type, float(packet.dts * packet.time_base))
+                      for packet in container.demux() if packet.dts is not None and packet.size)
+    latest, worst = {"video": 0.0, "audio": 0.0}, 0.0
+    for _, kind, at in laid:
+        latest[kind] = max(latest[kind], at)
+        worst = max(worst, abs(latest["video"] - latest["audio"]))
+    # All the sound after all the frames lies 4.5 s apart here; fed after each frame, 0.35 s.
+    assert min(latest.values()) > 14 and worst < 1, f"sound and frames {worst:.1f} s apart in the file"
+
+
+def test_a_clips_sound_shorter_than_its_frames_is_never_lengthened():
+    short = (numpy.zeros((1, 4000), dtype=numpy.float32), 16_000)  # a quarter second beside 0.75 s of frames
+    clip, *_ = pytorch_server.encode_clip(numpy.zeros((6, 32, 32, 3), dtype=numpy.uint8), 8, lambda: None,
+                                          sound=short)
+    assert read_sound(clip) == ("aac", 16_000, 1, 4000)
+
+
+class Tensor:
+    """A tensor on the GPU, as PyTorch's: copied off it at 32 bits."""
+
+    def __init__(self, array):
+        self.array = array
+
+    def detach(self):
+        return self
+
+    def float(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.array
+
+
+@pytest.mark.parametrize(("audio", "rate", "words"), [
+    (None, 44_100, "no sound"),
+    ([], 44_100, "no sound"),
+    ([numpy.zeros((3, 10))], 44_100, "one or two channels"),
+    ([numpy.zeros((1, 2, 10))], 44_100, "one or two channels"),
+    ([numpy.array([0.0, numpy.nan])], 44_100, "not numbers"),
+    ([numpy.zeros(10)], 4_000, "rate"),
+    ([numpy.zeros(10)], 400_000, "rate"),
+    ([numpy.zeros(10)], True, "rate"),
+    ([numpy.zeros(10)], 44_100.0, "rate"),
+    ([numpy.zeros(10)], None, "rate"),
+])
+def test_sound_a_pipeline_hands_back_of_another_shape_or_rate_is_never_put_in_a_clip(audio, rate, words):
+    """The build's output at fault, as a picture of the wrong shape is: the run's, never the machine's."""
+    with pytest.raises(pytorch_server.OutputFault, match=words):
+        pytorch_server.clip_sound(types.SimpleNamespace(audio=audio), rate)
+
+
+def test_a_pipelines_sound_is_read_off_its_tensor_as_channels_within_one():
+    samples, rate = pytorch_server.clip_sound(
+        types.SimpleNamespace(audio=[Tensor(numpy.array([0.5, 2.0, -3.0]))]), numpy.int64(44_100))
+    assert rate == 44_100 and type(rate) is int
+    assert samples.dtype == numpy.float32 and samples.tolist() == [[0.5, 1.0, -1.0]], "one channel, clipped to [-1, 1]"
+
+
+def test_a_build_distilled_to_draw_without_guidance_draws_at_one_and_is_refused_more_or_a_negative_prompt():
+    made, machine = server()
+    made.apply_plan(plan(sound=kandinsky_entry(pinned=False)))
+    for more, words in (({"guidance": 5.0}, "guidance of 1 or none"), ({"negative_prompt": "fog"}, "no negative")):
+        with pytest.raises(BadInput, match=words):
+            made.predict("sound", ask(**more), never_gone)
+    assert machine.loaded == [], "refused before it is loaded"
+    made.predict("sound", ask(), never_gone)
+    made.predict("sound", ask(guidance=0.5), never_gone)
+    pipeline = machine.pipelines["/models/sound"]
+    assert [call["guidance"] for call in pipeline.calls] == [1.0, 1.0, 1.0], \
+        "warmed up and drawn at 1, never at its pipeline's own 5"
+    assert set(made.builds["sound"].by_clip) == {(64 * 64, 5)}, "it never draws with guidance: its clips are measured"
+    assert pytorch_server.warm_up_of(kandinsky_entry())["guidance"] == 1.0
+    assert "guidance" not in pytorch_server.warm_up_of(clip_entry("wan")), "any other build: its pipeline's own"
+    # A build that draws with guidance is measured only where it does, as before (D233).
+    made.apply_plan(plan(clip=clip_entry("clip")))
+    made.predict("clip", ask(guidance=1.0), never_gone)
+    assert made.builds["clip"].by_clip == {}
+
+
+@pytest.mark.parametrize("entry", [clip_entry("c", unguided=False), clip_entry("c", unguided="yes"),
+                                   picture_entry("p", unguided=True)])
+def test_only_a_clips_build_says_it_draws_without_guidance_and_only_as_true(entry):
+    with pytest.raises(pytorch_server.ModelFault, match="without guidance"):
+        pytorch_server._checked_entry("b", entry)
+
+
+def test_a_build_whose_own_pipeline_starts_from_a_picture_or_none_takes_either_counting_the_picture_as_frames():
+    made, machine = server()
+    made.apply_plan(plan(sound=kandinsky_entry(), silent=kandinsky_entry("silent", start_picture=False,
+                                                                         pinned=False)))
+    assert "image" not in pytorch_server.warm_up_of(kandinsky_entry()), "it requires no picture: warmed up from words"
+    made.predict("sound", ask(), never_gone)
+    pipeline = machine.pipelines["/models/sound"]
+    made.predict("sound", ask(image=png(96, 64)), never_gone)
+    assert pipeline.pictures[:2] == [None, None] and pipeline.pictures[-1].size == (96, 64), \
+        "from words, then from the picture — by its own pipeline, none built from it"
+    assert set(made.builds["sound"].by_clip) == {(64 * 64, 5), (64 * 64, 5 + 4)}, \
+        "a clip from a picture measured as its frames and the picture's 4 drawn after them"
+    with pytest.raises(BadInput, match="takes no picture"):
+        made.predict("silent", ask(image=png(64, 64)), never_gone)
+    assert "/models/silent" not in machine.loaded, "a build whose model takes no picture refuses one before it loads"
+
+
+K6_INDEX = {"_class_name": "Kandinsky6TI2VAPipeline", "transformer": ["diffusers", "Kandinsky6Transformer3DModel"],
+            "vae": ["diffusers", "AutoencoderKLHunyuanVideo"], "scheduler": ["diffusers", "PiflowScheduler"],
+            "text_encoder": ["transformers", "Qwen2_5_VLForConditionalGeneration"],
+            "tokenizer": ["transformers", "Qwen2_5_VLProcessor"], "text_encoder_2": ["transformers", "CLIPTextModel"],
+            "tokenizer_2": ["transformers", "CLIPTokenizer"], "_kandinsky6": {"format_version": 1},
+            "audio_vae": ["diffusers", "MMAudioVAE"], "vocoder": ["diffusers", "MMAudioVocoder"]}
+
+
+class Kandinsky6Text:
+    """Kandinsky 6's text half, encoding as its pipeline does: Qwen's tokens padded to its longest
+    sequence with their mask (the prompt's own first), and CLIP's pooled embedding."""
+
+    def __call__(self, prompt=None, max_sequence_length=1024, frame_rate=24.0):
+        raise AssertionError("the text half never draws")
+
+    def encode_prompt(self, prompt, negative_prompt=None, do_classifier_free_guidance=True, max_sequence_length=1024,
+                      **_):
+        self.asked = getattr(self, "asked", []) + [(prompt, negative_prompt, do_classifier_free_guidance,
+                                                    max_sequence_length)]
+
+        def one(text, tokens):
+            embeds, mask = numpy.zeros((1, 12, 4), dtype=numpy.float32), numpy.zeros((1, 12), dtype=bool)
+            embeds[:, :tokens], mask[:, :tokens] = 1.0, True
+            return embeds, f"pooled:{text}", mask
+
+        negative = one(negative_prompt or "its own", 3) if do_classifier_free_guidance else (None, None, None)
+        return (*one(prompt, 5), *negative)
+
+
+class Kandinsky6Drawing(WanDrawing):
+    audio_sample_rate = 16_000
+
+    def __call__(self, num_inference_steps=50, num_frames=121, **kwargs):
+        made = super().__call__(num_inference_steps=num_inference_steps, num_frames=num_frames, **kwargs)
+        audio = numpy.zeros((1, 16_000), dtype=numpy.float32)
+        return types.SimpleNamespace(frames=made.frames, audio=audio)
+
+
+def test_kandinsky6_in_turns_hands_its_image_half_the_prompts_own_tokens_its_pooled_embedding_and_frame_rate(tmp_path):
+    """Its call takes no padding mask with embeddings handed to it: each is cut to the prompt's own
+    tokens, which is what the mask would have hidden (D297)."""
+    (tmp_path / "model_index.json").write_text(json.dumps(K6_INDEX))
+    loads, text = [], Kandinsky6Text()
+
+    def load(entry, runtime, leave_out=()):
+        loads.append(frozenset(leave_out))
+        return text if "transformer" in leave_out else Kandinsky6Drawing()
+
+    entry = {**kandinsky_entry("k6"), "path": str(tmp_path), "turns": ["text_encoder", "text_encoder_2"]}
+    made = pytorch_server.ClipInTurns(entry, Runtime(), load=load)
+    assert loads[0] == {"text_encoder", "text_encoder_2", "tokenizer", "tokenizer_2"}, "the text half: both encoders"
+    out = pytorch_server.text_to_video(made, ask(guidance=1.0), Runtime(), lambda *_: None,
+                                       **pytorch_server.clip_options(entry))
+    assert loads[1] == {"transformer", "vae", "audio_vae", "vocoder"}, "the drawing half, its sound's models with it"
+    drawn = made.image.calls[-1]
+    assert drawn["prompt_embeds"].shape == (1, 5, 4) and drawn["prompt_embeds"].all(), "its own 5 tokens, no padding"
+    assert drawn["pooled_prompt_embeds"] == "pooled:a red kite over the sea"
+    assert text.asked[-1] == ("a red kite over the sea", None, False, 1024), "at its own longest sequence, unguided"
+    assert "negative_prompt_embeds" not in drawn and "prompt" not in drawn
+    assert drawn["frame_rate"] == 8.0 and (out["audio_rate"], out["audio_channels"]) == (16_000, 1)
+    # Guided — a build of it not distilled: the negative prompt's own tokens and pooled embedding too.
+    made(prompt="a kite", negative_prompt="fog", num_inference_steps=2, width=64, height=64, num_frames=5,
+         guidance_scale=5.0, frame_rate=8.0)
+    drawn = made.image.calls[-1]
+    assert drawn["negative_prompt_embeds"].shape == (1, 3, 4) and drawn["negative_pooled_prompt_embeds"] == "pooled:fog"
+
+
+@pytest.mark.parametrize("mask", [[[True, False, True]], [[False, True]], [[True], [True]], [[False, False]],
+                                  numpy.zeros((1, 0), dtype=bool)])
+def test_a_padding_mask_other_than_one_prompts_tokens_then_padding_is_the_builds_fault(mask):
+    with pytest.raises(pytorch_server.ModelFault, match="padding mask"):
+        pytorch_server._unpadded(numpy.zeros((1, 3, 2)), numpy.array(mask))
+    embeds = numpy.zeros((1, 3, 2))
+    assert pytorch_server._unpadded(embeds, None) is embeds, "nothing padded: as it is"
 
 
 # --- over HTTP: the stream of step events (D262) ---
@@ -1306,12 +1609,12 @@ def real_engine(monkeypatch):
     listening.shutdown()
 
 
-def engine_pool(monkeypatch, url):
+def engine_pool(monkeypatch, url, clipper=stage_one.CLIPPER):
     """Stage 1's pool, its `mac` host the real server rather than the fake predict server."""
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
     return pool_harness(
         [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch"), EngineSpec(id="box", resident={"llama:7b"})],
-        model_set=["clips", "llama"], catalog={"clips": {"variants": [stage_one.CLIPPER]}},
+        model_set=["clips", "llama"], catalog={"clips": {"variants": [clipper]}},
         pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, "fps": 8}},
         host_overrides={"mac": {"models": ["clips"], "transport": {"base_url": url},
                                 "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
@@ -1341,12 +1644,69 @@ def test_a_job_runs_on_the_real_server_its_steps_reach_the_job_and_its_clip_read
             assert said["status"] == "completed", said
             clip = client.get(f"/v1/videos/{job['id']}/content")
         assert clip.status_code == 200 and clip.headers["content-type"] == "video/mp4"
-        assert read_clip(clip.content) == (5, 96, 64, "h264"), "8 frames asked (1 s at 8 a second); Wan made 5"
+        assert read_clip(clip.content) == (9, 96, 64, "h264"), "8 frames asked (1 s at 8 a second); Wan made 9"
     assert any(0 < p < 100 for p in seen), f"its steps reached the job as progress: {sorted(set(seen))}"
     assert seen[-1] == 100
     call = pipeline.calls[-1]
     assert (call["width"], call["height"], call["frames"]) == (96, 64, 8)
     assert made.builds["clipper"].busy == 0 and made._alone is None
+
+
+def clip_rate(data: bytes) -> float:
+    """The frames a second a clip's video stream says it plays at."""
+    with av.open(io.BytesIO(data)) as container:
+        return float(container.streams.video[0].average_rate)
+
+
+def run_job(pool, **fields):
+    started = stage_one.start(pool, **fields)
+    assert started.status_code == 202, started.text
+    done = stage_one.wait_for(pool, started.json()["id"], timeout=60)
+    assert done["status"] == "completed", done
+    with pool.client() as client:
+        return client.get(f"/v1/videos/{done['id']}/content").content
+
+
+@pytest.mark.parametrize(("stated", "asked", "made", "rate"), [
+    (12, 12, 13, 12.0),     # its entry's 12 a second, past the pool's 8: Wan makes 13 for the 12 asked
+    (None, 8, 9, 8.0),      # none stated: the pool's videos.fps, as before
+])
+def test_a_models_own_frame_rate_reaches_the_pipeline_and_the_clip_plays_at_it(monkeypatch, real_engine, stated,
+                                                                               asked, made, rate):
+    """D296, end to end: the job's frames counted at the model's rate, the engine told it, and the
+    clip encoded at it — one rate from the catalog entry to the file."""
+    _, machine, url = real_engine
+    clipper = {**stage_one.CLIPPER, **({"fps": stated} if stated else {})}
+    with engine_pool(monkeypatch, url, clipper) as pool:
+        stage_one.ready(pool)
+        clip = run_job(pool, seconds="1", size="96x64")
+    assert machine.pipelines["/models/clipper"].calls[-1]["frames"] == asked
+    assert read_clip(clip)[0] == made and clip_rate(clip) == rate
+
+
+@pytest.fixture
+def real_sound_engine(monkeypatch):
+    """The real `pytorch` server, its build a stand-in Kandinsky 6 pipeline that makes sound."""
+    monkeypatch.setattr(pytorch_server, "KEEPALIVE_S", 0.05)
+    made, machine = server()
+    made.apply_plan(plan(clipper=kandinsky_entry("clipper", step_delay_s=0.02)))
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    yield made, machine, f"http://127.0.0.1:{listening.server_address[1]}"
+    listening.shutdown()
+
+
+def test_a_job_on_a_build_that_makes_sound_hands_the_app_a_clip_that_carries_it(monkeypatch, real_sound_engine):
+    """D297 with D296, end to end: the model's own rate reaches the pipeline as the rate its sound is
+    made at, and the app's mp4 carries the sound beside the frames — nothing new in the job."""
+    _, machine, url = real_sound_engine
+    with engine_pool(monkeypatch, url, {**stage_one.CLIPPER, "fps": 12}) as pool:
+        stage_one.ready(pool)
+        clip = run_job(pool, seconds="1", size="96x64")
+    assert machine.pipelines["/models/clipper"].frame_rates[-1] == 12.0
+    frames = read_clip(clip)[0]
+    assert frames == 13 and clip_rate(clip) == 12.0, "12 asked (1 s at its 12 a second); it made 13"
+    assert read_sound(clip) == ("aac", 44_100, 1, round(13 * 44_100 / 12)), "its sound as long as the frames made"
 
 
 def test_a_job_deleted_while_it_runs_on_the_real_server_stops_it_between_steps(monkeypatch, real_engine):

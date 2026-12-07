@@ -109,6 +109,9 @@ class Checked:
     #: pipeline built from the loaded build for such a clip, where its files are of a model that
     #: takes one. None for every other build.
     picture_pipeline: Optional[str] = None
+    #: For a text-to-video pipeline whose own call starts a clip from a picture or from none (D297):
+    #: whether its files are of a model that takes one. False for every other build.
+    optional_picture: bool = False
 
 
 def _resource(name: str) -> Any:
@@ -191,6 +194,12 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         components, modular = _modular_components(index, spec, task, repository, variant)
     else:
         raise Refused("the check reads a pipeline's repository (model_index.json or modular_model_index.json) only")
+    heard = ((spec.get("sound") or {}).get("pipelines") or {}).get(class_name) if modular is None else None
+    missing = [name for name in (heard or {}).get("components", ()) if name not in components]
+    if missing:
+        # A pipeline that makes sound with components its library holds optional (D297).
+        raise Refused(f"the pipeline makes a clip's sound with its {', '.join(missing)}, which model_index.json "
+                      "leaves out")
 
     # What the task takes: the files of the folders model_index.json names, by the task's
     # patterns, of the build's variant — then narrowed by `include`, which never adds one.
@@ -243,6 +252,8 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
                    encoder_bytes=encoder_bytes, encoders=encoders, components=pairs,
                    file_sizes=tuple(sorted(chosen.items())), modular=modular,
                    picture_pipeline=None if modular is not None else _picture_pipeline(
+                       spec, class_name, index, components, chosen, json_texts),
+                   optional_picture=modular is None and _optional_picture(
                        spec, class_name, index, components, chosen, json_texts))
 
 
@@ -250,21 +261,36 @@ def _picture_pipeline(spec: dict[str, Any], class_name: str, index: dict[str, An
                       chosen: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> Optional[str]:
     """The pipeline that starts a clip from a picture, built from this build once loaded (D282) —
     where the task's `start_picture.built_from` names its pipeline and its files say each setting
-    that list asks: in model_index.json, and in each named component's config.json, which must be
-    among the files chosen. A setting a file leaves out is read as null. None otherwise."""
+    that list asks. None otherwise."""
     rule = ((spec.get("start_picture") or {}).get("built_from") or {}).get("pipelines", {}).get(class_name)
-    if not rule:
+    if not rule or not _settings_hold(rule, index, components, chosen, json_texts):
         return None
+    return rule["pipeline"]
+
+
+def _optional_picture(spec: dict[str, Any], class_name: str, index: dict[str, Any], components: set[str],
+                      chosen: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> bool:
+    """Whether a build's own pipeline starts a clip from a picture or from none (D297): the task's
+    `start_picture.optional` names it and its files say each setting that list asks."""
+    rule = ((spec.get("start_picture") or {}).get("optional") or {}).get("pipelines", {}).get(class_name)
+    return bool(rule) and _settings_hold(rule, index, components, chosen, json_texts)
+
+
+def _settings_hold(rule: dict[str, Any], index: dict[str, Any], components: set[str], chosen: Mapping[str, int],
+                   json_texts: Mapping[str, str | bytes]) -> bool:
+    """Whether a build's files say each setting a `start_picture` rule asks (D282, D297): in
+    model_index.json (`index`), and in each named component's config.json (`configs`), which must
+    be among the files chosen. A setting a file leaves out is read as null."""
     if any(index.get(key) != value for key, value in rule.get("index", {}).items()):
-        return None
+        return False
     for component, settings in rule.get("configs", {}).items():
         path = f"{component}/config.json"
         if component not in components or path not in chosen:
-            return None
+            return False
         config = _read(json_texts, path)
         if not isinstance(config, dict) or any(config.get(key) != value for key, value in settings.items()):
-            return None
-    return rule["pipeline"]
+            return False
+    return True
 
 
 # --- what weights take loaded (D238) ---

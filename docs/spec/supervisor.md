@@ -303,7 +303,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
-| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D298) |
+| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301) |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
 | Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month what the totals rose by since (D165) |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
@@ -431,7 +431,7 @@ model set. **Parked hosts are tried first** (§8).
 
 1. **Hard filters** — memory, memory-bandwidth band, provider verification, reliability,
    download speed, disk, excluded hardware, per-gigabyte download-price ceiling, all-in hourly
-   ceiling, the cards' maker (below, D2gg), "the model set fits at the pool's context length",
+   ceiling, the cards' maker (below, D303), "the model set fits at the pool's context length",
    and the machine avoid list —
    which always includes every machine the pool already rents: it is still listed, to be outbid,
    and the tenant it would outbid is the pool (D59).
@@ -505,7 +505,7 @@ model set. **Parked hosts are tried first** (§8).
    a raised one. A
    measured memory figure replaces the estimate for that model in the card memory below. Where the library shows another digest
    for the tag (pushed again), the measurement is set aside until a host holds the new build.
-   **A `pytorch` build's figure is kept per platform (D296)**: the row is keyed by the platform the
+   **A `pytorch` build's figure is kept per platform (D299)**: the row is keyed by the platform the
    host's agent says in its facts (`os`, `arch`) — `macos-aarch64-mps` for an Apple-silicon Mac,
    `linux-x86_64-cuda` or `linux-aarch64-cuda` for Linux with an NVIDIA card, the targets of the
    agent's locked sets — and read only for a machine of that platform: a rented machine is sized
@@ -515,9 +515,10 @@ model set. **Parked hosts are tried first** (§8).
    estimate, or its stated `memory_in_turns_gb` for a build loaded in turns, D290). Its files' size
    is the same everywhere and is read from any platform's row. Every other engine's row has no
    platform and is read as before. A file from before is made again once, as it is opened, in one
-   transaction: its `pytorch` rows are dropped, since where each was measured cannot be told (the
-   agent runs the engine on Linux too, and the old key kept the largest figure of any host), so
-   each build is sized as unmeasured until measured again; every other row is kept, with no
+   transaction: its `pytorch` rows lose their figures, since where each was measured cannot be told
+   (the agent runs the engine on Linux too, and the old key kept the largest figure of any host), so
+   each build is sized as unmeasured until measured again; each keeps its files' size, with no
+   platform and no figure, and one with no size either is dropped; every other row is kept, with no
    platform. A supervisor of an older release cannot write measurements to a converted file.
 
    **What the next host holds sets the least card and disk searched for (D111).** The pool
@@ -529,7 +530,7 @@ model set. **Parked hosts are tried first** (§8).
    the weights plus a tenth, plus 10 GB for the engine's image, logs and caches. The disk searched
    for is still the disk rented, so the host is rented with the raised figure.
 
-   **A machine's cards are the maker's its engine's image is built for (D298, D2gg).** Every
+   **A machine's cards are the maker's its engine's image is built for (D301, D303).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — each engine
    rented today says `cuda` alone, and one that says none is taken to. Every search that leads
@@ -537,31 +538,37 @@ model set. **Parked hosts are tried first** (§8).
    left unset: the first its engine's machines may be — the first the engine says, or the first
    of those `rented.capabilities` names where it names any — which is the one the machine's
    builds, disk and card were chosen for. The operator's own `offer_policy.accelerators`, where
-   there is one, narrows and never widens: it may leave that platform out, and then nothing is
-   searched for (below), but it never picks another of the engine's — `rented.capabilities` is
-   where another is named. So for every engine,
+   there is one, narrows and never widens, and never picks another of the engine's —
+   `rented.capabilities` is where another is named. An operator's list names one platform at
+   least, and one that leaves out the platform an engine's machines are searched for on — the
+   shared pool's engine or any profile's, a workload's included (`rented.offer_policy`, a search
+   profile) — is refused at load, naming the list and the engine. So for every engine,
    and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
-   driver, a container build's own), an offer of another maker's card is refused — *accelerator:
-   rocm, not cuda, which the engine runs on* — and so is one whose provider does not say who made
+   driver, a container build's own), an offer of another maker's card is refused by the list
+   applied — *accelerator: rocm, not cuda* — and so is one whose provider does not say who made
    its cards (`Offer.accelerator`): *this machine does not say who made its cards, and cuda is
    required*. The same refusal, in the same words, stands where the machine's image is chosen,
    before any way of choosing one. It holds for the shared pool's machines, a profile's (by its
    own engine), a workload's and its plan, a second machine, a replacement and an offer an
    operator names. A resume and a re-bid build no search — they are for the machine a host is
    on — and ask the market broadly, as before. The provider is asked for the platform too
-   (`OfferQuery.accelerators`, providers §11), and what it was asked is said (*cuda cards only*).
-   **Where no platform is left** — the operator's list and the engine's share none, or a build
-   chosen for the machine requires another — nothing is searched for: the rental is refused
-   before any market is asked, and the refusal, the plan's acquire step (`no_platform`), a
-   workload's plan and the renting screen say *no machine is searched for: machines rented for X
-   run on cuda, `offer_policy.accelerators` allows rocm — no accelerator platform is left to
-   search for, and nothing is rented until they agree*. The plan's acquire step also says the
+   (`OfferQuery.accelerators`, providers §6), and what it was asked is said (*cuda cards only*).
+   **Where no platform is left all the same** — a list the file's check never saw (one sent with
+   a preview request, `POST /pool/market/preview`; the renting screen's own form carries none),
+   or a build chosen for the machine that requires another, which no file that loads names —
+   nothing is searched for: the rental is refused before any market is asked, and the refusal,
+   the event log (`rent_refused`, once for each machine asked for until it changes), the plan's
+   acquire step (`no_platform`), a workload's plan and the renting screen say *no machine is
+   searched for: machines rented for X run on cuda, `offer_policy.accelerators` allows rocm — no
+   accelerator platform is left to search for, and nothing is rented until they agree*. A
+   profile it holds for is passed over while another can be rented, as one that cannot be sized
+   is. The plan's acquire step also says the
    platform searched for (`accelerators`). An image's platform is its engine's: an operator who
    pins an image pins one for that maker, and a container build that requires `rocm` has no
    rented machine yet (refused when the file loads); saying it per image and per build is not
    built.
 
-   **A rented host's platform is its offer's (D2gg).** The platform its offer said its cards run
+   **A rented host's platform is its offer's (D303).** The platform its offer said its cards run
    is fixed at the rent — kept with the host's record (`platform`, beside its engine), read back
    when a restarted supervisor adopts it — and is what its builds are resolved against, with
    `rented.capabilities`' own labels: the capabilities and variants published for the router
@@ -577,7 +584,7 @@ model set. **Parked hosts are tried first** (§8).
    refused when the file loads, and a list that holds an engine's machines to a platform they
    never run on is refused at load once renting is set up.
 
-   **A machine for `pytorch` builds is searched for and sized by its one card (D298).** The engine's
+   **A machine for `pytorch` builds is searched for and sized by its one card (D301).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a
    machine is raised, never lowered, on filters each a rejection reason of its own, beside the
    cards' maker above:
@@ -589,17 +596,24 @@ model set. **Parked hosts are tried first** (§8).
    says neither its driver nor the CUDA it runs, and CUDA 13.0 is required*; `min_compute_capability`
    7.5, 8.0 where one of its builds is in bfloat16 (`compute capability`); and, for a clip's builds,
    `min_ram_gb` (`machine memory`): a clip at `pool.videos.default_size` and the most frames a job
-   may ask for, 32 bytes a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
+   may ask for at the fastest frame rate among its clip builds (D296), and one more (D297), 32 bytes
+   a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
    (D295 (3)). A card whose offer does not say its capability is refused, as an unknown driver is:
    *this card does not say its compute capability, and 7.5 is required*; and, where a floor on the
    machine's memory applies, a machine whose offer says none: *this machine does not say its memory,
    and N GB is required*.
    Card memory is one card holding every build at once, each at its figure — measured on
-   `linux-x86_64-cuda` at its commit (D296), else its stated `memory_in_turns_gb`, else D207's
-   estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build with none of those
-   figures and no size leaves the card unsized: nothing is rented for it, and the refusal and the
-   plan (`cannot_size`) say *the card for X cannot be sized: …*, before any market is asked, until
-   one is known; disk adds 13 GB
+   `linux-x86_64-cuda` at its commit (D299), else its stated `memory_in_turns_gb`, else D207's
+   estimate — plus the 1 GB its agent keeps on a card, with no share held back. A build whose files'
+   size is not known — no `size_gb`, and no host has held it; a `pytorch` build's size is never read
+   from the hub — leaves its disk unsized (and, with no figure, its card): nothing is rented for it,
+   and the refusal, the plan (`cannot_size`), a workload's plan (`refused`) and the market preview
+   say *the machine for X cannot be sized: …*, before any market is asked, until a `size_gb` is
+   written or a host holds it; the event log says it (`rent_refused`) once for each machine asked
+   for until it changes. The next machine's profile passes over such a profile while another can be
+   sized, unless requests wait for it alone — by every rule, the fewest hosts included, so a
+   lease's machines are bought as the other profiles' and it never stops them.
+   Disk adds 13 GB
    for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed

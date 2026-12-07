@@ -623,7 +623,7 @@ Capabilities are settled by the cheapest available evidence, in order, and the s
 | 3 | Inspected over an existing SSH connection, or locally | `tunnel` hosts, `local` | yes |
 | 4 | **Behavioural probe** — try the preferred variant with a short generation and a schema-constrained call; on success record the capability, on failure record its absence and never retry. Re-examined only when the engine version or host identity changes, or on operator request | hosts reachable only over `http` / `https` and still unknown | **post-v1** |
 
-**A rented host's accelerator platform is its offer's** (D2gg): `cuda` where the offer said
+**A rented host's accelerator platform is its offer's** (D303): `cuda` where the offer said
 NVIDIA's cards, `rocm` where it said AMD's — the offer the machine was bid on, fixed at the rent
 and kept with the host — and never a label typed for every rented machine alike. Its other labels are
 `rented.capabilities`, less any platform label there, which narrows the search instead
@@ -676,7 +676,7 @@ picture or sound goes to a build whose `inputs` list it, else to one that states
 whose list leaves it out is never used. That is the structured-output guard's three-valued rule
 (§4.1), for every input. On hosts whose engine can say what a build accepts — Ollama, per version;
 the `pytorch` engine's text-to-video builds, whose server says through the agent, from the plan it
-applied, whether each takes a picture to start a clip from (D282) and reference pictures to draw from
+applied, whether each takes a picture to start a clip from (D282, D297) and reference pictures to draw from
 (`reference_images`, D284) — dispatch narrows the declaration by what the host reports. A video job
 carrying a picture or reference pictures that no ready machine's build of its model takes — all it
 carries, on one build — where no machine the pool could rent would take them, is refused `400
@@ -848,6 +848,25 @@ catalog:
     quantized: int8                   # its transformer's block linears in 8-bit
     weights: { hub: owner/video-model-int8, revision: <the commit, 40 hex digits> }
   ```
+- **`fps`** is optional (D296): the frames a second the build's model makes clips at, a
+  whole number from 1 to 120 written as one (`true`, `24.5` or `"24"` is refused). Only on a
+  `pytorch` build of `text-to-video`; elsewhere it is refused. A job for the model asks its `seconds`
+  at this rate — held to `videos.max_frames` — and its clip is encoded at it, and so does a job
+  naming the build by its tag (a catalogued name is resolved first, then a tag, as dispatch resolves
+  a name); a model that states none is asked at the pool's `videos.fps`. A job's frames are counted when it is accepted, before a
+  build is chosen, so every text-to-video build of one model states the same `fps` or none does (a
+  model whose builds differ is refused), two entries naming one build must state the same, and
+  `videos.default_seconds` at the model's rate must be within `videos.max_frames`. It is not sent to
+  the agent: each job carries its rate in its inputs (`fps`), so any agent takes the build.
+
+  ```yaml
+  - tag: clips-5b
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    fps: 24                           # a 24 fps model, in a pool whose videos.fps is another's
+    weights: { hub: owner/video-model, revision: <the commit, 40 hex digits> }
+  ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
   this release the pool does not call it yet: it is what the console's card (D217) will run when a
@@ -910,13 +929,13 @@ catalog:
   NVIDIA card its set runs on (host-agent §2.3, D294); on any other machine it says why in its facts
   and the host never becomes ready. **A machine is rented for it** as for any engine — a shared
   lease, an engine's setup or a model profile on `pytorch` — from a plain Python image its agent
-  installs the locked CUDA set on (D297), searched for and sized by the one card its server runs on
-  (D298, supervisor §6.1). The console's **Add model** takes ONNX and container builds; a `pytorch`
+  installs the locked CUDA set on (D300), searched for and sized by the one card its server runs on
+  (D301, supervisor §6.1). The console's **Add model** takes ONNX and container builds; a `pytorch`
   build is written in the file.
 - **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
   number of bytes (`memory_bytes` in the *set models* body): what a host of the same platform as
   the machine told — a Mac's (`macos-aarch64-mps`) or Linux with an NVIDIA card's
-  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D296) — measured that
+  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D299) — measured that
   very build — its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
   from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held

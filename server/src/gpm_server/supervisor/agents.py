@@ -14,7 +14,7 @@ from typing import Any, Iterable, Optional
 import httpx
 
 #: The capabilities a machine's hardware decides (`config.PLATFORM_CAPABILITIES`, one list for a
-#: configured host's agent and a rented host's offer, D2gg). Anything else in a host's list (a
+#: configured host's agent and a rented host's offer, D303). Anything else in a host's list (a
 #: precision a card supports, say) is the operator's statement, and the agent has no opinion on it.
 from ..config import PLATFORM_CAPABILITIES, AgentConfig
 from ..engines import INPUTS

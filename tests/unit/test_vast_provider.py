@@ -822,7 +822,7 @@ async def test_an_answer_without_credit_leaves_the_balance_unknown():
 
 
 async def test_a_machine_for_one_card_is_asked_for_by_its_cards_capability_and_memory():
-    """D298: one card, the card's compute capability (the provider's, a hundred times it) and the
+    """D301: one card, the card's compute capability (the provider's, a hundred times it) and the
     machine's memory are asked of the market; CUDA is not — each offer says its driver, which the
     pool judges, and the provider's own CUDA figure is not asked to agree with it."""
     seen = []
@@ -859,7 +859,7 @@ async def test_an_offer_says_its_cuda_its_cards_capability_and_the_machines_memo
 
 
 async def test_an_offer_says_the_platform_its_cards_run_by_the_maker_it_names():
-    """D298: `gpu_arch` names the maker (`nvidia`, `amd`); an offer without it is not guessed from
+    """D301: `gpu_arch` names the maker (`nvidia`, `amd`); an offer without it is not guessed from
     the card's name."""
     for said, platform in (("nvidia", "cuda"), ("amd", "rocm"), ("intel", None)):
         (offer,) = await provider(market(bid_offers=({**OFFER, "gpu_arch": said},))).search_offers(OfferQuery())
@@ -880,7 +880,7 @@ def listings(seen):
 
 
 async def test_a_search_for_one_makers_cards_asks_the_market_for_that_maker_alone():
-    """D2gg: every row a search returns is spent from the day's quota, so the cards' maker is asked
+    """D303: every row a search returns is spent from the day's quota, so the cards' maker is asked
     of the market by `gpu_arch` — the field an offer's platform is read from, so nothing the pool
     would take is left out. A search that names no platform asks for none."""
     seen = []
@@ -902,7 +902,7 @@ async def test_both_listings_are_asked_for_the_maker():
 
 
 async def test_a_search_no_cards_platform_could_pass_asks_nothing():
-    """D2gg: an empty list allows no platform. Nothing could pass, so no row is bought to refuse."""
+    """D303: an empty list allows no platform. Nothing could pass, so no row is bought to refuse."""
     seen = []
     assert await provider(listings(seen)).search_offers(OfferQuery(accelerators=())) == []
     assert seen == []
