@@ -599,7 +599,7 @@ async def test_the_renting_screens_preview_says_it(make_fleet):
 
 async def test_a_provider_that_filters_by_maker_changes_what_is_seen_never_what_is_rented(make_fleet):
     """A provider may apply a condition the pool applies again (D123): one that leaves other makers'
-    cards out at the source returns fewer rows — on some, rows paid for — and the same machine is
+    cards out at the source returns fewer rows — on some, rows counted against a quota — and the same machine is
     rented either way."""
     fleet = make_fleet(config("ollama"), mixed())
     fleet.provider.filters_by_maker = True

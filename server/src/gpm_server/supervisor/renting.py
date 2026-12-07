@@ -1636,7 +1636,7 @@ class Fleet:
                             base: Optional[OfferPolicy] = None) -> Optional[str]:
         """Why no machine is searched for to hold these builds, where no accelerator platform is
         left to search for (D2gg) — or None. Said before any market is asked: a search no offer
-        could pass costs a provider's quota, and on some its price by the row, for nothing."""
+        could pass spends a provider's search quota (D121) for nothing."""
         if self.accelerators_for(models, builds, base):
             return None
         base = base or self.rented.policy_in_force
@@ -6238,8 +6238,9 @@ class Fleet:
             min_cuda_version=policy.min_cuda_version,
             min_ram_gb=policy.min_ram_gb,
             # The cards' platform (D2gg): a provider may leave the others out at the source — one
-            # that bills a search by the row is not paid for rows the pool refuses — and the pool
-            # checks it again on every offer returned, a provider that ignores it included.
+            # that counts a search's rows against a quota (D121) spends none on rows the pool
+            # refuses — and the pool checks it again on every offer returned, a provider that
+            # ignores it included.
             accelerators=tuple(policy.accelerators) if policy.accelerators is not None else None,
         )
 

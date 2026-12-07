@@ -262,8 +262,8 @@ RunPod's and Verda's plug-ins leave out types of another maker and types of none
 list asks no provider anything. The pool checks every offer returned again, and the host rented is
 of the platform its offer said. What the source filter costs: an offer left out by the provider is
 never counted among the rejected, so a row that did not say its maker — or spelled it as the
-condition does not — is passed over unseen rather than refused in words (for Vast, unverified
-beyond the rows of one search: decisions, Unverified assumptions). A provider plug-in whose offers
+condition does not — is passed over unseen rather than refused in words (on Vast every row of the
+searches checked said it, 192 of 192: decisions, Verified facts). A provider plug-in whose offers
 say no `accelerator` rents nothing for any engine until they do.
 
 **A download speed is the one measured** (D208). An advertised speed has been twenty-five times the
