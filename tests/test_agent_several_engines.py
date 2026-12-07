@@ -360,6 +360,12 @@ async def test_the_agent_id_is_reported_in_its_facts():
 OLD_STATE = b'{"pinned_by_agent": ["m1"], "fetched_by_agent": ["m1", "m2"], "cards_read": true}'
 
 
+def carried(path: Path, models_path: str = OLLAMA_STORE) -> bool:
+    """Whether `path` holds the old file whole, and where its engine's models are kept now — written
+    into it as the agent starts, after the carry-over (D298)."""
+    return json.loads(path.read_bytes()) == {**json.loads(OLD_STATE), "models_path": models_path}
+
+
 def one_engine_app(state_path, fake=None):
     fake = fake or FakeOllama(resident={"m1"}, available={"m2"})
     return create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX, state_path=state_path,
@@ -371,13 +377,14 @@ def test_todays_state_file_is_carried_into_its_engines_on_first_start_and_no_pin
     old.write_bytes(OLD_STATE)
     app = one_engine_app(old)
     new = tmp_path / "agent.state.ollama.json"
-    assert new.read_bytes() == OLD_STATE and not old.exists()
+    assert carried(new) and not old.exists()
     assert stat.S_IMODE(new.stat().st_mode) == 0o600
     work = app.state.work
     assert work.pinned_by_agent == {"m1"} and work.fetched_by_agent == {"m1", "m2"} and work.cards_read
     # Again: nothing to carry, nothing changed.
+    before = new.read_bytes()
     one_engine_app(old)
-    assert new.read_bytes() == OLD_STATE and not old.exists()
+    assert new.read_bytes() == before and carried(new) and not old.exists()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["agent.state.ollama.json"]
 
 
@@ -396,7 +403,7 @@ def test_a_carry_over_stopped_while_it_writes_leaves_the_old_file_and_is_made_ag
     monkeypatch.undo()
 
     app = one_engine_app(old)
-    assert (tmp_path / "agent.state.ollama.json").read_bytes() == OLD_STATE and not old.exists()
+    assert carried(tmp_path / "agent.state.ollama.json") and not old.exists()
     assert app.state.work.pinned_by_agent == {"m1"}
 
 
@@ -415,7 +422,7 @@ def test_a_carry_over_stopped_before_its_last_step_is_finished_on_the_next_start
     monkeypatch.undo()
 
     one_engine_app(old)
-    assert new.read_bytes() == OLD_STATE and not old.exists()
+    assert carried(new) and not old.exists()
 
 
 def test_an_old_file_written_again_since_the_carry_over_is_merged_into_the_engines_and_no_pin_is_lost(tmp_path, caplog):
@@ -564,24 +571,82 @@ def test_an_agent_of_one_engine_made_one_of_several_is_refused_where_its_store_w
         return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
                           engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
 
-    # An agent from before 0.57: its one file, carried into its engine's as it was.
+    # An agent from before 0.57: its one file, carried into its engine's, and where written in as it starts.
     (tmp_path / "agent.state.json").write_text('{"pinned_by_agent": [], "fetched_by_agent": ["build-a"]}')
     alone = start(one)
-    assert "models_path" not in json.loads((tmp_path / "agent.state.onnx.json").read_text())
+    assert json.loads((tmp_path / "agent.state.onnx.json").read_text())["models_path"] == str(old_store)
+    (tmp_path / "models" / "onnx").mkdir(parents=True)
     with pytest.raises(SettingsError, match="engines.onnx names no models_path") as refused:
-        start(several)
-    assert "is not there" in str(refused.value) and "fetch every model again" in str(refused.value)
-
-    # The agent of one engine writes where, with the next thing it fetches: refused by that, not the disk.
+        start(several)  # refused by the record, the directory it would be given being there or not
+    assert f"kept in {old_store}" in str(refused.value) and "fetch every model again" in str(refused.value)
     alone.state.work.fetched_by_agent.add("build-b")
     alone.state.work._remember()
-    (tmp_path / "models" / "onnx").mkdir(parents=True)
     with pytest.raises(SettingsError, match=f"kept in {old_store}"):
         start(several)
     # Its owner writes the directory it had: taken.
     moved = dataclasses.replace(several, engines={"onnx": {"engine_url": "http://127.0.0.1:8190",
                                                            "models_path": str(old_store)}, "ollama": {}})
     assert start(moved).state.engines["onnx"].work.fetched_by_agent == {"build-a", "build-b"}
+
+
+def test_where_an_engines_models_are_is_written_again_at_every_start(tmp_path):
+    """An agent of one engine whose owner moved its models from A to B, and restarted it, fetching
+    nothing new: made one of several, it is refused naming B, where they are — never A."""
+    a, b = tmp_path / "A", tmp_path / "B"
+
+    def start(settings):
+        return create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
+                          engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+    def onnx_at(path):
+        return Settings(key_hash=fingerprint(AGENT_KEY), engine="onnx", engine_url="http://127.0.0.1:8190",
+                        models_path=str(path))
+
+    app = start(onnx_at(a))
+    a.mkdir()
+    app.state.work.fetched_by_agent.add("build-a")
+    app.state.work._remember()
+    a.rename(b)
+    start(onnx_at(b))
+    own = tmp_path / "agent.state.onnx.json"
+    assert json.loads(own.read_text())["models_path"] == str(b)
+    several = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "root"),
+                       engines={"onnx": {"engine_url": "http://127.0.0.1:8190"}, "ollama": {}})
+    with pytest.raises(SettingsError, match=f"kept in {b}") as refused:
+        start(several)
+    assert f"models_path: {b}" in str(refused.value) and str(a) not in str(refused.value)
+
+    # Settings naming one engine under engines:, with a file from before the record: written as it
+    # starts, so its directory deleted to free room is no refusal from then on.
+    own.write_text('{"pinned_by_agent": [], "fetched_by_agent": ["build-a"]}')
+    one = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "root"),
+                   engines={"onnx": {"engine_url": "http://127.0.0.1:8190"}})
+    (tmp_path / "root" / "onnx").mkdir(parents=True)
+    start(one)
+    assert json.loads(own.read_text())["models_path"] == str(tmp_path / "root" / "onnx")
+    (tmp_path / "root" / "onnx").rmdir()
+    start(one)
+
+
+def test_a_directory_named_through_a_link_or_in_another_case_is_the_same_directory(tmp_path):
+    """Where the models are is compared as the system finds it (`settings._place`): a path through a
+    link, or a case-only change where names ignore case, is never taken for a move."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    assert engine_state._same_place(str(real / "onnx"), str(tmp_path / "link" / "onnx"))
+    assert engine_state._same_place(str(real / "onnx") + os.sep, str(real / "onnx"))
+    assert engine_state._same_place(str(tmp_path / "Models"), str(tmp_path / "models")) == (
+        sys.platform == "darwin" or os.name == "nt")
+    assert not engine_state._same_place(str(real / "onnx"), str(real / "vllm"))
+
+    # And so at start: a file written through the link starts an agent given the real directory.
+    (tmp_path / "agent.state.onnx.json").write_text(json.dumps(
+        {"pinned_by_agent": [], "fetched_by_agent": ["build-a"], "models_path": str(tmp_path / "link" / "onnx")}))
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(real),
+                        engines={"onnx": {"engine_url": "http://127.0.0.1:8190"}, "ollama": {}})
+    create_app(settings, probes=LINUX, state_path=tmp_path / "agent.state.json",
+               engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
 
 
 def test_an_ollama_that_keeps_its_own_store_is_never_refused_for_a_file_from_before(tmp_path, monkeypatch):
@@ -651,7 +716,7 @@ def test_serve_carries_the_state_file_beside_the_settings(tmp_path, monkeypatch,
     path = write(tmp_path / "agent.json", {**FIELDS_OF_0_55, "engines_path": str(tmp_path / "engines")})
     (tmp_path / "agent.state.json").write_bytes(OLD_STATE)
     assert cli.main(["-c", str(path), "serve"]) == 0 and served
-    assert (tmp_path / "agent.state.ollama.json").read_bytes() == OLD_STATE
+    assert carried(tmp_path / "agent.state.ollama.json")
 
     several = write(tmp_path / "two.json", {"key_hash": "x", "engines": {"ollama": {}, "vllm": {}}})
     (tmp_path / "two.state.json").write_bytes(OLD_STATE)
@@ -996,6 +1061,17 @@ async def test_a_slow_transfer_from_the_hub_that_is_moving_is_never_stopped(tmp_
         async for _ in modelhub.fetch("org/model", tmp_path, client=client):
             pass
     assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").read_bytes() == b"".join(pieces)
+
+
+async def test_a_transfer_from_the_hub_says_what_moved_once_a_chunk_more_has_and_at_the_end(tmp_path):
+    """Each step said is a look at the disk's floor by the caller: one each 1 MiB, not each read."""
+    piece = 64 * 1024
+    size = 5 * modelhub._CHUNK // 2  # 2.5 MiB, in 40 reads
+    transport = hub_of(lambda request: httpx.Response(200, stream=Slowly([b"w" * piece] * (size // piece), 0)), size)
+    async with httpx.AsyncClient(transport=transport) as client:
+        said = [step async for step in modelhub.fetch("org/model", tmp_path, client=client)]
+    assert said == [(modelhub._CHUNK, size), (2 * modelhub._CHUNK, size), (size, size), (size, size)]
+    assert (modelhub.directory_for(tmp_path, "org/model") / "model.safetensors").stat().st_size == size
 
 
 class StopsReading(httpx.AsyncByteStream):

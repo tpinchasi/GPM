@@ -29,7 +29,7 @@ import os
 from pathlib import Path
 from typing import Optional, Sequence
 
-from .settings import OLLAMA_STORE, Settings, SettingsError
+from .settings import OLLAMA_STORE, Settings, SettingsError, _place
 
 log = logging.getLogger("gpm_agent")
 
@@ -91,8 +91,8 @@ def carry_over(state_path: Path, engines: Sequence[str], into: Optional[str]) ->
 
 
 #: The key of an engine's state file naming the `models_path` it was written under, as the settings
-#: said it (D298): `models.ModelWork` writes it with what the file holds, and `note_where` into a
-#: file from before that lacks it.
+#: said it (D298): `models.ModelWork` writes it with what the file holds, and `note_where` as the
+#: agent starts, where the file lacks it or names another.
 WHERE = "models_path"
 
 
@@ -176,9 +176,10 @@ def _keeps_models_in_models_path(name: str) -> bool:
 
 
 def _same_place(one: str, other: str) -> bool:
-    """Two `models_path` values naming the same directory, as written: `~` and `.` read alike."""
-    return os.path.normpath(os.path.abspath(os.path.expanduser(one))) == os.path.normpath(
-        os.path.abspath(os.path.expanduser(other)))
+    """Two `models_path` values naming the same directory, as the system finds them (`_place`): `~`
+    expanded, links followed, and case folded where the system's names usually ignore it — so a
+    path through a link, or a case-only change on a Mac, is never taken for a move."""
+    return _place(one) == _place(other)
 
 
 def merged(held: bytes, old: bytes) -> bytes:
