@@ -114,7 +114,8 @@ RETRY_AT_MOST_S = 6 * 3600.0
 
 #: How long a download of the installer's own may send nothing before it is given up as stalled
 #: — the transport's read timeout, never a limit on the whole download: a laptop that slept would
-#: otherwise hold its turn at the machine's disk for ever (D214 (5)). The hub's (`modelhub.HUB_STALL_S`)
+#: otherwise hold the install for ever, and on an agent of several engines the machine's turn at
+#: its disk with it (D214 (5)). The hub's (`modelhub.HUB_STALL_S`)
 #: for the same reasons. pip, which fetches a locked set's wheels itself, gives up a silent read
 #: on its own (`--timeout`, 15 seconds, then retries).
 DOWNLOAD_STALL_S = 300.0
@@ -1055,9 +1056,10 @@ class Installer:
         #: When a server that would not start may be started again.
         self._start_retry_at = 0.0
         #: The machine's turn at its disk: a version is fetched and staged only while it holds
-        #: it — the agent gives every engine's installer and model work one lock, so one large
-        #: write runs at a time on the machine and each finds the floor as the one before left it
-        #: (D214 (5)). Its own until the agent says otherwise.
+        #: it. An agent of several engines gives every engine's installer and model work one lock,
+        #: so one large write runs at a time on the machine and each finds the floor as the one
+        #: before left it (D214 (5)); an agent of one engine leaves its installer this one, its
+        #: own, which nothing else takes — it installs beside its pulls, as it always did.
         self.write_lock = asyncio.Lock()
         #: What the installer last said in the record's error about what it was asked — a version
         #: it will not go back to, a latest older than what runs — removed once that no longer holds.

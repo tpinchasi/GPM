@@ -59,12 +59,13 @@ from .whisper_cpp import InstalledServer, WhisperCppFacts
 
 log = logging.getLogger("gpm_agent")
 
-#: How long a file the pool sends waits for the machine's turn at its disk, held by a pull or an
-#: install, before it is refused as busy for the pool to send again later (D214 (5)).
+#: How long a file the pool sends to an agent of several engines waits for the machine's turn at its
+#: disk, held by a pull or an install, before it is refused as busy for the pool to send again later
+#: (D214 (5)).
 UPLOAD_WAITS_S = 2.0
-#: How long a file the pool sends may send nothing before it is stopped — it holds the machine's
-#: turn at its disk while it arrives, so a pool that went quiet must not hold it for ever. As long
-#: as the hub's (`modelhub.HUB_STALL_S`).
+#: How long a file the pool sends may send nothing before it is stopped — on an agent of several
+#: engines it holds the machine's turn at its disk while it arrives, and on any agent a pool gone
+#: quiet must not hold a half-written file for ever. As long as the hub's (`modelhub.HUB_STALL_S`).
 UPLOAD_STALL_S = 300.0
 
 #: How often the agent looks at a server it runs itself, to start it again if it has stopped —
@@ -351,6 +352,7 @@ class EngineUnit:
         state_path: Optional[Path],
         installer: Optional[installs.Installer],
         pull_lock: asyncio.Lock,
+        install_turn: Optional[asyncio.Lock] = None,
         choice: Optional[dict[str, Any]] = None,
         chosen_before: Optional[Path] = None,
     ) -> None:
@@ -375,13 +377,16 @@ class EngineUnit:
             installer = default_installer(settings, self.client, engine)
         if isinstance(engine, VllmFacts) and installer is not None:
             engine.use_installer(installer)
-        if installer is not None and hasattr(installer, "write_lock"):
-            # The machine's one turn at its disk, shared with every engine's pulls (D214 (5)).
-            installer.write_lock = pull_lock
+        if install_turn is not None and installer is not None and hasattr(installer, "write_lock"):
+            # The machine's one turn at its disk, shared with the other engines' pulls and installs
+            # (D214 (5)) — on an agent of several engines only; one engine's installer keeps its own.
+            installer.write_lock = install_turn
         self.engine, self.installer = engine, installer
         self.runs_vllm = installer is not None and isinstance(installer.server, VllmServer)
         #: The look in progress, if any: one at a time, whether the agent's own clock or a pass asked.
         self.looking: Optional[asyncio.Task[None]] = None
+        #: Whether this engine's facts could not be read the last time they were asked.
+        self.facts_failing = False
 
         self.work = (
             ModelWork(
@@ -474,6 +479,33 @@ class EngineUnit:
             "engine_settings": engine.settings_from_environment(applied) if engine else None,
         }
 
+    async def facts_or_failure(self) -> dict[str, Any]:
+        """This engine's facts — or, where they cannot be read, its section saying so: the engine
+        as not answering, with the reason in plain words, so an agent of several engines answers
+        for the others still (D214 (5)). Said in the log once a failure begins, not every pass."""
+        try:
+            found = await self.facts()
+        except Exception as problem:  # noqa: BLE001 - one engine's fault is that engine's, never the agent's answer
+            said = f"this engine's facts could not be read: {str(problem) or type(problem).__name__}"
+            if not self.facts_failing:
+                log.warning("the facts of %s could not be read", self.name, exc_info=True)
+            self.facts_failing = True
+            control = self.control
+            return {
+                "disk": None,
+                "engine": {"name": self.name, "answers": False, "detail": said},
+                "allows": {
+                    "delete": self.settings.allow_delete,
+                    "restart": bool(control and control.can_restart),
+                    "engine_settings": bool(control and control.can_apply_settings),
+                },
+                "engine_environment": None,
+                "engine_settings": None,
+                "error": said,
+            }
+        self.facts_failing = False
+        return found
+
     async def aclose(self) -> None:
         if self.looking is not None and not self.looking.done():
             self.looking.cancel()
@@ -534,14 +566,19 @@ def create_app(
         # An engine named under `engines:` whose models were kept elsewhere before (D214 (1)).
         engine_state.refuse_a_moved_store(state_path, settings)
 
-    #: The machine's one turn at its disk (D214 (5)): one large write at a time — a pull, an engine's
-    #: install, a file the pool sends — whichever engine's, so the disk floor holds.
+    #: The machine's one turn at its disk (D214 (5)). Pulls take it on every agent — one at a time,
+    #: whichever engine's, as one engine's always were. On an agent of several engines an engine's
+    #: install and a file the pool sends take it too, so one large write runs at a time and the
+    #: disk floor holds across engines; an agent of one engine installs and takes files beside its
+    #: pulls, as it always did — nothing else of its own is on that disk.
     pull_lock = asyncio.Lock()
+    several = len(names) > 1
     units: dict[str, EngineUnit] = {
         name: EngineUnit(
             settings.for_engine(name), probes=probes, transport=_of(engine_transport, name),
             state_path=engine_state.path_for(state_path, name) if state_path is not None else None,
-            installer=_of(installer, name), pull_lock=pull_lock, choice=choice, chosen_before=chosen_before,
+            installer=_of(installer, name), pull_lock=pull_lock, install_turn=pull_lock if several else None,
+            choice=choice, chosen_before=chosen_before,
         )
         for name in names
     }
@@ -637,11 +674,13 @@ def create_app(
                       "id": settings.agent_id},
             **machine_facts(),
         }
-        parts = await asyncio.gather(*(unit.facts() for unit in units.values()))
         if protocol == "1":
-            (part,) = parts
-            body.update(part)
+            # The machine and its one engine side by side, as they always were.
+            body.update(await only.facts())
         else:
+            # Each engine apart: one whose facts cannot be read says so in its own section, and
+            # the others' stand as they are (D214 (5)).
+            parts = await asyncio.gather(*(unit.facts_or_failure() for unit in units.values()))
             body["allows"] = {"delete": settings.allow_delete}
             body["engines"] = dict(zip(units, parts, strict=True))
         return body
@@ -756,14 +795,17 @@ def create_app(
             length = int(request.headers.get("content-length", ""))
         except ValueError:
             return _error(411, "length_required", "send the file's length")
-        try:
-            # One large write at a time on the machine (D214 (5)). A turn not had at once is said,
-            # not waited for: a pull may take an hour, and the pool sends the file again later.
-            async with asyncio.timeout(UPLOAD_WAITS_S):
-                await pull_lock.acquire()
-        except TimeoutError:
-            return _error(409, "busy", "another download is writing to this machine's disk — a pull, or an engine "
-                          "being installed; the file is taken once it ends")
+        # One large write at a time on an agent of several engines (D214 (5)): a turn not had at once
+        # is said, not waited for — a pull may take an hour, and the pool sends the file again later.
+        # An agent of one engine takes the file beside its pulls, as it always did.
+        turn = pull_lock if several else None
+        if turn is not None:
+            try:
+                async with asyncio.timeout(UPLOAD_WAITS_S):
+                    await turn.acquire()
+            except TimeoutError:
+                return _error(409, "busy", "another download is writing to this machine's disk — a pull, or an "
+                              "engine being installed; the file is taken once it ends")
         try:
             free = disk(probes, unit.settings.models_path)["free_bytes"]
             floor = int(settings.min_free_disk_gb * 1e9)
@@ -783,7 +825,8 @@ def create_app(
             except Refused as no:
                 return _error(no.status, no.error, no.detail)
         finally:
-            pull_lock.release()
+            if turn is not None:
+                turn.release()
         if work is not None and tag not in before:
             work.note_received(tag)
         return JSONResponse({"tag": tag, "on_disk": True})

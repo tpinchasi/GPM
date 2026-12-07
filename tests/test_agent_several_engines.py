@@ -891,10 +891,18 @@ async def test_a_file_the_pool_sends_waits_for_no_pull_and_is_refused_as_busy_un
     assert not turn.locked()
 
 
-async def test_a_file_the_pool_sends_that_stalls_is_stopped_and_gives_the_turn_back(tmp_path, monkeypatch):
+def onnx_alone(tmp_path):
+    """An agent of one engine, ONNX, as `gpm-agent init --engine onnx` writes it."""
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), engine="onnx", engine_url="http://127.0.0.1:8190",
+                        models_path=str(tmp_path / "models" / "onnx"))
+    return create_app(settings, probes=LINUX, engine_transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+
+@pytest.mark.parametrize("agent", [onnx_and_ollama, onnx_alone])
+async def test_a_file_the_pool_sends_that_stalls_is_stopped_and_gives_the_turn_back(tmp_path, monkeypatch, agent):
     monkeypatch.setattr(agent_app, "UPLOAD_STALL_S", 0.2)
-    app = onnx_and_ollama(tmp_path)
-    turn = app.state.engines["ollama"].work.pull_lock
+    app = agent(tmp_path)
+    turn = app.state.engines["onnx"].work.pull_lock
 
     async def then_nothing():
         yield ONNX_FILE[:100]
@@ -906,6 +914,72 @@ async def test_a_file_the_pool_sends_that_stalls_is_stopped_and_gives_the_turn_b
             stalled = await http.put("/agent/v2/engines/onnx/model-file", content=then_nothing(), headers=headers)
     assert stalled.status_code == 408 and stalled.json()["error"] == "upload_stalled"
     assert not turn.locked() and not list((tmp_path / "models" / "onnx").glob(".incoming-*"))
+
+
+async def test_an_agent_of_one_engine_installs_and_takes_files_beside_its_pulls_as_it_always_did(tmp_path):
+    """The turn keeps different engines off the disk at once; an agent of one engine has no other, and
+    its install and a file the pool sends never wait for its own pulls — on a rented machine, the
+    engine and the first models come together, and a file is never refused as busy."""
+    source = OneRelease()
+    installer = installs.Installer(source, tmp_path / "engines" / "ollama" / "11434", RunsWhatItIsGiven())
+    app = create_app(Settings(key_hash=fingerprint(AGENT_KEY), install_engines=True), probes=LINUX,
+                     installer=installer, engine_transport=httpx.ASGITransport(app=FakeOllama().app))
+    pulls = app.state.work.pull_lock
+    assert installer.write_lock is not pulls
+    await pulls.acquire()  # a pull runs
+    try:
+        await installer.want("1.0.0", False)
+        async with asyncio.timeout(10):
+            await installer.finished()
+        assert source.stages == ["1.0.0"] and installer.record.running == "1.0.0", "installed while the pull ran"
+    finally:
+        pulls.release()
+
+    files = onnx_alone(tmp_path)
+    pulls = files.state.work.pull_lock
+    headers = {"X-GPM-SHA256": hashlib.sha256(ONNX_FILE).hexdigest(), "Content-Length": str(len(ONNX_FILE))}
+    await pulls.acquire()  # a pull runs
+    try:
+        async with asgi(files) as http, asyncio.timeout(10):
+            taken = await http.put("/agent/v1/model-file", content=ONNX_FILE, headers=headers)
+    finally:
+        pulls.release()
+    assert taken.status_code == 200, taken.text
+
+
+async def test_one_engine_whose_facts_fail_says_so_in_its_own_section_and_the_others_answer(tmp_path, pools_view, caplog):
+    app, _ = two_engine_agent(tmp_path)
+    vllm = app.state.engines["vllm"]
+
+    async def broken():
+        raise RuntimeError("its record could not be read")
+
+    async with asgi(app) as http:
+        before = (await http.get("/agent/v2/facts")).json()
+        vllm.facts = broken
+        with caplog.at_level(logging.WARNING, logger="gpm_agent"):
+            answers = [await http.get("/agent/v2/facts"), await http.get("/agent/v2/facts")]
+            v1 = await http.get("/agent/v1/facts")
+    assert [answer.status_code for answer in answers] == [200, 200] and v1.status_code == 200
+    after = answers[-1].json()
+    assert after["engines"]["ollama"] == before["engines"]["ollama"], "the engine that works, as it was"
+    failed = after["engines"]["vllm"]
+    assert failed["engine"] == {"name": "vllm", "answers": False,
+                                "detail": "this engine's facts could not be read: its record could not be read"}
+    assert failed["error"] == failed["engine"]["detail"] and failed["disk"] is None
+    assert v1.json()["engines"]["vllm"]["engine"]["answers"] is False
+    assert caplog.text.count("the facts of vllm could not be read") == 1, "said once, not every pass"
+    # Today's pool, which speaks protocol 1, still refuses this agent in its own words — never a fault.
+    seen = await pool_agents.ask(pools_view, transport=httpx.ASGITransport(app=app))
+    assert not seen.reachable and "speaks protocol 2" in seen.detail
+
+    # An agent of one engine answers protocol 1 as it always has: its engine's facts, or no answer.
+    alone = create_app(Settings(key_hash=fingerprint(AGENT_KEY)), probes=LINUX,
+                       engine_transport=httpx.ASGITransport(app=FakeOllama().app))
+    alone.state.engines["ollama"].facts = broken
+    with pytest.raises(RuntimeError, match="its record could not be read"):
+        async with asgi(alone) as http:
+            await http.get("/agent/v1/facts")
 
 
 async def test_an_agent_of_several_engines_speaks_protocol_2_and_refuses_protocol_1(tmp_path):
