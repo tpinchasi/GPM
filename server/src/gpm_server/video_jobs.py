@@ -347,12 +347,14 @@ def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
     return fields
 
 
-def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False) -> VideoRequest:
+def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False,
+                 fps_of: Optional[Callable[[str], int]] = None) -> VideoRequest:
     """A job's request, read once (D141): its model, prompt, length, size and what it is drawn from —
     a picture to start from, reference pictures (D284) — JSON, or a form as OpenAI's client sends
     one. Every value is held to the pool's bounds here, before anything is written; a field no
     engine takes is refused by name, or dropped where the app sent `X-GPM-Unsupported: drop` —
-    never a picture."""
+    never a picture. Its frames are its seconds at its model's frame rate, `fps_of(model)` — what
+    the model's catalog entry states, else the pool's `videos.fps` (D296)."""
     kind = content_type.split(";")[0].strip().lower()
     fields = _from_form(content_type, body) if kind == "multipart/form-data" else _from_json(body)
     unknown = sorted(k for k in fields if k not in FIELDS)
@@ -373,12 +375,13 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     if width % 16 or height % 16 or not (64 <= width <= settings.max_side and 64 <= height <= settings.max_side):
         raise VideoRefused(400, "invalid_field",
                            f"`size`: each side a multiple of 16, from 64 to {settings.max_side} pixels")
-    frames = seconds * settings.fps
+    fps = fps_of(model) if fps_of is not None else settings.fps
+    frames = seconds * fps
     if frames > settings.max_frames:
-        raise VideoRefused(400, "invalid_field", f"{seconds} s at {settings.fps} frames a second is {frames} frames; "
-                                                 f"this pool makes at most {settings.max_frames} in one job")
-    inputs: dict[str, Any] = {"prompt": prompt, "width": width, "height": height, "frames": frames,
-                              "fps": settings.fps}
+        raise VideoRefused(400, "invalid_field", f"{seconds} s at {fps} frames a second, the rate this model's clips "
+                                                 f"are made at, is {frames} frames; this pool makes at most "
+                                                 f"{settings.max_frames} in one job")
+    inputs: dict[str, Any] = {"prompt": prompt, "width": width, "height": height, "frames": frames, "fps": fps}
     negative = _text(fields.get("negative_prompt"), "negative_prompt", required=False)
     if negative is not None:
         inputs["negative_prompt"] = negative

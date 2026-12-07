@@ -665,7 +665,7 @@ picture or sound goes to a build whose `inputs` list it, else to one that states
 whose list leaves it out is never used. That is the structured-output guard's three-valued rule
 (§4.1), for every input. On hosts whose engine can say what a build accepts — Ollama, per version;
 the `pytorch` engine's text-to-video builds, whose server says through the agent, from the plan it
-applied, whether each takes a picture to start a clip from (D282) and reference pictures to draw from
+applied, whether each takes a picture to start a clip from (D282, D297) and reference pictures to draw from
 (`reference_images`, D284) — dispatch narrows the declaration by what the host reports. A video job
 carrying a picture or reference pictures that no ready machine's build of its model takes — all it
 carries, on one build — where no machine the pool could rent would take them, is refused `400
@@ -836,6 +836,25 @@ catalog:
     dtype: bfloat16
     quantized: int8                   # its transformer's block linears in 8-bit
     weights: { hub: owner/video-model-int8, revision: <the commit, 40 hex digits> }
+  ```
+- **`fps`** is optional (D296): the frames a second the build's model makes clips at, a
+  whole number from 1 to 120 written as one (`true`, `24.5` or `"24"` is refused). Only on a
+  `pytorch` build of `text-to-video`; elsewhere it is refused. A job for the model asks its `seconds`
+  at this rate — held to `videos.max_frames` — and its clip is encoded at it, and so does a job
+  naming the build by its tag (a catalogued name is resolved first, then a tag, as dispatch resolves
+  a name); a model that states none is asked at the pool's `videos.fps`. A job's frames are counted when it is accepted, before a
+  build is chosen, so every text-to-video build of one model states the same `fps` or none does (a
+  model whose builds differ is refused), two entries naming one build must state the same, and
+  `videos.default_seconds` at the model's rate must be within `videos.max_frames`. It is not sent to
+  the agent: each job carries its rate in its inputs (`fps`), so any agent takes the build.
+
+  ```yaml
+  - tag: clips-5b
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    fps: 24                           # a 24 fps model, in a pool whose videos.fps is another's
+    weights: { hub: owner/video-model, revision: <the commit, 40 hex digits> }
   ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In

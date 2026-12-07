@@ -416,16 +416,24 @@ async def test_facts_include_what_the_engine_holds_and_what_the_owner_allows():
 def test_the_verbs_are_a_closed_list():
     """The security property of §4. Adding a route must be a deliberate edit to this test."""
     routes = {(route.path, tuple(sorted(route.methods - {"HEAD"}))) for route in agent_app().routes}
-    assert routes == {
-        ("/agent/v1/facts", ("GET",)),      # stage 1
-        ("/agent/v1/models", ("PUT",)),     # stage 2: hold this set of tags
-        ("/agent/v1/models", ("DELETE",)),  # stage 2: delete this tag (D40's three bounds)
-        ("/agent/v1/engine", ("POST",)),    # stage 3: restart, with the owner's command (D41)
-        ("/agent/v1/heartbeat", ("POST",)),  # stage 5a: postpone the timer on a rented host (D63)
-        ("/agent/v1/engine/version", ("PUT",)),  # S9: set the engine's version, from the agent's table (D151)
-        ("/agent/v1/model-file", ("PUT",)),  # S15: a file the pool sends, kept by its hash alone (D182)
-        ("/agent/v1/models/unload", ("POST",)),  # unload one idle model held on demand, for room (D274)
+    verbs = {
+        ("/facts", ("GET",)),      # stage 1
+        ("/models", ("PUT",)),     # stage 2: hold this set of tags
+        ("/models", ("DELETE",)),  # stage 2: delete this tag (D40's three bounds)
+        ("/engine", ("POST",)),    # stage 3: restart, with the owner's command (D41)
+        ("/heartbeat", ("POST",)),  # stage 5a: postpone the timer on a rented host (D63)
+        ("/engine/version", ("PUT",)),  # S9: set the engine's version, from the agent's table (D151)
+        ("/model-file", ("PUT",)),  # S15: a file the pool sends, kept by its hash alone (D182)
+        ("/models/unload", ("POST",)),  # unload one idle model held on demand, for room (D274)
     }
+    # Protocol 2 (D214 (4)): the same verbs and no other — the machine's at its root, each engine's
+    # under that engine's name. A scope and a version, not a verb (amends D40).
+    machines = {("/facts", ("GET",)), ("/heartbeat", ("POST",))}
+    assert routes == (
+        {("/agent/v1" + path, methods) for path, methods in verbs}
+        | {("/agent/v2" + path, methods) for path, methods in machines}
+        | {("/agent/v2/engines/{engine}" + path, methods) for path, methods in verbs - machines}
+    )
 
 
 # --- the pool's side ---
@@ -1160,17 +1168,18 @@ async def test_an_agent_that_restarts_still_releases_the_pins_it_set_before(tmp_
     """It used to forget: after its own restart a later switch to on_demand released nothing,
     and the pool's models stayed pinned on a machine whose owner wanted the memory back."""
     state = tmp_path / "agent.state.json"
+    engines_file = tmp_path / "agent.state.ollama.json"  # kept per engine, beside the settings (D214 (5))
     first = Machine(available={"pool-model", "owners-own"}, state_path=state)
     first.engine.resident.add("owners-own")
     first.engine.pinned.add("owners-own")
     await first.hold(["pool-model"], "pinned")
-    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert stat.S_IMODE(engines_file.stat().st_mode) == 0o600
 
     restarted = Machine(engine=first.engine, state_path=state)  # a new agent process, same machine
     await restarted.hold(["pool-model"], "on_demand")
 
     assert first.engine.pinned == {"owners-own"}  # its own pin released; the owner's left alone
-    assert "pool-model" not in state.read_text()
+    assert "pool-model" not in engines_file.read_text()
 
 
 async def test_a_remembered_pin_the_engine_has_since_dropped_is_forgotten_not_reasserted(tmp_path):

@@ -1720,10 +1720,14 @@ class Fleet:
         # on a slice of one (MIG) that reading is not known to be the slice's.
         floors: dict[str, Any] = {"max_gpus": 1, "whole_cards": True, "min_cuda_version": engine.min_cuda_version,
                                   "min_compute_capability": capability}
-        if any(v.task == TEXT_TO_VIDEO for v in chosen.values()):
+        rates = [v.fps or self.config.pool.videos.fps for v in chosen.values() if v.task == TEXT_TO_VIDEO]
+        if rates:
+            # The most frames a job may ask, at the fastest frame rate among the clip builds (D296):
+            # a 24 fps model's longest clip is half again the frames of a 16 fps one's. One more than
+            # asked, as the agent counts what a pipeline may hand back (D297).
             clips = self.config.pool.videos
             width, _, height = clips.default_size.partition("x")
-            frames = min(clips.max_frames, clips.max_seconds * clips.fps + 1)
+            frames = min(clips.max_frames, clips.max_seconds * max(rates)) + 1
             floors["min_ram_gb"] = clip_memory_gb(int(width), int(height), frames)
         return floors
 

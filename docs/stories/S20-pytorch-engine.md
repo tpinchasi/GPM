@@ -353,7 +353,8 @@ protection the Mac check called for first, and needs nothing of one agent per ma
 3. **The agent made per engine inside** (D214 (1), (4), (5)), with D214's specification (host-agent
    §2.1, §4, §7 and the threat model): still one engine where it has one,
    protocol 1 kept and 2 offered, the pins file carried over. Tested old pool against new agent
-   and new pool against old agent.
+   and new pool against old agent. **Built** (gpm-agent 0.57.0): what D214 left open is D298,
+   proposed for the owner.
 4. **The pool's side** (D214 (2), (3)): `agents:` by name, several hosts on one agent, facts and a
    tunnel per agent.
 5. **Memory across engines** (D215 (3), (4)): what yields, the router's check of cold models, the

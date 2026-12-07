@@ -321,7 +321,8 @@ def machine_identity(probes: Probes) -> Optional[str]:
     return hashlib.sha256(_MACHINE_SALT + mixed.encode()).hexdigest()[:16]
 
 
-def gather(probes: Probes, models_path: str) -> dict[str, Any]:
+def machine(probes: Probes) -> dict[str, Any]:
+    """What the machine is, whatever engines it runs: its system, memory and accelerators."""
     found = accelerators(probes)
     return {
         "os": probes.system(),
@@ -329,8 +330,12 @@ def gather(probes: Probes, models_path: str) -> dict[str, Any]:
         "memory": memory(probes),
         "accelerators": found,
         "capabilities": derive_capabilities(found),
-        "disk": disk(probes, models_path),
     }
+
+
+def gather(probes: Probes, models_path: str) -> dict[str, Any]:
+    """The machine, and the disk where one engine keeps its models."""
+    return {**machine(probes), "disk": disk(probes, models_path)}
 
 
 # --- what the engine's image carries (D146) ---

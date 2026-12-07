@@ -547,7 +547,8 @@ model set. **Parked hosts are tried first** (§8).
    says neither its driver nor the CUDA it runs, and CUDA 13.0 is required*; `min_compute_capability`
    7.5, 8.0 where one of its builds is in bfloat16 (`compute capability`); and, for a clip's builds,
    `min_ram_gb` (`machine memory`): a clip at `pool.videos.default_size` and the most frames a job
-   may ask for, 32 bytes a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
+   may ask for at the fastest frame rate among its clip builds (D296), and one more (D297), 32 bytes
+   a pixel a frame, beyond a fifth of the machine's memory and at least 4 GB
    (D295 (3)). A card whose offer does not say its capability is refused, as an unknown driver is:
    *this card does not say its compute capability, and 7.5 is required*; and, where a floor on the
    machine's memory applies, a machine whose offer says none: *this machine does not say its memory,

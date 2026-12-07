@@ -12,7 +12,17 @@ from typing import Any
 from . import platform as host_platform
 from . import prerequisites, startup, whisper_cpp
 from . import proxy as proxy_module
-from .settings import AUTO, DEFAULT_PATH, Settings, SettingsError, fingerprint, load, mint_key, save
+from .settings import (
+    AUTO,
+    DEFAULT_PATH,
+    Settings,
+    SettingsError,
+    fingerprint,
+    load,
+    mint_agent_id,
+    mint_key,
+    save,
+)
 
 
 def _init(args: argparse.Namespace) -> int:
@@ -35,9 +45,11 @@ def _init(args: argparse.Namespace) -> int:
     if path.exists():
         settings = load(path)
         settings.key_hash = fingerprint(key)
+        # An agent set up before it had an identity is given one now; one it has is kept (D214 (1)).
+        settings.agent_id = settings.agent_id or mint_agent_id()
     else:
         settings = Settings(
-            key_hash=fingerprint(key), host=args.host, port=args.port,
+            key_hash=fingerprint(key), agent_id=mint_agent_id(), host=args.host, port=args.port,
             engine=args.engine,
             engine_url=args.engine_url or DEFAULT_ENGINE_URL.get(args.engine, "http://127.0.0.1:11434"),
             heartbeat_file=args.heartbeat_file,
@@ -63,23 +75,25 @@ def _init(args: argparse.Namespace) -> int:
             print("`gpm-agent startup add`, which starts it with the machine from now on.")
         else:
             print("Then: gpm-agent serve — or `gpm-agent startup add`, to start it with the machine.")
-    if settings.install_engines:
-        # Said now: the agent never stops a program it did not start, so the owner's own copy
-        # would keep the port and every install would be refused.
-        if settings.engine == AUTO:
-            print("\nThis agent chooses its engine each time it starts — vLLM on Linux with an NVIDIA card of")
-            print("compute capability 8.0 or higher, Ollama anywhere else — installs it and runs it on")
-            print(f"{settings.engine_url}. If you run either yourself, quit it and remove it from login items first.")
-        else:
-            print(f"\nThis agent installs {settings.engine} and runs it on {settings.engine_url}. If you run")
-            print(f"{settings.engine} yourself, quit it and remove it from login items first.")
-    if (
-        settings.engine == "whisper-cpp" and not settings.install_engines and not settings.engine_binary
-        and shutil.which(whisper_cpp.PROGRAM) is None
-    ):
-        # Not a refusal: the owner may install it next. Said now rather than on the first pass.
-        print(f"\nNote: {whisper_cpp.PROGRAM} is not on this PATH. Install whisper.cpp, or set")
-        print(f"engine_binary in {path} to its program, before the pool asks this machine to serve.")
+    for name in settings.engine_names():
+        engine = settings.for_engine(name)  # each engine's settings, the machine's beside them (D214 (1))
+        if engine.install_engines:
+            # Said now: the agent never stops a program it did not start, so the owner's own copy
+            # would keep the port and every install would be refused.
+            if engine.engine == AUTO:
+                print("\nThis agent chooses its engine each time it starts — vLLM on Linux with an NVIDIA card of")
+                print("compute capability 8.0 or higher, Ollama anywhere else — installs it and runs it on")
+                print(f"{engine.engine_url}. If you run either yourself, quit it and remove it from login items first.")
+            else:
+                print(f"\nThis agent installs {engine.engine} and runs it on {engine.engine_url}. If you run")
+                print(f"{engine.engine} yourself, quit it and remove it from login items first.")
+        if (
+            engine.engine == "whisper-cpp" and not engine.install_engines and not engine.engine_binary
+            and shutil.which(whisper_cpp.PROGRAM) is None
+        ):
+            # Not a refusal: the owner may install it next. Said now rather than on the first pass.
+            print(f"\nNote: {whisper_cpp.PROGRAM} is not on this PATH. Install whisper.cpp, or set")
+            print(f"engine_binary in {path} to its program, before the pool asks this machine to serve.")
     # D154: what only the owner can install, then the agent starting with the machine — last, so
     # it starts with what was just installed. Either not done makes the whole of `init` fail, so
     # a script running it learns that something is still to do.
@@ -112,7 +126,9 @@ def _serve(args: argparse.Namespace) -> int:
             "this agent runs with administrator rights. Run it as yourself, not elevated: what it "
             "installs and writes now may not be readable by your own account later"
         )
-    # Beside the settings, owner-only: the pins this agent set, so it can release them later.
+    # Beside the settings, owner-only: the pins this agent set, so it can release them later — one
+    # file per engine, `<settings>.state.<engine>.json`, named beside this one, which an earlier
+    # agent kept for its one engine and is carried into that engine's on first start (D214 (5)).
     state_path = Path(args.config).expanduser().with_suffix(".state.json")
     uvicorn.run(
         create_app(settings, state_path=state_path),

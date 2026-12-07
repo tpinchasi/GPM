@@ -8,6 +8,7 @@ the agent's settings name which.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -295,11 +296,40 @@ class OllamaFacts:
         # With a server per card, through the first: they share one store, so a model is fetched
         # once (D190) — and the router in front of them forwards no pull.
         first = (self.copies() or [""])[0]
-        async with client.stream("POST", f"{first}/api/pull", json={"model": tag, "stream": True},
-                                 timeout=None) as response:
+
+        loop = asyncio.get_running_loop()
+        # No limit on the whole pull, which may take hours: a limit on how long it may go without
+        # moving. Ollama sends a line every 60 ms while it downloads, whether bytes come or not, so
+        # a line is no sign of life; a new status, or more bytes, is (`OLLAMA_PULL_STALL_S`).
+        request = client.build_request("POST", f"{first}/api/pull", json={"model": tag, "stream": True}, timeout=None)
+        try:
+            # Its answer is waited for no longer than any step: an Ollama that takes the pull and
+            # never answers would hold the machine's turn for ever.
+            async with asyncio.timeout(OLLAMA_PULL_STALL_S):
+                response = await client.send(request, stream=True)
+        except TimeoutError:
+            raise EngineRefused(
+                f"Ollama did not answer the pull of {tag} within {OLLAMA_PULL_STALL_S:.0f} s, so it was stopped; it is "
+                "tried again later"
+            ) from None
+        async with contextlib.aclosing(response):
             if response.status_code != 200:
                 raise EngineRefused(f"pull returned {response.status_code}")
-            async for line in response.aiter_lines():
+            lines = response.aiter_lines()
+            allowed = OLLAMA_PULL_STALL_S
+            deadline = loop.time() + allowed
+            seen: Optional[tuple[str, int]] = None
+            while True:
+                try:
+                    async with asyncio.timeout_at(deadline):  # never across the `yield` below
+                        line = await lines.__anext__()
+                except StopAsyncIteration:
+                    return
+                except TimeoutError:
+                    raise EngineRefused(
+                        f"Ollama's pull of {tag} moved no further for {allowed:.0f} s, so it was stopped; it is "
+                        "tried again later"
+                    ) from None
                 if not line.strip():
                     continue
                 frame = json.loads(line)
@@ -309,7 +339,17 @@ class OllamaFacts:
                     layers[frame.get("digest") or frame.get("status", "")] = (
                         int(frame.get("completed") or 0), int(frame["total"]),
                     )
-                    yield sum(done for done, _ in layers.values()), sum(size for _, size in layers.values())
+                done, size = sum(done for done, _ in layers.values()), sum(size for _, size in layers.values())
+                status = str(frame.get("status") or "")
+                if (status, done) != seen:
+                    seen = (status, done)
+                    allowed = OLLAMA_PULL_STALL_S
+                    if status == OLLAMA_VERIFYING:
+                        # It reads every byte of the model back, saying nothing until it is done.
+                        allowed += OLLAMA_VERIFY_S_PER_GB * size / 1e9
+                    deadline = loop.time() + allowed
+                if frame.get("total"):
+                    yield done, size
 
     async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
         """Pinned: load it and keep it loaded. Not pinned: hand its lifetime back to the engine.
@@ -457,6 +497,21 @@ class OllamaFacts:
 
 #: One look at one server's loaded models, of several per card (D192): short, as the facts' are.
 COPY_LOOK_S = 3.0
+#: How long Ollama's pull may go without moving — no more bytes, no new status — before it is given
+#: up as stalled: a laptop that slept, a network or a proxy that hangs. Ollama itself tries a stalled
+#: part again for as long as it takes, still sending a line every 60 ms; without a limit the pull
+#: waits for ever, and so does every engine's next pull, which takes its turn after it (D214 (5)).
+#: Five minutes, as the hub's (`modelhub.HUB_STALL_S`).
+OLLAMA_PULL_STALL_S = 300.0
+#: The status Ollama says once every byte is here, before it reads the whole model back to check its
+#: digest — saying nothing more until that is done, minutes for a large model.
+OLLAMA_VERIFYING = "verifying sha256 digest"
+#: What the check of the digest may take, per gigabyte of the model, beyond `OLLAMA_PULL_STALL_S`:
+#: 30 s, a read of about 33 MB/s — well below a spinning disk's, and Ollama's SHA-256 without a
+#: processor's help, so only a disk that has stopped answering outlasts it. Generous on purpose: a
+#: pull stopped mid-check is not stopped in Ollama, which may finish it and keep the model as one
+#: this agent never recorded fetching (D289), so never deletes.
+OLLAMA_VERIFY_S_PER_GB = 30.0
 #: Unloading one model (D274): Ollama answers once it has let it go, in a second or two.
 UNLOAD_TIMEOUT_S = 20.0
 

@@ -106,6 +106,21 @@ def test_a_pytorch_machine_is_searched_for_at_cuda_13_its_cards_capability_and_o
     assert clips.min_ram_gb == clip_memory_gb(832, 480, 241) == math.ceil(832 * 480 * 241 * 32 / 1e9 + 4)
 
 
+def test_a_clip_machines_memory_is_sized_at_its_models_own_frame_rate(make_fleet):
+    """The longest clip a job may ask is counted at the clip build's frame rate (D296), not the
+    pool's: a 24 fps model on a pool at 16 holds half again the frames in the machine's memory —
+    one more than asked, as the agent counts them (D297), the cap on frames included."""
+    def clips_at(build, max_frames=400):
+        fleet = make_fleet(config(build), [])
+        fleet.config = fleet.config.model_copy(update={"pool": fleet.config.pool.model_copy(update={
+            "videos": fleet.config.pool.videos.model_copy(update={"fps": 16, "max_frames": max_frames})})})
+        return fleet.next_host_policy().min_ram_gb
+
+    assert clips_at(CLIPPER) == clip_memory_gb(832, 480, 10 * 16 + 1), "unstated: the pool's rate"
+    assert clips_at({**CLIPPER, "fps": 24}) == clip_memory_gb(832, 480, 10 * 24 + 1), "stated: the model's"
+    assert clips_at({**CLIPPER, "fps": 24}, max_frames=200) == clip_memory_gb(832, 480, 200 + 1), "the cap, and one more"
+
+
 def test_an_operators_stricter_search_stands_and_a_looser_one_is_raised(make_fleet):
     fleet = make_fleet(config(), [])
     stricter = OfferPolicy(min_disk_gb=20, max_all_in_hourly=1.0, min_cuda_version="13.2",
