@@ -92,8 +92,18 @@ class ModelWork:
         state_path: Optional[Path] = None,
         before_pass: Optional[Callable[[], Awaitable[None]]] = None,
         clock: Callable[[], float] = time.monotonic,
+        pull_lock: Optional[asyncio.Lock] = None,
+        models_path: Optional[str] = None,
     ):
         self.engine, self.client = engine, client
+        #: Where this engine's models are kept, as its settings say it: written into the state file
+        #: with what it holds, so a later start can tell an engine whose models were kept elsewhere
+        #: (`engine_state.refuse_a_moved_store`, D298).
+        self.models_path = models_path
+        #: Held through each pull, from its look at the disk floor to its end: the machine's, shared
+        #: by every engine this agent runs, so one pull runs at a time on the machine and each finds
+        #: the floor as the one before left it (D214 (5)). Its own where nothing shares one.
+        self.pull_lock = pull_lock if pull_lock is not None else asyncio.Lock()
         #: When failures happened and their waits end — a test's own clock, never the loop's.
         self.clock = clock
         #: Run at the start of every pass: for an engine this agent runs itself (D150), starting
@@ -156,10 +166,13 @@ class ModelWork:
             return
         draft = self.state_path.with_name(self.state_path.name + ".new")
         descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        body: dict[str, Any] = {"pinned_by_agent": sorted(self.pinned_by_agent),
+                                "fetched_by_agent": sorted(self.fetched_by_agent),
+                                "cards_read": self.cards_read}
+        if self.models_path is not None:
+            body["models_path"] = self.models_path
         with os.fdopen(descriptor, "w") as handle:
-            json.dump({"pinned_by_agent": sorted(self.pinned_by_agent),
-                       "fetched_by_agent": sorted(self.fetched_by_agent),
-                       "cards_read": self.cards_read}, handle)
+            json.dump(body, handle)
         os.replace(draft, self.state_path)
 
     def note_cards_read(self) -> None:
@@ -577,6 +590,14 @@ class ModelWork:
         self.errors[tag] = Failure(at=self.clock(), why=why, attempts=attempts, wait_s=wait_s)
 
     async def _pull(self, tag: str) -> bool:
+        async with self.pull_lock:
+            if tag not in self.desired.tags:
+                # Dropped from the pool's set while this pull waited its turn behind another
+                # engine's — or earlier in this pass: not fetched, and not a failure.
+                return False
+            return await self._pull_now(tag)
+
+    async def _pull_now(self, tag: str) -> bool:
         free = self.free_disk_bytes()
         if free is not None and free < self.floor_bytes:
             self._fail(tag, f"not pulled: {free / 1e9:.1f} GB free is already under this machine's {self.floor_bytes / 1e9:.0f} GB floor")

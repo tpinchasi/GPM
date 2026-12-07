@@ -16,13 +16,14 @@ this module decides what that means and where it lands.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import fnmatch
 import os
 import re
 import shutil
 from pathlib import Path
-from typing import AsyncIterator, Collection, Optional
+from typing import AsyncIterator, Callable, Collection, Optional, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -84,6 +85,34 @@ def remove(directory: Path) -> None:
 
 class HubRefused(Exception):
     """The hub said no, or the request was not one this module will make."""
+
+
+#: How long a file's transfer from the hub may send nothing before it is given up as stalled — a
+#: laptop that slept, a network that changed under it. Without a limit the transfer waits for ever,
+#: and so does every engine's next pull, which takes its turn after it (D214 (5)). Five minutes is
+#: far longer than the hub or its storage pauses within a file; what arrived is kept, and the next
+#: attempt resumes from there.
+HUB_STALL_S = 300.0
+
+_Item = TypeVar("_Item")
+
+
+async def until_stalled(
+    items: AsyncIterator[_Item], stall_s: float, stalled: Callable[[], Exception],
+) -> AsyncIterator[_Item]:
+    """`items` as they come, each waited for at most `stall_s` seconds: one that does not come in
+    time — or a read the transport gave up on — ends them with `stalled()`. The wait never spans a
+    `yield`, so it holds only while the stream is being read."""
+    iterator = items.__aiter__()
+    while True:
+        try:
+            async with asyncio.timeout(stall_s):
+                item = await iterator.__anext__()
+        except StopAsyncIteration:
+            return
+        except (TimeoutError, httpx.ReadTimeout):
+            raise stalled() from None
+        yield item
 
 
 #: A file as the hub lists it: path, size, and the hash the hub publishes for it, which a copy
@@ -415,7 +444,18 @@ async def _one_file(
     if already:
         headers["Range"] = f"bytes={already}-"
     url = f"{_endpoint()}/{repo}/resolve/{checked_revision(revision)}/{entry.path}"
-    response = await _send(client, url, headers=headers, stream=True, timeout=None)
+
+    def stalled() -> HubRefused:
+        return HubRefused(
+            f"{entry.path} of {repo}: nothing came from the hub for {HUB_STALL_S:.0f} s, so it was stopped; "
+            "what arrived is kept, and the next attempt resumes it"
+        )
+
+    try:
+        # No limit on the whole file, which may take hours; a limit on each wait for bytes.
+        response = await _send(client, url, headers=headers, stream=True, timeout=httpx.Timeout(None, read=HUB_STALL_S))
+    except httpx.ReadTimeout:
+        raise stalled() from None
     async with contextlib.aclosing(response):
         if already and response.status_code == 200:
             # The hub ignored the range and is sending the whole file; start it over rather
@@ -423,9 +463,18 @@ async def _one_file(
             already = 0
         elif response.status_code not in (200, 206):
             raise HubRefused(f"fetching {entry.path} from {repo} returned {response.status_code}")
-        moved = already
-        with target.open("ab" if already else "wb") as sink:
-            async for chunk in response.aiter_bytes(_CHUNK):
-                sink.write(chunk)
-                moved += len(chunk)
-                yield moved
+        moved = told = already
+        # Each read as it comes, so the deadline is on any byte arriving, never on a whole
+        # chunk's: a slow transfer that is moving is never stopped. The file gathers reads into
+        # writes of a chunk, and what it holds is written out as it closes — stopped or not. What
+        # moved is said once a chunk more has, and at the end: each step said is a look at the
+        # disk's floor by the caller, too many to make for every read of a fast transfer.
+        with target.open("ab" if already else "wb", buffering=_CHUNK) as sink:
+            async for piece in until_stalled(response.aiter_bytes(), HUB_STALL_S, stalled):
+                sink.write(piece)
+                moved += len(piece)
+                if moved - told >= _CHUNK:
+                    told = moved
+                    yield moved
+        if moved > told:
+            yield moved
