@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import hashlib
 import json
 import logging
 import stat
@@ -23,7 +24,8 @@ import gpm_agent
 import httpx
 import pytest
 from fakes.fake_ollama import FakeOllama
-from gpm_agent import cli, engine_state, modelhub, ports
+from gpm_agent import app as agent_app
+from gpm_agent import cli, engine_state, installs, modelhub, ports
 from gpm_agent import engines as agent_engines
 from gpm_agent import facts as agent_facts
 from gpm_agent import settings as agent_settings
@@ -729,6 +731,117 @@ async def test_an_engines_verb_under_its_own_name_needs_the_agents_key(tmp_path,
                                        headers={"Authorization": "Bearer gpmg_" + "b" * 64})
     assert bare.status_code == wrong.status_code == 401
     assert fake.pulls == 0 and app.state.engines["ollama"].work.desired.tags == ()
+
+
+class OneRelease:
+    """An engine's releases: any version asked for, staged at once — each stage noted."""
+
+    engine, signature = "ollama", "not checked"
+
+    def __init__(self):
+        self.stages = []
+
+    async def latest(self, http):
+        return installs.Release("1.0.0", "v1.0.0", ())
+
+    async def release(self, http, version):
+        return installs.Release(version, f"v{version}", ())
+
+    async def stage(self, http, release, into, progress, room=None):
+        self.stages.append(release.version)
+        (into / "ollama").write_text("")
+
+    def program(self, version_dir):
+        return version_dir / "ollama"
+
+
+class RunsWhatItIsGiven:
+    """A server that starts as the version it is given, and stops."""
+
+    foreign_reason = ""
+
+    def __init__(self):
+        self.version = None
+
+    def ours(self, *, fresh=False):
+        return True
+
+    def running_version(self):
+        return self.version
+
+    async def foreign(self):
+        return False
+
+    async def start(self, program, version, timeout_s):
+        self.version = version
+        return None
+
+    async def stop(self):
+        self.version = None
+
+
+async def test_an_engine_is_installed_only_in_the_machines_turn_at_its_disk(tmp_path):
+    source = OneRelease()
+    installer = installs.Installer(source, tmp_path / "engines" / "ollama" / "11434", RunsWhatItIsGiven())
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"ollama": {"install_engines": True}, "vllm": {}})
+    app = create_app(settings, probes=LINUX, installer={"ollama": installer},
+                     engine_transport={"ollama": httpx.ASGITransport(app=FakeOllama().app), "vllm": vllm_engine()})
+    turn = app.state.engines["vllm"].work.pull_lock
+    assert installer.write_lock is turn is app.state.engines["ollama"].work.pull_lock
+
+    await turn.acquire()  # vLLM's pull has the disk
+    await installer.want("1.0.0", False)
+    await asyncio.sleep(0.05)
+    assert source.stages == [] and installer.state()["working"]["step"] == "waiting"
+    turn.release()
+    async with asyncio.timeout(10):
+        await installer.finished()
+    assert source.stages == ["1.0.0"] and installer.record.running == "1.0.0"
+
+
+ONNX_FILE = b"\x08\x08" + bytes(range(256)) * 50
+
+
+def onnx_and_ollama(tmp_path):
+    settings = Settings(key_hash=fingerprint(AGENT_KEY), models_root=str(tmp_path / "models"),
+                        engines={"onnx": {}, "ollama": {}})
+    return create_app(settings, probes=LINUX, engine_transport={
+        "ollama": httpx.ASGITransport(app=FakeOllama().app),
+        "onnx": httpx.MockTransport(lambda request: httpx.Response(503)),
+    })
+
+
+async def test_a_file_the_pool_sends_waits_for_no_pull_and_is_refused_as_busy_until_the_turn_is_free(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_app, "UPLOAD_WAITS_S", 0.05)
+    app = onnx_and_ollama(tmp_path)
+    turn = app.state.engines["ollama"].work.pull_lock
+    headers = {"X-GPM-SHA256": hashlib.sha256(ONNX_FILE).hexdigest(), "Content-Length": str(len(ONNX_FILE))}
+    async with asgi(app) as http:
+        await turn.acquire()  # Ollama's pull has the disk
+        busy = await http.put("/agent/v2/engines/onnx/model-file", content=ONNX_FILE, headers=headers)
+        turn.release()
+        taken = await http.put("/agent/v2/engines/onnx/model-file", content=ONNX_FILE, headers=headers)
+    assert busy.status_code == 409 and busy.json()["error"] == "busy" and "writing to this machine's disk" in busy.json()["detail"]
+    assert taken.status_code == 200, taken.text
+    assert not turn.locked()
+
+
+async def test_a_file_the_pool_sends_that_stalls_is_stopped_and_gives_the_turn_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_app, "UPLOAD_STALL_S", 0.2)
+    app = onnx_and_ollama(tmp_path)
+    turn = app.state.engines["ollama"].work.pull_lock
+
+    async def then_nothing():
+        yield ONNX_FILE[:100]
+        await asyncio.Event().wait()
+
+    headers = {"X-GPM-SHA256": hashlib.sha256(ONNX_FILE).hexdigest(), "Content-Length": str(len(ONNX_FILE))}
+    async with asgi(app) as http:
+        async with asyncio.timeout(10):
+            stalled = await http.put("/agent/v2/engines/onnx/model-file", content=then_nothing(), headers=headers)
+    assert stalled.status_code == 408 and stalled.json()["error"] == "upload_stalled"
+    assert not turn.locked() and not list((tmp_path / "models" / "onnx").glob(".incoming-*"))
 
 
 async def test_an_agent_of_several_engines_speaks_protocol_2_and_refuses_protocol_1(tmp_path):

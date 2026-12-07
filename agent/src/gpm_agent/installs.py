@@ -112,6 +112,13 @@ SWITCH_TIMEOUT_S = 120.0
 RETRY_AFTER_S = 300.0
 RETRY_AT_MOST_S = 6 * 3600.0
 
+#: How long a download of the installer's own may send nothing before it is given up as stalled
+#: — the transport's read timeout, never a limit on the whole download: a laptop that slept would
+#: otherwise hold its turn at the machine's disk for ever (D214 (5)). The hub's (`modelhub.HUB_STALL_S`)
+#: for the same reasons. pip, which fetches a locked set's wheels itself, gives up a silent read
+#: on its own (`--timeout`, 15 seconds, then retries).
+DOWNLOAD_STALL_S = 300.0
+
 #: GitHub's API, and where a test or a mirror points instead — the machine owner's environment,
 #: never the pool's word. A token there (`GITHUB_TOKEN`) raises the hourly limit; it is read from
 #: the environment the owner started the agent in, sent only to that API, and never logged.
@@ -1047,6 +1054,11 @@ class Installer:
         self._backoff: tuple[Optional[str], float] = (None, 0.0)
         #: When a server that would not start may be started again.
         self._start_retry_at = 0.0
+        #: The machine's turn at its disk: a version is fetched and staged only while it holds
+        #: it — the agent gives every engine's installer and model work one lock, so one large
+        #: write runs at a time on the machine and each finds the floor as the one before left it
+        #: (D214 (5)). Its own until the agent says otherwise.
+        self.write_lock = asyncio.Lock()
         #: What the installer last said in the record's error about what it was asked — a version
         #: it will not go back to, a latest older than what runs — removed once that no longer holds.
         self._told: Optional[str] = None
@@ -1340,7 +1352,7 @@ class Installer:
     async def _stage_job(self, wanted: str) -> None:
         try:
             async with httpx.AsyncClient(
-                transport=self.http_transport, timeout=httpx.Timeout(60.0, read=300.0), follow_redirects=True,
+                transport=self.http_transport, timeout=httpx.Timeout(60.0, read=DOWNLOAD_STALL_S), follow_redirects=True,
             ) as http:
                 release = await self._resolve(http, wanted)
                 if release is not None:
@@ -1418,7 +1430,11 @@ class Installer:
             self._room(version, needed, what)
 
         try:
-            await self.source.stage(http, release, partial, report, room)
+            if self.write_lock.locked():
+                # Another engine's pull or install, or a file the pool sends, has the disk.
+                self.working = {"step": "waiting", "version": version, "done": 0, "total": None}
+            async with self.write_lock:
+                await self.source.stage(http, release, partial, report, room)
             final = self.engine_dir / version
             if final.exists():
                 await asyncio.to_thread(shutil.rmtree, final)

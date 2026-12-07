@@ -39,6 +39,7 @@ from . import (
     __version__,
     engine_state,
     installs,
+    modelhub,
     vllm_install,
     vllm_server,
     whisper_cpp,
@@ -57,6 +58,14 @@ from .vllm_server import VllmServer
 from .whisper_cpp import InstalledServer, WhisperCppFacts
 
 log = logging.getLogger("gpm_agent")
+
+#: How long a file the pool sends waits for the machine's turn at its disk, held by a pull or an
+#: install, before it is refused as busy for the pool to send again later (D214 (5)).
+UPLOAD_WAITS_S = 2.0
+#: How long a file the pool sends may send nothing before it is stopped — it holds the machine's
+#: turn at its disk while it arrives, so a pool that went quiet must not hold it for ever. As long
+#: as the hub's (`modelhub.HUB_STALL_S`).
+UPLOAD_STALL_S = 300.0
 
 #: How often the agent looks at a server it runs itself, to start it again if it has stopped —
 #: between the pool's passes, which do the same, so a machine the pool is not asking still serves.
@@ -366,6 +375,9 @@ class EngineUnit:
             installer = default_installer(settings, self.client, engine)
         if isinstance(engine, VllmFacts) and installer is not None:
             engine.use_installer(installer)
+        if installer is not None and hasattr(installer, "write_lock"):
+            # The machine's one turn at its disk, shared with every engine's pulls (D214 (5)).
+            installer.write_lock = pull_lock
         self.engine, self.installer = engine, installer
         self.runs_vllm = installer is not None and isinstance(installer.server, VllmServer)
         #: The look in progress, if any: one at a time, whether the agent's own clock or a pass asked.
@@ -741,18 +753,34 @@ def create_app(
             length = int(request.headers.get("content-length", ""))
         except ValueError:
             return _error(411, "length_required", "send the file's length")
-        free = disk(probes, unit.settings.models_path)["free_bytes"]
-        floor = int(settings.min_free_disk_gb * 1e9)
-        if free is not None and free - length < floor:
-            return _error(507, "disk_floor", f"the file would leave less than the owner's floor of {settings.min_free_disk_gb} GB free")
-        # What was on disk before: a file this agent writes now is one it fetched (D289); one
-        # already here is not recorded by this call.
-        before = ({m.get("tag") for m in (await engine.describe(unit.client)).get("models_on_disk", [])
-                   if isinstance(m, dict)} if work is not None else set())
         try:
-            tag = await receive(digest, length, request.stream())
-        except Refused as no:
-            return _error(no.status, no.error, no.detail)
+            # One large write at a time on the machine (D214 (5)). A turn not had at once is said,
+            # not waited for: a pull may take an hour, and the pool sends the file again later.
+            async with asyncio.timeout(UPLOAD_WAITS_S):
+                await pull_lock.acquire()
+        except TimeoutError:
+            return _error(409, "busy", "another download is writing to this machine's disk — a pull, or an engine "
+                          "being installed; the file is taken once it ends")
+        try:
+            free = disk(probes, unit.settings.models_path)["free_bytes"]
+            floor = int(settings.min_free_disk_gb * 1e9)
+            if free is not None and free - length < floor:
+                return _error(507, "disk_floor", f"the file would leave less than the owner's floor of {settings.min_free_disk_gb} GB free")
+            # What was on disk before: a file this agent writes now is one it fetched (D289); one
+            # already here is not recorded by this call.
+            before = ({m.get("tag") for m in (await engine.describe(unit.client)).get("models_on_disk", [])
+                       if isinstance(m, dict)} if work is not None else set())
+
+            def stalled() -> Refused:
+                return Refused(408, "upload_stalled", f"nothing of the file came for {UPLOAD_STALL_S:.0f} s, so it was "
+                               "stopped and nothing kept; it is sent again later")
+
+            try:
+                tag = await receive(digest, length, modelhub.until_stalled(request.stream(), UPLOAD_STALL_S, stalled))
+            except Refused as no:
+                return _error(no.status, no.error, no.detail)
+        finally:
+            pull_lock.release()
         if work is not None and tag not in before:
             work.note_received(tag)
         return JSONResponse({"tag": tag, "on_disk": True})
