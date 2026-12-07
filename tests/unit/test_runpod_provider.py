@@ -394,6 +394,60 @@ async def test_the_volume_holds_the_weights_it_was_sized_for_with_the_container_
     assert offer.storage_hourly == pytest.approx(billed * 0.10 / 720), "the storage priced is the storage billed"
 
 
+async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
+    """The GB a pod is billed for running, and the GB its offer was priced for, at this disk."""
+    seen = []
+
+    def handler(request):
+        if request.url.path.startswith("/v2/catalog"):
+            return catalog(row(community=False))(request)
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    (offer,) = await provider(handler, **settings).search_offers(
+        OfferQuery(on_demand=True, interruptible=False, min_disk_gb=disk_gb))
+    await provider(handler, **settings).create(
+        offer, InstanceSpec(label="l", image="i", disk_gb=disk_gb, install_disk_gb=install_gb), None)
+    (body,) = seen
+    billed = body["disk"] + (body["mounts"]["persistent"]["size"] if "mounts" in body else 0)
+    return billed, offer.storage_hourly / (0.10 / 720), offer
+
+
+@pytest.mark.parametrize(("disk_gb", "install_gb", "settings", "billed_gb", "priced_gb"), [
+    (0, 0.0, {}, 30, 30),                          # the volume's 10 GB floor, and the container's 20
+    (5, 0.0, {}, 30, 30),
+    (65, 0.0, {}, 85, 85),
+    (40, 13.0, {"container_disk_gb": 1}, 42, 42),  # the environment and the image's room, not the setting
+    (40, 13.0, {"container_disk_gb": 0}, 42, 42),
+    (40, 13.0, {}, 47, 60),                        # the environment only takes from the volume: above
+    (40, 0.0, {"volume_path": None}, 40, 40),
+])
+async def test_the_storage_priced_is_never_below_the_storage_billed(disk_gb, install_gb, settings, billed_gb,
+                                                                    priced_gb):
+    billed, priced, _ = await billed_and_priced(disk_gb, install_gb, **settings)
+    assert (billed, priced) == (billed_gb, pytest.approx(priced_gb))
+
+
+async def test_a_stopped_pod_is_priced_by_its_volume_alone_at_the_stopped_rate():
+    """82 GB of weights asks for 101 GB: stopped, the 101 GB volume bills $0.20 a GB-month."""
+    _, _, offer = await billed_and_priced(101)
+    assert offer.parked_hourly == pytest.approx(101 * 0.20 / 720)
+    assert offer.priced_for(5).parked_hourly == pytest.approx(10 * 0.20 / 720), "the volume's floor"
+    _, _, alone = await billed_and_priced(101, volume_path=None)
+    assert alone.parked_storage_hourly is None, "no volume: nothing a stop keeps, and never parked"
+
+
+async def test_a_pod_on_a_network_volume_is_priced_above_its_disk_by_the_container_part():
+    """With a network volume the pod has no persistent volume, and the disk asked for is all its
+    container disk: the offer, priced before it is known, is 20 GB above it — never below. The
+    network volume itself is priced apart (`volume_per_gb_hourly`)."""
+    api = Api()
+    offer = dataclasses.replace(await an_offer(min_disk_gb=150), locations=("US-KS-2",))
+    await provider(api).create(offer, with_volume(size_gb=40), None)
+    billed = api.body("POST", "/v2/pods")["disk"]
+    assert billed == 150 and offer.storage_hourly == pytest.approx((billed + 20) * 0.10 / 720)
+
+
 async def test_without_a_volume_path_everything_is_container_disk_and_nothing_parks():
     seen = []
 

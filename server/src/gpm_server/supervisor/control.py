@@ -936,7 +936,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         # Which provider account, and how it is paid for: bid, spot or on demand (D129, D132).
                         "connection": host.connection_name,
                         "priced": _priced(host.offer),
-                        "storage_hourly": round(host.offer.storage_hourly, 5),
+                        # What its storage bills an hour now: a parked machine's as a stopped one is billed.
+                        "storage_hourly": round(host.offer.parked_hourly if host.state == "parked"
+                                                else host.offer.storage_hourly, 5),
                         "estimated_spend": round(host.estimate(), 4),
                         "reported_spend": round(host.reported_spend, 4),
                         "lease_id": host.lease_id,

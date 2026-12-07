@@ -296,7 +296,7 @@ class RentedHost:
 
     def rate(self) -> float:
         """What it bills an hour now: its bid while it runs, only its disk while parked."""
-        return self.offer.storage_hourly if self.state == "parked" else self.bid_hourly
+        return self.offer.parked_hourly if self.state == "parked" else self.bid_hourly
 
     def estimate(self, now: Optional[float] = None) -> float:
         """What it has cost its current lease: what was settled, then the time since at the rate
@@ -505,7 +505,8 @@ VOLUME_LISTING_GRACE_S = 600.0
 #: builds the offer from that dict and refuses a field it does not know (D129).
 _OFFER_FIELDS_BESIDE = ("assumed", "locations", "volume_per_gb_hourly", "advertised_download_mbps", "download_basis",
                         "accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
-                        "storage_beside_gb")
+                        "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly",
+                        "parked_storage_hourly")
 
 
 def _offer_beside(saved: Any) -> dict:
@@ -529,7 +530,8 @@ def _offer_beside(saved: Any) -> dict:
             out[key] = saved[key]
     if isinstance(saved.get("card_slice"), bool):
         out["card_slice"] = saved["card_slice"]
-    for key in ("ram_gb", "storage_beside_gb"):
+    for key in ("ram_gb", "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly",
+                "parked_storage_hourly"):
         if isinstance(saved.get(key), (int, float)) and not isinstance(saved.get(key), bool):
             out[key] = float(saved[key])
     return out
@@ -1824,7 +1826,9 @@ class Fleet:
         instead, and the choice is the profile waited for, whose machine the pass then waits for.
         With every profile's machine on its way, the choice is made over all of them, and nothing is
         rented until one lands. A profile whose builds cannot be sized (D298) is passed over the same
-        way, whatever the one-at-a-time rule: it would rent nothing, and the others would wait on it.
+        way, whatever the one-at-a-time rule, by the first three rules: it would rent nothing, and the
+        others would wait on it. The fourth is over every profile, so its share of the lease is never
+        bought as another's: it is chosen, and refused.
 
         With a lease, that lease's holds; without one — a preview, the plan — those of the lease the
         shared pass would rent under, so what is shown is what the next rental would buy. `holds=False`: none, for a rental of an
@@ -1833,16 +1837,23 @@ class Fleet:
         profiles = self.rented.profiles_rented()
         if not profiles:
             return None
-        names = every = list(profiles)
-        # A profile whose builds cannot be sized (D298) is passed over while another can be, the way
-        # one with a machine on its way is: nothing is rented as it, and choosing it would stop the
-        # other profiles' rentals with it. Requests waiting for it alone still choose it below, so a
-        # machine nobody asks for is not bought instead and the refusal says why.
-        names = [name for name in names if not self._profile_cannot_be_sized(name, profiles[name])] or names
+        every = list(profiles)
         live = self.hosts_of(None)
-        if self.one_at_a_time_per_profile:
-            coming = {host.profile for host in live if host.state in ("scheduling", "preparing")}
-            names = [name for name in names if name not in coming] or names
+        coming = ({host.profile for host in live if host.state in ("scheduling", "preparing")}
+                  if self.one_at_a_time_per_profile else set())
+
+        def not_coming(among: list[str]) -> list[str]:
+            return [name for name in among if name not in coming] or among
+
+        # A profile whose builds cannot be sized (D298) is passed over while another can be, the way
+        # one with a machine on its way is, for a model no host serves, a hold and requests waiting:
+        # nothing is rented as it, and choosing it would stop the other profiles' rentals with it.
+        # Requests waiting for it alone still choose it, and so does the last rule, the fewest hosts,
+        # which is over every profile: its share of the lease is not bought as another profile, for
+        # nobody — it is refused, and the refusal says why.
+        balanced = not_coming(every)
+        names = not_coming([name for name in every if not self._profile_cannot_be_sized(name, profiles[name])]
+                           or every)
         held = [name for name in self._holds(lease_id, profiles) if name in names] if holds else []
         serving: dict[str, int] = {}
         for host in live:
@@ -1865,8 +1876,8 @@ class Fleet:
             # meet them, and one of another profile would be bought for nobody.
             return max(every, key=lambda name: (demand[name], -every.index(name)))
 
-        count = {name: sum(1 for host in live if host.profile == name) for name in names}
-        return min(names, key=lambda name: (count[name], names.index(name)))
+        count = {name: sum(1 for host in live if host.profile == name) for name in balanced}
+        return min(balanced, key=lambda name: (count[name], balanced.index(name)))
 
     def _profile_cannot_be_sized(self, name: str, builds: Mapping[str, str]) -> bool:
         """Is a machine of this profile one no machine is rented as, its builds' size not known (D298)?
@@ -6042,14 +6053,13 @@ class Fleet:
         host.settle()  # what it cost running, before it bills only its disk
         host.state = "parked"
         host.parked_at = time.time()
-        break_even_hours = (
-            host.download_cost / host.offer.storage_hourly if host.offer.storage_hourly else None
-        )
+        parked_hourly = host.offer.parked_hourly
+        break_even_hours = host.download_cost / parked_hourly if parked_hourly else None
         self.events.record(
             "parked",
             f"{host.host_id} parked: {reason}",
             numbers={
-                "storage_hourly": host.offer.storage_hourly,
+                "storage_hourly": parked_hourly,
                 "download_cost": host.download_cost,
                 "break_even_hours": break_even_hours,
             },

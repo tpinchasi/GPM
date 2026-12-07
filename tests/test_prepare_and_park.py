@@ -250,6 +250,24 @@ async def test_parking_keeps_the_disk_and_records_the_break_even(fleet):
     assert parked["numbers"]["break_even_hours"] == pytest.approx(100.0)
 
 
+async def test_a_parked_host_bills_its_storage_as_a_stopped_machine_is_billed(tmp_path):
+    """A provider that bills a stopped machine's disk at its own rate (RunPod: its volume alone, at
+    twice the running rate, D297) is counted so while the host is parked."""
+    database = Database(tmp_path / "parked.sqlite3")
+    try:
+        offer = default_offer("o-1", "m-1", storage_per_gb_hourly=0.0001, parked_storage_per_gb_hourly=0.0003)
+        fleet = make_fleet(database, FakeProvider(offers=[offer]))
+        host = await fleet.prepare(max_spend=1.00, max_hours=2)
+        host.download_cost = 0.50
+        stopped = 0.0003 * host.disk_gb
+        await fleet.park(host, "between runs")
+        assert host.rate() == pytest.approx(stopped) and stopped != pytest.approx(host.offer.storage_hourly)
+        parked = [e for e in fleet.events.recent() if e["kind"] == "parked"][0]
+        assert parked["numbers"]["break_even_hours"] == pytest.approx(0.50 / stopped)
+    finally:
+        database.close()
+
+
 async def test_a_parked_host_is_restarted_before_a_new_offer_is_bid_on(fleet):
     host = await fleet.prepare(max_spend=1.00, max_hours=2)
     await fleet.park(host, "between runs")

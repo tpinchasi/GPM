@@ -18,7 +18,9 @@ is said where it is decided:
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
   the pool asks for becomes the volume, less an environment the machine's agent installs on the
   container disk (D297), and the container disk is given on top of it; an offer is priced with
-  both (`Offer.storage_beside_gb`), so the price compared is never below the storage billed.
+  both (`Offer.storage_beside_gb`), the volume never below its floor, so the price compared is
+  never below the storage billed for a disk asked for in whole GB — and a stopped pod's at its own
+  rate, its volume alone (`Offer.parked_storage_hourly`).
 - **The balance is not in v2.** It is read from the provider's GraphQL API (`myself {
   clientBalance }`), only there, and a failure to read it never marks the credential invalid.
 - **A model volume is a network volume** (D139): it belongs to one data center, mounts only on a
@@ -75,6 +77,8 @@ _CLOUDS = ("SECURE", "COMMUNITY")
 #: Container and volume disk on a running pod, per GB per month (pricing page, 2026-10-07). A
 #: stopped pod bills its volume disk at $0.20 and its container disk not at all.
 _DISK_PER_GB_MONTH = 0.10
+#: A stopped pod's volume disk, per GB per month (the same page); its container disk bills nothing.
+_STOPPED_VOLUME_PER_GB_MONTH = 0.20
 #: The provider bills storage per second at a monthly rate and does not say how many hours its
 #: month has. 720 is the shorter month, so the hourly figure is never below what is billed.
 _HOURS_PER_MONTH = 720.0
@@ -552,10 +556,16 @@ class RunPodProvider:
             return None  # below the floor, or not known to be at it: the pool would refuse it (D298)
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
-        # The container disk on top of the volume (`_split_disk`): the most a pod is given beside the
-        # disk asked for — an environment on that disk only takes from the volume.
-        beside = float(math.ceil(self.container_disk_gb)) if self.volume_path is not None else 0.0
-        storage = per_gb_hourly * (float(query.min_disk_gb or 0) + beside)
+        # As `_split_disk` bills it: the volume, never below its floor, and the container disk on top
+        # — at the most a pod is given beside the disk asked for, an environment on it only taking
+        # from the volume. Stopped, the volume alone bills, at its own rate. Without a volume, the
+        # disk asked for is all container disk, and a pod is never stopped to keep it.
+        kept = self.volume_path is not None
+        beside = float(max(math.ceil(self.container_disk_gb), _IMAGE_ROOM_GB)) if kept else 0.0
+        least = float(_MIN_VOLUME_GB) if kept else 0.0
+        billed = max(float(query.min_disk_gb or 0), least)
+        storage = per_gb_hourly * (billed + beside)
+        parked_per_gb = _STOPPED_VOLUME_PER_GB_MONTH / _HOURS_PER_MONTH if kept else None
         all_in = price * gpus + storage
         if query.max_all_in_hourly is not None and all_in > query.max_all_in_hourly:
             return None
@@ -575,6 +585,9 @@ class RunPodProvider:
             storage_hourly=storage,
             storage_per_gb_hourly=per_gb_hourly,
             storage_beside_gb=beside,
+            storage_least_gb=least,
+            parked_storage_per_gb_hourly=parked_per_gb,
+            parked_storage_hourly=parked_per_gb * billed if parked_per_gb is not None else None,
             # "No fees for data ingress or egress" (pricing and billing pages).
             download_per_gb=0.0,
             download_mbps=self.assumed_download_mbps,

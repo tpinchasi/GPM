@@ -197,8 +197,16 @@ class Offer:
     storage_per_gb_hourly: float = 0.0
     #: Disk the provider bills beside the disk asked for, in GB (D297): a part every machine is given
     #: on top of it — RunPod's container disk, beside the volume the disk asked for becomes. Priced
-    #: with it, so the price compared is the price billed.
+    #: with it, so the price compared is never below the price billed.
     storage_beside_gb: float = 0.0
+    #: The least of the disk asked for the provider bills, in GB (D297): RunPod's volume floor.
+    storage_least_gb: float = 0.0
+    #: What each GB of the disk asked for costs an hour while the machine is stopped, where that is
+    #: not what it costs running (D297): RunPod bills a stopped pod's volume at twice the running
+    #: rate, and its container disk not at all. None: as it runs.
+    parked_storage_per_gb_hourly: Optional[float] = None
+    #: The storage a stopped machine bills an hour, for the disk priced; None: `storage_hourly`.
+    parked_storage_hourly: Optional[float] = None
     download_per_gb: float = 0.0
     download_mbps: float = 0.0
     #: The provider's own figure, where the pool judges the offer by a measured one instead (D208):
@@ -261,6 +269,11 @@ class Offer:
     volume_per_gb_hourly: Optional[float] = None
     raw: dict[str, Any] = dataclasses.field(default_factory=dict, repr=False)
 
+    @property
+    def parked_hourly(self) -> float:
+        """What the machine bills an hour while parked: its storage, as a stopped machine is billed."""
+        return self.storage_hourly if self.parked_storage_hourly is None else self.parked_storage_hourly
+
     def priced_for(self, disk_gb: float) -> "Offer":
         """This offer as it would be billed with `disk_gb` of disk (D108).
 
@@ -272,12 +285,15 @@ class Offer:
         """
         if not self.storage_per_gb_hourly:
             return self
-        storage = self.storage_per_gb_hourly * (disk_gb + self.storage_beside_gb)
+        billed = max(disk_gb, self.storage_least_gb)
+        storage = self.storage_per_gb_hourly * (billed + self.storage_beside_gb)
         all_in = self.all_in_hourly - self.storage_hourly + storage
         return dataclasses.replace(
             self,
             all_in_hourly=all_in,
             storage_hourly=storage,
+            parked_storage_hourly=(None if self.parked_storage_per_gb_hourly is None
+                                   else self.parked_storage_per_gb_hourly * billed),
             # A fixed price has no floor apart from itself.
             min_bid_hourly=self.min_bid_hourly if self.interruptible else all_in,
         )

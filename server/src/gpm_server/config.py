@@ -2995,16 +2995,20 @@ class PoolConfig(BaseModel):
         return None
 
     def _searches_leave_each_engine_a_platform(self) -> None:
-        """A search's accelerator platforms (D298) share one with each engine a machine is rented
-        for, where its class says what it runs on: narrowed to none, no machine bought for its
-        builds could pass, and the pool would search for ever and rent nothing."""
+        """A search's accelerator platforms (D298) share one with each engine a machine may be rented
+        for — the shared pool's, and every profile's, a workload's included — where its class says
+        what it runs on: narrowed to none, no machine bought for its builds could pass, and the pool
+        would search for ever and rent nothing."""
         if self.rented is None:
             return
         from .engines import EngineNotFound, get_engine
 
         policies = {"offer_policy": self.rented.offer_policy,
                     **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
-        for engine in self.rented_engines():
+        # Every profile's engine, not only those rented for the shared pool: a workload on a profile
+        # rents under the same search.
+        engines = [*self.rented_engines(), *(self.profile_engine(name) for name in self.rented.model_profiles)]
+        for engine in dict.fromkeys(engines):
             try:
                 runs_on = getattr(get_engine(engine), "accelerators", None)
             except EngineNotFound:

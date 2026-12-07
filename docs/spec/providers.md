@@ -229,7 +229,9 @@ Every rental, shared pool and workloads alike, is chosen among **all enabled con
 by expected cost per worker-hour** over the hours the lease has left. This is the rental-kind
 rule of D115 (workloads.md §5), extended to every offer:
 - **the price**: a bid plus storage, a spot price, or the fixed all-in price — its storage for the
-  disk rented, and for any disk the provider gives on top of it (`Offer.storage_beside_gb`);
+  disk rented, never below the least the provider bills (`Offer.storage_least_gb`), and for any
+  disk it gives on top (`Offer.storage_beside_gb`); a parked host's storage is what a stopped
+  machine is billed, where the provider says it differs (`Offer.parked_storage_hourly`);
 - **for an interruptible offer, the expected interruptions**: from the machine's own history on its
   connection (for spot, the instance type's in that region), else that connection's prior for
   that kind (`interruption_prior_per_hour` per connection and kind, since providers differ);
@@ -449,8 +451,10 @@ hosted` host and catalog builds.
   13 GB the pool counts for the environment and 2 GB of room for the image, the total raised
   rather than that disk shrunk (`InstanceSpec.install_disk_gb`). For every engine, RunPod's kept
   volume, at `volume_path` where the models directory is, is the disk asked for less such an
-  environment, and the container disk is given on top of it; an offer is priced with both
-  (`Offer.storage_beside_gb`, which `Offer.priced_for` adds), never below the storage billed. The machine is
+  environment, never below 10 GB, and the container disk is given on top of it; an offer is priced
+  with both (`Offer.storage_least_gb`, `Offer.storage_beside_gb`, which `Offer.priced_for` applies),
+  never below the storage billed — and a stopped pod by its volume alone at the stopped rate
+  (`Offer.parked_storage_hourly`), what a parked host is counted to spend. The machine is
   searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
   (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards
   run (`Offer.accelerator`: `cuda`, `rocm`) from who made them — RunPod's catalog row's

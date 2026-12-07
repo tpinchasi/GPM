@@ -194,6 +194,41 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     })
 
 
+def workloads_only_drawing(*accelerators):
+    """`draw` a profile no shared machine is rented as — its model held by an owned machine — which
+    a workload may still rent as."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["drawing", "chat"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["gpma_t"]},
+        "catalog": {"drawing": {"variants": [DRAWER]},
+                    "chat": {"variants": [{"tag": "chat:7b", "engine": "ollama", "size_gb": 5.0}]}},
+        "hosts": [{"id": "box", "kind": "local", "engine": "pytorch", "models": ["drawing"],
+                   "transport": {"type": "http", "base_url": "http://127.0.0.1:1"},
+                   "agent": {"url": "http://127.0.0.1:2", "bearer_env": "TEST_AGENT_KEY"}}],
+        "rented": {"provider": "fake", "engine": "ollama", "workers": 2,
+                   "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": list(accelerators)},
+                   "model_profiles": {"draw": ["drawing"], "chat": ["chat"]}, "rent_profiles": ["chat"]},
+    })
+
+
+def rented_side_by_side(rent):
+    def build(*accelerators):
+        return profiles_config(rent, offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0,
+                                                   "accelerators": list(accelerators)})
+    return build
+
+
+@pytest.mark.parametrize("build", [rented_side_by_side(("chat", "draw")), rented_side_by_side(("draw", "chat")),
+                                   workloads_only_drawing])
+def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build):
+    """Several engines rented at once, the one on CUDA alone named whichever comes first; and a
+    profile no shared machine is rented as, which a workload still rents under the same search."""
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
+                                         r"runs only on \['cuda'\]"):
+        build("rocm")
+    assert build("cuda") and build("rocm", "cuda")
+
+
 def test_a_driver_is_judged_by_nvidias_floor_and_a_cuda_figure_only_where_there_is_no_driver():
     policy = OfferPolicy(min_cuda_version="13.0")
     assert reject_reasons(card("ok", driver_version="580.65.06"), policy) == []
@@ -319,7 +354,7 @@ async def test_a_clip_build_with_a_stated_figure_and_no_size_rents_nothing_until
 SIZELESS = {k: v for k, v in DRAWER.items() if k != "size_gb"}
 
 
-def profiles_config(rent, drawing=SIZELESS, chat=None):
+def profiles_config(rent, drawing=SIZELESS, chat=None, **rented):
     """Two profiles: `draw`, a pytorch build (with no size, by default), and `chat`, an Ollama one."""
     return PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": ["drawing", "chat"], "models_per_host": "declared"},
@@ -329,7 +364,7 @@ def profiles_config(rent, drawing=SIZELESS, chat=None):
         "hosts": [],
         "rented": {"provider": "fake", "engine": "ollama", "workers": 2, "bidding": {"premium": 0.02},
                    "scale": {"scale_up_after_s": 0}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00},
-                   "model_profiles": {"draw": ["drawing"], "chat": ["chat"]}, "rent_profiles": list(rent)},
+                   "model_profiles": {"draw": ["drawing"], "chat": ["chat"]}, "rent_profiles": list(rent), **rented},
     })
 
 
@@ -348,6 +383,25 @@ async def test_a_profile_that_cannot_be_sized_is_passed_over_and_the_others_stil
     assert fleet.profile_for_new_host() == "draw"
     assert await fleet.rent_one(lease, []) is None
     assert fleet.last_refusal.startswith("the machine for drawing cannot be sized")
+
+
+@pytest.mark.parametrize("rent", [("draw", "chat"), ("chat", "draw")])
+async def test_a_profile_passed_over_keeps_its_share_of_the_lease_and_says_why(make_fleet, rent):
+    """A lease of 4 workers, 2 a machine: one machine of each profile. Once `chat` has its machine,
+    `draw` has the fewest and comes up — refused and said — rather than a second `chat` machine
+    bought for its share, for nobody."""
+    fleet = make_fleet(profiles_config(rent), [card("good"), card("other")])
+    lease = fleet.leases.open(workers=4, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    assert (await fleet.rent_one(lease, [])).profile == "chat", "a model no host serves: the one that can be sized"
+    for _ in range(2):
+        assert await fleet.rent_one(lease, []) is None
+    assert [h.profile for h in fleet.hosts.values()] == ["chat"]
+    said = fleet.events.recent(kind="rent_refused")
+    assert len(said) == 1 and said[0]["summary"].startswith("the machine for drawing cannot be sized")
+    preview = await fleet.market_preview()
+    assert preview["next_host"]["profile"] == "draw"
+    assert preview["next_host"]["cannot_size"] == fleet.last_refusal
 
 
 async def test_with_every_profile_unsized_the_choice_is_over_all_and_nothing_is_rented(make_fleet):
@@ -375,6 +429,28 @@ async def test_the_refusal_is_written_down_once_until_it_changes(make_fleet):
     fleet.leases.db.execute("DELETE FROM build_measurements")
     assert await fleet.rent_one(lease, []) is None
     assert len(fleet.events.recent(kind="rent_refused")) == 2
+
+
+async def test_the_refusal_is_written_down_once_for_each_machine_asked_for(make_fleet):
+    """The shared lease's machine and a workload's, asked for in turn: each said once, neither
+    written again because the other was asked for in between."""
+    from gpm_server.workload_store import Workload
+
+    fleet = make_fleet(config(SIZELESS), [card("good")])
+    shared = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                               pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    own = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True, workload="research")
+    now = time.time()
+    fleet.workloads = {"research": Workload(
+        name="research", model="drawing", builds={"drawing": "drawer"}, latency_s=30.0, parallel=1,
+        kind="interruptible", lease_id=own.lease_id, state="preparing", workers_per_host=1, hosts_at_start=1,
+        plan={}, created_at=now, updated_at=now, ends_at=now + 3600)}
+    for _ in range(3):
+        assert await fleet.rent_one(shared, []) is None
+        assert await fleet.rent_one(own, [], workload="research") is None
+    said = fleet.events.recent(kind="rent_refused")
+    assert sorted(str(e["numbers"]["workload"]) for e in said) == ["None", "research"]
+    assert {e["lease_id"] for e in said} == {shared.lease_id, own.lease_id}
 
 
 async def test_the_market_preview_picks_nothing_for_a_machine_that_cannot_be_sized(make_fleet):
@@ -449,14 +525,17 @@ async def test_the_search_asks_the_provider_for_whole_cards_and_says_it_did(make
 
 #: What an offer says that a release from before D298 does not know: its record keeps them beside
 #: the offer, so rolling back still adopts the host (D129).
-SAID_SINCE_D298 = {"accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb"}
+SAID_SINCE_D298 = {"accelerator", "card_slice", "cuda_version", "compute_capability", "ram_gb",
+                   "storage_beside_gb", "storage_least_gb", "parked_storage_per_gb_hourly", "parked_storage_hourly"}
 
 
 async def test_a_hosts_record_keeps_what_an_older_release_does_not_know_beside_its_offer(make_fleet):
     from gpm_server.providers import Offer
     from gpm_server.supervisor.renting import _offer_beside
 
-    fleet = make_fleet(config(), [card("good", cuda_version="13.0")])
+    priced = dict(storage_per_gb_hourly=0.0001, storage_beside_gb=20.0, storage_least_gb=10.0,
+                  parked_storage_per_gb_hourly=0.0003)
+    fleet = make_fleet(config(), [card("good", cuda_version="13.0", **priced)])
     lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
                               pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
     host = await fleet.rent_one(lease, [])
@@ -464,10 +543,15 @@ async def test_a_hosts_record_keeps_what_an_older_release_does_not_know_beside_i
     older = {f.name for f in dataclasses.fields(Offer)} - SAID_SINCE_D298
     assert set(ref["offer"]) <= older, "an older release builds its offer from this, and refuses what it does not know"
     beside = _offer_beside(json.loads(json.dumps(ref["offer_beside"])))
+    disk = host.disk_gb
     assert {k: beside[k] for k in SAID_SINCE_D298} == {
-        "accelerator": "cuda", "card_slice": False, "cuda_version": "13.0", "compute_capability": "8.6", "ram_gb": 64.0}
+        "accelerator": "cuda", "card_slice": False, "cuda_version": "13.0", "compute_capability": "8.6", "ram_gb": 64.0,
+        "storage_beside_gb": 20.0, "storage_least_gb": 10.0, "parked_storage_per_gb_hourly": 0.0003,
+        "parked_storage_hourly": pytest.approx(0.0003 * disk)}
     adopted = Offer(**{**ref["offer"], **beside, "connection": host.offer.connection})
     assert dataclasses.replace(adopted, raw={}) == dataclasses.replace(host.offer, raw={}), "this release's, whole"
+    assert adopted.parked_hourly == pytest.approx(0.0003 * disk) and host.offer.storage_hourly == pytest.approx(
+        0.0001 * (disk + 20)), "priced for the disk rented, with what is billed beside it"
 
 
 # --- sizing by the platform rented ---

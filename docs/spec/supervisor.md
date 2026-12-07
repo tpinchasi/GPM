@@ -538,8 +538,8 @@ model set. **Parked hosts are tried first** (§8).
    made its cards, and cuda is required*; another maker's refused by the list applied: *rocm, not
    cuda*; an engine that says none, every engine but `pytorch` for now, leaves the list unset. An
    operator's list names one platform at least, and one sharing none with the platforms of an engine
-   a machine is rented for (`rented.offer_policy`, a search profile) is refused at load, naming the
-   list and the engine; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
+   a machine may be rented for — the shared pool's or any profile's, a workload's included —
+   (`rented.offer_policy`, a search profile) is refused at load, naming the list and the engine; `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
    (MIG, `Offer.card_slice`), on which the card's memory the agent reads is not known to be the
    slice's; `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it
    reports one, against the least driver of that CUDA major (580.65.06 for 13, NVIDIA's
@@ -561,7 +561,9 @@ model set. **Parked hosts are tried first** (§8).
    say *the machine for X cannot be sized: …*, before any market is asked, until a `size_gb` is
    written or a host holds it; the event log says it (`rent_refused`) once for each machine asked
    for until it changes. The next machine's profile passes over such a profile while another can be
-   sized, unless requests wait for it alone. Disk adds 13 GB
+   sized, unless requests wait for it alone — for a model no host serves, a hold and requests
+   waiting, not for the fewest hosts, so a lease's share for it is never bought as another's.
+   Disk adds 13 GB
    for the agent's PyTorch environment to the rule above. A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
