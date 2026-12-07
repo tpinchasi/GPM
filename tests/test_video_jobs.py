@@ -489,7 +489,9 @@ def test_removing_a_running_job_stops_its_engine_and_frees_its_worker(monkeypatc
             assert fake(pool).video_made == 0
         finally:
             fake(pool).video_gate.set()
-        assert not pool.app.state.videos.running or all(t.done() for t in pool.app.state.videos.running.values())
+        # Waited for: a cancelled task may still be finishing its cancellation as the gate opens.
+        until(lambda: not pool.app.state.videos.running
+              or all(t.done() for t in pool.app.state.videos.running.values()))
 
 
 def test_a_job_waits_queued_while_the_machine_is_busy_with_another(monkeypatch):

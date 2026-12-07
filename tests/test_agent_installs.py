@@ -1919,6 +1919,61 @@ async def test_a_server_that_will_not_stop_is_a_switch_that_did_not_happen_said_
     assert "could not be stopped: [Errno 1] Operation not permitted" in await installer.restart()
 
 
+# --- asked again and again while it installs (D304) ---
+
+
+class HeldSource:
+    """A source whose versions the agent carries (D240), its staging held at a gate: a locked set
+    from a package index that takes minutes to install, as PyTorch's does on a rented machine."""
+
+    engine = "pytorch"
+    signature = "not checked"
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.staged: list[str] = []
+
+    def latest_here(self) -> str:
+        return V1
+
+    async def latest(self, http: httpx.AsyncClient) -> installs.Release:
+        return installs.Release(version=V1, tag=f"v{V1}", assets=())
+
+    async def release(self, http: httpx.AsyncClient, version: str) -> installs.Release:
+        return installs.Release(version=version, tag=f"v{version}", assets=())
+
+    async def stage(self, http, release, into: Path, progress, room=None) -> None:
+        self.staged.append(release.version)
+        progress("downloading", 0, 3_200_000_000)
+        await self.gate.wait()
+        (into / "python").write_text("")
+
+    def program(self, version_dir: Path) -> Path:
+        return version_dir / "python"
+
+
+async def test_latest_asked_on_every_pass_while_it_installs_starts_one_install(tmp_path):
+    """The pool asks a rented machine's agent for `latest` on every pass until its engine runs
+    (D304). Each ask while the install is in hand is answered with where it stands and starts
+    nothing; once it runs, asking again stages and starts nothing either."""
+    source, server = HeldSource(), StandInServer()
+    installer = Installer(source, tmp_path / "engines" / "pytorch", server, switch_timeout_s=5)
+    answers = []
+    for _ in range(5):
+        answers.append(await installer.want("latest", False))
+        await settle()
+    assert source.staged == [V1], "one install, however often it is asked"
+    assert all(answer["running"] is None and answer["working"] for answer in answers)
+    assert answers[-1]["working"]["step"] == "downloading" and answers[-1]["working"]["total"] == 3_200_000_000
+    source.gate.set()
+    await installer.finished()
+    after = await installer.want("latest", False)
+    await settle()
+    assert (after["running"], after["working"], after["error"]) == (V1, None, None)
+    assert source.staged == [V1] and server.started == [V1], "nothing staged or started again once it runs"
+    assert not installer.busy
+
+
 # --- Windows: no console window for any command ---
 
 
