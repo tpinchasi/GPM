@@ -23,6 +23,8 @@ class FakePredictServer:
     def __init__(self) -> None:
         self.running = False
         self.received: list[tuple[str, dict[str, Any]]] = []
+        #: The headers of each request in `received`, in the same order.
+        self.headers_seen: list[dict[str, str]] = []
         #: A text-to-video build (S25): how it answers a clip asked with `progress` — `ok` (its steps,
         #: then the clip), `whole` (the clip alone, no steps), `drop` (the connection cut after its
         #: first step), `silent` (no line at all until let go), `error` (an error line), `no_room`
@@ -108,6 +110,7 @@ class FakePredictServer:
     async def _predict(self, request: Request) -> Response:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
+        self.headers_seen.append(dict(request.headers))
         if self.refuse_with is not None:
             return JSONResponse(self.refuse_with[1], status_code=self.refuse_with[0])
         inputs = body.get("inputs") or {}

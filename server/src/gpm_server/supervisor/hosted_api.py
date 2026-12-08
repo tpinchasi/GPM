@@ -40,6 +40,7 @@ from ..configplan import (
     remove_list_item,
     set_in_list_item,
     set_values,
+    without_run_limits,
 )
 from ..engines import get_engine
 from ..hosted_presets import PRESETS, preset_for
@@ -384,6 +385,7 @@ def register(
                     model_set.remove(name)
         if model_set != list(supervisor.config.pool.model_set):
             text = set_values(text, ("pool",), {"model_set": model_set})
+            text = without_run_limits(text, supervisor.config, model_set)
         return text
 
     async def apply_with_key(text: str, version: str, body: dict, host_id: str, base_url: str,

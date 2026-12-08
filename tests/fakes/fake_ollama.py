@@ -90,6 +90,10 @@ class FakeOllama:
         self.started = 0
         self.completed = 0
         self.cancelled = 0
+        #: Scripted: a whole (not streamed) chat notices its caller going while it works — its
+        #: connection closed — and stops, counted in `cancelled`, as a real engine stops a request
+        #: whose connection closed within its step (D312). Unset, it sleeps its time out.
+        self.notice_gone = False
         self.app = Starlette(
             routes=[
                 Route("/api/version", self._version, methods=["GET"]),
@@ -188,6 +192,21 @@ class FakeOllama:
             }
         return {"role": "assistant", "content": self._content_for(parsed)}
 
+    async def _work(self, request: Request) -> bool:
+        """A whole answer's generation, `chunk_delay_s` long: False where its caller went first —
+        noticed only where the test asks (`notice_gone`)."""
+        if not self.notice_gone:
+            if self.chunk_delay_s:
+                await asyncio.sleep(self.chunk_delay_s)
+            return True
+        until = asyncio.get_running_loop().time() + self.chunk_delay_s
+        while asyncio.get_running_loop().time() < until:
+            if await request.is_disconnected():
+                self.cancelled += 1
+                return False
+            await asyncio.sleep(0.02)
+        return True
+
     async def _chat(self, request: Request) -> Response:
         _, parsed = await self._record(request)
         if "messages" not in parsed:
@@ -199,8 +218,8 @@ class FakeOllama:
         message = self._message(parsed)
         if not parsed.get("stream", True):
             self.started += 1
-            if self.chunk_delay_s:
-                await asyncio.sleep(self.chunk_delay_s)
+            if not await self._work(request):
+                return Response(status_code=499)
             self.completed += 1
             return JSONResponse(self._final(model, message))
         return self._stream(model, message)
@@ -272,8 +291,8 @@ class FakeOllama:
         if parsed.get("stream", False):
             return self._v1_stream(model, message)
         self.started += 1
-        if self.chunk_delay_s:
-            await asyncio.sleep(self.chunk_delay_s)
+        if not await self._work(request):
+            return Response(status_code=499)
         self.completed += 1
         return JSONResponse({
             "id": "chatcmpl-fake",

@@ -27,8 +27,8 @@ speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 an
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
 **S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
-**D315 built on `feat/rent-for-unserved-model`, not pushed** (gpm-server 0.117.0: a request or clip job for a model only a rented machine serves rents a machine for it, `503 machine_starting` meanwhile).
-`main` is at **gpm-server 0.113.0, gpm-client 0.19.1, gpm-agent 0.66.0** (5dabe4d, after #216),
+**D315 merged** (gpm-server 0.118.0: a request or clip job for a model only a rented machine serves rents a machine for it, `503 machine_starting` meanwhile).
+`main` is at **gpm-server 0.118.0, gpm-client 0.20.0, gpm-agent 0.67.0** (after D316 #218, D314 #219 and D315),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
@@ -71,15 +71,28 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **A release judged per card maker (D316, gpm-server 0.116.0) — built against fakes on branch
-  `feat/release-judged-per-maker`, committed locally, not pushed** (the owner's choice on D309 (e)).
+- **A run's limit per model (D314, gpm-server 0.117.0, gpm-agent 0.67.0, gpm-client 0.20.0) — merged
+  on 2026-12-08, not yet run live**: `X-GPM-Deadline` bounds the wait and nothing more, as it
+  always did — the contract's §5 rule 5 and the header's row corrected to say so — and each model of
+  a workload may carry `max_run_s` (the shared workload's in `pool.max_run_s`), past which the router
+  ends the engine's request as Stop does and answers `504 run_limit_exceeded`, or cuts a stream
+  begun. A clip under the shared workload keeps `videos.max_run_s` and its task's 24 h unless
+  `pool.max_run_s` raises, lifts or lowers its model's; the `pytorch` engine takes the pool's
+  `X-GPM-Run-Limit-S`. A whole answer (a picture) is still cut at `pool.upstream_read_timeout_s`
+  (300 s by default) — the longest an engine may stay silent — whatever its limit: a FLUX 3 edit on
+  the owner's Mac was cut there on 2026-12-08 (one the same morning took 288 s); an owner decision
+  below. Next: a live check on the owner's pool — a picture with a short `pool.max_run_s` stopped mid-drawing (GPU idle, `504`, the
+  log's `run_limit_exceeded`), and a chat stream cut at its limit read by the OpenAI SDK (an
+  unverified assumption: that it reads the cut as an error).
+- **A release judged per card maker (D316, #218, gpm-server 0.116.0) — merged and deployed on the
+  owner's pool on 2026-12-08** (the owner's choice on D309 (e)).
   The release tracker follows Ollama's `-rocm` image as AMD's own line: the newest release whose
   `-rocm` is listed for x86-64, on trial until an AMD host serves, dropped for AMD's machines alone
   after two that never answered (back to the last release that served on them, else the release
   before or the shipped version's `-rocm`, the registry asked again at once); NVIDIA's line never
   waits on it, and the reverse — and every line's drop now goes back to its last release that served. State saved by 0.113.0 is read with AMD's
-  machines on the release they started from, now on trial for them. Next: review, the full suite,
-  a pull request on the owner's word; a live check would be an AMD machine on a release of its own.
+  machines on the release they started from, now on trial for them. Not run live: that would be an
+  AMD machine on a release of its own.
 
 - **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
   0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
@@ -111,13 +124,9 @@ balance is counted down from (a typed balance can be older than the retention).
   `~/gpm-pool/pool.yaml.vace-48gb-1208`; its lease is to be set to `workers: 1`. Also the first live
   run of D315: the job queued, the plan's `acquire_for_model` step, the `rented` event's `for_model`,
   and the machine parked once unused.
-- **The owner's answer to the open decision found by 2026-12-08's live checks** (below): a deadline
-  that passes while the engine works. (The other, a model only a rented machine serves, is decided:
-  D315.)
 - **D315 — a model only a rented machine serves gets a machine when asked for** (owner's option (2),
-  2026-12-08; branch `feat/rent-for-unserved-model`, local, not pushed; gpm-server 0.117.0). Built
-  against the fake provider and engines; to review, run the full suite, push and merge on the owner's
-  word, then run live with the VACE check above.
+  2026-12-08; gpm-server 0.118.0) — merged on 2026-12-08, built against the fake provider and
+  engines; its first live run is the VACE check above.
 - **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
   (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
   `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
@@ -602,19 +611,15 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **A deadline that passes while the engine works** (found live 2026-12-08). The router reads
-  `X-GPM-Deadline` three times: a request whose deadline has passed when it arrives is refused, one
-  whose deadline passes while it waits in the queue is dropped, and one that failed is not sent to
-  another host past it. Nothing ends a request already running: a FLUX 3 picture sent with a deadline
-  120 s ahead drew on to 148 s and was answered `200`. Nor does anything estimate whether a request
-  could answer in time, though the contract's §5 rule 5 says the router "does not start one that
-  cannot produce a first byte in time", and the header's row calls the answer "useless" after it. A
-  clip's `deadline_s` is the pool's `videos.max_run_s` or its task's own, never the app's header.
-  Options: (1) keep the behaviour and correct rule 5 and the header's row to say it; (2) the router
-  also ends the request to the engine when the deadline passes before the app has its first byte,
-  answering `504 deadline_exceeded` — the path a caller that goes already takes (D312), so the engine
-  stops within a step; a stream already begun runs on; rule 5's "cannot produce a first byte in time"
-  is corrected either way. Recommended: (2).
+- **A whole answer that takes longer than `pool.upstream_read_timeout_s`** (found 2026-12-08). A
+  picture is answered whole, so its engine sends nothing until it is done, and the router cuts it at
+  the longest an engine may stay silent (`upstream_read_timeout_s`, 300 s by default) with `504
+  generation_timeout` — whatever D314's limit for its model says, unset (no limit) included. A FLUX 3
+  edit from a 1024-pixel photo on the owner's Mac was cut there (one the same morning took 288 s).
+  Options: (1) the owner's pool raises `pool.upstream_read_timeout_s` (no code; every engine may
+  then stay silent that long before it is given up on); (2) a model's run limit governs a whole
+  answer instead: the read waits as long as its limit, without end where it has none (a small router
+  change; an engine that hangs mid-answer then holds its worker until the limit, or for good).
 - **D309, Ollama on AMD's cards** (asked 2026-12-08, with the build): (a) **which
   platform is searched**: the engine's order, so `[rocm]` alone (or `rented.capabilities: [rocm]`)
   rents AMD's and a list naming both rents NVIDIA's — or the list's order (a `[rocm, cuda]` file
@@ -748,8 +753,8 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   caller dropped 60 s in, the GPU idle 2 s later, the engine's `Cancelled: the caller went`, the router's record
   `cancelled`. Not yet run: the engine's own deadline stopping a picture (`deadline_s` on `/v1/predict`,
   answered `504 deadline`). A picture's `X-GPM-Deadline` passing mid-drawing was tried live the same
-  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` (Open
-  owner decisions).
+  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` — as D314
+  now says it should: the header bounds the wait, and a run's limit is its model's `max_run_s`.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -937,7 +942,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
-| 2026-12-08 | **A model only a rented machine serves gets a machine when it is asked for** (D315, the owner's option (2); gpm-server 0.117.0; branch `feat/rent-for-unserved-model`, local, not pushed). The router answers such a request `503 machine_starting` (Retry-After 30 s) while a lease that may rent is open; the supervisor counts those refusals of the last minute and the queued clip jobs, and rents one machine per model at once — a parked one first, never past the lease's workers (counted over rented machines), every cap re-checked after the strategy, nothing with no lease, `allow_rent` off, a spent lease or renting stopped. Once unused it goes by D64's limits, not D95's hold. Plan step `acquire_for_model`; `rented` events carry `for_model`. Amends D64, D66, D95, D111, D213, D257 and the app contract. An independent review found the router promising a machine whatever the request asked (an embedding for a model whose rented build only chats rented, parked and restarted a machine over and over), one-model-per-machine pools publishing every rented model on each machine, a refusal re-said as the lease's hours ticked, and D95 lost for a mixed profile: all fixed — a request or job asks only where every machine the lease could rent for the model would serve it. Merged main's D316; versions to renumber at merge. 42 new tests (`tests/test_rent_for_unserved_model.py`), each rule checked by removing it; `test_no_lease.py` updated where the answer is now `machine_starting`. Not run live. |
+| 2026-12-08 | **A model only a rented machine serves gets a machine when it is asked for** (D315, the owner's option (2); gpm-server 0.118.0). The router answers such a request `503 machine_starting` (Retry-After 30 s) while a lease that may rent is open; the supervisor counts those refusals of the last minute and the queued clip jobs, and rents one machine per model at once — a parked one first, never past the lease's workers (counted over rented machines), every cap re-checked after the strategy, nothing with no lease, `allow_rent` off, a spent lease or renting stopped. Once unused it goes by D64's limits, not D95's hold. Plan step `acquire_for_model`; `rented` events carry `for_model`. Amends D64, D66, D95, D111, D213, D257 and the app contract. An independent review found the router promising a machine whatever the request asked (an embedding for a model whose rented build only chats rented, parked and restarted a machine over and over), one-model-per-machine pools publishing every rented model on each machine, a refusal re-said as the lease's hours ticked, and D95 lost for a mixed profile: all fixed — a request or job asks only where every machine the lease could rent for the model would serve it. Merged main's D316; versions to renumber at merge. 42 new tests (`tests/test_rent_for_unserved_model.py`), each rule checked by removing it; `test_no_lease.py` updated where the answer is now `machine_starting`. Not run live. |
+| 2026-12-08 | **D314: a run's limit is its workload's, model by model; `X-GPM-Deadline` bounds the wait** (the owner's answer to the open decision; branch `feat/run-limit-per-model`, local, not pushed; gpm-server 0.117.0, gpm-agent 0.67.0, gpm-client 0.20.0). `max_run_s` per model on the control API, a program's request, the SDK, `--max-run` and the console's row; the shared workload's in `pool.max_run_s`. The router bounds the waits it already makes and each stream read by the limit; past it, the engine's request is ended (D312's path), `504 run_limit_exceeded` or a stream cut, not run again, logged `failed`. Clips keep their defaults unless `pool.max_run_s` sets their model's, said to the engine in `X-GPM-Run-Limit-S`. The contract's deadline rule and header row corrected, no version change. Tests against the fakes: `tests/test_run_limit_per_model.py` (41), engine and console tests beside the existing ones. Not run live. |
 | 2026-12-08 | **A release judged per card maker, built against fakes** (D316, gpm-server 0.116.0; branch `feat/release-judged-per-maker` from main at 39a411a, local, not pushed; the owner's choice on D309 (e)). Each platform whose image the engine publishes apart (Ollama's `-rocm`) is a line of its own in the release tracker, judged by its own machines; a drop goes back to the last release that served there (found by an independent review: going back one release could reach a never-judged one, or the very release dropped); the tracker's saved state is read without a version switch; the Engine tab, `renting.images` and the image events name the platform and say where the makers' releases differ. Related tests only (tracker, AMD, console, profiles); nothing rented, no provider called. |
 | 2026-12-08 | **Live checks of the day's merges (D309, D311–D313), on the owner's pool and on RunPod** (main 5dabe4d deployed at 14:09). Stop, on the Mac: FLUX 3, VoxCPM2 and Gemma 4 E4B each dropped mid-way, GPU idle 2 s later; a Wan 2.2 5B clip deleted, stopped at its step's end (26 s). On a RunPod L4 ($0.12): SDXL installed and served on the disk D313 sizes (container 25 GB, volume 77 GB), and a dropped picture stopped within about a step on CUDA. On a RunPod MI300X ($0.15): Ollama's `-rocm` image served Gemma 4 E4B wholly on the card. Found: `X-GPM-Deadline` does not stop work already running (as the contract says, but not as its header reads), and a clip model only a rented machine serves gets no machine from the shared lease unless the lease over-asks — both owner decisions. VACE on a 48 GB card not run: no such card on a CUDA 13 host stayed free on RunPod. RunPod's stock of a type came and went within minutes all day (MI300X, A40). Each check's config restored to the owner's afterwards. Four of the unverified assumptions moved to Verified facts. |
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |

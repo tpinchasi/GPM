@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from . import run_limits
 from .hosted_prices import PRICE_LIST_URL
 
 
@@ -1417,6 +1418,29 @@ class PoolSettings(BaseModel):
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
+    #: How long one run of each of the shared workload's models may take on its engine (D314):
+    #: seconds, or `unlimited`, by model of `model_set`. A model not named has no limit — and a
+    #: clip of it its pool's defaults: `videos.max_run_s`, or its task's own deadline where shorter.
+    #: A workload's models carry their own (workloads.md §12).
+    max_run_s: dict[str, Union[float, str]] = Field(default_factory=dict)
+
+    @field_validator("max_run_s", mode="before")
+    @classmethod
+    def _run_limits(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("pool.max_run_s maps each model to its longest run: seconds, or unlimited")
+        kept: dict[str, Union[float, str]] = {}
+        for name, limit in value.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("pool.max_run_s names each model by its name in pool.model_set")
+            setting = run_limits.parse(limit, f"pool.max_run_s[{name!r}]")
+            if setting is None:
+                raise ValueError(f"pool.max_run_s[{name!r}] is a number of seconds above 0, at most "
+                                 f"{run_limits.MOST_S:.0f}, or 'unlimited'; leave the model out for its default")
+            kept[name] = setting
+        return kept
 
     @field_validator("session_affinity", mode="before")
     @classmethod
@@ -1493,6 +1517,14 @@ class PoolSettings(BaseModel):
             raise ValueError(
                 f"pool.max_held_request_mb ({self.max_held_request_mb:g}) must be at least "
                 f"pool.max_request_mb ({self.max_request_mb:g})"
+            )
+        unknown = sorted(set(self.max_run_s) - set(self.model_set))
+        if unknown:
+            # The shared workload's limits are for its own models: a name it does not serve would
+            # limit nothing, and a misspelt one would leave the model meant unlimited unseen (D314).
+            raise ValueError(
+                f"pool.max_run_s names {', '.join(repr(m) for m in unknown)}, not in pool.model_set: its limits "
+                "are the shared workload's, for its own models — a workload's models carry their own"
             )
         return self
 

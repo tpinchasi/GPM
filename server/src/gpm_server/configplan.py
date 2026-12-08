@@ -1276,6 +1276,16 @@ def _set_in_flow(line: str, values: Mapping[str, Any], name: str) -> str:
     return f"{head}{{{','.join(items)}}}{tail}"
 
 
+def without_run_limits(text: str, config: PoolConfig, model_set: Sequence[str]) -> str:
+    """`text` with `pool.max_run_s` keeping only the models of `model_set` (D314): a model that
+    leaves the shared set takes its limit with it, in the same write — a limit for a model the set
+    does not hold does not load."""
+    kept = {m: v for m, v in config.pool.max_run_s.items() if m in model_set}
+    if kept == config.pool.max_run_s:
+        return text
+    return set_values(text, ("pool",), {"max_run_s": kept})
+
+
 def remove_key(text: str, path: Sequence[str], key: str) -> str:
     """Delete `key` and everything under it from the block mapping at `path` — a connection
     under `rented.providers` — leaving every other line as it was. Comments around it stay."""

@@ -157,6 +157,11 @@ with WorkloadProvisioner() as provisioner:            # reads GPM_URL and GPM_PR
   (a fixed price). `"on_demand"` and `"interruptible"` fix the choice.
 - `idle_end_minutes`: once serving, the workload ends after this many minutes with no request.
   It defaults to the grant's (usually 15).
+- `max_run_s`: the longest one run of the model may take, from when the pool sends it to an
+  engine until the answer has all come back. Past it the pool stops the model and answers
+  `504 run_limit_exceeded` (`PoolRequestError`, never retried); a stream already begun is cut,
+  which the SDK raises as `PoolStreamInterrupted` once some of it has arrived. Seconds, or `"unlimited"`; unset, no limit.
+  With `models=`, each model takes its own: `{"chat": {"latency_s": 20, "parallel": 8, "max_run_s": 120}}`.
 
 A plan searches every provider the pool rents from, and providers limit searches by a daily
 quota, so plan once rather than in a loop.
@@ -515,7 +520,7 @@ you are handed a key starting `gpmx_`, that is the wrong one — ask for a `gpma
 | `503 no_lease` | **Stops.** Raises `PoolUnavailable` |
 | `401` | Raises `PoolAuthError` |
 | Any other `4xx` — e.g. `404 model_not_in_pool`, `413 request_too_large` | Raises `PoolRequestError` |
-| `504 generation_timeout` or `deadline_exceeded` | Raises `PoolRequestError`; never retried |
+| `504 generation_timeout`, `deadline_exceeded` or `run_limit_exceeded` | Raises `PoolRequestError`; never retried |
 | Total wait exceeds `max_wait_s` | Raises `PoolUnavailable` |
 
 Four of those deserve their reasoning:
@@ -877,7 +882,7 @@ Send these yourself on the transport path; `PoolClient` exposes `session_id` and
 |---|---|
 | `X-GPM-Session` | Names the conversation or job a call belongs to (`session_id=`): groups your calls in the pool's request log, keeps a conversation on the machine that has read it, and is what a kept answer is kept under |
 | `X-GPM-Cache` | `use` or `off` (`cache=`): keep this call's answer though its kind is not kept by itself, or keep nothing of it and give it nothing kept |
-| `X-GPM-Deadline` | Epoch seconds or ISO-8601. After this instant the answer is useless to you; the pool drops the work rather than paying to finish it. You get `504 deadline_exceeded`, and it is never retried |
+| `X-GPM-Deadline` | Epoch seconds or ISO-8601. After this instant the request is not worth starting: the pool refuses it if the instant has already passed when it arrives, and drops it if the instant passes while it waits for a worker: you get `504 deadline_exceeded`, never retried. A request whose host is lost while the pool holds its answer is not run again past it. A request already sent to an engine runs on past it: how long a model may run is its workload's `max_run_s` |
 | `X-GPM-Runtime-Class` | Pins the request to hosts serving that class of build — for a run that must not mix builds mid-way |
 | `X-GPM-Unsupported: drop` | Where the request must be translated to the other API format: what that format cannot carry is dropped rather than refused |
 

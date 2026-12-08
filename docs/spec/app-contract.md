@@ -69,7 +69,7 @@ Two differences between the surfaces matter to an app:
 | `X-GPM-Cache` | Optional | Where the operator keeps answers (D245) and the request names a session: `off` — keep nothing of this request and give it nothing kept; `use` — keep its answer though its kind is not kept by itself (a chat answer the app knows to be the same each time). Unsaid: a transcription, embeddings, a ranking, speech, and a picture asked with a `seed` are kept; a predict and chat only with `use`; a stream never is |
 | `X-GPM-Cache` (response) | On a request whose answer could be kept | `hit` — the answer this session was given before for this very request, by no host and at no cost (`X-GPM-Delivery: cache`; `X-GPM-Host` and `X-GPM-Served-Model` name what first gave it); `miss` — a host answered, and the answer is kept if it is a whole `200`. Kept under the app's own key and the session's name: no other key or session is ever given it, and it is kept a few hours from when it was first given, however often it is given again. The same request means the same body and the same `X-GPM-Runtime-Class`, `X-GPM-Unsupported`, `X-GPM-Keep-On` and `X-GPM-Priority` |
 | `X-GPM-Affinity` (response) | On an answer from a machine to a request that named a session — never from a hosted API, nor where the operator turned affinity off or the name is longer than 200 characters | `kept` — the session's machine answered; `moved` — another did; `new` — the session had none. It says which machine answered, not what that machine still holds |
-| `X-GPM-Deadline` | Optional | Absolute time after which the response is useless; lets the pool drop work that can no longer be used (§5) |
+| `X-GPM-Deadline` | Optional | Absolute time after which the app no longer wants the answer. The pool refuses the request if it has already passed, and drops it if it passes while the request waits for a worker; a request whose host is lost while its answer is held is not run again past it. It does not end a request already sent to an engine: how long a run may take is its workload's word (§5 rules 5 and 6) |
 | `X-GPM-Runtime-Class` (request) | Optional | Pins the request to hosts whose served build is of the given class — for runs that must not mix builds |
 | `X-GPM-Delivery`, `X-GPM-Attempts` (response) | Always reported | How the response reached the app — `stream`, `buffered`, or `stream-after-overflow` — and how many hosts were tried (§5.1) |
 | `X-GPM-Delivery: stream` (request) | Optional, if the operator allows | Asks for tokens as they come from a host that can be interrupted, accepting that the stream may break (§5.1) |
@@ -264,7 +264,11 @@ running them, `engine_refused`,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
-24 hours from when the job finished; then the job and its clip are gone. **A clip has sound where its
+24 hours from when the job finished; then the job and its clip are gone. **A job runs for as long as
+its model may** (D314; an addition — the contract version is unchanged): the pool's limit for the
+model, `pool.max_run_s`, where it sets one — longer or shorter than the defaults, or none — and
+otherwise the shorter of the pool's `videos.max_run_s` and the model's own task deadline; past it the
+job is `failed` with `deadline` and not run again. **A clip has sound where its
 model makes it** (D297; an addition — the contract version is unchanged): a second stream in the same
 file — AAC in an MP4, Opus in a WebM — cut to its frames' length, never longer; a clip from a model
 that makes none has no sound stream, as before. Nothing in the job says which — OpenAI's video object
@@ -334,8 +338,9 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `503` | `uploads_full` | The pool is holding as many request bytes as it allows (`pool.max_held_request_mb`) | wait and retry |
 | `503` | `hosted_budget_spent` | Only a hosted API could take the request now, and the budget it is paid from — the pool's shared one, or the workload's — has no room left for its worst case (D166); a machine freeing serves it | wait and retry |
 | `503` | `no_allowed_source` | No source that the request's options (or the plan's defaults) and the plan's rules allow serves this model in this workload — a `batch` request for a model only hosted APIs serve, say. `detail` names the option or rule. Waiting cannot help (D201) | **fail fast** with `PoolUnavailable`; send other options or ask the operator |
-| `504` | `deadline_exceeded` | The request's `X-GPM-Deadline` passed before it could be served | **fail fast** — the app already said the answer would be useless |
+| `504` | `deadline_exceeded` | The request's `X-GPM-Deadline` had passed when the request arrived, or passed while it waited for a worker | **fail fast** — the app already said the answer would be useless |
 | `504` | `generation_timeout` | The whole request was sent, and the engine did not answer within the pool's read time (`pool.upstream_read_timeout_s`) — a long recording, say. Not a host failure: it is not re-run on another host | **fail fast** — sending it again would take as long again |
+| `504` | `run_limit_exceeded` | The model ran past the longest one run of it may take — its workload's `max_run_s` for that model (workloads.md §1) — counted from when the pool sent the request to an engine. The pool stopped it and did not run it again. A stream already begun is not answered so: it is cut (§5 rule 6). An addition (D314): the contract version is unchanged | **fail fast** — sending it again would take as long again |
 
 ```json
 {"error": "no_capacity", "reason": "recovering", "retry_after_s": 30,
@@ -491,8 +496,34 @@ contract states the budget.
 4. **Clients without the SDK get an early, clean answer.** The router's queue timeout defaults
    to 30 s, below common HTTP client defaults, then `503 queue_timeout` with `Retry-After`. The
    limits in force are published in `GET /pool/status`.
-5. **Deadlines travel with the request.** The router drops a queued request whose
-   `X-GPM-Deadline` has passed and does not start one that cannot produce a first byte in time.
+5. **A deadline bounds the wait, not the run.** A request whose `X-GPM-Deadline` has passed when it
+   arrives is answered `504 deadline_exceeded` and sent to no engine; one whose deadline passes while
+   it waits for a worker is dropped with the same answer; and one whose host is lost while its answer
+   is held (§5.1) is not run again on another host once its deadline has passed (`503 host_lost`).
+   The router does not judge whether a request could answer in time. Once a request is sent to an
+   engine its deadline no longer ends it: it runs until its answer is whole, its caller goes (rule
+   1), the pool's read time runs out (`504 generation_timeout`), or its model's run limit passes
+   (rule 6).
+6. **How long a model may run is its workload's word** (D314). A workload may give each of its models
+   a run limit, `max_run_s` (workloads.md §1); the shared workload's — an app key's — are the pool's
+   (`pool.max_run_s`). Unset, there is none. A request naming one of the model's builds by its tag
+   is held to the model's limit. A run is counted from when the pool sends the request to
+   an engine until its answer has all come back to the pool; a request run again after its host was
+   lost is counted from its own send. Past the limit, the pool ends its request to the engine — the
+   engine sees its connection close and stops, as when a caller goes (rule 1) — and:
+
+   - where nothing of the answer has reached the app — a whole answer, or one held (§5.1) — it
+     answers `504 run_limit_exceeded`, and does not run it again;
+   - a stream already begun is **cut**: the app's connection is closed before the stream's own end,
+     with no final frame and no end to its chunked encoding, as when a host is lost mid-stream. An
+     HTTP client reads that as an error; the pool's SDK raises `PoolStreamInterrupted` once some of
+     the stream has reached it. Nothing in the stream says why: the request log does (`failed`,
+     `run_limit_exceeded`).
+
+   A limit never lengthens the pool's read time: a whole answer its engine has not begun within
+   `pool.upstream_read_timeout_s` is `504 generation_timeout`, whatever its limit. A request served by
+   a substitute model is held to the limit of the model it asked for. A realtime session is not
+   limited. A clip job's limit is in §2.
 
 For non-streaming requests "first byte" is the whole response, so the time-to-first-byte budget
 must cover the full generation; the SDK derives it from the request's output-length limit when
@@ -528,6 +559,8 @@ executed by the pool. If no host can take it, the app gets a retryable `503`.
 - A response that outgrows `max_buffer_mb` (default 16) is flushed and streamed from there on,
   marked `stream-after-overflow`, rather than failed.
 - Cancel-on-disconnect is unchanged: the app's connection stays open while the pool buffers.
+- A model's run limit (§5 rule 6) counts while the pool buffers: past it, a held answer is
+  `504 run_limit_exceeded` and is not run again.
 - An engine plug-in may declare a keep-alive frame that is harmless in its stream format, sent
   while buffering so that an intermediary's idle timeout does not cut the connection. Where an
   engine declares none, nothing is sent.
