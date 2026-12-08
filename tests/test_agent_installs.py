@@ -1958,8 +1958,11 @@ async def test_latest_asked_on_every_pass_while_it_installs_starts_one_install(t
     nothing; once it runs, asking again stages and starts nothing either."""
     source, server = HeldSource(), StandInServer()
     installer = Installer(source, tmp_path / "engines" / "pytorch", server, switch_timeout_s=5)
-    answers = []
-    for _ in range(5):
+    answers = [await installer.want("latest", False)]
+    # The install begins in the background: on a loaded machine (CI) it takes more than a few turns
+    # of the loop to reach the download, so it is waited for before it is asked about again.
+    await wait_until(lambda: source.staged)
+    for _ in range(4):
         answers.append(await installer.want("latest", False))
         await settle()
     assert source.staged == [V1], "one install, however often it is asked"
