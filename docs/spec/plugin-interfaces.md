@@ -51,7 +51,7 @@ class Provider(Protocol):
 | Operation | Guarantee |
 |---|---|
 | `list_instances` | Returns **every** instance carrying the label prefix, in any state, including stopped ones that still bill storage. The orphan sweep and crash recovery rest on this |
-| `create` | Either returns a running-or-scheduling instance, or raises and **leaves nothing behind**. A bid that loses must fail, not leave a parked instance. Its price is the bid for a bid offer; for a spot offer, the most the pool pays, which a provider that takes a maximum price holds the instance to (D132); none on demand. A provider that splits the disk into a part a stop wipes and a kept volume gives the former at least `InstanceSpec.outside_models_gb` — what lies outside the models directory: an engine the machine's agent installs there with the free disk the agent keeps beside it, and the models of an engine that keeps them in a store of its own — and room for the image, raising the total where it must (D300, D3xx-rented-disk) |
+| `create` | Either returns a running-or-scheduling instance, or raises and **leaves nothing behind**. A bid that loses must fail, not leave a parked instance. Its price is the bid for a bid offer; for a spot offer, the most the pool pays, which a provider that takes a maximum price holds the instance to (D132); none on demand. A provider that splits the disk into a part a stop wipes and a kept volume gives the former at least `InstanceSpec.outside_models_gb` — what lies outside the models directory: an engine the machine's agent installs there with the free disk the agent keeps beside it, and the models of an engine that keeps them in a store of its own — and room for the image, raising the total where it must (D300, D313) |
 | `destroy` | Idempotent. The pool verifies by calling `list_instances` again; it never trusts a return value |
 | `status` | Distinguishes at least: running, scheduling, stopped-by-us, **outbid / stopped-by-provider**, gone. An instance the provider has decided not to run is stopped **whatever its container is doing** — outbid while still loading its image included (D109) |
 | `search_offers` | Each `Offer` carries what ranking needs: hardware, memory, a throughput proxy, the current minimum bid, on-demand price if any, storage price, download price per gigabyte, download speed, reliability, provider verification flag, a stable machine identifier. Where the provider says them: the accelerator platform its cards run, from who made them (`accelerator`: `cuda` for NVIDIA's, `rocm` for AMD's — the agent's facts' words; `providers.base.accelerator_of`), the machine's accelerator driver (`driver_version`), a CUDA version its driver is known to run (`cuda_version`), its card's compute capability (`compute_capability`, `major.minor` — said by the provider, or known to its plug-in by the card's name from NVIDIA's own table) and its own memory (`ram_gb`) — a field left unset is one the pool does not guess: a card maker, a driver, a CUDA version, a capability or a machine's memory unknown where a filter on it applies is refused (D301). A provider that places an instance by CUDA version, not by machine, scopes its offers to `OfferQuery.min_cuda_version` where it is asked, says in `cuda_version` the least it would place at, and holds the `create` to `InstanceSpec.min_cuda_version` — and likewise by memory: `OfferQuery.min_ram_gb`, `ram_gb`, `InstanceSpec.min_ram_gb`; without a driver or a CUDA version, an offer is refused for an engine that needs one. An offer whose card is a slice of one (NVIDIA's MIG) says so (`card_slice`). `OfferQuery` also carries `max_gpus`, `whole_cards` (no slice), `min_compute_capability`, `min_ram_gb` and `accelerators` — the platforms the cards must run, where the search is for one engine's machine — each a filter to apply only where it hides no offer the pool would take (D123). `accelerators` set means every offer returned may be left out unless its own `accelerator` is one of them, an empty one that nothing could pass and no market need be asked; unset — the search for a machine the pool already holds — means no maker is asked for. The pool applies the same condition to every offer whatever the provider left out, so a provider that cannot filter by maker returns what it has — but one whose offers say no `accelerator` at all rents nothing, for any engine, until they do (D303) |
@@ -243,6 +243,7 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
     residency_from_agent: ClassVar[bool]     # what it holds is the host agent's to say (D148)
     max_workers: ClassVar[int | None]        # requests it serves at once, where it is bounded
     accelerators: ClassVar[tuple[str, ...]]  # the platforms its rented image runs on (D303)
+    image_tag_suffix: ClassVar[dict[str, str]]  # its image's tag, per platform after the first (D309)
 ```
 
 | Member | Guarantee |
@@ -254,7 +255,8 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
 | `image_needs` | Per kind, an image capability a rented host holding such a build must start from (§"Choosing the build per machine") |
 | `residency_from_agent` | The server cannot say what it holds: the host must carry an agent that manages its models, and the host is resident in what that agent reports loaded. Refused at load without one. Where such an engine has no `observed_inputs`, what each build takes besides text is what its agent says on the build's row (`inputs`), and a build it says nothing of is unknown (D282) |
 | `max_workers` | A host running it is refused at load with more workers than this |
-| `accelerators` | The accelerator platforms the image a rented host starts from runs on, in the agent's facts' words (`cuda`, `rocm`). The pool searches for a machine of the first, whose builds it chose; another is searched for only where `rented.capabilities` names it. Declared, never inferred from an image's name: the pool rents for the engine only a machine whose offer says its cards are that platform's, and refuses one that says another or none (D303, supervisor §6.1). It covers every image the engine is started from — its tracked line, its shipped default, an operator's `rented.image` or `rented.images`, a container build's own. An engine that says none is taken to run on `cuda`, which is what an engine written before this was built for; every shipped engine says `("cuda",)` |
+| `accelerators` | The accelerator platforms the image a rented host starts from runs on, in the agent's facts' words (`cuda`, `rocm`), the engine's own order. The pool searches for a machine of one: the first that the operator's lists — `rented.capabilities` and the search's `accelerators` — leave, in this order, never the lists' (D309); its builds are chosen for that one. Declared, never inferred from an image's name: the pool rents for the engine only a machine whose offer says its cards are that platform's, and refuses one that says another or none (D303, supervisor §6.1). It covers every image the engine is started from — its tracked line, its shipped default, an operator's `rented.image` or `rented.images`, a container build's own — save for a platform whose image the engine names apart (`image_tag_suffix`), for which an image the operator pins is refused. An engine that says none is taken to run on `cuda`, which is what an engine written before this was built for. Every shipped engine says `("cuda",)` but Ollama, `("cuda", "rocm")` |
+| `image_tag_suffix` | For a platform after the first in `accelerators` whose image the engine publishes apart, what that image's tag adds: the same version built for that platform (Ollama's `{"rocm": "-rocm"}`: `ollama/ollama:0.40.15-rocm`). Such a machine starts from the engine's own image — the release it follows where the registry was seen to list its image for the platform too, else its `default_image` — with this added, so both makers' machines run one version; an image the operator pins is refused for it. A platform it names none for runs the same images as the first, pinned ones included (D303's meaning). Empty for an engine of one platform |
 
 The shipped engines: **Ollama** (chat, embeddings), **vLLM** (chat, embeddings, transcription,
 ranking) and **whisper.cpp** (transcription; one model per server; its host must carry an agent,
@@ -354,19 +356,25 @@ Docker Hub's tag list of the engine's official image every six hours, off every 
 pass's way, and takes the highest release tag built for x86-64 — `ollama/ollama:X.Y.Z`; for vLLM
 two lines, `vllm/vllm-openai:vX.Y.Z` (CUDA 13, driver 580+) and `vX.Y.Z-cu129` (driver 550+),
 matched per machine as `images` are. Never `latest`, a nightly, a release candidate or another
-accelerator's build. A new release is **on trial** until a host from it serves; two hosts from it
-whose engine never answered **drop** it for the release before, for good. Running hosts keep
-their image. Until the registry first answers, the engine's shipped `default_image` is used
+accelerator's build as a line of its own. Where a search may rent the engine's machines on a
+platform whose image it names apart (`image_tag_suffix`: Ollama's `-rocm`), a release is taken only
+where that image is listed for x86-64 too, the registry is asked at once when such a search is put in
+the file, and the line never goes back to an older release while its own is listed (D309).
+A new release is **on trial** until a host from it serves; two hosts from it whose engine never
+answered **drop** it for the release before, for good — judged by hosts of the line's own image
+alone, never by one of its image for another platform. Running hosts keep their image. Until the registry first answers, the engine's shipped `default_image` is used
 (`ollama/ollama:0.40.15`, `vllm/vllm-openai:v0.33.0`). The Engine tab shows the image, whether it
-is on trial, the one before and anything dropped; `GET /pool/status` carries it as
+is on trial, the one before, anything dropped and the release's images for other platforms seen
+listed (`platform_images`; one not there is started from the shipped version's); `GET /pool/status` carries it as
 `renting.images`. Changing engine never leaves the other engine's image behind (D147).
 
 **Ollama is started by the pool** on a rented host (D177): `ollama serve` in the background, on
 loopback at the pool's port, through the restart script — since a provider's launch mode may skip
 an image's own start. On a machine with more than one NVIDIA card, once the agent's archive is
 there, the same script runs the agent's `ollama-start` instead: a server per card behind the
-router (D190, host-agent §2.4), or the one server where the models do not fit a card (D191).
-`rented.engine_start` replaces both.
+router (D190, host-agent §2.4), or the one server where the models do not fit a card (D191). A
+machine of AMD's cards runs the one server across them: the per-card servers pin NVIDIA's cards
+alone (D309). `rented.engine_start` replaces both.
 
 An image's `capabilities` say what it carries beyond the engine — `audio-decoding` for vLLM's
 audio extra. An engine names what its image must carry per kind (`image_needs`; vLLM:
@@ -381,12 +389,20 @@ A machine that can run none is refused **before it is bid on**. `image:` alone s
 build for every machine, and the driver floor in the offer policy is then what keeps an unusable
 machine out.
 
-**Every image is taken to be built for its engine's platform** (D303): the tracked line, the
-shipped default, `image:`, each entry of `images:` and a container build's own image alike, so
-none is started on a machine whose offer says another maker's cards or none — the search asks
-for that platform alone, and the image is refused for such a machine again where it is chosen.
-No image says a platform of its own yet: an operator whose image is built for another maker's
-cards has no rented machine for it, which is said rather than guessed at.
+**Every image is taken to be built for the platforms its engine says** (D303): the tracked line,
+the shipped default, `image:`, each entry of `images:` and a container build's own image alike,
+so none is started on a machine whose offer says another maker's cards or none — the search asks
+for the one platform searched for, and the image is refused for such a machine again where it is
+chosen. **A machine of a platform whose image the engine names apart** (`image_tag_suffix`) —
+searched for only where the operator's lists leave the engine's first out (D309) —
+starts from the engine's own image for it: the followed version (once its image for the platform
+is seen listed) or the shipped one, with the suffix added (`ollama/ollama:0.40.15-rocm`). No driver
+is matched for it: a line's `min_driver` is NVIDIA's numbering, and an AMD machine is held to
+`offer_policy.min_rocm_driver_version` by the search. An image the operator pins says no platform
+of its own yet and is taken for the engine's first, so a file that pins one while a search is for
+such a platform is refused when it loads (*… a pinned image says no platform and is taken for the
+engine's first, cuda — remove it (or write `latest`) so the pool starts the engine's own rocm image,
+or search for cuda machines*), and again where the image is chosen.
 
 ---
 

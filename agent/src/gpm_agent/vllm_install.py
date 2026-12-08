@@ -226,7 +226,7 @@ def install_need_bytes(locked: Any) -> int:
     (`min_free_disk_gb`): its wheels, held while they install, and the environment they make —
     `UNPACKED_MARGIN` times the wheels. The one figure: each locked set's install checks its room
     by it, and the pool sizes the disk of a machine it rents by it (`installs.newest_install_need_bytes`,
-    D3xx-rented-disk)."""
+    D313)."""
     return int(locked.size_bytes) * UNPACKED_MARGIN
 
 #: Making the environment: seconds (ensurepip installs pip into it from the wheel Python carries).

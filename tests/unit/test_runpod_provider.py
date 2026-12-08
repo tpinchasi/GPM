@@ -443,7 +443,7 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
 
 
 async def test_what_lies_outside_the_models_directory_is_on_the_container_disk_and_the_volume_keeps_the_rest():
-    """D3xx-rented-disk: the pool says what lies outside the models directory — an install with the
+    """D313: the pool says what lies outside the models directory — an install with the
     free disk its agent keeps beside it, an engine's own store of models. The container disk holds it
     and the image's room; the volume the rest, whole. A text-to-image build of 6.9 GB on `pytorch`
     asks for 41 GB, 23 of them outside: its install's 12.9 GB and the agent's 10 GB floor."""
@@ -508,7 +508,7 @@ async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
     (40, 13.0, {"container_disk_gb": 0}, 42, 52),
     (40, 13.0, {}, 47, 60),                        # the environment only takes from the volume: above
     (40, 0.0, {"volume_path": None}, 40, 40),
-    (29, 29.0, {}, 41, 49),                        # all of it outside (D3xx-rented-disk): the volume's floor too
+    (29, 29.0, {}, 41, 49),                        # all of it outside (D313): the volume's floor too
     (29, 29.0, {"container_disk_gb": 1}, 41, 41),
 ])
 async def test_the_storage_priced_is_never_below_the_storage_billed(disk_gb, install_gb, settings, billed_gb,
@@ -1432,6 +1432,26 @@ async def test_a_search_for_one_card_at_most_never_asks_for_more():
     assert await provider(catalog(seen=seen)).search_offers(
         OfferQuery(on_demand=True, interruptible=False, min_gpus=2, max_gpus=1)) == []
     assert seen == []
+
+
+async def test_an_amd_type_of_the_recorded_catalog_is_found_by_a_search_for_rocm_and_created_with_its_image():
+    """D309: Ollama's machines on AMD's cards. The recorded catalog's MI300X — out of
+    stock when it was recorded, put in stock here — is offered to a search for `rocm`, as AMD's,
+    saying no CUDA, no compute capability and no driver; and its pod is created from the image it
+    was searched for, with nothing asked of an AMD type that is not asked of NVIDIA's."""
+    rows = [dict(r, availability="HIGH") if r["id"] == "AMD Instinct MI300X OAM" else r for r in CATALOG["gpus"]]
+    rocm = dataclasses.replace(ON_DEMAND, accelerators=("rocm",))
+    offers = await provider(catalog(*rows)).search_offers(rocm)
+    assert [o.offer_id for o in offers] == ["SECURE:AMD Instinct MI300X OAM:1", "SECURE:AMD Instinct MI350 OAM:1"]
+    mi300x = offers[0]
+    assert (mi300x.accelerator, mi300x.gpu_memory_gb, mi300x.gpus) == ("rocm", 192, 1)
+    assert (mi300x.cuda_version, mi300x.compute_capability, mi300x.driver_version) == (None, None, None)
+
+    api = Api()
+    await provider(api).create(mi300x, dataclasses.replace(SPEC, image="ollama/ollama:0.40.15-rocm"), None)
+    body = api.body("POST", "/v2/pods")
+    assert body["gpu"] == {"id": "AMD Instinct MI300X OAM", "count": 1}, "no CUDA asked of it"
+    assert (body["cloud"], body["image"]) == ("SECURE", "ollama/ollama:0.40.15-rocm")
 
 
 async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at():

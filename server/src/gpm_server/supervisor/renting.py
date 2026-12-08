@@ -34,6 +34,8 @@ from ..config import (
     RentedConfig,
     TransportConfig,
     engine_accelerators,
+    engine_platform_image,
+    platform_image_suffix,
     rented_accelerators_of,
     rented_capabilities_of,
 )
@@ -238,7 +240,7 @@ class RentedHost:
     platform: str = ""
     agent_detail: Optional[str] = None
     #: Why its preparation over its engine's own API failed, in the engine's words: what its release
-    #: is counted by, beside other machines of its demand (D3xx-rented-disk). Never a download found
+    #: is counted by, beside other machines of its demand (D313). Never a download found
     #: too slow (`found_too_slow`): that is the machine's own link, and it is avoided instead.
     failed_preparing: Optional[str] = None
     found_too_slow: bool = False
@@ -347,7 +349,7 @@ class RentedHost:
 
 #: Each word of a reason holding a digit — a figure, a size, a version, an id, a path with a port in
 #: it — with the unit after it, which differ from machine to machine for the same failure
-#: (D3xx-rented-disk): *21.4 GB* on one, *980.0 MB* on the next.
+#: (D313): *21.4 GB* on one, *980.0 MB* on the next.
 _MACHINE_DETAIL = re.compile(r"[\w.:/-]*\d[\w.:/-]*(?:\s+(?:[kmgtp]i?b|b|bytes?)(?:/s)?(?!\w))?")
 #: Where an agent's words were cut, their start dropped (`agents.printable`).
 _CUT = "…"
@@ -356,7 +358,7 @@ _LEAST_AFTER_CUT = 6
 
 
 def failure_kind(words: str, own: Sequence[Optional[str]] = ()) -> str:
-    """What a machine's failure says, with what is that machine's own taken out (D3xx-rented-disk):
+    """What a machine's failure says, with what is that machine's own taken out (D313):
     its own names (`own`: its host, instance, machine and offer ids, which need hold no digit) and
     every word holding a digit, with its unit — so *21.4 GB free* on one and *21.3 GB free* on the
     next, another host id, another card, read the same — in lower case, its spacing made one.
@@ -399,7 +401,7 @@ def same_failure(one: str, other: str) -> bool:
 
 @dataclasses.dataclass
 class StoppedRenting:
-    """A demand that rents no more machines (D3xx-rented-disk): the same preparation failure came
+    """A demand that rents no more machines (D313): the same preparation failure came
     back on machine after machine rented for it, and would on the next. Held until the operator acts
     — its lease extended, or the configuration applied — which the situation it was found in is
     kept to tell; a workload made again, or another lease opened, is another demand."""
@@ -824,7 +826,7 @@ class Fleet:
         self._said_unsized: dict[tuple, str] = {}
         #: Preparation failures in a row, by the demand a machine was rented for — (its lease, its
         #: workload, its group or profile) — as the kind they said, how many, and when the last was
-        #: counted (D3xx-rented-disk).
+        #: counted (D313).
         self._failing: dict[tuple, tuple[str, int, float]] = {}
         #: The demands that rent no more, the same failure having come back machine after machine.
         self.renting_stopped: dict[tuple, StoppedRenting] = {}
@@ -1433,7 +1435,7 @@ class Fleet:
     def _outside_models_gb(self, policy: OfferPolicy, models: Sequence[str], builds: Optional[dict[str, str]],
                            cards_per_copy: int) -> float:
         """Of the disk a machine is rented with (`policy.min_disk_gb`), what lies outside the pool's
-        models directory (D3xx-rented-disk): what its builds' needs put there — or, for an engine that
+        models directory (D313): what its builds' needs put there — or, for an engine that
         keeps its models in a store of its own, the whole disk, an operator's larger one included,
         since nothing lands in the models directory."""
         needs = self.needs_of(models, builds, cards_per_copy)
@@ -1744,10 +1746,12 @@ class Fleet:
     def accelerators_of(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """The accelerator platforms a machine rented for this engine may be (D303), the first the
         one a search is for: what the engine says its rented image runs on — `cuda` for one that
-        says none — held to the platforms `rented.capabilities` names where it names any.
-        `rented.engine`'s where none is said."""
+        says none — held to the platforms `rented.capabilities` names where it names any, and to
+        those the search in force allows (`offer_policy.accelerators`, or its search profile's,
+        D309): the operator's lists pick among the engine's platforms, in its own
+        order, and builds and search move together. `rented.engine`'s where none is said."""
         return rented_accelerators_of(self._engine_named(engine or self.config.rented_engine()),
-                                      self.rented.capabilities)
+                                      self.rented.capabilities, self.rented.policy_in_force.accelerators)
 
     def capabilities_for(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
         """What a rented machine's builds are resolved against (D303): `rented.capabilities`' own
@@ -1771,12 +1775,13 @@ class Fleet:
                          base: Optional[OfferPolicy] = None) -> list[str]:
         """The one platform a machine holding these builds is searched for (D303), as the list an
         offer's cards are checked against: the first its engine's machines may be
-        (`accelerators_of`) — the one its builds, disk and card were chosen for
-        (`capabilities_for`) — where the operator's own list allows it. That list narrows, never
-        widens, and never picks another platform: `rented.capabilities` is where one is named.
-        Empty where the list leaves it out, or where a build chosen for the machine requires
-        another platform: nothing passes, and no market is asked (`no_platform_refusal`).
-        One platform, never two: a machine's builds are chosen before its offer (D111), and for one."""
+        (`accelerators_of`, the search in force's list included, D309) — the one its
+        builds, disk and card were chosen for (`capabilities_for`) — where `base`'s list allows it
+        too. A list `base` brings that the search in force does not (a preview's, D122) narrows,
+        never widens, and never picks another platform behind the builds' back. Empty where it
+        leaves it out, or where a build chosen for the machine requires another platform: nothing
+        passes, and no market is asked (`no_platform_refusal`). One platform, never two: a
+        machine's builds are chosen before its offer (D111), and for one."""
         base = base or self.rented.policy_in_force
         allowed = [a for a in self.accelerators_of(self.engine_name_for(builds))[:1]
                    if base.accelerators is None or a in base.accelerators]
@@ -1796,7 +1801,7 @@ class Fleet:
         runs_on = engine_accelerators(self._engine_named(engine))
         said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
         held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
-        if held and self.accelerators_of(engine) != runs_on:
+        if held and rented_accelerators_of(self._engine_named(engine), self.rented.capabilities) != runs_on:
             # Said only where it leaves a platform of the engine's out.
             said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
         searched = self.accelerators_of(engine)[:1]
@@ -1881,7 +1886,7 @@ class Fleet:
     ) -> Needs:
         """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
         builds of an engine whose server runs on one card, by that engine's own fit check (D301) —
-        its disk sized for each volume what it holds lands on (D3xx-rented-disk)."""
+        its disk sized for each volume what it holds lands on (D313)."""
         engine = self._engine_named(self.engine_name_for(builds))
         if getattr(engine, "runs_on_one_card", False):
             chosen = self._chosen_variants(models, builds)
@@ -1905,7 +1910,7 @@ class Fleet:
         (`hostagent.MODELS_DIR`) — for an engine that loads by restart (D97), one whose builds go on
         the disk the machine was sized for (D301), and a container build whose weights the agent
         fetches (D208) — rather than leaving them to the engine's own store elsewhere on the machine
-        (Ollama's, ONNX's). Where they land is where the disk is sized for them (D3xx-rented-disk), and
+        (Ollama's, ONNX's). Where they land is where the disk is sized for them (D313), and
         a provider that splits a machine's disk keeps the models directory on its kept volume."""
         return bool(engine.loads_by_restart or getattr(engine, "fetches_into_models_dir", False)
                     or (engine.name == "container" and self.rented_weights_dir(dict(builds) if builds else None)
@@ -2099,7 +2104,7 @@ class Fleet:
         # other profiles' rentals with it — never having a host, it would have the fewest for ever.
         # Requests waiting for it alone still choose it, and the refusal says why. Likewise one no
         # accelerator platform is left to search for (D303): it rents nothing either.
-        # So is one whose renting stopped (D3xx-rented-disk): its machines fail the same way.
+        # So is one whose renting stopped (D313): its machines fail the same way.
         names = not_coming([name for name in every if not self._profile_rents_nothing(name, profiles[name])
                             and not self._profile_stopped(name, lease_id)]
                            or every)
@@ -2137,13 +2142,13 @@ class Fleet:
 
     def _profile_stopped(self, name: str, lease_id: Optional[str]) -> bool:
         """Has renting stopped for machines of this profile on this lease — on any open one, without
-        a lease (D3xx-rented-disk)?"""
+        a lease (D313)?"""
         return any(demand[1] is None and demand[2] == name and (lease_id is None or demand[0] == lease_id)
                    and self.stop_in_force(demand) is not None for demand in list(self.renting_stopped))
 
     def _models_stopped(self, models: Sequence[str]) -> bool:
         """Has renting stopped, on any open lease, for the shared lease's machines bought for these
-        models (D3xx-rented-disk)?"""
+        models (D313)?"""
         key = group_key(models)
         return any(demand[1] is None and demand[2] == key and self.stop_in_force(demand) is not None
                    for demand in list(self.renting_stopped))
@@ -2216,7 +2221,7 @@ class Fleet:
         candidates = self.rented_models
         if not self.one_model_per_host or not candidates:
             return tuple(candidates)
-        # Passed over while another can be rented: one whose renting stopped (D3xx-rented-disk).
+        # Passed over while another can be rented: one whose renting stopped (D313).
         candidates = [name for name in candidates if not self._models_stopped((name,))] or candidates
 
         serving: dict[str, int] = {name: 0 for name in candidates}
@@ -2281,7 +2286,8 @@ class Fleet:
         # chosen for — never another the engine also runs on. The search refused every other
         # already; this holds it here too, in the same words, where the image is chosen, so no
         # path to an image goes round it.
-        wrong_maker = accelerator_refusal(offer, self.accelerators_of(engine)[:1])
+        searched = self.accelerators_of(engine)[:1]
+        wrong_maker = accelerator_refusal(offer, searched)
         if wrong_maker is not None:
             return None, wrong_maker
         container = self.container_build_for(builds) if builds else None
@@ -2291,6 +2297,11 @@ class Fleet:
         # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
         setup = self.config.rented_setup(engine)
         needs = self.config.image_needs(tags, engine)
+        if searched and platform_image_suffix(self._engine_named(engine), searched[0]) != "":
+            # A machine of another of the engine's platforms, whose image the engine names apart
+            # (D309): the engine's own image for it, never one the operator pinned, which
+            # is taken for its first.
+            return self._platform_image_for(offer, engine, searched[0], setup.tracks_latest, needs)
         if setup.tracks_latest and not needs:
             return self._tracked_image_for(offer, engine)
         listed = [i for i in setup.images if needs <= set(i.capabilities)]
@@ -2535,7 +2546,7 @@ class Fleet:
                 # Where the agent fetches to, for an engine that does not fetch for itself —
                 # the same directory its start command reads (D97) — or one whose builds go on the
                 # disk the machine was sized for, not its agent's own default (D301) — as
-                # `weights_in_models_dir` says, which sizes that disk (D3xx-rented-disk).
+                # `weights_in_models_dir` says, which sizes that disk (D313).
                 models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place
                                                      or getattr(self.engine_of(host), "fetches_into_models_dir", False))
                 else None,
@@ -2628,6 +2639,8 @@ class Fleet:
         "failed to start",
         "error response from daemon",
         "cuda",
+        "rocm",     # Ollama's ROCm runner, on a machine of AMD's cards (D309)
+        "amdgpu",
     )
 
     def _tracked_image_for(self, offer, engine: Optional[str] = None) -> tuple[Optional[str], str]:
@@ -2649,6 +2662,33 @@ class Fleet:
             return None, (f"driver: this machine reports {offer.driver_version or 'nothing'}, and no release of the "
                           f"engine runs on it ({wanted})")
         return chosen.image, f"driver {offer.driver_version} meets {chosen.min_driver} — {chosen.note}"
+
+    def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
+                            needs: frozenset[str]) -> tuple[Optional[str], str]:
+        """The engine's own image for a machine of a platform other than its first, which it names
+        apart (`image_tag_suffix`, D309): the release its first platform's machines are
+        started from (D177) where the registry was seen to list that release's image for this
+        platform too, else the version it ships — with the engine's suffix:
+        `ollama/ollama:0.40.15-rocm`. One version source for both makers' machines. No driver is
+        matched here: a line's driver floor is NVIDIA's numbering, and an AMD machine's driver is
+        held to its own maker's floor by the search (`min_rocm_driver_version`). An image the
+        operator pinned is refused when the file loads, and again here."""
+        if not tracks_latest:
+            return None, (f"image: machines for {engine} are searched for on {platform}, and the image pinned "
+                          "for it says no platform — it is taken for the engine's first; leave it unpinned")
+        if needs:
+            return None, (f"image: no {platform} image of the engine is known to carry {sorted(needs)}, which "
+                          "this host's builds need")
+        suffix = platform_image_suffix(self._engine_named(engine), platform)
+        followed = self.image_tracker.platform_image(engine, suffix) if suffix else None
+        if followed is not None:
+            return followed[0], f"the engine's newest release, its {platform} image — {followed[1]}"
+        shipped = self.config.rented_image(engine)
+        found = engine_platform_image(self._engine_named(engine), shipped, platform)
+        if found is None:
+            return None, f"image: the {engine} engine names no image for {platform} machines"
+        return found, (f"the engine's {platform} image of {shipped} — the shipped version's, until the registry "
+                       "is seen to list the followed release's")
 
     async def why_it_never_started(self, host: RentedHost, tail: int = 80) -> Optional[str]:
         """What the machine itself said, for a host that never answered (D78).
@@ -2884,7 +2924,7 @@ class Fleet:
         # Nor is one no accelerator platform is left to search for (D303).
         no_platform = (self.no_platform_refusal(self.models_for_new_host(), self.builds_for_new_host())
                        if decision.rent and refusal is None and unsized is None else None)
-        # Nor one whose renting stopped, the same failure having come back (D3xx-rented-disk).
+        # Nor one whose renting stopped, the same failure having come back (D313).
         stop = (self.stop_in_force(self.shared_stop_key(lease.lease_id, self.profile_for_new_host(lease.lease_id),
                                                         self.models_for_new_host()))
                 if lease is not None and decision.rent and refusal is None and unsized is None
@@ -3281,7 +3321,7 @@ class Fleet:
             return policy
         return policy.model_copy(update={"avoid_machines": sorted(set(policy.avoid_machines) | set(skipped))})
 
-    # --- the same failure on machine after machine (D3xx-rented-disk) ---
+    # --- the same failure on machine after machine (D313) ---
 
     #: How many machines in a row, rented for one demand, may fail their preparation the same way
     #: before it rents no more until the operator acts. One failure may be the machine's — D304
@@ -3305,7 +3345,7 @@ class Fleet:
 
     def preparation_failed(self, host: RentedHost, words: str) -> None:
         """A machine released, never having served, for a failure its agent or engine said in its own
-        words (D3xx-rented-disk). Counted for the demand it was rented for while each says the same
+        words (D313). Counted for the demand it was rented for while each says the same
         kind (`failure_kind`); at `SAME_FAILURE_STOPS_AFTER`, that demand rents no more, said once —
         in the status, its workload's view and one event (`renting_stopped`) — until the operator
         acts. A stop across machines, not an avoidance of one: no machine is avoided for it (D304).
@@ -3780,20 +3820,31 @@ class Fleet:
         more than one card, every model's size known, and the set — by the pool's own sizing, as
         the search sized the machine (D111) — within the smallest card. The pool decides, before
         anything is pulled: on the machine nothing is on disk yet to judge by. A reason where it
-        does not fit; None where there is one card."""
+        does not fit; None where there is one card.
+
+        The cards counted are the host's platform's — its offer's, fixed at the rent (D303); NVIDIA's
+        for a host rented before that was kept — as its agent lists them (D302): an AMD machine's
+        cards are counted as its own (D309), where only NVIDIA's were, and the machine's
+        card count from its offer stood in for them. One server per card pins NVIDIA's cards alone
+        (`CUDA_VISIBLE_DEVICES`), so a machine of another maker's cards runs the one server."""
         facts = host.agent_facts or {}
+        platform = host.platform or "cuda"
         accelerators = facts.get("accelerators")
-        cuda = [card for card in accelerators if isinstance(card, dict) and card.get("kind") == "cuda"] \
+        own = [card for card in accelerators if isinstance(card, dict) and card.get("kind") == platform] \
             if isinstance(accelerators, list) and accelerators else []
-        cards = len(cuda) if cuda else int(getattr(host.offer, "gpus", 1) or 1)
+        cards = len(own) if own else int(getattr(host.offer, "gpus", 1) or 1)
         if cards < 2:
             return False, None
+        if platform != "cuda":
+            maker = agents.CARD_MAKERS.get(platform, platform)
+            return False, (f"its {cards} cards are {maker}'s, and a server per card is pinned to an NVIDIA card "
+                           "(CUDA_VISIBLE_DEVICES, D190) — the agent pins no other maker's yet")
         sizes = self.build_sizes(self.models_of(host), host.builds or None)
         unknown = sorted(model for model, size in sizes.items() if not size)
         if unknown or not sizes:
             return False, f"the size of {', '.join(unknown) or 'its models'} is not known, so it cannot be told they fit one card"
-        memory = [card.get("memory_bytes") for card in cuda]
-        if cuda and all(isinstance(size, int) and size > 0 for size in memory):
+        memory = [card.get("memory_bytes") for card in own]
+        if own and all(isinstance(size, int) and size > 0 for size in memory):
             card_gb = min(memory) / 1e9
         else:
             card_gb = float(getattr(host.offer, "gpu_memory_gb", 0.0) or 0.0)
@@ -3884,7 +3935,7 @@ class Fleet:
             if not result.ok:
                 if not result.retryable and not host.found_too_slow:
                     # The engine's word that the build cannot be had here — not a link cut, nor one
-                    # too slow, which are this machine's — counted for its demand (D3xx-rented-disk).
+                    # too slow, which are this machine's — counted for its demand (D313).
                     host.failed_preparing = f"pulling {tag} failed: {result.detail}"
                 self.events.record(
                     "prepare_failed",
@@ -5500,7 +5551,7 @@ class Fleet:
             (lease.lease_id, workload, chosen_group.key) if chosen_group is not None
             else self.shared_stop_key(lease.lease_id, profile, for_this_host))
         if stopped is not None:
-            # Stay paused, before any market is asked (D3xx-rented-disk): machine after machine failed
+            # Stay paused, before any market is asked (D313): machine after machine failed
             # the same way, and another would. Said once, when it stopped.
             self.last_refusal = stopped
             reasons.append(stopped)
@@ -5733,7 +5784,7 @@ class Fleet:
                 min_ram_gb=policy.min_ram_gb,
                 # What lies outside the models directory — the engine its agent installs and the free
                 # disk it keeps there, or an engine's own store of models — kept on a split disk's
-                # part beside its volume (D300, D3xx-rented-disk).
+                # part beside its volume (D300, D313).
                 outside_models_gb=self._outside_models_gb(policy, for_this_host, builds, cards_per_copy),
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
@@ -6572,7 +6623,7 @@ class Fleet:
     async def destroy(self, host: RentedHost, reason: str, failed_preparing: Optional[str] = None) -> None:
         """Release the machine, once its provider no longer lists it. `failed_preparing`: it never
         served, released for a failure its agent or engine said in these words — counted for the
-        demand it was rented for once it is gone (`preparation_failed`, D3xx-rented-disk)."""
+        demand it was rented for once it is gone (`preparation_failed`, D313)."""
         self.record_download(host, "when it was released")  # whatever it was released for
         if host.copy_task is not None and not host.copy_task.done():
             host.copy_task.cancel()  # a copy to a host that is going is work for nobody

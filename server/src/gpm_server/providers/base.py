@@ -230,9 +230,10 @@ class Offer:
     #: it so (D301): memory and compute fenced off on a card the machine's tools may still show
     #: whole. Refused where whole cards are asked for (`OfferPolicy.whole_cards`).
     card_slice: bool = False
-    #: The machine's accelerator driver, as the provider reports it ("595.84"). None
-    #: where a provider does not say. An engine image needs a floor, and a machine below
-    #: it runs on the CPU instead of the accelerator being paid for (D81).
+    #: The machine's accelerator driver, as the provider reports it ("595.84"), in its cards' maker's
+    #: own numbering. None where a provider does not say. An engine image needs a floor, and a
+    #: machine below it runs on the CPU instead of the accelerator being paid for (D81) — each maker's
+    #: by its own floor (`min_driver_version`, `min_rocm_driver_version`, D309).
     driver_version: Optional[str] = None
     #: A CUDA version the machine's driver is known to run, `major.minor`, where the provider says
     #: (D301): the newest its driver runs (Vast's `cuda_max_good`), or — where the provider places a
@@ -358,7 +359,7 @@ class InstanceSpec:
     #: single machines with their memory reported was chosen by it already. 0: no floor.
     min_ram_gb: float = 0.0
     #: Of `disk_gb`, what the machine needs outside the pool's models directory (D300,
-    #: D3xx-rented-disk): the engine its agent installs there, at the need its installer states, and
+    #: D313): the engine its agent installs there, at the need its installer states, and
     #: the free disk the agent keeps beside it; and the models of an engine that keeps them in a store
     #: of its own (Ollama's, ONNX's). A provider that splits the disk into a part a stop wipes and a
     #: kept volume, where the models directory is, gives the former at least this and room for the

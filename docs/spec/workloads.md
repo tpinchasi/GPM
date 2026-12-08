@@ -254,7 +254,7 @@ serving, destroyed where it has nothing in flight. Its spend is recorded under i
 it is gone. An ended workload's keys still identify it, so its app is told `workload_ended`
 rather than "unknown key".
 
-**Machines failing alike stop its renting (D3xx-rented-disk, supervisor §8).** Where two
+**Machines failing alike stop its renting (D313, supervisor §8).** Where two
 machines in a row rented for one of its groups were released, never having served, for the same
 failure in their agent's or engine's words, nothing more is rented for that group until the
 workload is extended, made again, or the pool's configuration applied: its view's

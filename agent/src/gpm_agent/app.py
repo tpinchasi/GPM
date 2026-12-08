@@ -628,6 +628,9 @@ def create_app(
     it asks again where the cards could not be read (`choose_at_start`) — for a test, which points
     them at a fake repository, fake programs and a machine of its own."""
     probes = probes or Probes()
+    # Where the owner keeps the hub's token, if they do (D307): every engine's fetch reads it there,
+    # at each use, where this agent's environment has none. Said now if the file will not do.
+    modelhub.use_token_file(settings.hub_token_file)
 
     choice: Optional[dict[str, Any]] = None
     chosen_before: Optional[Path] = None

@@ -245,10 +245,15 @@ Two settings in the agent's own file are yours, and the pool cannot change them:
 - `allow_delete` — whether the agent may remove a build's files once no build names them (a new
   commit pinned, a build removed). `false` keeps them.
 
-For a gated repository, put a read-only token in the agent's environment as `HF_TOKEN`. The agent
-sends it to the hub's own host only, never on a redirect elsewhere, and never to the server it
-starts or to the pool; as it starts it asks the hub what the token may do and warns in its log if
-it can write.
+For a gated repository, put a read-only token in the agent's environment as `HF_TOKEN` — or, for
+an agent that starts with the Mac (`gpm-agent startup add`), which is given only `PATH`, set
+`hub_token_file` in its settings to a file holding the token on its first line, such as the one
+`hf auth login` writes (`"hub_token_file": "~/.cache/huggingface/token"`); it is read at each
+fetch, so a token you replace there is used without a restart. That file holds whichever token you
+last logged in with, which may be one that can write: give the agent a read-only one where you can.
+The agent sends it to the hub's own host only, never on a redirect elsewhere, and never to the
+server it starts or to the pool; as it starts it asks the hub what the token may do and warns in
+its log if it can write.
 
 **2. The build, in the catalog.** Pin the repository to its commit — the hub shows it on the
 repository's *Files* page, or `git ls-remote https://huggingface.co/<owner>/<name> main`:

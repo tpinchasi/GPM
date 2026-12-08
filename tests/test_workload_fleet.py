@@ -321,7 +321,7 @@ def test_a_workloads_name_never_looks_like_a_host_id():
     assert not valid_name("rented-a1b2c3") and valid_name("rentals")
 
 
-# --- machine after machine failing the same way (D3xx-rented-disk) ---
+# --- machine after machine failing the same way (D313) ---
 
 
 def no_space(host, written):

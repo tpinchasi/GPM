@@ -1671,7 +1671,7 @@ class Workloads:
         tail = []
         for stop in (self.fleet.stops_of(workload.lease_id, workload.name) if self.fleet is not None else []):
             # Its machines fail the same way, one after another: none is rented until it is acted on
-            # (D3xx-rented-disk).
+            # (D313).
             tail.append(stop["said"][0].upper() + stop["said"][1:] + ".")
         if next_:
             tail.append(f"Next request: {next_}.")
@@ -1776,7 +1776,7 @@ class Workloads:
                              if workload.policy.get("rented") and self.fleet is not None else None),
             # Its groups that rent no more machines, the same preparation failure having come back on
             # machine after machine, in the machine's own words, until it is extended or made again,
-            # or the configuration applied (D3xx-rented-disk).
+            # or the configuration applied (D313).
             "renting_stopped": (self.fleet.stops_of(workload.lease_id, workload.name)
                                 if self.fleet is not None else []),
             # While it starts: are its requests served on shared hosts, or refused until then?

@@ -14,7 +14,7 @@ Where a machine has held the very build (its digest) and its engine said what it
 that figure replaces the estimate for that model (D207): an estimate is what the pool goes by
 until it has seen the build run.
 
-The disk is sized for each volume of a rented machine what it holds lands on (D3xx-rented-disk):
+The disk is sized for each volume of a rented machine what it holds lands on (D313):
 what the machine's agent asks free to install its engine, and the free disk it keeps, are read from
 the agent's own package — the one the pool packs and puts on that machine — never written again here.
 """
@@ -80,7 +80,7 @@ class Needs:
     #: and measures.
     unsized: list[str] = field(default_factory=list)
     #: Of `disk_gb`, what lies outside the pool's models directory on a rented machine
-    #: (D3xx-rented-disk): the engine its agent installs there and the free disk it keeps beside it,
+    #: (D313): the engine its agent installs there and the free disk it keeps beside it,
     #: and the models of an engine that keeps them in a store of its own. What a provider that
     #: splits a machine's disk gives the part beside its kept volume (`InstanceSpec.outside_models_gb`).
     outside_models_gb: float = 0.0
@@ -139,7 +139,7 @@ def pytorch_needs_for(sizes: Mapping[str, Optional[float]],
     """What a machine rented for these `pytorch` builds must have (D301): one card holding them all
     at once — the pool holds them pinned — and its 1 GB reserve, the agent's own fit check (D215 (1),
     D295); and a disk for their weights — the agent's PyTorch environment beside them is counted
-    where the disk is placed (`placed_on_disk`, D3xx-rented-disk).
+    where the disk is placed (`placed_on_disk`, D313).
 
     Each build's figure, in GB: what it was measured to take on a machine of the platform rented
     (`measured`, D299) — never a Mac's — else what its catalog entry states it needs loaded in turns
@@ -178,7 +178,7 @@ def pytorch_needs_for(sizes: Mapping[str, Optional[float]],
 def placed_on_disk(needs: Needs, *, install_gb: Optional[float], floor_gb: float,
                    weights_in_models_dir: bool) -> Needs:
     """`needs`, its disk sized for each volume of a rented machine what it holds lands on
-    (D3xx-rented-disk) — the models directory's, and the one beside it where the machine's agent
+    (D313) — the models directory's, and the one beside it where the machine's agent
     installs engines — each holding what lands there and, beyond it, the free disk its agent keeps
     there and refuses to fill (`floor_gb`, its `min_free_disk_gb`).
 
@@ -210,7 +210,7 @@ def placed_on_disk(needs: Needs, *, install_gb: Optional[float], floor_gb: float
 def agent_floor_gb() -> float:
     """The free disk the agent the pool puts on a machine it rents keeps on each volume it writes to,
     and refuses to fill (`min_free_disk_gb`): its own default, since the pool gives it no other —
-    read from the agent's package, the one the pool packs and puts there (D3xx-rented-disk)."""
+    read from the agent's package, the one the pool packs and puts there (D313)."""
     from gpm_agent.settings import DEFAULT_MIN_FREE_DISK_GB
 
     return float(DEFAULT_MIN_FREE_DISK_GB)
@@ -220,7 +220,7 @@ def agent_floor_gb() -> float:
 def agent_install_gb(engine: str, platform: str) -> float:
     """What the agent the pool puts on a machine of `platform` (`linux-x86_64-cuda`) asks free on its
     engines' volume, beyond its floor, to install `engine` — the newest version it carries a locked
-    set for, by its installer's own rule — or 0 where it states no need (D3xx-rented-disk). Read from
+    set for, by its installer's own rule — or 0 where it states no need (D313). Read from
     the agent's package, the one the pool packs and puts there, so the machine is sized by the very
     figure its agent checks before it installs."""
     from gpm_agent.installs import newest_install_need_bytes

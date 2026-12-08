@@ -313,7 +313,8 @@ its facts do not say `out_of_service` — would take such a set for one in servi
 nothing while its host is out, as before the word, and said `kept`.
 
 **Said.** Each host out of service has `memory_out_of_service` in `/pool/status` — `given_back`
-(none of its models loaded, once a give-back has run; its engine's server stopped, where it was),
+(none of its models loaded, once a give-back has run; its engine's server stopped, where it was;
+its agent's words where its engine found none running — a container with no Docker running there, D308),
 `giving_back`, `waiting`
 (the router, or the requests on it), `unknown` (its agent does not answer: told once it does, with
 how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-agent startup add`,
@@ -346,7 +347,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
-| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301) |
+| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **Each maker's driver by its own floor** (D309): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
 | Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month what the totals rose by since (D165) |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
@@ -573,7 +574,7 @@ model set. **Parked hosts are tried first** (§8).
    the weights plus a tenth, plus 10 GB for the engine's image, logs and caches. The disk searched
    for is still the disk rented, so the host is rented with the raised figure.
 
-   **The disk is placed on the volume each part of it lands on (D3xx-rented-disk)**, and each
+   **The disk is placed on the volume each part of it lands on (D313)**, and each
    holds, beyond what lands there, the free disk the machine's agent keeps on it and refuses to
    fill (`min_free_disk_gb`, the agent's default, 10 GB — the pool sets no other on a machine it
    rents). The models directory (`/opt/gpm/models`, a provider's kept volume where it has one),
@@ -595,17 +596,23 @@ model set. **Parked hosts are tried first** (§8).
 
    **A machine's cards are the maker's its engine's image is built for (D301, D303).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
-   (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — each engine
-   rented today says `cuda` alone, and one that says none is taken to. Every search that leads
-   to a rental names **one** platform in `accelerators` (rejection reason `accelerator`), never
-   left unset: the first its engine's machines may be — the first the engine says, or, where
-   `rented.capabilities` names any, the first in the engine's order among those it names —
-   which is the one the machine's builds, disk and card were chosen for. The operator's own `offer_policy.accelerators`, where
-   there is one, narrows and never widens, and never picks another of the engine's —
-   `rented.capabilities` is where another is named. An operator's list names one platform at
-   least, and one that leaves out the platform an engine's machines are searched for on — the
-   shared pool's engine or any profile's, a workload's included (`rented.offer_policy`, a search
-   profile) — is refused at load, naming the list and the engine. So for every engine,
+   (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama says
+   `cuda` and `rocm` (D309), every other engine rented today `cuda` alone, and one
+   that says none is taken to say `cuda`. Every search that leads to a rental names **one**
+   platform in `accelerators` (rejection reason `accelerator`), never left unset: the first its
+   engine's machines may be — **the first in the engine's own order that the operator's lists
+   leave**: `rented.capabilities` where it names a platform, and the search in force's
+   `accelerators` (`offer_policy`, or the search profile in force) — which is the one the
+   machine's builds, disk and card are chosen for, so builds and search move together. For
+   Ollama: no list, `[cuda, rocm]` and `[rocm, cuda]` search NVIDIA's cards; `[rocm]` (or
+   `rented.capabilities: [rocm]`) AMD's. The lists' own order is never read, so no file that
+   loaded before rents another maker's machine after. An operator's list names one platform at
+   least, and one that leaves an engine's machines no platform — the shared pool's engine or any
+   profile's, a workload's included (`rented.offer_policy`, every search profile, since any may be
+   put in force) — is refused at load, naming the list and the engine; the two lists together
+   leaving none is refused naming both. One search serves the pool, so a pool whose profiles run
+   Ollama beside an engine of NVIDIA's alone cannot put Ollama's machines on AMD's cards: `[rocm]`
+   is refused for the other engine. So for every engine,
    and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
    driver, a container build's own), an offer of another maker's card is refused by the list
    applied — *accelerator: rocm, not cuda* — and so is one whose provider does not say who made
@@ -624,13 +631,21 @@ model set. **Parked hosts are tried first** (§8).
    the event log (`rent_refused`, once for each machine asked for until it changes), the plan's
    acquire step (`no_platform`), a workload's plan and the renting screen say *no machine is
    searched for: machines rented for X run on cuda, `offer_policy.accelerators` allows rocm — no
-   accelerator platform is left to search for, and nothing is rented until they agree*. A
-   profile it holds for is passed over while another can be rented, as one that cannot be sized
-   is. The plan's acquire step also says the
-   platform searched for (`accelerators`). An image's platform is its engine's: an operator who
-   pins an image pins one for that maker, and a container build that requires `rocm` has no
-   rented machine yet (refused when the file loads); saying it per image and per build is not
-   built.
+   accelerator platform is left to search for, and nothing is rented until they agree* (for an
+   engine of two platforms it also says the one searched for: *run on cuda, rocm, one is searched
+   for on cuda, …*). A preview's list narrows the search in force and never moves it to the
+   engine's other platform behind the builds' back. A profile it holds for is passed over while
+   another can be rented, as one that cannot be sized is. The plan's acquire step also says the
+   platform searched for (`accelerators`). An image's platform is its engine's first: an operator
+   who pins an image pins one for that maker, and a file that pins one while a search is for a
+   platform whose image the engine names apart is refused at load; a machine of that platform
+   starts from the engine's own image for it — the version followed (once its image for the
+   platform is seen listed) or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`; plugin-interfaces §2, "Choosing the build per machine"). A container build that requires
+   `rocm` has no rented machine (refused when the file loads); saying a platform per image and
+   per build is not built. **A machine of AMD's cards for Ollama runs one server across its
+   cards**: a server per card (D190) is pinned to an NVIDIA card, so the per-card choice (D191)
+   counts the cards of the host's platform from its agent's facts and, on two or more of AMD's,
+   says once in the log (`engine_one_server`) that it stays one server.
 
    **A rented host's platform is its offer's (D303).** The platform its offer said its cards run
    is fixed at the rent — kept with the host's record (`platform`, beside its engine), read back
@@ -681,7 +696,7 @@ model set. **Parked hosts are tried first** (§8).
    lease's machines are bought as the other profiles' and it never stops them.
    Disk adds,
    beside the models directory, the agent's PyTorch install and the free disk it keeps there, as
-   the rule above places it (D3xx-rented-disk). A provider that places a pod by CUDA and
+   the rule above places it (D313). A provider that places a pod by CUDA and
    memory is told the least of each at create (`InstanceSpec.min_cuda_version`,
    `InstanceSpec.min_ram_gb`, providers §11). The agent is installed
    with `--install-engines` and `--models-path /opt/gpm/models`, is told each build's memory as an
@@ -802,7 +817,7 @@ ready from its download speed as measured (D208), or as advertised where nothing
 | Models | Per-model download progress, gigabytes so far, download cost so far against the estimate. **Each model is loaded and pinned as soon as its own download finishes, while the rest are still downloading** (D57), so the loading of one overlaps the download of the next |
 | Verify | Every model loads; all resident **together**; a short clean generation per model. Readiness is unchanged by D57: a host joins on the whole set, never on a partial one — kept by D277 for the hosts the pool rents, while a machine of the operator's own serves what it can |
 | Size | Worker count for this hardware and model set; engine parallelism set to match |
-| Failing alike | A machine released never having served, for a failure its agent or engine said — an install that failed or may not be made (D304), no agent where only one can prepare it, an image that does not carry what its builds need (D146), models that could not be served, a build its engine will not pull (not a link cut or found too slow), a set that would not stay resident — is counted for what it was rented for: its lease and its workload's group (D118), or on the shared lease the model profile it was bought as (D111), else the models it was bought for (D94). **The second in a row to fail the same way stops renting for it** (`SAME_FAILURE_STOPS_AFTER`, D3xx-rented-disk): the same way is the same words once each machine's own names (its host, instance, machine and offer ids) and every word holding a digit, with its unit, are taken out — *21.4 GB free*, *21.3 GB free* and *980 MB free* read alike — and, where an agent's long words were cut to their end (`…`), the same before the cut and in the six or more words after it both hold. In a row means one after another: a machine rented before the last one counted had failed is not counted again, so two rented together that meet one passing fault count once; nor is a machine that served, nor one twice. Said once — an event `renting_stopped` with the last machine's words — and while it holds, as the refusal of every rental for it (*renting stopped for workload w (m): 2 machines in a row failed their preparation the same way, the last saying: … — another would fail so too, and nothing is rented for it until …*), in the plan's acquire step (`renting_stopped`), in `/pool/status` under each open lease (`renting_stopped`) and in the workload's view and its Now line. A profile stopped — or, on the shared lease's machine per model, a model — is passed over for the next machine while another can be rented. No machine is avoided for it (D304): it stops across machines. A release not in the machine's words — a download too slow, an engine that never started, not ready in time, idle, evicted — neither counts nor clears the count; a machine of the same demand that becomes ready clears it. **It resumes on the operator's act**, said once (`renting_resumed`): the lease's dollars or hours raised (`gpm workload extend`, a lease extended), the pool's configuration applied, or another lease or the workload made again — another demand. There is no cool-down. The count and the stop are the supervisor's memory: a supervisor restarted rents again |
+| Failing alike | A machine released never having served, for a failure its agent or engine said — an install that failed or may not be made (D304), no agent where only one can prepare it, an image that does not carry what its builds need (D146), models that could not be served, a build its engine will not pull (not a link cut or found too slow), a set that would not stay resident — is counted for what it was rented for: its lease and its workload's group (D118), or on the shared lease the model profile it was bought as (D111), else the models it was bought for (D94). **The second in a row to fail the same way stops renting for it** (`SAME_FAILURE_STOPS_AFTER`, D313): the same way is the same words once each machine's own names (its host, instance, machine and offer ids) and every word holding a digit, with its unit, are taken out — *21.4 GB free*, *21.3 GB free* and *980 MB free* read alike — and, where an agent's long words were cut to their end (`…`), the same before the cut and in the six or more words after it both hold. In a row means one after another: a machine rented before the last one counted had failed is not counted again, so two rented together that meet one passing fault count once; nor is a machine that served, nor one twice. Said once — an event `renting_stopped` with the last machine's words — and while it holds, as the refusal of every rental for it (*renting stopped for workload w (m): 2 machines in a row failed their preparation the same way, the last saying: … — another would fail so too, and nothing is rented for it until …*), in the plan's acquire step (`renting_stopped`), in `/pool/status` under each open lease (`renting_stopped`) and in the workload's view and its Now line. A profile stopped — or, on the shared lease's machine per model, a model — is passed over for the next machine while another can be rented. No machine is avoided for it (D304): it stops across machines. A release not in the machine's words — a download too slow, an engine that never started, not ready in time, idle, evicted — neither counts nor clears the count; a machine of the same demand that becomes ready clears it. **It resumes on the operator's act**, said once (`renting_resumed`): the lease's dollars or hours raised (`gpm workload extend`, a lease extended), the pool's configuration applied, or another lease or the workload made again — another demand. There is no cool-down. The count and the stop are the supervisor's memory: a supervisor restarted rents again |
 | Given up | A host whose engine never answers within `max_starting_minutes` is destroyed and its machine avoided; where the provider offers it, the event quotes what the machine's own boot output said (D78) — data, shown to the operator, never acted on |
 | Not ready in time | A host still `scheduling` or `preparing` after `max_preparing_minutes` is destroyed and its machine avoided. The clock starts each time the host enters those states — at rental, adoption (D50), a restart from parked, a resize that relaunches its engine, or a re-bid — never at creation, and a `draining` host is finishing its work and is never judged by it |
 | Listen | The engine binds **loopback only** (D77). The pool dials it through a forward into the machine, never across the network, so it has no reason to accept a connection from anywhere else — and a provider image that publishes the engine's port would otherwise leave an unauthenticated engine on the open internet |

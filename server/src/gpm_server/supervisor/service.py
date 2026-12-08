@@ -766,8 +766,12 @@ class Supervisor:
                    and (e != "container" or e == self.config.rented_engine())]
         if not engines:
             return
-        if fleet.image_tracker.due(engines):
-            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines), name="gpm:engine-images")
+        # A release is followed only where its images for the other platforms a search may rent
+        # the engine's machines on are listed too (D309): asked of the pool's file.
+        also = {e: self.config.rented_image_suffixes(e) for e in engines}
+        if fleet.image_tracker.due(engines, also):
+            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also),
+                                                      name="gpm:engine-images")
 
     async def _pass(self) -> None:
         self._follow_config_file()
@@ -1851,7 +1855,7 @@ class Supervisor:
             if short is not None:
                 # Chosen because it claimed to carry what this host's builds need, and its agent
                 # found otherwise (D146): it would start and refuse every request of that kind. The
-                # image's fault, not the machine's: the next would say the same (D3xx-rented-disk).
+                # image's fault, not the machine's: the next would say the same (D313).
                 await self.fleet.destroy(host, short, failed_preparing=short)
                 continue
 
@@ -1923,7 +1927,7 @@ class Supervisor:
             if required <= resident:
                 if host.state != "ready":
                     host.ready_at = time.time()
-                    # Its demand's machines are no longer failing in a row (D3xx-rented-disk).
+                    # Its demand's machines are no longer failing in a row (D313).
                     self.fleet.preparation_succeeded(host)
                     self.fleet.image_tracker.outcome(host.image, served=True)  # a release on trial is proven (D177)
                     if not host.ready_recorded:

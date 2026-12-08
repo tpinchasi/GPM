@@ -18,7 +18,7 @@ is said where it is decided:
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
   the pool asks for becomes the volume, less what the pool says lies outside the models directory —
   an environment the machine's agent installs on the container disk and the free disk it keeps there
-  (D300, D3xx-rented-disk) — and the container disk is given on top of it; an offer is priced with
+  (D300, D313) — and the container disk is given on top of it; an offer is priced with
   both (`Offer.storage_beside_gb`), the volume never below its floor, so the price compared is
   never below the storage billed for a disk asked for in whole GB — and a stopped pod's at its own
   rate, its volume alone (`Offer.parked_storage_hourly`).
@@ -566,7 +566,7 @@ class RunPodProvider:
         # As `_split_disk` bills it: the volume, never below its floor, and the container disk on top
         # — at the most a pod is given beside the disk asked for, what lies outside the models
         # directory only taking from the volume. Where all of it does (an engine's own store of
-        # models, D3xx-rented-disk), the container disk is the whole disk and the image's room, and
+        # models, D313), the container disk is the whole disk and the image's room, and
         # the volume bills its floor beside it: so never less than both beside the disk asked for.
         # Stopped, the volume alone bills, at its own rate. Without a volume, the disk asked for is
         # all container disk, and a pod is never stopped to keep it.
@@ -653,7 +653,7 @@ class RunPodProvider:
 
         The volume, at `volume_path` — where the pool's models directory is — is the disk asked for:
         the weights and their headroom, as the pool sized it. Less what the pool says lies outside the
-        models directory (`outside_gb`, D300, D3xx-rented-disk) — an environment the machine's agent
+        models directory (`outside_gb`, D300, D313) — an environment the machine's agent
         installs and the free disk it keeps there, an engine's own store of models — which the
         container disk then holds. The container disk is given on top: `container_disk_gb`, and at
         least that and the image's room — never taken from the volume. The volume once got the disk

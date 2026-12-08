@@ -323,6 +323,59 @@ def test_a_request_stops_between_steps_when_its_caller_goes_or_its_deadline_pass
     assert made.builds["a"].busy == 0 and not made.builds["a"].worker.locked()
 
 
+def test_each_steps_check_waits_for_the_work_queued_on_the_device_first():
+    """Seen live on a Mac (D311): PyTorch's Metal backend queued a picture's sixteen steps in a fifth
+    of a second, each checked then while its caller was still there, and the GPU drew on for a minute
+    and a half after the caller went. Each check now waits for the device first, so a caller gone
+    while the device works through a step is seen at that step's end."""
+    made, _ = server()
+    runtime = made.runtime
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    said = []
+
+    def finish_queued():
+        said.append("waited")
+
+    runtime.finish_queued = finish_queued
+
+    def gone():
+        said.append("checked")
+        return len([w for w in said if w == "checked"]) > 1  # the caller goes during the second step
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", {"prompt": "x", "steps": 50}, gone)
+    assert said == ["waited", "checked", "waited", "checked"], "each check after the device caught up"
+    # A check that follows no work on the device — a clip's frame encoded from memory, a voice's
+    # stage — does not wait: the wait is the whole device's, other builds' steps included.
+    said.clear()
+    made._stepper(made.clock() + 60, never_gone)()
+    assert said == []
+
+
+def test_the_device_waited_for_is_the_gpu_on_a_mac_and_nothing_on_a_card(caplog):
+    from gpm_agent.pytorch_server import CudaRuntime, MpsRuntime
+
+    class Device:
+        synchronized = 0
+
+        def synchronize(self, *args):
+            self.synchronized += 1
+
+    torch = types.SimpleNamespace(mps=Device(), cuda=Device())
+    MpsRuntime(torch).finish_queued()
+    assert torch.mps.synchronized == 1
+    CudaRuntime.finish_queued(object.__new__(CudaRuntime))
+    assert torch.cuda.synchronized == 0, "a card's bounded queue keeps the host near it: nothing waited for"
+    # A failure to wait is said once, never raised: the check goes on where the host is.
+    torch.mps.synchronize = lambda: (_ for _ in ()).throw(RuntimeError("no Metal"))
+    mac = MpsRuntime(torch)
+    with caplog.at_level("WARNING"):
+        mac.finish_queued()
+        mac.finish_queued()
+    assert [r.getMessage() for r in caplog.records].count(
+        "the GPU's queued work could not be waited for, so a request is checked where the host is, not the GPU: no Metal") == 1
+
+
 def test_one_worker_per_build():
     made, _ = server()
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
@@ -2153,6 +2206,209 @@ def test_the_server_refuses_a_modular_plan_of_other_than_plain_names(tmp_path):
     planned["modular"]["components"]["vae"] = ["diffusers", "Painter", "../vae"]
     with pytest.raises(ModelFault, match="plain names"):
         pytorch_server._checked_entry("m", planned)
+
+
+# --- a modular pipeline checked between steps (D310) ---
+
+
+class Scheduler:
+    """A scheduler as the library's are: `step` a method of its class, called once a denoising step."""
+
+    def __init__(self):
+        self.stepped = 0
+
+    def step(self, model_output, timestep, sample, return_dict=True):
+        self.stepped += 1
+        return (sample,)
+
+
+class Denoiser:
+    """The model that denoises, with PyTorch's pre-hooks: each one registered runs before a pass,
+    until its handle removes it. It may fail at a pass, or wait at one until it is let go."""
+
+    def __init__(self, fails_at=None, waits_at=None):
+        self.hooks, self.passes, self.fails_at, self.waits_at = {}, 0, fails_at, waits_at
+        self.waiting, self.go_on = threading.Event(), threading.Event()
+
+    def register_forward_pre_hook(self, hook):
+        key = object()
+        self.hooks[key] = hook
+        return types.SimpleNamespace(remove=lambda: self.hooks.pop(key, None))
+
+    def __call__(self, latents):
+        for hook in list(self.hooks.values()):
+            hook(self, (latents,))
+        self.passes += 1
+        if self.passes == self.fails_at:
+            raise RuntimeError("out of memory")
+        if self.passes == self.waits_at:
+            self.waiting.set()
+            self.go_on.wait(10)
+        return latents
+
+
+class ModularLoop:
+    """A modular pipeline as diffusers 0.43.0's are, as far as a step check goes: called with
+    `(state, output, **inputs)` and no step callback, its loop a block that runs the model that
+    denoises and then the scheduler's `step`, each by the pipeline's own component, once a step;
+    and a block logs what it raises and raises it again."""
+
+    def __init__(self, scheduler=True, **denoiser):
+        self.scheduler = Scheduler() if scheduler else None
+        self.transformer = Denoiser(**denoiser)
+        self.ended = threading.Event()
+
+    def __call__(self, state=None, output=None, **inputs):
+        try:
+            latents = 0
+            for index in range(inputs.get("num_inference_steps", 16)):
+                noise = self.transformer(latents)
+                if self.scheduler is not None:
+                    latents = self.scheduler.step(noise, index, latents, return_dict=False)[0]
+            return [Picture()]
+        except Exception:
+            pytorch_server.log.error("Error in block: the denoising loop")
+            raise
+        finally:
+            self.ended.set()
+
+
+MODULAR_INPUTS = {"prompt": None, "generator": None, "num_inference_steps": 16, "width": None, "height": None}
+
+
+def modular_drawing(**loop):
+    return pytorch_server.ModularDrawing(ModularLoop(**loop), MODULAR_INPUTS)
+
+
+def left_as_it_was(loop):
+    """Nothing of a request is left on the pipeline: its scheduler's `step` is its class's again,
+    and its model that denoises has no hook."""
+    if loop.scheduler is not None:
+        assert "step" not in vars(loop.scheduler) and loop.scheduler.step.__func__ is Scheduler.step
+    assert loop.transformer.hooks == {}
+    return True
+
+
+def test_a_modular_drawing_is_checked_once_a_step_and_left_as_it_was():
+    drawing, checked = modular_drawing(), []
+    assert "callback_on_step_end" in inspect.signature(drawing.__call__).parameters, "so a step check is attached"
+    answer = pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 6}, SHAPE), Runtime(GB),
+                                          lambda: checked.append(drawing.pipeline.scheduler.stepped))
+    assert answer["steps"] == 6 and drawing.pipeline.scheduler.stepped == 6
+    assert checked == [0, 1, 2, 3, 4, 5], "once a step, after its pass and before the step is taken"
+    assert left_as_it_was(drawing.pipeline)
+    # Drawn with no check (as before): nothing is put on it.
+    drawing.pipeline.scheduler.step = marked = Scheduler().step
+    drawing(prompt="x", num_inference_steps=2)
+    assert drawing.pipeline.scheduler.step is marked and drawing.pipeline.scheduler.stepped == 6
+    # A `step` its scheduler already held on itself is the one called under the check, and put back.
+    pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 3}, SHAPE), Runtime(GB),
+                                 lambda: checked.append("again"))
+    assert checked[-3:] == ["again"] * 3 and drawing.pipeline.scheduler.step is marked
+    assert marked.__self__.stepped == 5
+
+
+def test_a_modular_call_that_ran_no_step_it_could_check_is_said_in_the_log(caplog):
+    drawing = pytorch_server.ModularDrawing(lambda **asked: [Picture()], MODULAR_INPUTS)
+    pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x"}, SHAPE), Runtime(GB), lambda: None)
+    assert "ended with no step its server could check" in caplog.text
+    caplog.clear()
+    pytorch_server.text_to_image(modular_drawing(), checked_inputs({"prompt": "x"}, SHAPE), Runtime(GB), lambda: None)
+    assert "no step" not in caplog.text
+
+
+@pytest.mark.parametrize("scheduler", [True, False], ids=["at its scheduler", "at its model that denoises"])
+def test_a_modular_drawing_stops_at_the_step_after_its_caller_went(scheduler):
+    drawing, asked = modular_drawing(scheduler=scheduler), []
+
+    def gone_after_three():
+        asked.append(1)
+        if len(asked) > 3:
+            raise Cancelled("the caller went")
+
+    with pytest.raises(Cancelled, match="the caller went") as stopped:
+        pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 50}, SHAPE), Runtime(GB),
+                                     gone_after_three)
+    assert type(stopped.value) is Cancelled, "raised through the blocks as it was"
+    if scheduler:
+        assert (drawing.pipeline.transformer.passes, drawing.pipeline.scheduler.stepped) == (4, 3), \
+            "three steps taken; the fourth's pass ran, its step never"
+    else:
+        assert drawing.pipeline.transformer.passes == 3, "checked before the fourth pass, which never ran"
+    assert left_as_it_was(drawing.pipeline)
+
+
+def test_a_modular_drawing_that_fails_mid_run_is_left_as_it_was_too():
+    for scheduler in (True, False):
+        drawing = modular_drawing(scheduler=scheduler, fails_at=3)
+        with pytest.raises(RuntimeError, match="out of memory"):
+            pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 8}, SHAPE), Runtime(GB),
+                                         lambda: None)
+        assert left_as_it_was(drawing.pipeline)
+
+
+def test_a_modular_request_stops_within_a_step_when_its_caller_goes_or_its_deadline_passes():
+    """The live sighting (2026-12-08): a picture's caller went 61 s into a 127 s drawing, the router
+    freed its slot, and the GPU drew on to the end — a modular pipeline was checked at no step."""
+    clock = Clock()
+    made, _ = server(clock=clock, deadline_s=10)
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    build = made.builds["a"]
+    build.pipeline = modular_drawing()
+    calls = []
+
+    def goes_after_two():
+        calls.append(1)
+        return len(calls) > 2
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", {"prompt": "x", "steps": 50}, goes_after_two)
+    assert build.pipeline.pipeline.scheduler.stepped == 2 and left_as_it_was(build.pipeline.pipeline)
+    build.pipeline = modular_drawing()
+
+    def slow():
+        clock.now += 4
+        return False
+
+    with pytest.raises(pytorch_server.DeadlinePassed, match="deadline"):
+        made.predict("a", {"prompt": "x", "steps": 50}, slow)
+    assert build.pipeline.pipeline.scheduler.stepped == 3, "stopped at the first step past its deadline"
+    assert left_as_it_was(build.pipeline.pipeline)
+    assert build.busy == 0 and not build.worker.locked()
+    build.pipeline = modular_drawing()
+    assert made.predict("a", {"prompt": "x", "steps": 2}, never_gone)["steps"] == 2, "the next request draws whole"
+
+
+def test_a_modular_drawing_whose_caller_hangs_up_is_stopped_within_the_step():
+    import socket
+
+    made, _ = server()
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    build = made.builds["a"]
+    build.pipeline = modular_drawing(waits_at=3)
+    loop = build.pipeline.pipeline
+    listening = pytorch_server.serve(made, 0)
+    threading.Thread(target=listening.serve_forever, daemon=True).start()
+    try:
+        body = json.dumps({"model": "a", "inputs": {"prompt": "x", "steps": 50}}).encode()
+        caller = socket.create_connection(("127.0.0.1", listening.server_address[1]), timeout=10)
+        caller.sendall(b"POST /v1/predict HTTP/1.1\r\nHost: engine\r\nContent-Type: application/json\r\n"
+                       b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        assert loop.transformer.waiting.wait(10), "drawing its third step"
+        caller.close()
+        threading.Event().wait(0.1)  # for the hang-up to reach the server
+        loop.transformer.go_on.set()
+        assert loop.ended.wait(10)
+        for _ in range(200):
+            if build.busy == 0:
+                break
+            threading.Event().wait(0.01)
+    finally:
+        listening.shutdown()
+        listening.server_close()
+    assert loop.scheduler.stepped < 50 and loop.transformer.passes == loop.scheduler.stepped + 1, \
+        "stopped within the step it was seen gone in: its pass ran, its step never"
+    assert build.busy == 0 and not build.worker.locked() and left_as_it_was(loop)
 
 
 # --- reference pictures (D242) ---

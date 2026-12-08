@@ -555,9 +555,12 @@ async def test_a_download_in_progress_is_not_a_model_on_disk(machine):
     assert machine.ran == [] and CHAT in server.waiting
 
 
-async def test_it_starts_the_installed_program_through_its_own_launcher_with_the_pools_numbers(machine, monkeypatch):
+async def test_it_starts_the_installed_program_through_its_own_launcher_with_the_pools_numbers(
+        machine, monkeypatch, tmp_path):
     for secret in ("HF_TOKEN", "SOME_SERVICE_TOKEN", "GITHUB_TOKEN"):
         monkeypatch.setenv(secret, "not-a-real-secret")
+    (tmp_path / "hub-token").write_text("hf_test_token\n")
+    modelhub.use_token_file(str(tmp_path / "hub-token"))  # the owner's file (D307): read, never handed on
     program = machine.install(V1)
     server = machine.server()
     numbers = {"GPM_VLLM_MAX_NUM_SEQS": "6", "GPM_VLLM_MAX_NUM_BATCHED_TOKENS": "8192", "GPM_VLLM_MAX_MODEL_LEN": "4096"}
@@ -577,6 +580,7 @@ async def test_it_starts_the_installed_program_through_its_own_launcher_with_the
     assert json.loads(models_file.read_text()) == [CHAT], "the models it holds, in the agent's own file"
     assert {k: env[k] for k in numbers} == numbers
     assert not {"HF_TOKEN", "SOME_SERVICE_TOKEN", "GITHUB_TOKEN", "PYTHONPATH"} & set(env)
+    assert not [name for name, value in env.items() if "hf_test_token" in value]
 
     (started,) = machine.starts()
     argv = started["argv"]

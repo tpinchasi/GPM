@@ -2711,7 +2711,8 @@ const SEARCH_FIELDS = [
   ["offer_policy", "max_download_per_gb", "range", "the most it will pay per GB downloaded — unset, a provider's download charge is paid whatever it is", 0, 0.5, 0.005],
   ["offer_policy", "min_download_mbps", "range", "slower than this and the model set takes too long", 0, 10000, 100],
   ["offer_policy", "min_reliability", "range", "the provider's own score, 0 to 1", 0, 1, 0.01],
-  ["offer_policy", "min_driver_version", "text", "the accelerator driver this engine image needs — below it the card sits idle and the CPU serves"],
+  ["offer_policy", "min_driver_version", "text", "the NVIDIA driver this engine image needs — below it the card sits idle and the CPU serves"],
+  ["offer_policy", "min_rocm_driver_version", "text", "the same for a machine of AMD's cards, in AMD's own numbering — judged on AMD's cards alone"],
   ["offer_policy", "verified_only", "checkbox", "only machines the provider has verified"],
   ["offer_policy", "exclude_hardware", "list", "refused by name, case-insensitive"],
   ["offer_policy", "avoid_machines", "list", "machine ids to skip — one that keeps failing, say"],
@@ -3001,6 +3002,7 @@ function imagePanel(images) {
         el("span", { class: "mono" }, l.image), " ",
         l.on_trial ? el("span", { class: "pill warn", title: "Dropped for the one before if two machines from it never answer" }, "on trial") : el("span", { class: "pill ok" }, "proven"),
         l.min_driver ? el("span", { class: "muted" }, ` · driver ${l.min_driver}+`) : null,
+        (l.platform_images || []).length ? el("span", { class: "muted", title: "The same release built for the engine's other platforms (AMD's cards: -rocm)" }, ` · also ${l.platform_images.join(", ")}`) : null,
         l.previous ? el("span", { class: "muted" }, ` · before: ${l.previous}`) : null,
         l.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${l.dropped.join(", ")}`) : null)))
       : el("p", { class: "muted" }, el("span", { class: "mono" }, images.shipped), " — the engine's shipped image, until the registry answers."),

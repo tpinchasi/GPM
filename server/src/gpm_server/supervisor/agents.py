@@ -489,7 +489,8 @@ def memory_out_of_service(
     """Where the memory of a host out of service stands (D306), from its agent's last answer: a
     `memory` word, a `detail` for an operator, and the models of its set still `loaded`. Pure.
 
-    - `given_back` — its agent said it unloads out of service, and none of its models is loaded;
+    - `given_back` — its agent said it unloads out of service, and none of its models is loaded —
+      with why, where its engine found none running (a container with no Docker running there);
     - `giving_back` — told, and some still loaded, its agent at work on them;
     - `waiting` — a request is still on it, or the router may yet send it one; or not asked yet;
     - `unknown` — its agent does not answer: told once it does, if it is still out of service;
@@ -538,7 +539,12 @@ def _memory_said(report: dict[str, Any]) -> dict[str, Any]:
                                                    + (f" — {waits}" if waits else ""),
                 "loaded": loaded}
     if not loaded:
-        stopped = "" if report.get("engine_answers") else "; its engine's server is stopped or does not answer"
+        # Where its engine found nothing to stop, its agent says why: a container with no Docker running.
+        nothing = report.get("nothing_to_stop")
+        if isinstance(nothing, str) and nothing:
+            stopped = f": {printable(nothing)}"
+        else:
+            stopped = "" if report.get("engine_answers") else "; its engine's server is stopped or does not answer"
         return {"memory": "given_back", "detail": f"none of its models is loaded{stopped}; each stays on disk and is "
                                                   "loaded again as configured when it returns to service", "loaded": []}
     why = {tag: str(left[tag])[:300] for tag in loaded if tag in left and left[tag] != "still loaded"}

@@ -999,7 +999,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "dollars_left": round(fleet.budget_left(lease), 4),
                     "stops_at": round(lease.max_spend * (1 - fleet.margin()), 4),
                     # What it rents nothing more for, the same preparation failure having come back
-                    # on machine after machine, in the machine's own words (D3xx-rented-disk).
+                    # on machine after machine, in the machine's own words (D313).
                     "renting_stopped": fleet.stops_of(lease.lease_id),
                 }
             leases.append(entry)

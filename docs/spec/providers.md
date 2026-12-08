@@ -269,6 +269,19 @@ condition does not — is passed over unseen rather than refused in words (on Va
 searches checked said it, 192 of 192: decisions, Verified facts). A provider plug-in whose offers
 say no `accelerator` rents nothing for any engine until they do.
 
+**AMD's cards are rented for an engine whose image runs on them** (Ollama, D309), where
+the operator's list leaves `rocm` alone (supervisor §6.1). Nothing else is asked of the provider:
+RunPod's search is the same catalog asked for AMD's types (its MI300X and MI350X), and its pod is
+created by the same request, the GPU type from the offer, with no CUDA asked; Vast's is asked
+`gpu_arch: amd`, a value no row has been seen to carry yet. Verda's plug-in offers no AMD type: it
+starts its host container with NVIDIA's runtime (`--gpus all`), which hands it no AMD card (none is
+in its catalog today). An offer's `driver_version` is in its
+cards' maker's own numbering, and each maker's is judged by its own floor
+(`offer_policy.min_driver_version` for NVIDIA's, `min_rocm_driver_version` for AMD's) — never one
+maker's number against the other's. RunPod reports no driver, so AMD's floor, where set, refuses
+every RunPod AMD offer as not saying one; unset — the default — nothing holds an AMD pod's driver
+before the bid, and the engine's check after it (D81) does.
+
 **A download speed is the one measured** (D208). An advertised speed has been twenty-five times the
 truth, so each rental's download is measured and recorded (`download_measured`), and an offer is
 judged by that machine's median measured speed where there is one and the provider's identifier
@@ -472,7 +485,7 @@ hosted` host and catalog builds.
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
   PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
   container disk. The pool tells the provider what of the disk lies outside the models directory
-  (`InstanceSpec.outside_models_gb`, D3xx-rented-disk): an install the agent makes there and the
+  (`InstanceSpec.outside_models_gb`, D313): an install the agent makes there and the
   free disk it keeps there (23 GB for PyTorch's: its installer's 12.9 GB and the agent's 10 GB
   floor), and the models of an engine that keeps them in a store of its own, which on RunPod lies
   on the container disk too (Ollama's, ONNX Runtime's, with its install). RunPod's container disk

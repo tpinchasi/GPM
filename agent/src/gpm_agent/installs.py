@@ -896,7 +896,7 @@ def newest_install_need_bytes(engine: str, system: str, processor: str) -> Optio
 
     None where `engine` is not installed from a locked set this agent carries for such a machine: an
     archive's or a build's need is known only from the release read when it is fetched. Read by the
-    pool to size the disk of a machine it rents (D3xx-rented-disk), from the very package it puts there."""
+    pool to size the disk of a machine it rents (D313), from the very package it puts there."""
     table = RELEASES.get(engine)
     if not isinstance(table, LockedRelease):
         return None

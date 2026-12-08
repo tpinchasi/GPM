@@ -4,7 +4,8 @@ docs/spec/host-agent.md §4–5. One JSON file, owner-readable only — on Windo
 user's profile (`outside_profile`). It holds the *hash* of the agent key, never the key; and the
 things the pool can ask for but never define: whether models
 may be deleted here, the command that restarts the engine, and whether the agent may install and
-run the engine itself (§2.3).
+run the engine itself (§2.3) — and where the hub's token is kept, where its owner keeps it in a
+file (`hub_token_file`, D307), never the token.
 
 Two shapes (D214 (1)). Today's names one engine, `engine: <name>`, its settings beside the
 machine's — every agent set up so far, and every one on a machine the pool rents. The other names
@@ -164,7 +165,7 @@ OLLAMA_STORE = "~/.ollama/models"
 #: The free disk an agent keeps on each volume it writes to — where it installs engines and where
 #: its models are — when its owner says no other (`min_free_disk_gb`). An agent the pool puts on a
 #: machine it rents is given no other, so the pool sizes that machine's disk by this figure, read
-#: from this package (D3xx-rented-disk).
+#: from this package (D313).
 DEFAULT_MIN_FREE_DISK_GB = 10.0
 
 #: The addresses such a server is started on: 127.0.0.1, as the agent passes it, or a name for it.
@@ -261,6 +262,11 @@ class Settings:
     #: This agent's identity, minted at `init` (D214 (1)) and reported in its facts. Unset in an
     #: agent set up before it existed, until `gpm-agent init --rotate` mints one.
     agent_id: Optional[str] = None
+    #: A file holding the hub's token on its first line, an absolute path (`~` expanded), read at
+    #: each fetch where this agent's environment has no `HF_TOKEN` (D307) — an agent started with
+    #: the machine is given only `PATH` (D154). The owner's choice; the pool never names it, and
+    #: the token is never put in any environment, log or answer. The machine's, for every engine.
+    hub_token_file: Optional[str] = None
 
     # --- the engines it runs (D214 (1)) ---
 
@@ -426,6 +432,16 @@ class Settings:
             not isinstance(self.engines_path, str) or not Path(self.engines_path).expanduser().is_absolute()
         ):
             raise SettingsError("engines_path must be an absolute path; leave it unset for the system's own place")
+        if self.hub_token_file is not None and (
+            # `os.path`'s expansion, which leaves a `~user` it cannot find as it is — refused below
+            # as relative — where `Path.expanduser` would raise.
+            not isinstance(self.hub_token_file, str) or "\x00" in self.hub_token_file
+            or not os.path.isabs(os.path.expanduser(self.hub_token_file))
+        ):
+            raise SettingsError(
+                "hub_token_file must be the absolute path of a file holding the hub's token on its first line "
+                "(~ is expanded); leave it unset to take the token only from HF_TOKEN in this agent's environment"
+            )
         if WINDOWS:
             # What this agent runs: a program the owner named, and the engines it installs.
             for name, value in (("engine_binary", self.engine_binary), ("engines_path", self.engines_path)):
@@ -550,11 +566,11 @@ def save(settings: Settings, path: str | Path = DEFAULT_PATH) -> Path:
 
 def as_file(settings: Settings) -> dict[str, Any]:
     """What `save` writes: every setting, as today's shape always wrote — less what is unset of
-    the newer ones (`engines`, `models_root`, an `agent_id` not minted), so a file of today's shape
-    keeps its shape; and, in a file that names its engines, less the one engine's settings at the
-    top level, which belong under `engines:`."""
+    the newer ones (`engines`, `models_root`, an `agent_id` not minted, `hub_token_file`), so a file
+    of today's shape keeps its shape; and, in a file that names its engines, less the one engine's
+    settings at the top level, which belong under `engines:`."""
     said = dataclasses.asdict(settings)
-    for name in ("engines", "models_root", "agent_id"):
+    for name in ("engines", "models_root", "agent_id", "hub_token_file"):
         if said[name] is None:
             del said[name]
     if settings.engines is not None:

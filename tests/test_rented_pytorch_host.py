@@ -1,7 +1,7 @@
 """A rented machine for `pytorch` builds (S20 stage 8, D300, D301): searched for at CUDA 13, its
 card's compute capability and one card; sized by the card its server runs on — each build's figure
 as measured on such a machine, never a Mac's, and a 1 GB reserve — with the disk for the agent's
-PyTorch environment and the free disk it keeps, on the volume each lands on (D3xx-rented-disk); started from a plain Python image; its agent installing PyTorch's locked set,
+PyTorch environment and the free disk it keeps, on the volume each lands on (D313); started from a plain Python image; its agent installing PyTorch's locked set,
 fetching into the models directory, given the hub's read token, and told each build's memory.
 
 The fake provider and the real fleet, supervisor and router; the machine's agent is a stand-in.
@@ -46,7 +46,7 @@ DRAWER = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype"
 CLIPPER = {**DRAWER, "tag": "clipper", "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_gb": 30.0}
 IMAGE = "python:3.12.16-slim-bookworm"
 MAC, CUDA = "macos-aarch64-mps", "linux-x86_64-cuda"
-#: Beside the models directory on a machine for `pytorch` builds (D3xx-rented-disk): what the agent's
+#: Beside the models directory on a machine for `pytorch` builds (D313): what the agent's
 #: installer asks free for its newest PyTorch set and the free disk the agent keeps — read from the
 #: agent package, as the pool reads them (12.9 GB and 10 GB with PyTorch 2.15.0.3's set: 23 GB).
 BESIDE = math.ceil(agent_install_gb("pytorch", CUDA) + agent_floor_gb())
@@ -215,16 +215,21 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
         config(search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}})
     assert config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm", "cuda"]})
     # Every engine says a platform (D303), so none takes the operator's list as it is: this file
-    # once loaded, and searched for AMD's cards for an image built for NVIDIA's.
-    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the ollama engine "
-                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
-        PoolConfig.model_validate({
+    # once loaded for vLLM, and searched for AMD's cards for an image built for NVIDIA's.
+    def chat(engine, build):
+        return PoolConfig.model_validate({
             "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
             "auth": {"app_keys": ["gpma_t"]},
-            "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
-            "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
+            "catalog": {"chat": {"variants": [build]}},
+            "hosts": [], "rented": {"provider": "fake", "engine": engine, "workers": 1, "offer_policy": {
                 "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
         })
+
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the vllm engine "
+                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
+        chat("vllm", {"tag": "org/Chat-7B", "engine": "vllm", "size_gb": 5.0})
+    # Ollama's image has an AMD track (D309): the same file rents its machines on AMD's cards.
+    assert chat("ollama", {"tag": "chat:7b", "size_gb": 5.0}).rented_accelerators() == ("rocm",)
 
 
 def workloads_only_drawing(*accelerators):
@@ -354,7 +359,7 @@ async def test_the_machine_rented_is_the_one_that_can_run_it_and_placed_at_cuda_
     assert spec.outside_models_gb == BESIDE, "a split disk keeps the environment's room and the agent's floor"
 
 
-# --- the disk, for what lands on each volume (D3xx-rented-disk) ---
+# --- the disk, for what lands on each volume (D313) ---
 
 #: A text-to-image build of 6.9 GB: the one a live check rented seven machines for, each too small —
 #: now 41 GB with PyTorch 2.15.0.3's set: 18 for the models directory, 23 beside it.
@@ -717,7 +722,7 @@ def test_a_figure_measured_for_another_commit_does_not_size_this_one(make_fleet)
 def test_the_card_holds_every_build_at_once_and_the_disk_the_weights():
     needs = pytorch_needs_for({"a": 10.0, "b": 4.0}, {"a": 12.0}, {"b": 2.0})
     assert needs.card_memory_gb == math.ceil(12.0 + 2.0 + CARD_RESERVE_GB)
-    assert needs.disk_gb == math.ceil(14 * 1.1 + 10), "the environment is placed beside them (D3xx-rented-disk)"
+    assert needs.disk_gb == math.ceil(14 * 1.1 + 10), "the environment is placed beside them (D313)"
     assert needs.cards_per_copy == 1
     unknown = pytorch_needs_for({"a": None})
     assert (unknown.card_memory_gb, unknown.unknown) == (0.0, ["a"])

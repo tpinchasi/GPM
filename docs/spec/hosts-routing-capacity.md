@@ -638,7 +638,8 @@ and kept with the host — and never a label typed for every rented machine alik
 (supervisor §6.1). The builds a rented host is given, the tags it must hold, its published
 capabilities and a capacity profile's `capability` all read that one set, so a build requiring
 `cuda` resolves on a rented machine whose offer said so, and its runtime class (§4.3) is
-`cuda-<engine>` where the catalog types none. A host rented before its platform was recorded
+`cuda-<engine>` where the catalog types none — `rocm-<engine>` for a machine of AMD's cards
+(Ollama's: `rocm-ollama`, D309). A host rented before its platform was recorded
 keeps `rented.capabilities` exactly as typed — the builds it was rented with, and the runtime
 class it had — until it is replaced.
 

@@ -97,6 +97,7 @@ import gc
 import hashlib
 import inspect
 import io
+import itertools
 import json
 import logging
 import numbers
@@ -878,6 +879,11 @@ class _Runtime:
         """A context in which nothing is recorded for gradients (D235)."""
         return self.torch.inference_mode()
 
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the device, so that a request's check after a step falls where
+        the device is, not where the host got to (D311). Nothing here: CUDA's queue of launches is
+        bounded, so the host is never far ahead of the card."""
+
     def refusal(self, entry: dict[str, Any]) -> Optional[str]:
         """Why a planned build cannot run on this device, in fixed words — None where it can."""
         return None
@@ -910,6 +916,19 @@ class MpsRuntime(_Runtime):
             self.torch.mps.set_per_process_memory_fraction(1.0)
         except Exception as exc:  # noqa: BLE001 — the server's own check still holds
             log.warning("PyTorch's memory limit could not be set: %s", exc)
+
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the GPU (D311). PyTorch's Metal backend queues a pipeline's
+        steps without waiting for them: seen live, a picture's sixteen steps were queued in a fifth of
+        a second, each checked then, and the GPU drew on for a minute and a half after its caller
+        went. Waited for, each step's check falls where the GPU is."""
+        try:
+            self.torch.mps.synchronize()
+        except Exception as exc:  # noqa: BLE001 — the check goes on where the host is
+            if not getattr(self, "_said_wait_failed", False):
+                self._said_wait_failed = True
+                log.warning("the GPU's queued work could not be waited for, so a request is checked where the "
+                            "host is, not the GPU: %s", exc)
 
     def allocated(self) -> Optional[int]:
         try:
@@ -1690,9 +1709,72 @@ class ClipFromPicture:
         return drawing(**embeds, **{name: value for name, value in asked.items() if value is not None})
 
 
+#: The components a modular pipeline's model that denoises is held under, where it has no scheduler
+#: to check its steps at (D310).
+DENOISERS = ("transformer", "unet")
+
+
+@contextlib.contextmanager
+def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -> Iterator[None]:
+    """For one call of a modular pipeline (D310), whose blocks call back after no
+    step: `check(index, timestep)` run once a step, so what it raises stops the run there. It is put
+    on the pipeline's scheduler, whose `step` each modular pipeline on the task's list calls once a
+    step by the pipeline's own component — before the step's latents are moved, after its pass of
+    the model that denoises (twice a step for a scheduler of the second order). Where the pipeline
+    holds no scheduler, it runs before each pass of that model (a hook), its index then counting
+    passes. Either is set on this pipeline's own component alone and taken off however the call
+    ends, so nothing of the request is left on it. A call that ends with no step checked — a
+    pipeline with neither, or one whose loop steps another scheduler — is said in the log: its
+    requests are stopped only at their end. What `check` raises leaves the blocks as it was raised:
+    each logs it and raises it again."""
+    if check is None:
+        yield
+        return
+    counted = itertools.count()
+    checked = [0]
+
+    def each(timestep: Any) -> None:
+        checked[0] += 1
+        check(next(counted), timestep)
+
+    scheduler = getattr(pipeline, "scheduler", None)
+    inner = getattr(scheduler, "step", None)
+    if callable(inner) and hasattr(scheduler, "__dict__"):
+        own = vars(scheduler).get("step")
+        had = "step" in vars(scheduler)
+
+        def step(*args: Any, **kwargs: Any) -> Any:
+            each(kwargs.get("timestep", args[1] if len(args) > 1 else None))
+            return inner(*args, **kwargs)
+
+        scheduler.step = step
+        try:
+            yield
+        finally:
+            if had:
+                scheduler.step = own
+            else:
+                del scheduler.step
+    else:
+        denoiser = next((model for model in (getattr(pipeline, name, None) for name in DENOISERS)
+                         if callable(getattr(model, "register_forward_pre_hook", None))), None)
+        hook = denoiser.register_forward_pre_hook(lambda module, args: each(None)) if denoiser is not None else None
+        try:
+            yield
+        finally:
+            if hook is not None:
+                hook.remove()
+    if not checked[0]:
+        log.warning("a call of %s ended with no step its server could check: a request to it is stopped only at "
+                    "its end (D310)", type(pipeline).__name__)
+
+
 class ModularDrawing:
     """A modular pipeline built for one build (D239), called as a pipeline is: what a request asks
-    goes to the blocks by the name they take it by, and anything they do not take is refused."""
+    goes to the blocks by the name they take it by, and anything they do not take is refused. Its
+    blocks call back after no step, so `callback_on_step_end` is called — as a pipeline's is, with
+    no tensors to change — once a step by the pipeline's own scheduler, or before each pass of its
+    model that denoises where it holds none (D310)."""
 
     def __init__(self, pipeline: Any, inputs: dict[str, Any], components: Optional[dict[str, Any]] = None) -> None:
         self.pipeline = pipeline
@@ -1707,7 +1789,8 @@ class ModularDrawing:
 
     def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
                  height: Optional[int] = None, guidance_scale: Optional[float] = None,
-                 negative_prompt: Optional[str] = None, generator: Any = None, image: Any = None) -> Any:
+                 negative_prompt: Optional[str] = None, generator: Any = None, image: Any = None,
+                 callback_on_step_end: Any = None) -> Any:
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "guidance_scale": guidance_scale, "negative_prompt": negative_prompt, "generator": generator,
                  "image": image}
@@ -1715,7 +1798,10 @@ class ModularDrawing:
         for name in given:
             if name not in self.inputs:
                 raise BadInput(f"this build takes no {'reference pictures' if name == 'image' else name}")
-        images = self.pipeline(prompt=prompt, output="images", **given)
+        check = None if callback_on_step_end is None else (
+            lambda index, timestep: callback_on_step_end(self.pipeline, index, timestep, {}))
+        with _checked_steps(self.pipeline, check):
+            images = self.pipeline(prompt=prompt, output="images", **given)
         return types.SimpleNamespace(images=list(images) if isinstance(images, (list, tuple)) else [images])
 
 
@@ -1785,6 +1871,16 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     return load_pipeline(entry, runtime)
 
 
+def _device_waiter(runtime: Any) -> Callable[[], None]:
+    """What a runner calls at a step's end, before the request's check: its runtime's wait for the work
+    queued on the device (D311) — so the step checked is the step the device is at — or nothing where
+    the runtime has none. Only there: a check that follows no work on the device (a clip's frame
+    encoded from memory, a voice's stage) does not wait, for the wait is the whole device's, other
+    builds' steps included."""
+    wait = getattr(runtime, "finish_queued", None)
+    return wait if callable(wait) else (lambda: None)
+
+
 def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
     """One picture, as the task's shape says (D216 (4)): `step` is called after every step, and
     raises `Cancelled` to stop the run there."""
@@ -1803,7 +1899,10 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             raise BadInput("this build takes no reference pictures")
         kwargs["image"] = list(inputs["images"])
     if "callback_on_step_end" in accepts:
+        finish_queued = _device_waiter(runtime)
+
         def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            finish_queued()  # the step's work queued on the device: waited for, then checked (D311)
             step()
             return tensors
 
@@ -2094,7 +2193,10 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     total = steps if isinstance(steps, int) and not isinstance(steps, bool) and steps > 0 else None
     if "callback_on_step_end" in accepts:
+        finish_queued = _device_waiter(runtime)
+
         def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            finish_queued()  # waited for, then checked (D311)
             step(index + 1, total)
             return tensors
 
@@ -4192,7 +4294,8 @@ class Server:
                  progress: Optional[Callable[[int, Optional[int]], None]] = None) -> Callable[..., None]:
         """What a runner calls after each step (and a clip's before each frame it encodes): it
         raises `Cancelled` where the deadline passed or the caller went, and tells `progress` the
-        step done, where it is told one."""
+        step done, where it is told one. A runner calls it at a step's end once the device has done
+        the step's queued work (`finish_queued`, D311)."""
         def step(done: Optional[int] = None, total: Optional[int] = None) -> None:
             if self.clock() > deadline:
                 raise DeadlinePassed("the request's deadline passed")

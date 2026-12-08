@@ -66,7 +66,8 @@ except OSError:
     control = {}
 with open(starts_path, "a") as starts:
     starts.write(json.dumps({"args": args, "cwd": os.getcwd(), "pid": os.getpid(),
-                             "hub_token": os.environ.get("HF_TOKEN")}) + "\\n")
+                             "hub_token": os.environ.get("HF_TOKEN"),
+                             "test_token_anywhere": any("hf_test_token" in v for v in os.environ.values())}) + "\\n")
 print("whisper_init_from_file_with_params_no_state: loading model from", args[args.index("-m") + 1], flush=True)
 print(control.get("compute", "whisper_backend_init_gpu: using Metal backend"), flush=True)
 if control.get("exit"):
@@ -390,12 +391,20 @@ async def test_holding_a_build_starts_the_server_with_exactly_this_command(machi
     assert described["answers"] is True and described["models_loaded"] == [TAG]
 
 
-async def test_the_hubs_credential_is_not_handed_to_the_server(machine, monkeypatch):
-    monkeypatch.setenv("HF_TOKEN", "not-a-real-token")
+@pytest.mark.parametrize("kept_in", ["environment", "hub_token_file"])
+async def test_the_hubs_credential_is_not_handed_to_the_server(machine, monkeypatch, kept_in):
+    if kept_in == "environment":
+        monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    else:  # the owner's file (D307): read for the fetch, never put in any environment
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+        (machine.root / "hub-token").write_text("hf_test_token\n")
+        modelhub.use_token_file(str(machine.root / "hub-token"))
     await machine.fetch(TAG)
     async with machine.client() as client:
         await machine.engine.hold(client, TAG, pinned=True)
-    assert machine.started()[0]["hub_token"] is None
+    started = machine.started()[0]
+    assert started["hub_token"] is None and started["test_token_anywhere"] is False
 
 
 async def test_holding_again_leaves_a_running_server_alone(machine):

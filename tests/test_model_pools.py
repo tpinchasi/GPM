@@ -133,7 +133,7 @@ def test_the_shortest_model_is_the_one_bought_for(make_fleet):
 
 async def test_a_model_whose_machines_fail_alike_stops_alone_and_is_passed_over(make_fleet):
     """On the shared lease with a machine per model (D94), machines failing alike for one model stop
-    the renting for that model alone (D3xx-rented-disk): the next machine is bought for the other,
+    the renting for that model alone (D313): the next machine is bought for the other,
     and a ready machine of the other clears nothing of the first's count."""
     fleet = make_fleet(config(), offers(4))
     lease = fleet.leases.open(workers=8, max_hours=4, max_spend=20.0, allow_rent=True)
