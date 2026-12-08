@@ -766,8 +766,12 @@ class Supervisor:
                    and (e != "container" or e == self.config.rented_engine())]
         if not engines:
             return
-        if fleet.image_tracker.due(engines):
-            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines), name="gpm:engine-images")
+        # A release is followed only where its images for the other platforms a search may rent
+        # the engine's machines on are listed too (D3xx-amd-ollama): asked of the pool's file.
+        also = {e: self.config.rented_image_suffixes(e) for e in engines}
+        if fleet.image_tracker.due(engines, also):
+            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also),
+                                                      name="gpm:engine-images")
 
     async def _pass(self) -> None:
         self._follow_config_file()

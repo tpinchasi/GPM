@@ -438,8 +438,8 @@ async def test_images_are_refreshed_for_every_engine_the_pool_rents(tmp_path):
         cfg = config(image=None, engine_setup={})
         supervisor = Supervisor(cfg, database)
         asked = []
-        supervisor.fleet.image_tracker.due = lambda engines: True
-        async def refresh(engines):
+        supervisor.fleet.image_tracker.due = lambda engines, also=None: True
+        async def refresh(engines, also=None):
             asked.append(list(engines))
         supervisor.fleet.image_tracker.refresh = refresh
         supervisor._refresh_images()

@@ -44,10 +44,14 @@ class OllamaEngine:
     image_words: ClassVar[tuple[str, ...]] = ("ollama",)
     #: The image a rented host starts from when the configuration names none. Pinned (T10).
     default_image: ClassVar[str] = "ollama/ollama:0.40.15"
-    #: The accelerator platforms a rented machine's cards may run (D303): the image above and the
-    #: release line the pool follows (D177) are the ones rented machines have run on NVIDIA's
-    #: cards (D147) — an image of Ollama for AMD's is one the pool neither ships nor follows yet.
-    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+    #: The accelerator platforms a rented machine's cards may run (D303, D3xx-amd-ollama): NVIDIA's
+    #: first — the image above and the release line the pool follows (D177), on which rented machines
+    #: have run (D147) — and AMD's, from Ollama's own ROCm image of the same version. A machine of
+    #: AMD's is searched for only where the operator's list names `rocm` and not `cuda`.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")
+    #: Its image for AMD's cards: the same release's tag with `-rocm` (`ollama/ollama:0.40.15-rocm`),
+    #: which Ollama publishes beside every release, for x86-64 alone — the ROCm runner is in no other.
+    image_tag_suffix: ClassVar[dict[str, str]] = {"rocm": "-rocm"}
     loads_by_restart: ClassVar[bool] = False
     #: Ollama's start takes no named options, and its builds are its own library's names.
     options: ClassVar[dict[str, EngineOption]] = {}

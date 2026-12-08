@@ -34,6 +34,8 @@ from ..config import (
     RentedConfig,
     TransportConfig,
     engine_accelerators,
+    engine_platform_image,
+    platform_image_suffix,
     rented_accelerators_of,
     rented_capabilities_of,
 )
@@ -1609,10 +1611,12 @@ class Fleet:
     def accelerators_of(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """The accelerator platforms a machine rented for this engine may be (D303), the first the
         one a search is for: what the engine says its rented image runs on — `cuda` for one that
-        says none — held to the platforms `rented.capabilities` names where it names any.
-        `rented.engine`'s where none is said."""
+        says none — held to the platforms `rented.capabilities` names where it names any, and to
+        those the search in force allows (`offer_policy.accelerators`, or its search profile's,
+        D3xx-amd-ollama): the operator's lists pick among the engine's platforms, in its own
+        order, and builds and search move together. `rented.engine`'s where none is said."""
         return rented_accelerators_of(self._engine_named(engine or self.config.rented_engine()),
-                                      self.rented.capabilities)
+                                      self.rented.capabilities, self.rented.policy_in_force.accelerators)
 
     def capabilities_for(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
         """What a rented machine's builds are resolved against (D303): `rented.capabilities`' own
@@ -1636,12 +1640,13 @@ class Fleet:
                          base: Optional[OfferPolicy] = None) -> list[str]:
         """The one platform a machine holding these builds is searched for (D303), as the list an
         offer's cards are checked against: the first its engine's machines may be
-        (`accelerators_of`) — the one its builds, disk and card were chosen for
-        (`capabilities_for`) — where the operator's own list allows it. That list narrows, never
-        widens, and never picks another platform: `rented.capabilities` is where one is named.
-        Empty where the list leaves it out, or where a build chosen for the machine requires
-        another platform: nothing passes, and no market is asked (`no_platform_refusal`).
-        One platform, never two: a machine's builds are chosen before its offer (D111), and for one."""
+        (`accelerators_of`, the search in force's list included, D3xx-amd-ollama) — the one its
+        builds, disk and card were chosen for (`capabilities_for`) — where `base`'s list allows it
+        too. A list `base` brings that the search in force does not (a preview's, D122) narrows,
+        never widens, and never picks another platform behind the builds' back. Empty where it
+        leaves it out, or where a build chosen for the machine requires another platform: nothing
+        passes, and no market is asked (`no_platform_refusal`). One platform, never two: a
+        machine's builds are chosen before its offer (D111), and for one."""
         base = base or self.rented.policy_in_force
         allowed = [a for a in self.accelerators_of(self.engine_name_for(builds))[:1]
                    if base.accelerators is None or a in base.accelerators]
@@ -1661,7 +1666,7 @@ class Fleet:
         runs_on = engine_accelerators(self._engine_named(engine))
         said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
         held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
-        if held and self.accelerators_of(engine) != runs_on:
+        if held and rented_accelerators_of(self._engine_named(engine), self.rented.capabilities) != runs_on:
             # Said only where it leaves a platform of the engine's out.
             said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
         searched = self.accelerators_of(engine)[:1]
@@ -2107,7 +2112,8 @@ class Fleet:
         # chosen for — never another the engine also runs on. The search refused every other
         # already; this holds it here too, in the same words, where the image is chosen, so no
         # path to an image goes round it.
-        wrong_maker = accelerator_refusal(offer, self.accelerators_of(engine)[:1])
+        searched = self.accelerators_of(engine)[:1]
+        wrong_maker = accelerator_refusal(offer, searched)
         if wrong_maker is not None:
             return None, wrong_maker
         container = self.container_build_for(builds) if builds else None
@@ -2117,6 +2123,11 @@ class Fleet:
         # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
         setup = self.config.rented_setup(engine)
         needs = self.config.image_needs(tags, engine)
+        if searched and platform_image_suffix(self._engine_named(engine), searched[0]) != "":
+            # A machine of another of the engine's platforms, whose image the engine names apart
+            # (D3xx-amd-ollama): the engine's own image for it, never one the operator pinned, which
+            # is taken for its first.
+            return self._platform_image_for(offer, engine, searched[0], setup.tracks_latest, needs)
         if setup.tracks_latest and not needs:
             return self._tracked_image_for(offer, engine)
         listed = [i for i in setup.images if needs <= set(i.capabilities)]
@@ -2453,6 +2464,8 @@ class Fleet:
         "failed to start",
         "error response from daemon",
         "cuda",
+        "rocm",     # Ollama's ROCm runner, on a machine of AMD's cards (D3xx-amd-ollama)
+        "amdgpu",
     )
 
     def _tracked_image_for(self, offer, engine: Optional[str] = None) -> tuple[Optional[str], str]:
@@ -2474,6 +2487,33 @@ class Fleet:
             return None, (f"driver: this machine reports {offer.driver_version or 'nothing'}, and no release of the "
                           f"engine runs on it ({wanted})")
         return chosen.image, f"driver {offer.driver_version} meets {chosen.min_driver} — {chosen.note}"
+
+    def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
+                            needs: frozenset[str]) -> tuple[Optional[str], str]:
+        """The engine's own image for a machine of a platform other than its first, which it names
+        apart (`image_tag_suffix`, D3xx-amd-ollama): the release its first platform's machines are
+        started from (D177) where the registry was seen to list that release's image for this
+        platform too, else the version it ships — with the engine's suffix:
+        `ollama/ollama:0.40.15-rocm`. One version source for both makers' machines. No driver is
+        matched here: a line's driver floor is NVIDIA's numbering, and an AMD machine's driver is
+        held to its own maker's floor by the search (`min_rocm_driver_version`). An image the
+        operator pinned is refused when the file loads, and again here."""
+        if not tracks_latest:
+            return None, (f"image: machines for {engine} are searched for on {platform}, and the image pinned "
+                          "for it says no platform — it is taken for the engine's first; leave it unpinned")
+        if needs:
+            return None, (f"image: no {platform} image of the engine is known to carry {sorted(needs)}, which "
+                          "this host's builds need")
+        suffix = platform_image_suffix(self._engine_named(engine), platform)
+        followed = self.image_tracker.platform_image(engine, suffix) if suffix else None
+        if followed is not None:
+            return followed[0], f"the engine's newest release, its {platform} image — {followed[1]}"
+        shipped = self.config.rented_image(engine)
+        found = engine_platform_image(self._engine_named(engine), shipped, platform)
+        if found is None:
+            return None, f"image: the {engine} engine names no image for {platform} machines"
+        return found, (f"the engine's {platform} image of {shipped} — the shipped version's, until the registry "
+                       "is seen to list the followed release's")
 
     async def why_it_never_started(self, host: RentedHost, tail: int = 80) -> Optional[str]:
         """What the machine itself said, for a host that never answered (D78).
@@ -3467,20 +3507,31 @@ class Fleet:
         more than one card, every model's size known, and the set — by the pool's own sizing, as
         the search sized the machine (D111) — within the smallest card. The pool decides, before
         anything is pulled: on the machine nothing is on disk yet to judge by. A reason where it
-        does not fit; None where there is one card."""
+        does not fit; None where there is one card.
+
+        The cards counted are the host's platform's — its offer's, fixed at the rent (D303); NVIDIA's
+        for a host rented before that was kept — as its agent lists them (D302): an AMD machine's
+        cards are counted as its own (D3xx-amd-ollama), where only NVIDIA's were, and the machine's
+        card count from its offer stood in for them. One server per card pins NVIDIA's cards alone
+        (`CUDA_VISIBLE_DEVICES`), so a machine of another maker's cards runs the one server."""
         facts = host.agent_facts or {}
+        platform = host.platform or "cuda"
         accelerators = facts.get("accelerators")
-        cuda = [card for card in accelerators if isinstance(card, dict) and card.get("kind") == "cuda"] \
+        own = [card for card in accelerators if isinstance(card, dict) and card.get("kind") == platform] \
             if isinstance(accelerators, list) and accelerators else []
-        cards = len(cuda) if cuda else int(getattr(host.offer, "gpus", 1) or 1)
+        cards = len(own) if own else int(getattr(host.offer, "gpus", 1) or 1)
         if cards < 2:
             return False, None
+        if platform != "cuda":
+            maker = agents.CARD_MAKERS.get(platform, platform)
+            return False, (f"its {cards} cards are {maker}'s, and a server per card is pinned to an NVIDIA card "
+                           "(CUDA_VISIBLE_DEVICES, D190) — the agent pins no other maker's yet")
         sizes = self.build_sizes(self.models_of(host), host.builds or None)
         unknown = sorted(model for model, size in sizes.items() if not size)
         if unknown or not sizes:
             return False, f"the size of {', '.join(unknown) or 'its models'} is not known, so it cannot be told they fit one card"
-        memory = [card.get("memory_bytes") for card in cuda]
-        if cuda and all(isinstance(size, int) and size > 0 for size in memory):
+        memory = [card.get("memory_bytes") for card in own]
+        if own and all(isinstance(size, int) and size > 0 for size in memory):
             card_gb = min(memory) / 1e9
         else:
             card_gb = float(getattr(host.offer, "gpu_memory_gb", 0.0) or 0.0)

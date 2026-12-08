@@ -478,6 +478,27 @@ def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
     return f"this machine says neither its driver nor the CUDA it runs, and CUDA {least} is required"
 
 
+def _driver_refusal(offer: Offer, policy: OfferPolicy) -> Optional[str]:
+    """Why this machine's driver is below its maker's floor, in fixed words, or None (D81,
+    D3xx-amd-ollama). A driver's number is its maker's own, so each maker's cards are held to their
+    maker's floor alone: AMD's (`rocm`) to `min_rocm_driver_version`, every other offer to
+    `min_driver_version`, NVIDIA's numbering — never one maker's number against the other's. A
+    machine that does not say its driver is refused where its maker's floor is set: an unknown
+    driver is not a pass."""
+    amd = offer.accelerator == "rocm"
+    floor = policy.min_rocm_driver_version if amd else policy.min_driver_version
+    if floor is None:
+        return None
+    on = " on AMD's cards" if amd else ""
+    below = driver_below(offer.driver_version, floor)
+    if below is True:
+        return (f"driver: {offer.driver_version} below the {floor} this engine image needs{on} — the card "
+                "would sit idle while the CPU serves")
+    if below is None and offer.driver_version is None:
+        return f"driver: this machine does not say, and {floor} is required{on}"
+    return None
+
+
 def accelerator_refusal(offer: Offer, applied: Sequence[str]) -> Optional[str]:
     """Why this machine's cards are not of a platform the list applied allows (D301, D303), or
     None: another maker's card runs none of the engine's libraries, and one whose maker the
@@ -538,17 +559,9 @@ def reject_reasons(offer: Offer, policy: OfferPolicy, model_set_gb: float = 0.0)
         reasons.append(
             f"reliability: {offer.reliability:.3f} below the {policy.min_reliability:.3f} minimum"
         )
-    if policy.min_driver_version is not None:
-        below = driver_below(offer.driver_version, policy.min_driver_version)
-        if below is True:
-            reasons.append(
-                f"driver: {offer.driver_version} below the {policy.min_driver_version} this "
-                "engine image needs — the card would sit idle while the CPU serves"
-            )
-        elif below is None and offer.driver_version is None:
-            reasons.append(
-                f"driver: this machine does not say, and {policy.min_driver_version} is required"
-            )
+    refused = _driver_refusal(offer, policy)
+    if refused:
+        reasons.append(refused)
     if policy.accelerators is not None:
         refused = accelerator_refusal(offer, policy.accelerators)
         if refused:

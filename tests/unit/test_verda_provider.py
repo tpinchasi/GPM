@@ -192,9 +192,11 @@ async def test_an_offer_says_the_platform_its_cards_run_by_its_instance_types_ma
     nvidia = next(t for t in TYPES if t["instance_type"] == "1H100.80S.30V")
     other = {**nvidia, "manufacturer": "AMD"}
     unsaid = {k: v for k, v in nvidia.items() if k != "manufacturer"}
-    for row, platform in ((other, "rocm"), (unsaid, None)):
-        (offer, *_) = await provider(Api(**{"GET /v1/instance-types": [row]})).search_offers(SPOT)
-        assert offer.accelerator == platform
+    (offer, *_) = await provider(Api(**{"GET /v1/instance-types": [unsaid]})).search_offers(SPOT)
+    assert offer.accelerator is None
+    # A type of AMD's cards is not offered at all: the host's container is started with NVIDIA's
+    # runtime, which hands it no AMD card (D3xx-amd-ollama).
+    assert await provider(Api(**{"GET /v1/instance-types": [other]})).search_offers(SPOT) == []
 
 
 def test_every_type_with_cards_in_the_recorded_catalog_says_nvidia():
@@ -231,9 +233,10 @@ async def test_a_type_of_another_makers_cards_or_of_none_said_is_not_offered_to_
     for row in (other, unsaid):
         api = Api(**{"GET /v1/instance-types": [row]})
         assert await provider(api).search_offers(dataclasses.replace(SPOT, accelerators=("cuda",))) == []
-    (amd,) = await provider(Api(**{"GET /v1/instance-types": [other]})).search_offers(
-        dataclasses.replace(SPOT, accelerators=("rocm",)))
-    assert amd.accelerator == "rocm"
+    # Not even to a search for AMD's cards (D3xx-amd-ollama): the host's container is started with
+    # NVIDIA's runtime (`--gpus all`), which hands it no AMD card — it would serve from its processor.
+    assert await provider(Api(**{"GET /v1/instance-types": [other]})).search_offers(
+        dataclasses.replace(SPOT, accelerators=("rocm",))) == []
 
 
 async def test_a_search_no_cards_platform_could_pass_asks_nothing():

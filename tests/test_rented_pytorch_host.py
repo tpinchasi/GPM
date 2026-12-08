@@ -207,16 +207,21 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
         config(search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}})
     assert config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm", "cuda"]})
     # Every engine says a platform (D303), so none takes the operator's list as it is: this file
-    # once loaded, and searched for AMD's cards for an image built for NVIDIA's.
-    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the ollama engine "
-                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
-        PoolConfig.model_validate({
+    # once loaded for vLLM, and searched for AMD's cards for an image built for NVIDIA's.
+    def chat(engine, build):
+        return PoolConfig.model_validate({
             "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},
             "auth": {"app_keys": ["gpma_t"]},
-            "catalog": {"chat": {"variants": [{"tag": "chat:7b", "size_gb": 5.0}]}},
-            "hosts": [], "rented": {"provider": "fake", "engine": "ollama", "workers": 1, "offer_policy": {
+            "catalog": {"chat": {"variants": [build]}},
+            "hosts": [], "rented": {"provider": "fake", "engine": engine, "workers": 1, "offer_policy": {
                 "min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}},
         })
+
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the vllm engine "
+                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
+        chat("vllm", {"tag": "org/Chat-7B", "engine": "vllm", "size_gb": 5.0})
+    # Ollama's image has an AMD track (D3xx-amd-ollama): the same file rents its machines on AMD's cards.
+    assert chat("ollama", {"tag": "chat:7b", "size_gb": 5.0}).rented_accelerators() == ("rocm",)
 
 
 def workloads_only_drawing(*accelerators):

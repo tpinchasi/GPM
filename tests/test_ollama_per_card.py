@@ -1001,6 +1001,35 @@ async def test_the_agents_card_memory_wins_over_the_offers(ollama_fleet):
     assert asked == []
 
 
+async def test_a_machine_of_amds_cards_stays_one_server_and_its_cards_are_counted_as_amds(ollama_fleet):
+    """D3xx-amd-ollama: an Ollama machine rented on AMD's cards counts its platform's cards — never
+    NVIDIA's — and runs the one server across them: a server per card is pinned to an NVIDIA card
+    (`CUDA_VISIBLE_DEVICES`, D190), and the agent pins no AMD card yet. Said once, in the log."""
+    fleet = ollama_fleet(capabilities=[], image="latest", offer_policy={
+        "min_disk_gb": 10, "max_all_in_hourly": 2.0, "accelerators": ["rocm"]})
+    asked = agent_answering(fleet)
+    amd = [{"kind": "rocm", "memory_bytes": 192 * GIB}] * 2
+    host = rented_host(facts={"accelerators": amd, "engine": {"name": "ollama", "answers": True}})
+    host.platform = "rocm"
+    assert fleet.per_card_fits(host) == (False, "its 2 cards are AMD's, and a server per card is pinned to an NVIDIA "
+                                                "card (CUDA_VISIBLE_DEVICES, D190) — the agent pins no other maker's yet")
+    await fleet.start_per_card(host)
+    assert asked == []
+    said = [event for event in fleet.events.recent(limit=20) if event["kind"] == "engine_one_server"]
+    assert len(said) == 1 and "AMD's" in said[0]["summary"]
+
+    # Its cards are its platform's: an NVIDIA machine's processor graphics of AMD's is not a card of it,
+    # and an AMD machine's one card beside another maker's is one card.
+    nvidia = rented_host(facts={"accelerators": [{"kind": "cuda", "memory_bytes": 24 * GIB}, {"kind": "rocm"}],
+                                "engine": {"name": "ollama"}})
+    nvidia.platform = "cuda"
+    assert fleet.per_card_fits(nvidia) == (False, None), "one NVIDIA card: nothing to split"
+    one = rented_host(facts={"accelerators": [{"kind": "rocm", "memory_bytes": 192 * GIB}, {"kind": "cuda"}],
+                             "engine": {"name": "ollama"}})
+    one.platform = "rocm"
+    assert fleet.per_card_fits(one) == (False, None)
+
+
 async def test_a_router_found_not_running_has_the_engine_started_again_a_few_times(ollama_fleet):
     """Finding 1's other half: nothing started a dead router again."""
     fleet = ollama_fleet()
