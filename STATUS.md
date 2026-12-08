@@ -71,6 +71,15 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Fix: a modular pipeline's picture stops within a step when its caller goes — built against fakes**
+  (D310; gpm-agent 0.63.0; 2026-12-08; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3
+  picture's caller went 61 s into 127 s, the router freed its slot, and the GPU drew on to the end — a modular
+  pipeline's call takes no step callback, so the server checked it at no step (D239 (3) had taken that as the price).
+  The server now puts the step check on the pipeline's own scheduler's `step` for the length of one call (a pre-hook
+  on its `transformer`/`unet` where it has no scheduler), taken off however the call ends. Reviewed independently.
+  Next: a pull request at the owner's word; then the live check below ("Not yet run on real hardware"). **Open, the
+  owner's call:** the same gap in five whole pipelines on the list that take only diffusers' older `callback`, and in
+  the prior stage of three two-stage pipelines (named in the decision) — the same mechanism would close it.
 - **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
   unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
   An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
@@ -742,6 +751,12 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   the host published as `rocm-ollama`; then a chat request through the pool, and the lease ended.
   MI300X is $2.39 an hour in the recorded catalog (out of stock when recorded; MI350X, $5.49 an
   hour, is left out by the 3.0 ceiling); about 30–45 minutes: about $1.50–2 with the disk.
+- **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
+  pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
+  scheduler and a stand-in transformer (decisions, Verified facts); **the live check is pending** — not run through the
+  pool on the Mac. First run, when the pool is idle: ask the FLUX 3 build for a picture, drop the caller some seconds
+  in, and see the request recorded `cancelled` and the GPU idle within one step (a few seconds), not at the picture's
+  end; then one picture with a short `deadline_s`, answered `504 deadline`.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -929,6 +944,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **Fix: a modular pipeline's picture stops within a step when its caller goes or its deadline passes** (D310, amends D239 (3); gpm-agent 0.63.0; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3 picture's caller went 61 s into a 127 s drawing; the router freed its slot, the GPU drew on 66 s. `ModularDrawing` now takes `callback_on_step_end` and, for one call, wraps its pipeline's own scheduler's `step` with the request's check (a forward pre-hook on `transformer`/`unet` where there is no scheduler), restored in a `finally`. One request per build at a time (its worker), so the instance wrap is the request's alone. Read in diffusers 0.43.0: every listed modular pipeline steps `components.scheduler` once a step and its blocks re-raise what they catch; checked by hand on the processor with the library's own blocks and scheduler. A call that ends with no step checked is said in the log. Other paths checked: `InTurns`, `ClipInTurns` and `ClipFromPicture` already forward the callback; clips are never modular (only text-to-image has a modular list); reference pictures go through the same `ModularDrawing`. **Found in review, not fixed (scope):** five whole pipelines on the list take only diffusers' older `callback` (IF, Kandinsky 2.1 combined, PixArt α/Σ/Σ-PAG) and are checked at no step, and three two-stage pipelines' prior stages are unchecked; recorded in the decision and the spec. Reviewed independently once; its findings fixed (docs narrowed, the log line, two tests). Tests: six new (seven cases) in `tests/test_pytorch_server.py`, one over HTTP with a caller that hangs up. Not run on the Mac through the pool. |
 | 2026-12-08 | **The hub's token from a file the owner names** (D307; gpm-agent 0.61.0; branch `feat/hub-token-file`, local, not pushed). `hub_token_file`, a machine setting: an absolute path whose first line is the hub's token, read at each request to the hub's own host where the agent's environment has no `HF_TOKEN` — for an agent started with the machine, which is given only `PATH`. A missing or empty file is no token, said once by its path; one others can read is used and said once. Never in `os.environ`, a log or an answer; the tests that hold `HF_TOKEN` from engine servers now hold the file's token too. The unverified assumption about login agents and `HF_TOKEN` moved to verified facts, with how the hub's own library keeps its token file. Related tests only, at `-n 4`. |
 | 2026-12-08 | **Fixed: a container host out of service with no Docker running is said `given_back`, not `kept`** (D308, amending D306; gpm-agent 0.62.0, gpm-server 0.111.1; branch `fix/container-given-back-without-docker`, rebased onto 0d0ef8c). Counted: no socket at the agent's address only; a refused connection, a timeout or an error Docker answers stay `kept` with why. Limit named: a container outliving a daemon stopped cleanly (live-restore). Reviewed independently; related tests only; not run against a real Docker on Linux |
 | 2026-12-08 | **AMD support, stage 2 built against fakes: Ollama on AMD's cards** (D309, gpm-server 0.112.0; branch `feat/ollama-on-amd` from main at 09e554a, local, not pushed). Ollama says `cuda` and `rocm`; `[rocm]` rents AMD's cards from `ollama/ollama:<version>-rocm`, one version for both makers; the engine's order decides, so nothing that loaded before rents differently; a pinned image with a search for AMD's is refused at load; a driver floor per maker (`min_rocm_driver_version`); an AMD machine stays one server; RunPod's MI300X create tested on the recorded catalog. Ollama's tag scheme, ROCm v7 floor and `size_vram` read from Docker Hub and its source (Verified facts). Nothing rented, no provider API called. |

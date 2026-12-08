@@ -473,8 +473,16 @@ from its folder by its own class — models in the build's precision, safetensor
 only, `trust_remote_code=False`, `attn_implementation="sdpa"`; tokenizers and processors from their
 files — then moves it to the GPU whole. A request's steps, size, guidance and negative prompt go to the
 blocks by the names they take (one they do not take is refused), and what it does not say is the
-blocks' own default. Modular
-pipelines call back after no step, so a request is stopped only between pictures.
+blocks' own default. **A request is checked once a step there too** (D310): modular
+pipelines take no step callback, so for the length of one call the server puts its check on the
+pipeline's own scheduler — its `step`, which each modular pipeline on the task's list calls once a
+step, after the step's pass of the model that denoises and before the latents move — or, on a pipeline
+that holds no scheduler, before each pass of that model (`transformer`, else `unet`) by a hook. Either is
+set on that build's own component alone, which one request uses at a time (its worker), and taken off
+however the call ends — answered, stopped or failed — so nothing of a request outlives it. A call that
+ends with no step checked (a pipeline with neither, or one whose loop steps another scheduler) is said
+in the server's log. The stop is raised through the blocks as it was raised (each logs it, in its own
+words, and raises it again) and answered as any other: `504 cancelled` or `504 deadline`.
 
 **Reference pictures** (D242): the task's `images` input is one to four pictures, each base64 of at
 most 4 MB. The server reads each, one at a time, before any build is loaded for the request: its length
@@ -865,8 +873,11 @@ request
 runs to a deadline of 10 minutes, or its task's own where the task names one (a clip's, above), never
 past a `deadline_s` the request sends (a positive number of seconds, else `400`) — its wait for another
 build's load and for the worker included; a load once begun runs to its end — and is stopped
-between steps — the pipeline calls back after each — when the deadline passes or its caller has
-closed the connection (`504`). `404` for a build it does not serve, `503` for one that does not fit
+between steps — a pipeline that takes a step callback (`callback_on_step_end`) calls back after each,
+and a modular pipeline is checked at each step by its scheduler (D310, above) — when the
+deadline passes or its caller has closed the connection (`504`). A pipeline on the list that takes only
+the library's older `callback`, and the prior stage of a two-stage pipeline, are not stopped before
+they end. `404` for a build it does not serve, `503` for one that does not fit
 (`does_not_fit`) or would not load, `413` for a body over 1 MB (the connection then closed).
 
 ## 2.2 The router in front of several engines (D96)

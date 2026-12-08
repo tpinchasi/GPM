@@ -97,6 +97,7 @@ import gc
 import hashlib
 import inspect
 import io
+import itertools
 import json
 import logging
 import numbers
@@ -1690,9 +1691,72 @@ class ClipFromPicture:
         return drawing(**embeds, **{name: value for name, value in asked.items() if value is not None})
 
 
+#: The components a modular pipeline's model that denoises is held under, where it has no scheduler
+#: to check its steps at (D310).
+DENOISERS = ("transformer", "unet")
+
+
+@contextlib.contextmanager
+def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -> Iterator[None]:
+    """For one call of a modular pipeline (D310), whose blocks call back after no
+    step: `check(index, timestep)` run once a step, so what it raises stops the run there. It is put
+    on the pipeline's scheduler, whose `step` each modular pipeline on the task's list calls once a
+    step by the pipeline's own component — before the step's latents are moved, after its pass of
+    the model that denoises (twice a step for a scheduler of the second order). Where the pipeline
+    holds no scheduler, it runs before each pass of that model (a hook), its index then counting
+    passes. Either is set on this pipeline's own component alone and taken off however the call
+    ends, so nothing of the request is left on it. A call that ends with no step checked — a
+    pipeline with neither, or one whose loop steps another scheduler — is said in the log: its
+    requests are stopped only at their end. What `check` raises leaves the blocks as it was raised:
+    each logs it and raises it again."""
+    if check is None:
+        yield
+        return
+    counted = itertools.count()
+    checked = [0]
+
+    def each(timestep: Any) -> None:
+        checked[0] += 1
+        check(next(counted), timestep)
+
+    scheduler = getattr(pipeline, "scheduler", None)
+    inner = getattr(scheduler, "step", None)
+    if callable(inner) and hasattr(scheduler, "__dict__"):
+        own = vars(scheduler).get("step")
+        had = "step" in vars(scheduler)
+
+        def step(*args: Any, **kwargs: Any) -> Any:
+            each(kwargs.get("timestep", args[1] if len(args) > 1 else None))
+            return inner(*args, **kwargs)
+
+        scheduler.step = step
+        try:
+            yield
+        finally:
+            if had:
+                scheduler.step = own
+            else:
+                del scheduler.step
+    else:
+        denoiser = next((model for model in (getattr(pipeline, name, None) for name in DENOISERS)
+                         if callable(getattr(model, "register_forward_pre_hook", None))), None)
+        hook = denoiser.register_forward_pre_hook(lambda module, args: each(None)) if denoiser is not None else None
+        try:
+            yield
+        finally:
+            if hook is not None:
+                hook.remove()
+    if not checked[0]:
+        log.warning("a call of %s ended with no step its server could check: a request to it is stopped only at "
+                    "its end (D310)", type(pipeline).__name__)
+
+
 class ModularDrawing:
     """A modular pipeline built for one build (D239), called as a pipeline is: what a request asks
-    goes to the blocks by the name they take it by, and anything they do not take is refused."""
+    goes to the blocks by the name they take it by, and anything they do not take is refused. Its
+    blocks call back after no step, so `callback_on_step_end` is called — as a pipeline's is, with
+    no tensors to change — once a step by the pipeline's own scheduler, or before each pass of its
+    model that denoises where it holds none (D310)."""
 
     def __init__(self, pipeline: Any, inputs: dict[str, Any], components: Optional[dict[str, Any]] = None) -> None:
         self.pipeline = pipeline
@@ -1707,7 +1771,8 @@ class ModularDrawing:
 
     def __call__(self, prompt: str, num_inference_steps: Optional[int] = None, width: Optional[int] = None,
                  height: Optional[int] = None, guidance_scale: Optional[float] = None,
-                 negative_prompt: Optional[str] = None, generator: Any = None, image: Any = None) -> Any:
+                 negative_prompt: Optional[str] = None, generator: Any = None, image: Any = None,
+                 callback_on_step_end: Any = None) -> Any:
         asked = {"num_inference_steps": num_inference_steps, "width": width, "height": height,
                  "guidance_scale": guidance_scale, "negative_prompt": negative_prompt, "generator": generator,
                  "image": image}
@@ -1715,7 +1780,10 @@ class ModularDrawing:
         for name in given:
             if name not in self.inputs:
                 raise BadInput(f"this build takes no {'reference pictures' if name == 'image' else name}")
-        images = self.pipeline(prompt=prompt, output="images", **given)
+        check = None if callback_on_step_end is None else (
+            lambda index, timestep: callback_on_step_end(self.pipeline, index, timestep, {}))
+        with _checked_steps(self.pipeline, check):
+            images = self.pipeline(prompt=prompt, output="images", **given)
         return types.SimpleNamespace(images=list(images) if isinstance(images, (list, tuple)) else [images])
 
 
