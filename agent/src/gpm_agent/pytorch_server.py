@@ -879,6 +879,11 @@ class _Runtime:
         """A context in which nothing is recorded for gradients (D235)."""
         return self.torch.inference_mode()
 
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the device, so that a request's check after a step falls where
+        the device is, not where the host got to (D311). Nothing here: CUDA's queue of launches is
+        bounded, so the host is never far ahead of the card."""
+
     def refusal(self, entry: dict[str, Any]) -> Optional[str]:
         """Why a planned build cannot run on this device, in fixed words — None where it can."""
         return None
@@ -911,6 +916,16 @@ class MpsRuntime(_Runtime):
             self.torch.mps.set_per_process_memory_fraction(1.0)
         except Exception as exc:  # noqa: BLE001 — the server's own check still holds
             log.warning("PyTorch's memory limit could not be set: %s", exc)
+
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the GPU (D311). PyTorch's Metal backend queues a pipeline's
+        steps without waiting for them: seen live, a picture's sixteen steps were queued in a fifth of
+        a second, each checked then, and the GPU drew on for a minute and a half after its caller
+        went. Waited for, each step's check falls where the GPU is."""
+        try:
+            self.torch.mps.synchronize()
+        except Exception as exc:  # noqa: BLE001 — the check goes on where the host is
+            log.warning("the GPU's queued work could not be waited for: %s", exc)
 
     def allocated(self) -> Optional[int]:
         try:
@@ -4260,8 +4275,13 @@ class Server:
                  progress: Optional[Callable[[int, Optional[int]], None]] = None) -> Callable[..., None]:
         """What a runner calls after each step (and a clip's before each frame it encodes): it
         raises `Cancelled` where the deadline passed or the caller went, and tells `progress` the
-        step done, where it is told one."""
+        step done, where it is told one — once the device has done the work queued for it, so that
+        the step checked is the step the device is at (D311)."""
+        finish_queued = getattr(self.runtime, "finish_queued", None)
+
         def step(done: Optional[int] = None, total: Optional[int] = None) -> None:
+            if finish_queued is not None:
+                finish_queued()
             if self.clock() > deadline:
                 raise DeadlinePassed("the request's deadline passed")
             if gone():

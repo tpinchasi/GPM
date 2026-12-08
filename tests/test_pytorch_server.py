@@ -323,6 +323,48 @@ def test_a_request_stops_between_steps_when_its_caller_goes_or_its_deadline_pass
     assert made.builds["a"].busy == 0 and not made.builds["a"].worker.locked()
 
 
+def test_each_steps_check_waits_for_the_work_queued_on_the_device_first():
+    """Seen live on a Mac (D311): PyTorch's Metal backend queued a picture's sixteen steps in a fifth
+    of a second, each checked then while its caller was still there, and the GPU drew on for a minute
+    and a half after the caller went. Each check now waits for the device first, so a caller gone
+    while the device works through a step is seen at that step's end."""
+    made, _ = server()
+    runtime = made.runtime
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    said = []
+
+    def finish_queued():
+        said.append("waited")
+
+    runtime.finish_queued = finish_queued
+
+    def gone():
+        said.append("checked")
+        return len([w for w in said if w == "checked"]) > 1  # the caller goes during the second step
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", {"prompt": "x", "steps": 50}, gone)
+    assert said == ["waited", "checked", "waited", "checked"], "each check after the device caught up"
+
+
+def test_the_device_waited_for_is_the_gpu_on_a_mac_and_nothing_on_a_card():
+    from gpm_agent.pytorch_server import CudaRuntime, MpsRuntime
+
+    class Mps:
+        synchronized = 0
+
+        def synchronize(self):
+            self.synchronized += 1
+
+    torch = types.SimpleNamespace(mps=Mps())
+    MpsRuntime(torch).finish_queued()
+    assert torch.mps.synchronized == 1
+    # A failure to wait is said, never raised: the check goes on where the host is.
+    torch.mps.synchronize = lambda: (_ for _ in ()).throw(RuntimeError("no Metal"))
+    MpsRuntime(torch).finish_queued()
+    assert CudaRuntime.finish_queued is not MpsRuntime.finish_queued
+
+
 def test_one_worker_per_build():
     made, _ = server()
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
