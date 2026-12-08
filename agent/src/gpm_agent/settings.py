@@ -162,6 +162,12 @@ DEFAULT_MODELS_ROOT = "~/gpm-agent-models"
 #: agent's settings say — so an Ollama named under `engines:` that the agent does not start keeps it.
 OLLAMA_STORE = "~/.ollama/models"
 
+#: The free disk an agent keeps on each volume it writes to — where it installs engines and where
+#: its models are — when its owner says no other (`min_free_disk_gb`). An agent the pool puts on a
+#: machine it rents is given no other, so the pool sizes that machine's disk by this figure, read
+#: from this package (D313).
+DEFAULT_MIN_FREE_DISK_GB = 10.0
+
 #: The addresses such a server is started on: 127.0.0.1, as the agent passes it, or a name for it.
 _SERVER_HOSTS = ("127.0.0.1", "localhost")
 
@@ -203,7 +209,7 @@ class Settings:
     #: Plain HTTP off loopback sends the agent key in clear text. Off unless typed here.
     allow_insecure: bool = False
     #: Pulls stop before free disk falls below this. The owner's number; the pool cannot lower it.
-    min_free_disk_gb: float = 10.0
+    min_free_disk_gb: float = DEFAULT_MIN_FREE_DISK_GB
     #: The machine owner's last word on deletion. The pool cannot change it.
     allow_delete: bool = True
     #: How the engine is restarted here, as an argument list. The pool may ask for it to be

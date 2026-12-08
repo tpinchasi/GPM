@@ -425,7 +425,7 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
         seen.append(json.loads(request.read()))
         return httpx.Response(201, json=pod())
 
-    small = InstanceSpec(label="l", image="i", disk_gb=23, install_disk_gb=13.0)
+    small = InstanceSpec(label="l", image="i", disk_gb=23, outside_models_gb=13.0)
     await provider(handler).create(await an_offer(), small, None)
     assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 10), "once 13 GB beside the image"
     seen.clear()
@@ -440,6 +440,28 @@ async def test_an_environment_the_agent_installs_keeps_its_room_on_the_container
     seen.clear()
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=23), None)
     assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (20, 23), "another engine's: all of it"
+
+
+async def test_what_lies_outside_the_models_directory_is_on_the_container_disk_and_the_volume_keeps_the_rest():
+    """D313: the pool says what lies outside the models directory — an install with the
+    free disk its agent keeps beside it, an engine's own store of models. The container disk holds it
+    and the image's room; the volume the rest, whole. A text-to-image build of 6.9 GB on `pytorch`
+    asks for 41 GB, 23 of them outside: its install's 12.9 GB and the agent's 10 GB floor."""
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.read()))
+        return httpx.Response(201, json=pod())
+
+    spec = InstanceSpec(label="l", image="i", disk_gb=41, outside_models_gb=23.0)
+    await provider(handler).create(await an_offer(), spec, None)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (25, 18)
+    seen.clear()
+    # An engine that keeps its models in a store of its own (Ollama's): all of it on the container
+    # disk, where they land, and the volume at its floor.
+    await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=29,
+                                                                  outside_models_gb=29.0), None)
+    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (31, 10)
 
 
 async def test_the_volume_holds_the_weights_it_was_sized_for_with_the_container_disk_on_top():
@@ -472,7 +494,7 @@ async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
     (offer,) = await provider(handler, **settings).search_offers(
         OfferQuery(on_demand=True, interruptible=False, min_disk_gb=disk_gb))
     await provider(handler, **settings).create(
-        offer, InstanceSpec(label="l", image="i", disk_gb=disk_gb, install_disk_gb=install_gb), None)
+        offer, InstanceSpec(label="l", image="i", disk_gb=disk_gb, outside_models_gb=install_gb), None)
     (body,) = seen
     billed = body["disk"] + (body["mounts"]["persistent"]["size"] if "mounts" in body else 0)
     return billed, offer.storage_hourly / (0.10 / 720), offer
@@ -482,10 +504,12 @@ async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
     (0, 0.0, {}, 30, 30),                          # the volume's 10 GB floor, and the container's 20
     (5, 0.0, {}, 30, 30),
     (65, 0.0, {}, 85, 85),
-    (40, 13.0, {"container_disk_gb": 1}, 42, 42),  # the environment and the image's room, not the setting
-    (40, 13.0, {"container_disk_gb": 0}, 42, 42),
+    (40, 13.0, {"container_disk_gb": 1}, 42, 52),  # the environment and the image's room, not the setting
+    (40, 13.0, {"container_disk_gb": 0}, 42, 52),
     (40, 13.0, {}, 47, 60),                        # the environment only takes from the volume: above
     (40, 0.0, {"volume_path": None}, 40, 40),
+    (29, 29.0, {}, 41, 49),                        # all of it outside (D313): the volume's floor too
+    (29, 29.0, {"container_disk_gb": 1}, 41, 41),
 ])
 async def test_the_storage_priced_is_never_below_the_storage_billed(disk_gb, install_gb, settings, billed_gb,
                                                                     priced_gb):

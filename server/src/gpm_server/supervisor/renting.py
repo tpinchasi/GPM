@@ -70,7 +70,15 @@ from ..providers.base import (
     VolumeSpec,
     redacted,
 )
-from ..sizing import PYTORCH_ENVIRONMENT_GB, Needs, clip_memory_gb, needs_for, pytorch_needs_for
+from ..sizing import (
+    Needs,
+    agent_floor_gb,
+    agent_install_gb,
+    clip_memory_gb,
+    needs_for,
+    placed_on_disk,
+    pytorch_needs_for,
+)
 from ..stats import MEASURED_ROWS
 from ..strategies import (
     Demand,
@@ -231,6 +239,13 @@ class RentedHost:
     #: card were sized — a release never changes the builds of a machine already paid for.
     platform: str = ""
     agent_detail: Optional[str] = None
+    #: Why its preparation over its engine's own API failed, in the engine's words: what its release
+    #: is counted by, beside other machines of its demand (D313). Never a download found
+    #: too slow (`found_too_slow`): that is the machine's own link, and it is avoided instead.
+    failed_preparing: Optional[str] = None
+    found_too_slow: bool = False
+    #: Its failure counted for its demand already: a release reached twice counts once.
+    failure_counted: bool = False
 
     @property
     def connection_name(self) -> str:
@@ -330,6 +345,108 @@ class RentedHost:
         self.lease_id = lease_id
         self.accrued, self.accrued_at = 0.0, now
         self.charges_base = self.reported_spend_total
+
+
+#: Each word of a reason holding a digit — a figure, a size, a version, an id, a path with a port in
+#: it — with the unit after it, which differ from machine to machine for the same failure
+#: (D313): *21.4 GB* on one, *980.0 MB* on the next.
+_MACHINE_DETAIL = re.compile(r"[\w.:/-]*\d[\w.:/-]*(?:\s+(?:[kmgtp]i?b|b|bytes?)(?:/s)?(?!\w))?")
+#: Where an agent's words were cut, their start dropped (`agents.printable`).
+_CUT = "…"
+#: The fewest words after a cut that two reasons must share to be one.
+_LEAST_AFTER_CUT = 6
+
+
+def failure_kind(words: str, own: Sequence[Optional[str]] = ()) -> str:
+    """What a machine's failure says, with what is that machine's own taken out (D313):
+    its own names (`own`: its host, instance, machine and offer ids, which need hold no digit) and
+    every word holding a digit, with its unit — so *21.4 GB free* on one and *21.3 GB free* on the
+    next, another host id, another card, read the same — in lower case, its spacing made one.
+    Where the words were cut (`…`, an agent's long words kept by their end), the word the cut fell
+    in is dropped: where it falls moves with the figures before it (`same_failure`)."""
+    said = words.lower()
+    for name in own:
+        if name:
+            said = said.replace(name.lower(), "#")
+    head, cut, tail = said.partition(_CUT)
+    head = " ".join(_MACHINE_DETAIL.sub("#", head).split())
+    if not cut:
+        return head
+    return f"{head} {_CUT} {' '.join(_MACHINE_DETAIL.sub('#', tail).split()[1:])}".strip()
+
+
+def same_failure(one: str, other: str) -> bool:
+    """Whether two failures' kinds (`failure_kind`) are one reason. Equal; or, where the words were
+    cut — and the cut falls a word earlier or later as the figures before it are longer or shorter
+    — the same before the cut and the same in the words after it they both hold, six at least."""
+    if one == other:
+        return True
+
+    def parts(kind: str) -> tuple[list[str], Optional[list[str]]]:
+        head, cut, tail = kind.partition(_CUT)
+        return head.split(), (tail.split() if cut else None)
+
+    (one_head, one_tail), (other_head, other_tail) = parts(one), parts(other)
+    if one_tail is None and other_tail is None:
+        return False
+    if one_tail is not None and other_tail is not None:
+        short, long_ = sorted((one_tail, other_tail), key=len)
+        return (one_head == other_head and len(short) >= _LEAST_AFTER_CUT
+                and long_[len(long_) - len(short):] == short)
+    (head, tail), whole = ((one_head, one_tail), other_head) if one_tail is not None else \
+        ((other_head, other_tail), one_head)
+    return (len(tail) >= _LEAST_AFTER_CUT and len(whole) >= len(head) + len(tail)
+            and whole[:len(head)] == head and whole[len(whole) - len(tail):] == tail)
+
+
+@dataclasses.dataclass
+class StoppedRenting:
+    """A demand that rents no more machines (D313): the same preparation failure came
+    back on machine after machine rented for it, and would on the next. Held until the operator acts
+    — its lease extended, or the configuration applied — which the situation it was found in is
+    kept to tell; a workload made again, or another lease opened, is another demand."""
+
+    lease_id: str
+    workload: Optional[str]
+    #: The models its machines hold: a workload's group (D118), or what the shared lease's machines
+    #: are bought for where it has no model profile (D94). None for a profile's.
+    group: Optional[tuple[str, ...]]
+    #: The shared lease's model profile its machines were bought as (D111), or None.
+    profile: Optional[str]
+    #: The last failure, in the machine's own words, and how many in a row said the same.
+    words: str
+    failures: int
+    since: float
+    #: The situation it was found in: the lease's dollars and hours, and the configuration.
+    max_spend: float
+    max_hours: float
+    config: Any = dataclasses.field(default=None, repr=False, compare=False)
+
+    @property
+    def who(self) -> str:
+        if self.workload is not None:
+            return f"workload {self.workload}" + (f" ({', '.join(self.group)})" if self.group else "")
+        if self.profile:
+            return f"profile {self.profile}"
+        return "the shared pool's machines" + (f" for {', '.join(self.group)}" if self.group else "")
+
+    @property
+    def resumes_when(self) -> str:
+        if self.workload is not None:
+            return "the workload is extended or made again, or the pool's configuration is applied"
+        return "its lease is extended or another is opened, or the pool's configuration is applied"
+
+    @property
+    def refusal(self) -> str:
+        return (f"renting stopped for {self.who}: {self.failures} machines in a row failed their preparation "
+                f"the same way, the last saying: {self.words} — another would fail so too, and nothing is rented "
+                f"for it until {self.resumes_when}")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"lease_id": self.lease_id, "workload": self.workload,
+                "group": list(self.group) if self.group else None, "profile": self.profile,
+                "failures": self.failures, "words": self.words, "since": self.since,
+                "resumes_when": self.resumes_when, "said": self.refusal}
 
 
 @dataclasses.dataclass
@@ -707,6 +824,12 @@ class Fleet:
         #: accelerator platform left to search for (D303) — for the same reason, by the machine
         #: asked for: (workload, its group) or (None, the shared lease's profile).
         self._said_unsized: dict[tuple, str] = {}
+        #: Preparation failures in a row, by the demand a machine was rented for — (its lease, its
+        #: workload, its group or profile) — as the kind they said, how many, and when the last was
+        #: counted (D313).
+        self._failing: dict[tuple, tuple[str, int, float]] = {}
+        #: The demands that rent no more, the same failure having come back machine after machine.
+        self.renting_stopped: dict[tuple, StoppedRenting] = {}
         #: What the provider was last asked to filter (D123), in words, for what a search says.
         self.last_query_filters: list[str] = []
         #: Why the last attempt to rent rented nothing — for whoever asked, in their words.
@@ -1309,6 +1432,18 @@ class Fleet:
         name = weights_directory(container.weights.hub, container.weights.include)
         return f"{hostagent.MODELS_DIR}/{name}"
 
+    def _outside_models_gb(self, policy: OfferPolicy, models: Sequence[str], builds: Optional[dict[str, str]],
+                           cards_per_copy: int) -> float:
+        """Of the disk a machine is rented with (`policy.min_disk_gb`), what lies outside the pool's
+        models directory (D313): what its builds' needs put there — or, for an engine that
+        keeps its models in a store of its own, the whole disk, an operator's larger one included,
+        since nothing lands in the models directory."""
+        needs = self.needs_of(models, builds, cards_per_copy)
+        engine = self._engine_named(self.engine_name_for(builds))
+        if self.weights_in_models_dir(engine, builds):
+            return needs.outside_models_gb
+        return max(float(policy.min_disk_gb), needs.outside_models_gb)
+
     def weights_through_agent(self, host: RentedHost) -> bool:
         """Whether this host's build waits for weights its agent fetches (D208): a rented container
         host whose build names them. Such a host gets the agent before its server can answer."""
@@ -1750,14 +1885,36 @@ class Fleet:
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1
     ) -> Needs:
         """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
-        builds of an engine whose server runs on one card, by that engine's own fit check (D301)."""
+        builds of an engine whose server runs on one card, by that engine's own fit check (D301) —
+        its disk sized for each volume what it holds lands on (D313)."""
         engine = self._engine_named(self.engine_name_for(builds))
         if getattr(engine, "runs_on_one_card", False):
             chosen = self._chosen_variants(models, builds)
             in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
-            return pytorch_needs_for(self.build_sizes(models, builds), self._figures_by_commit(engine.name, chosen),
-                                     in_turns)
-        return needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
+            needs = pytorch_needs_for(self.build_sizes(models, builds), self._figures_by_commit(engine.name, chosen),
+                                      in_turns)
+        else:
+            needs = needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
+        return placed_on_disk(
+            needs,
+            # What its agent asks free to install the engine, by its own installer's figure, where it
+            # installs one on the machine (S15, D300); the free disk it keeps on each volume.
+            install_gb=(agent_install_gb(engine.name, RENTED_PLATFORM)
+                        if getattr(engine, "installed_by_agent", False) else None),
+            floor_gb=agent_floor_gb(),
+            weights_in_models_dir=self.weights_in_models_dir(engine, builds),
+        )
+
+    def weights_in_models_dir(self, engine: Any, builds: Optional[Mapping[str, str]] = None) -> bool:
+        """Whether a rented machine's agent fetches its builds into the pool's models directory
+        (`hostagent.MODELS_DIR`) — for an engine that loads by restart (D97), one whose builds go on
+        the disk the machine was sized for (D301), and a container build whose weights the agent
+        fetches (D208) — rather than leaving them to the engine's own store elsewhere on the machine
+        (Ollama's, ONNX's). Where they land is where the disk is sized for them (D313), and
+        a provider that splits a machine's disk keeps the models directory on its kept volume."""
+        return bool(engine.loads_by_restart or getattr(engine, "fetches_into_models_dir", False)
+                    or (engine.name == "container" and self.rented_weights_dir(dict(builds) if builds else None)
+                        is not None))
 
     def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                         cards_per_copy: int = 1) -> Optional[str]:
@@ -1947,7 +2104,9 @@ class Fleet:
         # other profiles' rentals with it — never having a host, it would have the fewest for ever.
         # Requests waiting for it alone still choose it, and the refusal says why. Likewise one no
         # accelerator platform is left to search for (D303): it rents nothing either.
-        names = not_coming([name for name in every if not self._profile_rents_nothing(name, profiles[name])]
+        # So is one whose renting stopped (D313): its machines fail the same way.
+        names = not_coming([name for name in every if not self._profile_rents_nothing(name, profiles[name])
+                            and not self._profile_stopped(name, lease_id)]
                            or every)
         held = [name for name in self._holds(lease_id, profiles) if name in names] if holds else []
         serving: dict[str, int] = {}
@@ -1980,6 +2139,19 @@ class Fleet:
         if not getattr(self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False):
             return False
         return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name)) is not None
+
+    def _profile_stopped(self, name: str, lease_id: Optional[str]) -> bool:
+        """Has renting stopped for machines of this profile on this lease — on any open one, without
+        a lease (D313)?"""
+        return any(demand[1] is None and demand[2] == name and (lease_id is None or demand[0] == lease_id)
+                   and self.stop_in_force(demand) is not None for demand in list(self.renting_stopped))
+
+    def _models_stopped(self, models: Sequence[str]) -> bool:
+        """Has renting stopped, on any open lease, for the shared lease's machines bought for these
+        models (D313)?"""
+        key = group_key(models)
+        return any(demand[1] is None and demand[2] == key and self.stop_in_force(demand) is not None
+                   for demand in list(self.renting_stopped))
 
     def _profile_rents_nothing(self, name: str, builds: Mapping[str, str]) -> bool:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
@@ -2049,6 +2221,8 @@ class Fleet:
         candidates = self.rented_models
         if not self.one_model_per_host or not candidates:
             return tuple(candidates)
+        # Passed over while another can be rented: one whose renting stopped (D313).
+        candidates = [name for name in candidates if not self._models_stopped((name,))] or candidates
 
         serving: dict[str, int] = {name: 0 for name in candidates}
         for host in self.hosts_of(None):
@@ -2371,7 +2545,8 @@ class Fleet:
                 engine=self.engine_of(host).name,
                 # Where the agent fetches to, for an engine that does not fetch for itself —
                 # the same directory its start command reads (D97) — or one whose builds go on the
-                # disk the machine was sized for, not its agent's own default (D301).
+                # disk the machine was sized for, not its agent's own default (D301) — as
+                # `weights_in_models_dir` says, which sizes that disk (D313).
                 models_path=hostagent.MODELS_DIR if (self.engine_of(host).loads_by_restart or in_place
                                                      or getattr(self.engine_of(host), "fetches_into_models_dir", False))
                 else None,
@@ -2749,19 +2924,28 @@ class Fleet:
         # Nor is one no accelerator platform is left to search for (D303).
         no_platform = (self.no_platform_refusal(self.models_for_new_host(), self.builds_for_new_host())
                        if decision.rent and refusal is None and unsized is None else None)
+        # Nor one whose renting stopped, the same failure having come back (D313).
+        stop = (self.stop_in_force(self.shared_stop_key(lease.lease_id, self.profile_for_new_host(lease.lease_id),
+                                                        self.models_for_new_host()))
+                if lease is not None and decision.rent and refusal is None and unsized is None
+                and no_platform is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
-            "would_rent": bool(decision.rent and refusal is None and unsized is None and no_platform is None),
+            "would_rent": bool(decision.rent and refusal is None and unsized is None and no_platform is None
+                               and stop is None),
             "reasons": decision.reasons,
         }
+        if stop is not None:
+            step["renting_stopped"] = stop.refusal
         if refusal:
             step["refused_by_caps"] = refusal
         if unsized:
             step["cannot_size"] = unsized
         if no_platform:
             step["no_platform"] = no_platform
-        if decision.rent and refusal is None and unsized is None and no_platform is None and lease is not None:
+        if (decision.rent and refusal is None and unsized is None and no_platform is None and stop is None
+                and lease is not None):
             policy = self.next_host_policy()
             # The cards' platform the search is for (D303): every offer of another, or that does
             # not say, is among the rejected below, in the same words a rental refuses it with.
@@ -3137,6 +3321,134 @@ class Fleet:
             return policy
         return policy.model_copy(update={"avoid_machines": sorted(set(policy.avoid_machines) | set(skipped))})
 
+    # --- the same failure on machine after machine (D313) ---
+
+    #: How many machines in a row, rented for one demand, may fail their preparation the same way
+    #: before it rents no more until the operator acts. One failure may be the machine's — D304
+    #: releases it and the next is rented, the right answer to a bad machine. A second machine saying
+    #: the same, its own figures aside, says the cause is not in either: the disk asked for, the image,
+    #: a build its engine refuses. A third would only pay again for the same words.
+    SAME_FAILURE_STOPS_AFTER = 2
+
+    @staticmethod
+    def demand_of(host: RentedHost) -> tuple:
+        """The demand a machine was rented for: its lease, and its workload's group (D118) — or, on
+        the shared lease, the model profile it was bought as (D111), else the models it was bought
+        for (D94). What a stop is held for."""
+        if host.workload is None and host.profile is not None:
+            return (host.lease_id, None, host.profile)
+        return (host.lease_id, host.workload, group_key(host.models))
+
+    def shared_stop_key(self, lease_id: str, profile: Optional[str], models: Sequence[str]) -> tuple:
+        """The demand of the shared lease's next machine: its profile's, else its models'."""
+        return (lease_id, None, profile if profile is not None else group_key(models))
+
+    def preparation_failed(self, host: RentedHost, words: str) -> None:
+        """A machine released, never having served, for a failure its agent or engine said in its own
+        words (D313). Counted for the demand it was rented for while each says the same
+        kind (`failure_kind`); at `SAME_FAILURE_STOPS_AFTER`, that demand rents no more, said once —
+        in the status, its workload's view and one event (`renting_stopped`) — until the operator
+        acts. A stop across machines, not an avoidance of one: no machine is avoided for it (D304).
+
+        In a row means one after another: a machine rented before the last one counted failed —
+        rented beside it — is not counted again for the same reason, so two that meet one passing
+        fault at once (a hub refusing both for a minute) count once. A machine that served once is
+        not counted, nor one counted already."""
+        self._forget_closed()
+        if host.failure_counted or host.ready_at is not None:
+            return
+        host.failure_counted = True
+        demand = self.demand_of(host)
+        kind = failure_kind(words, (host.host_id, getattr(host.instance, "instance_id", None),
+                                    host.offer.machine_id, host.offer.offer_id))
+        said, count, last = self._failing.get(demand, ("", 0, 0.0))
+        if said and same_failure(kind, said):
+            if host.created_at < last:
+                return  # rented beside the one counted: the same moment's failure
+            count += 1
+        else:
+            count = 1
+        self._failing[demand] = (kind, count, time.time())
+        if count < self.SAME_FAILURE_STOPS_AFTER or demand in self.renting_stopped:
+            return
+        lease = self.leases.get(host.lease_id)
+        if lease is None or not lease.is_open:
+            return  # nothing more is rented under it in any case
+        shown = words if len(words) <= 500 else words[:500] + _CUT
+        stop = StoppedRenting(
+            lease_id=lease.lease_id, workload=host.workload,
+            group=demand[2] if isinstance(demand[2], tuple) else None,
+            profile=host.profile if host.workload is None else None,
+            words=shown, failures=count, since=time.time(),
+            max_spend=lease.max_spend, max_hours=lease.max_hours, config=self.config,
+        )
+        self.renting_stopped[demand] = stop
+        self.events.record(
+            "renting_stopped", stop.refusal,
+            numbers={"workload": stop.workload, "group": list(stop.group) if stop.group else None,
+                     "profile": stop.profile, "failures": count, "words": shown, "kind": kind},
+            host_id=host.host_id, lease_id=lease.lease_id,
+        )
+
+    def _forget_closed(self) -> None:
+        """Drop what is counted, and the stops held, for leases no longer open: nothing more is
+        rented under them, and a pool that runs for months keeps none of them."""
+        for table in (self._failing, self.renting_stopped):
+            for demand in list(table):
+                lease = self.leases.get(demand[0])
+                if lease is None or not lease.is_open:
+                    del table[demand]
+
+    def preparation_succeeded(self, host: RentedHost) -> None:
+        """A machine of this demand became ready: whatever failed before is no longer in a row."""
+        self._failing.pop(self.demand_of(host), None)
+
+    def _operator_acted(self, stop: StoppedRenting, lease: Optional[Lease]) -> Optional[str]:
+        """What the operator has done since renting stopped that may change its outcome, or None:
+        the configuration applied, or its lease's dollars or hours raised."""
+        if self.config is not stop.config:
+            return "the pool's configuration was applied"
+        if lease is not None and (lease.max_spend > stop.max_spend or lease.max_hours > stop.max_hours):
+            return "the workload was extended" if stop.workload is not None else "its lease was extended"
+        return None
+
+    def stop_in_force(self, demand: tuple) -> Optional[StoppedRenting]:
+        """The stop held for this demand, while its lease is open and the operator has not acted."""
+        stop = self.renting_stopped.get(demand)
+        if stop is None:
+            return None
+        lease = self.leases.get(stop.lease_id)
+        if lease is None or not lease.is_open or self._operator_acted(stop, lease) is not None:
+            return None
+        return stop
+
+    def renting_stopped_for(self, demand: tuple) -> Optional[str]:
+        """Why nothing is rented for this demand, where its renting stopped and still holds — or None,
+        lifting a stop the operator has acted on since, said once (`renting_resumed`)."""
+        stop = self.renting_stopped.get(demand)
+        if stop is None:
+            return None
+        if self.stop_in_force(demand) is not None:
+            return stop.refusal
+        del self.renting_stopped[demand]
+        self._failing.pop(demand, None)
+        lease = self.leases.get(stop.lease_id)
+        acted = self._operator_acted(stop, lease) if lease is not None and lease.is_open else None
+        if acted is not None:
+            self.events.record(
+                "renting_resumed", f"renting again for {stop.who}: {acted} since it stopped ({stop.words})",
+                numbers={"workload": stop.workload, "group": list(stop.group) if stop.group else None,
+                         "profile": stop.profile, "acted": acted},
+                lease_id=stop.lease_id,
+            )
+        return None
+
+    def stops_of(self, lease_id: Optional[str] = None, workload: Any = ...) -> list[dict[str, Any]]:
+        """The stops in force, for the status and a workload's view: of one lease, or one workload."""
+        return [stop.as_dict() for demand, stop in self.renting_stopped.items()
+                if (lease_id is None or stop.lease_id == lease_id)
+                and (workload is ... or stop.workload == workload) and self.stop_in_force(demand) is not None]
+
     async def _pull_with_retries(self, host: RentedHost, engine, client, tag: str):
         """One model's download, tried again when the failure is the kind that passes.
 
@@ -3191,6 +3503,7 @@ class Fleet:
                 result = await self._pull(engine, client, tag, progress)
             except PullTooSlow as slow:
                 # Not retried: the same link on the same machine will be just as slow.
+                host.found_too_slow = True
                 self.events.record(
                     "host_too_slow", f"{host.host_id}: {slow}",
                     numbers={"tag": tag, "floor_mbps": self.rented.teardown.min_pull_mbps,
@@ -3326,7 +3639,7 @@ class Fleet:
                 # than at the preparing limit as "not ready".
                 self.events.record("prepare_failed", f"{host.host_id}: {words}",
                                    host_id=host.host_id, lease_id=host.lease_id)
-                await self.destroy(host, words)
+                await self.destroy(host, words, failed_preparing=words)
                 return False
         specs = self.config.trained_build_specs(tags)
         if specs:
@@ -3620,6 +3933,10 @@ class Fleet:
             if result is None:
                 return False  # the host was released while its download was being retried
             if not result.ok:
+                if not result.retryable and not host.found_too_slow:
+                    # The engine's word that the build cannot be had here — not a link cut, nor one
+                    # too slow, which are this machine's — counted for its demand (D313).
+                    host.failed_preparing = f"pulling {tag} failed: {result.detail}"
                 self.events.record(
                     "prepare_failed",
                     f"{host.host_id}: pulling {tag} failed: {result.detail}",
@@ -3642,6 +3959,7 @@ class Fleet:
         try:
             await engine.load_and_pin(client, tags)
         except Exception as exc:  # noqa: BLE001 - the engine says why, and the host does not join
+            host.failed_preparing = f"the model set would not stay resident together: {exc}"
             self.events.record(
                 "prepare_failed",
                 f"{host.host_id}: the model set would not stay resident together: {exc}",
@@ -5229,6 +5547,15 @@ class Fleet:
                                    lease_id=lease.lease_id)
             return None
         self._said_unsized.pop(subject, None)
+        stopped = self.renting_stopped_for(
+            (lease.lease_id, workload, chosen_group.key) if chosen_group is not None
+            else self.shared_stop_key(lease.lease_id, profile, for_this_host))
+        if stopped is not None:
+            # Stay paused, before any market is asked (D313): machine after machine failed
+            # the same way, and another would. Said once, when it stopped.
+            self.last_refusal = stopped
+            reasons.append(stopped)
+            return None
         policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
         if spec is not None:
             policy = policy.model_copy(
@@ -5455,10 +5782,10 @@ class Fleet:
                 # where the provider places by them: the offer said them on that word.
                 min_cuda_version=policy.min_cuda_version,
                 min_ram_gb=policy.min_ram_gb,
-                # The agent's PyTorch environment, installed outside the models directory: counted
-                # on the disk by `pytorch_needs_for`, and kept on a split disk's container part (D300).
-                install_disk_gb=(PYTORCH_ENVIRONMENT_GB if getattr(
-                    self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False) else 0.0),
+                # What lies outside the models directory — the engine its agent installs and the free
+                # disk it keeps there, or an engine's own store of models — kept on a split disk's
+                # part beside its volume (D300, D313).
+                outside_models_gb=self._outside_models_gb(policy, for_this_host, builds, cards_per_copy),
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).
@@ -6293,7 +6620,10 @@ class Fleet:
             lease_id=host.lease_id,
         )
 
-    async def destroy(self, host: RentedHost, reason: str) -> None:
+    async def destroy(self, host: RentedHost, reason: str, failed_preparing: Optional[str] = None) -> None:
+        """Release the machine, once its provider no longer lists it. `failed_preparing`: it never
+        served, released for a failure its agent or engine said in these words — counted for the
+        demand it was rented for once it is gone (`preparation_failed`, D313)."""
         self.record_download(host, "when it was released")  # whatever it was released for
         if host.copy_task is not None and not host.copy_task.done():
             host.copy_task.cancel()  # a copy to a host that is going is work for nobody
@@ -6310,6 +6640,8 @@ class Fleet:
                 host_id=host.host_id,
                 lease_id=host.lease_id,
             )
+            if failed_preparing:
+                self.preparation_failed(host, failed_preparing)
             self._end_prepare_lease(host, reason)
 
     def _end_prepare_lease(self, host: RentedHost, why: str) -> None:

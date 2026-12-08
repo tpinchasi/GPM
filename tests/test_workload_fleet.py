@@ -13,7 +13,7 @@ from gpm_server.db import Database, RequestLog, RequestRecord
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, default_offer
 from gpm_server.strategies import Load
-from gpm_server.supervisor.renting import Fleet
+from gpm_server.supervisor.renting import Fleet, failure_kind, same_failure
 from gpm_server.workload_store import Workload, WorkloadStore
 
 MODEL, BIG = "m1", "big"
@@ -319,3 +319,120 @@ def test_a_workloads_name_never_looks_like_a_host_id():
     from gpm_server.workloads import valid_name
 
     assert not valid_name("rented-a1b2c3") and valid_name("rentals")
+
+
+# --- machine after machine failing the same way (D313) ---
+
+
+def no_space(host, written):
+    """A machine's failure to fetch the workload's build, in its engine's words, its own figures in it."""
+    return (f"could not serve the model set — big:q4 on {host.host_id}: no space left on device (wrote "
+            f"{written} GB of 20.3 GB to /var/lib/engine)")
+
+
+def no_room(free_bytes):
+    """An agent's refusal to install ONNX Runtime on a volume too small, as the pool keeps it: its
+    words cut to their last 300 characters (`agents.printable`)."""
+    from gpm_agent.installs import size_words
+    from gpm_server.supervisor.agents import printable
+
+    said = (f"onnx 1.32.0 is not installed: it needs about {size_words(6_346_307_044)} on the engines' volume "
+            f"(its locked set's wheels, {size_words(1_586_576_761)}, held while they install, and the environment "
+            f"they make: up to 4 times that), which has {size_words(free_bytes)} free, and that would leave less "
+            f"than the 10.0 GB this machine's owner keeps free (min_free_disk_gb)")
+    return f"its agent could not install onnx: {printable(said)}"
+
+
+def test_two_machines_failing_for_the_same_reason_say_the_same_kind_whatever_their_figures():
+    first = "pytorch 2.15.0.3 is not installed: it needs about 12.9 GB on the engines' volume, which has 21.4 GB free"
+    second = "pytorch 2.15.0.3 is not installed: it needs about 12.9 GB on the engines'  volume, which has 21.3 GB free"
+    assert failure_kind(first) == failure_kind(second)
+    assert failure_kind(first) == failure_kind(first.replace("21.4 GB", "980 MB")), "a figure's unit is its own"
+    assert failure_kind("model abcdef failed on pod-xyzzy", ("pod-xyzzy",)) == \
+        failure_kind("model abcdef failed on pod-plugh", ("pod-plugh",)), "its own names, digits or none"
+    assert not same_failure(failure_kind(first), failure_kind("pulling big:q4 failed: the registry has no such tag"))
+
+
+def test_words_cut_where_their_figures_move_the_cut_are_still_one_reason():
+    """An agent's long words are kept by their end, and the cut falls a character or a word earlier
+    or later as the figures before it are longer or shorter (found in review)."""
+    said = [no_room(free) for free in (9_800_000_000, 12_100_000_000, 980_000_000, 21_400_000_000)]
+    assert all("…" in words for words in said) and len({words.index("…") for words in said}) == 1
+    kinds = [failure_kind(words) for words in said]
+    assert all(same_failure(one, other) for one in kinds for other in kinds)
+    other = failure_kind("its agent could not install onnx: " + "…" + said[0].split("…")[1].replace("keeps free",
+                                                                                                    "may not use"))
+    assert not same_failure(kinds[0], other), "the words after the cut are compared"
+    whole = failure_kind(said[0].replace("…", "onnx 1.32.0 is not installed: it needs about 6.3 GB on the engines' "))
+    assert same_failure(kinds[0], whole), "cut on one machine, whole on the other"
+
+
+async def test_a_workloads_machines_failing_the_same_way_stop_its_renting_until_it_is_extended(db):
+    """Two machines rented for one workload's group, one after the other, released for the same
+    reason in their engine's words: its renting stops — said once, in its view's stops — and rents
+    nothing more on pass after pass, until its lease is extended; then it rents again."""
+    fleet = make_fleet(db, FakeProvider(offers=offers()))
+    workload, lease = open_workload(fleet, hosts_at_start=1)
+    await run(fleet, [workload])
+    (first,) = mine(fleet, "research")
+    await fleet.destroy(first, no_space(first, "11.8"), failed_preparing=no_space(first, "11.8"))
+    assert fleet.stops_of(lease.lease_id, "research") == [], "one machine's failure may be the machine's"
+    await run(fleet, [workload])
+    (second,) = mine(fleet, "research")
+    await fleet.destroy(second, no_space(second, "12.1"), failed_preparing=no_space(second, "12.1"))
+    (stop,) = fleet.stops_of(lease.lease_id, "research")
+    assert (stop["workload"], stop["group"], stop["failures"]) == ("research", [BIG], 2)
+    assert stop["words"] == no_space(second, "12.1")
+    assert stop["resumes_when"] == "the workload is extended or made again, or the pool's configuration is applied"
+    assert fleet.stops_of(lease.lease_id, None) == [], "the shared workload's renting is not stopped"
+
+    await run(fleet, [workload], passes=3)
+    assert mine(fleet, "research") == [] and fleet.provider.calls.count("create") == 2, "nothing more rented"
+    (said,) = fleet.events.recent(50, kind="renting_stopped")
+    assert said["summary"].startswith("renting stopped for workload research (big): 2 machines in a row failed")
+
+    fleet.leases.tighten(lease.lease_id, max_hours=8.0, loosen=True)
+    await run(fleet, [workload])
+    assert len(mine(fleet, "research")) == 1, "extended: it rents again"
+    (resumed,) = fleet.events.recent(50, kind="renting_resumed")
+    assert resumed["summary"].startswith("renting again for workload research (big): the workload was extended")
+    assert fleet.stops_of(lease.lease_id, "research") == []
+
+
+async def test_machines_rented_together_that_fail_alike_count_once(db):
+    """Two machines rented at once that meet one passing fault — a hub refusing both for a minute —
+    count as one; a machine rented after them, failing the same way, is the second in a row."""
+    fleet = make_fleet(db, FakeProvider(offers=offers()))
+    workload, lease = open_workload(fleet, hosts_at_start=2)
+    await run(fleet, [workload])
+    first, second = mine(fleet, "research")
+    for host in (first, second):
+        await fleet.destroy(host, "x", failed_preparing=f"could not serve the model set — big:q4: 429 from {host.host_id}")
+        await fleet.destroy(host, "x", failed_preparing=f"could not serve the model set — big:q4: 429 from {host.host_id}")
+    assert fleet.stops_of(lease.lease_id, "research") == [], "rented together, and each counted once"
+    await run(fleet, [workload])
+    third, _ = mine(fleet, "research")
+    await fleet.destroy(third, "x", failed_preparing=f"could not serve the model set — big:q4: 429 from {third.host_id}")
+    assert [s["failures"] for s in fleet.stops_of(lease.lease_id, "research")] == [2]
+
+
+async def test_two_different_failures_or_one_after_a_machine_that_served_stop_nothing(db):
+    fleet = make_fleet(db, FakeProvider(offers=offers()))
+    workload, lease = open_workload(fleet, hosts_at_start=2)
+    await run(fleet, [workload])
+    first, second = mine(fleet, "research")
+    await fleet.destroy(first, "x", failed_preparing=no_space(first, "11.8"))
+    await fleet.destroy(second, "y", failed_preparing="pulling big:q4 failed: the registry has no such tag")
+    await run(fleet, [workload])
+    third, fourth = mine(fleet, "research")
+    fleet.preparation_succeeded(third)  # a machine of the group became ready
+    await fleet.destroy(fourth, "z", failed_preparing="pulling big:q4 failed: the registry has no such tag")
+    assert fleet.stops_of(lease.lease_id, "research") == []
+    # Released for anything not said by the machine — too slow, never started, idle — counts nothing;
+    # nor does a machine that served.
+    await run(fleet, [workload])
+    fifth = next(h for h in mine(fleet, "research") if h is not third)
+    third.ready_at = 1.0
+    await fleet.destroy(third, "z", failed_preparing="pulling big:q4 failed: the registry has no such tag")
+    await fleet.destroy(fifth, "idle")
+    assert fleet.stops_of(lease.lease_id, "research") == [] and not fleet.events.recent(50, kind="renting_stopped")

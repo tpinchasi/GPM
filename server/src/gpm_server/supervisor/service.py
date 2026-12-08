@@ -1854,8 +1854,9 @@ class Supervisor:
             short = self.fleet.image_falls_short(host)
             if short is not None:
                 # Chosen because it claimed to carry what this host's builds need, and its agent
-                # found otherwise (D146): it would start and refuse every request of that kind.
-                await self.fleet.destroy(host, short)
+                # found otherwise (D146): it would start and refuse every request of that kind. The
+                # image's fault, not the machine's: the next would say the same (D313).
+                await self.fleet.destroy(host, short, failed_preparing=short)
                 continue
 
             health = await self.engine_for(host).health(client)
@@ -1926,6 +1927,8 @@ class Supervisor:
             if required <= resident:
                 if host.state != "ready":
                     host.ready_at = time.time()
+                    # Its demand's machines are no longer failing in a row (D313).
+                    self.fleet.preparation_succeeded(host)
                     self.fleet.image_tracker.outcome(host.image, served=True)  # a release on trial is proven (D177)
                     if not host.ready_recorded:
                         # Once per rental: its time to ready, for the machine history (D69) the plan's
@@ -1967,9 +1970,9 @@ class Supervisor:
             if self.fleet.agent_never_coming(host):
                 # Nothing else can prepare it, so it is given up now, saying why — not left to the
                 # start limit, which would blame the machine ("never started") and avoid it (D208).
-                await self.fleet.destroy(
-                    host, f"no agent could be installed ({host.agent_detail or 'agents are off for rented hosts'}), "
-                          "and only an agent can prepare this host")
+                said = (f"no agent could be installed ({host.agent_detail or 'agents are off for rented hosts'}), "
+                        "and only an agent can prepare this host")
+                await self.fleet.destroy(host, said, failed_preparing=said)
                 return
             now = time.time()
             if host.agent_tried_at is not None and now - host.agent_tried_at < self.AGENT_SPACING_S:
@@ -2011,7 +2014,9 @@ class Supervisor:
                 if errors:
                     # The reason the machine gave, not a summary of it: "could not hold the
                     # model set" told the operator nothing about a process that had died.
-                    await self.fleet.destroy(host, f"could not serve the model set — {'; '.join(errors)[:400]}")
+                    said = f"could not serve the model set — {'; '.join(errors)}"
+                    await self.fleet.destroy(host, said[:len("could not serve the model set — ") + 400],
+                                             failed_preparing=said)
                 return  # still coming; the next pass asks again
             if through_agent:
                 return
@@ -2021,14 +2026,15 @@ class Supervisor:
                 # An agent not answering yet is waited for; one the pool has stopped trying to
                 # install means this host can never serve, and is given up saying why.
                 if host.agent is None and host.agent_attempts >= self.config.rented.agent_attempts:
-                    await self.fleet.destroy(
-                        host, "no agent could be installed, and nothing else can fetch this engine's models"
-                    )
+                    said = (f"no agent could be installed ({host.agent_detail or 'it was not said why'}), and "
+                            "nothing else can fetch this engine's models")
+                    await self.fleet.destroy(host, said, failed_preparing=said)
                 return
             # The host's own engine, not the pool's default (D93): the two can differ.
             loaded = await self.fleet.load_model_set(host, engine, client)
             if not loaded:
-                await self.fleet.destroy(host, "could not hold the pool's model set")
+                await self.fleet.destroy(host, "could not hold the pool's model set",
+                                         failed_preparing=host.failed_preparing)
         except Exception:  # noqa: BLE001 - recorded; the host stays preparing and is retried
             log.exception("preparing %s failed", host_id)
         finally:

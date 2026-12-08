@@ -358,11 +358,14 @@ class InstanceSpec:
     #: memory holds the create to it (RunPod's `gpu.minRamPerGpu`, per card); one whose offers are
     #: single machines with their memory reported was chosen by it already. 0: no floor.
     min_ram_gb: float = 0.0
-    #: Of `disk_gb`, what the machine's agent installs outside the models directory — its engine's
-    #: environment (D300). A provider that splits the disk into a part a stop wipes and a kept
-    #: volume gives the former at least this and room for the image beside it, raising the total
-    #: where it must; one with a single disk has it counted in `disk_gb` already. 0: nothing.
-    install_disk_gb: float = 0.0
+    #: Of `disk_gb`, what the machine needs outside the pool's models directory (D300,
+    #: D313): the engine its agent installs there, at the need its installer states, and
+    #: the free disk the agent keeps beside it; and the models of an engine that keeps them in a store
+    #: of its own (Ollama's, ONNX's). A provider that splits the disk into a part a stop wipes and a
+    #: kept volume, where the models directory is, gives the former at least this and room for the
+    #: image beside it, raising the total where it must, and the volume the rest; one with a single
+    #: disk has it counted in `disk_gb` already. 0: nothing beyond the image.
+    outside_models_gb: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)

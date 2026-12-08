@@ -16,8 +16,9 @@ is said where it is decided:
   catalog price, and `create` takes no price.
 - **The container disk is wiped when a pod stops** (pricing and storage pages). What must survive
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
-  the pool asks for becomes the volume, less an environment the machine's agent installs on the
-  container disk (D300), and the container disk is given on top of it; an offer is priced with
+  the pool asks for becomes the volume, less what the pool says lies outside the models directory —
+  an environment the machine's agent installs on the container disk and the free disk it keeps there
+  (D300, D313) — and the container disk is given on top of it; an offer is priced with
   both (`Offer.storage_beside_gb`), the volume never below its floor, so the price compared is
   never below the storage billed for a disk asked for in whole GB — and a stopped pod's at its own
   rate, its volume alone (`Offer.parked_storage_hourly`).
@@ -563,11 +564,14 @@ class RunPodProvider:
         ram_per_card = self._ram_per_card(query.min_ram_gb, gpus)
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         # As `_split_disk` bills it: the volume, never below its floor, and the container disk on top
-        # — at the most a pod is given beside the disk asked for, an environment on it only taking
-        # from the volume. Stopped, the volume alone bills, at its own rate. Without a volume, the
-        # disk asked for is all container disk, and a pod is never stopped to keep it.
+        # — at the most a pod is given beside the disk asked for, what lies outside the models
+        # directory only taking from the volume. Where all of it does (an engine's own store of
+        # models, D313), the container disk is the whole disk and the image's room, and
+        # the volume bills its floor beside it: so never less than both beside the disk asked for.
+        # Stopped, the volume alone bills, at its own rate. Without a volume, the disk asked for is
+        # all container disk, and a pod is never stopped to keep it.
         kept = self.volume_path is not None
-        beside = float(max(math.ceil(self.container_disk_gb), _IMAGE_ROOM_GB)) if kept else 0.0
+        beside = float(max(math.ceil(self.container_disk_gb), _IMAGE_ROOM_GB + _MIN_VOLUME_GB)) if kept else 0.0
         least = float(_MIN_VOLUME_GB) if kept else 0.0
         billed = max(float(query.min_disk_gb or 0), least)
         storage = per_gb_hourly * (billed + beside)
@@ -644,21 +648,22 @@ class RunPodProvider:
 
     # --- creating ---
 
-    def _split_disk(self, disk_gb: float, install_gb: float = 0.0) -> tuple[int, Optional[int]]:
+    def _split_disk(self, disk_gb: float, outside_gb: float = 0.0) -> tuple[int, Optional[int]]:
         """The disk asked for, as (container disk, persistent volume) in whole GB.
 
         The volume, at `volume_path` — where the pool's models directory is — is the disk asked for:
-        the weights and their headroom, as the pool sized it. Less, where the machine's agent installs
-        its engine's environment on the container disk (`install_gb`, D300), which that disk then
-        holds. The container disk is given on top: `container_disk_gb`, and at least the environment
-        and the image's room — never taken from the volume. The volume once got the disk asked for
-        less the container's 20 GB, smaller than the weights it was sized to hold."""
+        the weights and their headroom, as the pool sized it. Less what the pool says lies outside the
+        models directory (`outside_gb`, D300, D313) — an environment the machine's agent
+        installs and the free disk it keeps there, an engine's own store of models — which the
+        container disk then holds. The container disk is given on top: `container_disk_gb`, and at
+        least that and the image's room — never taken from the volume. The volume once got the disk
+        asked for less the container's 20 GB, smaller than the weights it was sized to hold."""
         total = max(1, math.ceil(disk_gb))
-        least_container = math.ceil(install_gb + _IMAGE_ROOM_GB) if install_gb > 0 else 1
+        least_container = math.ceil(outside_gb + _IMAGE_ROOM_GB) if outside_gb > 0 else 1
         if self.volume_path is None:
             return max(total, least_container), None
         container = max(math.ceil(self.container_disk_gb), least_container)
-        return container, max(_MIN_VOLUME_GB, total - math.ceil(install_gb))
+        return container, max(_MIN_VOLUME_GB, total - math.ceil(outside_gb))
 
     async def create(self, offer: Offer, spec: InstanceSpec, bid: Optional[float], *,
                      registry_login: Any = None) -> Instance:
@@ -791,10 +796,10 @@ class RunPodProvider:
             # The volume holds what is kept; the pod has no persistent volume of its own (the two
             # are exclusive), so all of the disk asked for is container disk.
             container_gb, volume_gb = max(1, math.ceil(spec.disk_gb)), None
-            if spec.install_disk_gb > 0:
-                container_gb = max(container_gb, math.ceil(spec.install_disk_gb + _IMAGE_ROOM_GB))
+            if spec.outside_models_gb > 0:
+                container_gb = max(container_gb, math.ceil(spec.outside_models_gb + _IMAGE_ROOM_GB))
         else:
-            container_gb, volume_gb = self._split_disk(spec.disk_gb, spec.install_disk_gb)
+            container_gb, volume_gb = self._split_disk(spec.disk_gb, spec.outside_models_gb)
         ports = [f"{int(p)}/tcp" for p in spec.ports]
         if "22/tcp" not in ports:
             ports.append("22/tcp")  # the pool reaches the host over SSH
