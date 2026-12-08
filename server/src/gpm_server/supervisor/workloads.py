@@ -1669,6 +1669,10 @@ class Workloads:
                             "spent": round(used, 4), "limit": limit})
         in_force = armed + [r.name for r in plan.rules if not r.on_the_pass]
         tail = []
+        for stop in (self.fleet.stops_of(workload.lease_id, workload.name) if self.fleet is not None else []):
+            # Its machines fail the same way, one after another: none is rented until it is acted on
+            # (D3xx-rented-disk).
+            tail.append(stop["said"][0].upper() + stop["said"][1:] + ".")
         if next_:
             tail.append(f"Next request: {next_}.")
         if budgets:
@@ -1770,6 +1774,11 @@ class Workloads:
             "rented_burst": ({**{k: round(v, 4) for k, v in self.fleet.burst_spent(workload.lease_id).items()},
                               "hosts": len([h for h in hosts if h.burst])}
                              if workload.policy.get("rented") and self.fleet is not None else None),
+            # Its groups that rent no more machines, the same preparation failure having come back on
+            # machine after machine, in the machine's own words, until it is extended or made again,
+            # or the configuration applied (D3xx-rented-disk).
+            "renting_stopped": (self.fleet.stops_of(workload.lease_id, workload.name)
+                                if self.fleet is not None else []),
             # While it starts: are its requests served on shared hosts, or refused until then?
             # Per model (D118): borrowing while none of its own hosts holding it is ready.
             "borrowing_models": borrowing_models,

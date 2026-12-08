@@ -131,6 +131,27 @@ def test_the_shortest_model_is_the_one_bought_for(make_fleet):
     assert fleet.models_for_new_host() == (SMALL,), "two against one"
 
 
+async def test_a_model_whose_machines_fail_alike_stops_alone_and_is_passed_over(make_fleet):
+    """On the shared lease with a machine per model (D94), machines failing alike for one model stop
+    the renting for that model alone (D3xx-rented-disk): the next machine is bought for the other,
+    and a ready machine of the other clears nothing of the first's count."""
+    fleet = make_fleet(config(), offers(4))
+    lease = fleet.leases.open(workers=8, max_hours=4, max_spend=20.0, allow_rent=True)
+    said = "could not serve the model set — big-vllm: the engine refused its weights"
+    for _ in range(2):
+        host = await fleet.rent_one(lease, [])
+        assert host.models == (BIG,)
+        await fleet.destroy(host, said, failed_preparing=said)
+    (stop,) = fleet.stops_of(lease.lease_id)
+    assert (stop["group"], stop["profile"]) == ([BIG], None)
+    assert stop["said"].startswith(f"renting stopped for the shared pool's machines for {BIG}: 2 machines")
+    assert fleet.models_for_new_host() == (SMALL,), "passed over while another can be rented"
+    host = await fleet.rent_one(lease, [])
+    assert host is not None and host.models == (SMALL,)
+    fleet.preparation_succeeded(host)
+    assert fleet.stops_of(lease.lease_id) == [stop]
+
+
 def test_a_released_host_stops_counting_towards_its_model(make_fleet):
     fleet = make_fleet(config(), [])
     fleet.hosts["h1"] = _serving(fleet, "h1", BIG)

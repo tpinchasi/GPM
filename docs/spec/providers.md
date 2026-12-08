@@ -471,13 +471,20 @@ hosted` host and catalog builds.
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
   PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
-  container disk, which for such a machine is never below `container_disk_gb` (20 GB) nor below the
-  13 GB the pool counts for the environment and 2 GB of room for the image, the total raised
-  rather than that disk shrunk (`InstanceSpec.install_disk_gb`). For every engine, RunPod's kept
-  volume, at `volume_path` where the models directory is, is the disk asked for less such an
-  environment, never below 10 GB, and the container disk is given on top of it; an offer is priced
-  with both (`Offer.storage_least_gb`, `Offer.storage_beside_gb`, which `Offer.priced_for` applies),
-  never below the storage billed — and a stopped pod by its volume alone at the stopped rate
+  container disk. The pool tells the provider what of the disk lies outside the models directory
+  (`InstanceSpec.outside_models_gb`, D3xx-rented-disk): an install the agent makes there and the
+  free disk it keeps there (23 GB for PyTorch's: its installer's 12.9 GB and the agent's 10 GB
+  floor), and the models of an engine that keeps them in a store of its own, which on RunPod lies
+  on the container disk too (Ollama's, ONNX Runtime's, with its install). RunPod's container disk
+  is never below `container_disk_gb` (20 GB) nor below that part and 2 GB of room for the image,
+  the total raised rather than that disk shrunk. For every engine, RunPod's kept volume, at
+  `volume_path` — which must be where the pool's models directory is, never an engine's own store —
+  is the disk asked for less that part, never below
+  10 GB, and the container disk is given on top of it — for an engine whose models all lie outside,
+  the volume at its floor; an offer is priced with both (`Offer.storage_least_gb`,
+  `Offer.storage_beside_gb`, the latter never below 12 GB, so a disk all outside is never priced
+  below its bill; `Offer.priced_for` applies them), never below the storage billed — and a stopped
+  pod by its volume alone at the stopped rate
   (`Offer.parked_storage_hourly`), what a parked host is counted to spend. The machine is
   searched for with one NVIDIA card (`cuda`), at CUDA 13 and the card's compute capability
   (supervisor §6.1), which each provider says its own way. Every offer says the platform its cards

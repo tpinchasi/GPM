@@ -1,7 +1,7 @@
 """A rented machine for `pytorch` builds (S20 stage 8, D300, D301): searched for at CUDA 13, its
 card's compute capability and one card; sized by the card its server runs on — each build's figure
 as measured on such a machine, never a Mac's, and a 1 GB reserve — with the disk for the agent's
-PyTorch environment; started from a plain Python image; its agent installing PyTorch's locked set,
+PyTorch environment and the free disk it keeps, on the volume each lands on (D3xx-rented-disk); started from a plain Python image; its agent installing PyTorch's locked set,
 fetching into the models directory, given the hub's read token, and told each build's memory.
 
 The fake provider and the real fleet, supervisor and router; the machine's agent is a stand-in.
@@ -30,7 +30,8 @@ from gpm_server.sizing import (
     CLIP_BYTES_A_PIXEL,
     HOST_MARGIN_SHARE,
     LEAST_HOST_MARGIN_GB,
-    PYTORCH_ENVIRONMENT_GB,
+    agent_floor_gb,
+    agent_install_gb,
     clip_memory_gb,
     memory_estimate_bytes,
     pytorch_needs_for,
@@ -45,6 +46,13 @@ DRAWER = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype"
 CLIPPER = {**DRAWER, "tag": "clipper", "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_gb": 30.0}
 IMAGE = "python:3.12.16-slim-bookworm"
 MAC, CUDA = "macos-aarch64-mps", "linux-x86_64-cuda"
+#: Beside the models directory on a machine for `pytorch` builds (D3xx-rented-disk): what the agent's
+#: installer asks free for its newest PyTorch set and the free disk the agent keeps — read from the
+#: agent package, as the pool reads them (12.9 GB and 10 GB with PyTorch 2.15.0.3's set: 23 GB).
+BESIDE = math.ceil(agent_install_gb("pytorch", CUDA) + agent_floor_gb())
+#: A machine for 10 GB of weights: the models directory's 21 GB — the weights, a tenth over, and the
+#: headroom — and what lies beside it.
+DISK_FOR_TEN = math.ceil(10 * 1.1 + 10) + BESIDE
 AGENT_KEY = "gpmg_" + "e" * 64
 TOKEN = "hf_not_a_real_read_token"
 
@@ -101,7 +109,7 @@ def test_a_pytorch_machine_is_searched_for_at_cuda_13_its_cards_capability_and_o
     assert policy.min_ram_gb == 0, "no clip's frames to hold beside the card"
     estimate = memory_estimate_bytes(10e9) / 1e9
     assert policy.min_gpu_memory_gb == math.ceil(estimate + CARD_RESERVE_GB) == 16
-    assert policy.min_disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+    assert policy.min_disk_gb == DISK_FOR_TEN
 
     clips = make_fleet(config(CLIPPER), []).next_host_policy()
     assert clips.min_compute_capability == "8.0", "a bfloat16 build needs a card with bfloat16 of its own (D295)"
@@ -342,8 +350,82 @@ async def test_the_machine_rented_is_the_one_that_can_run_it_and_placed_at_cuda_
     spec = fleet.provider.instances[host.instance.instance_id].spec
     assert spec.image == IMAGE
     assert spec.min_cuda_version == "13.0", "a provider that places by CUDA is held to it"
-    assert spec.disk_gb == math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
-    assert spec.install_disk_gb == PYTORCH_ENVIRONMENT_GB, "a split disk keeps the environment's room"
+    assert spec.disk_gb == DISK_FOR_TEN
+    assert spec.outside_models_gb == BESIDE, "a split disk keeps the environment's room and the agent's floor"
+
+
+# --- the disk, for what lands on each volume (D3xx-rented-disk) ---
+
+#: A text-to-image build of 6.9 GB: the one a live check rented seven machines for, each too small —
+#: now 41 GB with PyTorch 2.15.0.3's set: 18 for the models directory, 23 beside it.
+SMALL_DRAWER = {**DRAWER, "size_gb": 6.9}
+SMALL_DISK = math.ceil(6.9 * 1.1 + 10) + BESIDE
+
+
+async def test_the_disk_holds_the_install_the_agent_asks_room_for_beside_the_free_disk_it_keeps(make_fleet):
+    """The machines rented for a 6.9 GB build were given 20 GB beside the models directory, for an
+    environment its agent asked 12.9 GB free for while keeping 10 GB free: "that would leave less than
+    the 10.0 GB … (min_free_disk_gb)". The part beside the models directory now holds both — by the
+    agent's own figures — and the models directory its weights and the headroom."""
+    from gpm_agent import installs, settings
+
+    fleet = make_fleet(config(SMALL_DRAWER), [card("good", min_bid_hourly=0.20)])
+    need = installs.newest_install_need_bytes("pytorch", "linux", "x86_64")
+    floor = next(f.default for f in dataclasses.fields(settings.Settings) if f.name == "min_free_disk_gb")
+    assert (need / 1e9, floor) == (agent_install_gb("pytorch", CUDA), agent_floor_gb()), "the figures sizing reads"
+    assert need >= 12_000_000_000, "the 12.9 GB the live check's agents asked for, or its successor's"
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    host = await fleet.rent_one(lease, [])
+    spec = fleet.provider.instances[host.instance.instance_id].spec
+    assert spec.outside_models_gb == math.ceil(need / 1e9 + floor) == BESIDE
+    assert spec.outside_models_gb * 1e9 - need >= floor * 1e9, "the agent's own room check passes"
+    assert spec.disk_gb == SMALL_DISK == fleet.next_host_policy().min_disk_gb
+
+
+@pytest.mark.parametrize(("install", "in_models_dir", "floor", "disk", "outside"), [
+    (12.887899708, True, 10.0, 41, 23),  # PyTorch's: weights in the models directory, its install beside it
+    (None, True, 10.0, 18, 0),           # vLLM's, a container build's: as before, all in the models directory
+    (6.346307044, False, 10.0, 25, 25),  # ONNX's: its install and its own store on one volume, one floor
+    (None, False, 10.0, 18, 18),         # Ollama's: its own store, nothing installed
+    (12.887899708, True, 15.0, 51, 28),  # a floor above the headroom raises both volumes
+])
+def test_the_disk_is_placed_on_the_volume_each_part_lands_on(install, in_models_dir, floor, disk, outside):
+    from gpm_server.sizing import Needs, placed_on_disk
+
+    weights = Needs(card_memory_gb=8.0, disk_gb=float(math.ceil(6.9 * 1.1 + 10)), weights_gb=6.9)
+    placed = placed_on_disk(weights, install_gb=install, floor_gb=floor, weights_in_models_dir=in_models_dir)
+    assert (placed.disk_gb, placed.outside_models_gb) == (disk, outside)
+    assert placed.card_memory_gb == 8.0
+    nothing_known = placed_on_disk(dataclasses.replace(weights, disk_gb=0.0), install_gb=install, floor_gb=floor,
+                                   weights_in_models_dir=in_models_dir)
+    if install is not None:
+        assert nothing_known.outside_models_gb == math.ceil(install + floor), "the install and the floor still"
+
+
+async def test_an_offer_whose_disk_cannot_hold_it_is_refused_before_anything_is_rented(make_fleet):
+    """An offer of a fixed disk — the size it is sold with — too small for the install, the floor and
+    the weights is refused by the search, in its words, and nothing is rented: one GB short, more than
+    the 31 GB the pool asked for before, which held no room for the agent's floor."""
+    short = SMALL_DISK - 1
+    assert short > math.ceil(6.9 * 1.1 + 10 + 13), "an offer the pool took before"
+    small = card("small", disk_gb=float(short), min_bid_hourly=0.05)
+    fleet = make_fleet(config(SMALL_DRAWER), [small])
+    policy = fleet.next_host_policy()
+    assert f"disk: {short}GB below the {SMALL_DISK}GB this pool rents a host with" in reject_reasons(small, policy)
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    assert await fleet.rent_one(lease, []) is None
+    assert fleet.provider.queries[-1].min_disk_gb == SMALL_DISK, "and the market is asked for no less"
+    assert fleet.provider.instances == {}, "nothing rented"
+    # Beside one that can, the cheaper one too small is passed over.
+    fleet = make_fleet(config(SMALL_DRAWER), [small, card("big", disk_gb=float(SMALL_DISK), min_bid_hourly=0.20)])
+    ranked, rejected = rank_offers(fleet.provider.offers, fleet.next_host_policy(), fleet.rented.bidding, 4.0, 10.0)
+    assert [o.offer_id for o, _ in ranked] == ["big"] and list(rejected) == ["small"]
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
+                              pool_max_all_in_hourly=fleet.rented.max_all_in_hourly)
+    host = await fleet.rent_one(lease, [])
+    assert host is not None and host.offer.offer_id == "big"
 
 
 async def test_a_build_nothing_sizes_rents_nothing_and_says_why(make_fleet):
@@ -401,7 +483,7 @@ async def test_a_clip_build_with_a_stated_figure_and_no_size_rents_nothing_until
               "models_on_disk": [{"tag": "clipper", "size_bytes": 10 * 10**9, "digest": COMMIT}]}
     record_measurements(fleet.leases.db, engine, "a-mac", MAC)
     policy = fleet.next_host_policy()
-    assert (policy.min_gpu_memory_gb, policy.min_disk_gb) == (31, math.ceil(10 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB))
+    assert (policy.min_gpu_memory_gb, policy.min_disk_gb) == (31, DISK_FOR_TEN)
     host = await fleet.rent_one(lease, [])
     assert host is not None and host.offer.offer_id == "good"
 
@@ -632,14 +714,14 @@ def test_a_figure_measured_for_another_commit_does_not_size_this_one(make_fleet)
     assert fleet.next_host_policy().min_gpu_memory_gb == 16
 
 
-def test_the_card_holds_every_build_at_once_and_the_disk_the_environment():
+def test_the_card_holds_every_build_at_once_and_the_disk_the_weights():
     needs = pytorch_needs_for({"a": 10.0, "b": 4.0}, {"a": 12.0}, {"b": 2.0})
     assert needs.card_memory_gb == math.ceil(12.0 + 2.0 + CARD_RESERVE_GB)
-    assert needs.disk_gb == math.ceil(14 * 1.1 + 10 + PYTORCH_ENVIRONMENT_GB)
+    assert needs.disk_gb == math.ceil(14 * 1.1 + 10), "the environment is placed beside them (D3xx-rented-disk)"
     assert needs.cards_per_copy == 1
     unknown = pytorch_needs_for({"a": None})
     assert (unknown.card_memory_gb, unknown.unknown) == (0.0, ["a"])
-    assert unknown.disk_gb == math.ceil(10 + PYTORCH_ENVIRONMENT_GB), "the environment, whatever the weights"
+    assert unknown.disk_gb == 10, "the headroom, whatever the weights"
 
 
 # --- held equal to the agent's own figures ---
@@ -661,9 +743,12 @@ def test_the_pools_figures_are_the_agents():
         assert PytorchEngine.min_cuda_version == f"{major}.0"
         assert CUDA_DRIVER_FLOORS[major] == found.driver_floor
         assert PytorchEngine.min_compute_capability == found.min_capability
-        assert PYTORCH_ENVIRONMENT_GB * 1e9 >= found.size_bytes * vllm_install.UNPACKED_MARGIN
+        assert agent_install_gb("pytorch", CUDA) * 1e9 >= found.size_bytes * vllm_install.UNPACKED_MARGIN
         assert found.python in ("3.11", "3.12", "3.13", "3.14") and found.glibc <= "2.36"
     assert IMAGE.startswith("python:3.12.") and "bookworm" in IMAGE, "Debian 12: glibc 2.36, a Python a set is for"
+    from gpm_agent.settings import Settings
+
+    assert agent_floor_gb() == next(f.default for f in dataclasses.fields(Settings) if f.name == "min_free_disk_gb")
 
 
 # --- the machine, through its agent ---
@@ -935,6 +1020,64 @@ def test_an_install_that_failed_releases_the_machine_at_once_in_the_agents_words
         (failed,) = events_of(pool, host.host_id, "prepare_failed")
         assert why in failed and NO_PROGRAM not in failed
         assert agent.held_at == [], "nothing is asked of a machine whose engine will not run"
+
+
+def no_room(free_gb: str) -> dict:
+    """Where the install stands on a machine whose engines' volume is too small, as its agent says it."""
+    return {**INSTALL, "error": (
+        f"pytorch 2.15.0.3 is not installed: it needs about 12.9 GB on the engines' volume (its wheels and the "
+        f"environment they make), which has {free_gb} GB free, and that would leave less than the 10.0 GB this "
+        "machine's owner keeps free (min_free_disk_gb)")}
+
+
+def pass_until(pool, until, within_s=30.0):
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        pool.reprobe()
+        if until():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{[e['summary'] for e in pool.supervisor.events.recent(15)]}")
+
+
+def test_machines_failing_the_same_way_stop_the_renting_until_the_operator_acts(monkeypatch):
+    """Seen live on 2026-12-08: seven machines rented and released in nine minutes, each agent saying
+    its engines' volume was too small, the next rented as the last was released (D304). The second
+    machine to fail the same way — its own figures aside — stops the renting for what they were
+    rented for: said once, in the machine's words, in the status and the refusal; nothing more is
+    rented until the operator acts; the lease extended, it rents again."""
+    with renting(monkeypatch, [said(no_room("21.4")), said(no_room("21.3"))]) as (pool, fleet, agent, http):
+        fleet.provider.reuse_engine_urls = True
+
+        def stopped():
+            return pool.supervisor.events.recent(50, kind="renting_stopped")
+
+        pass_until(pool, lambda: bool(stopped()))
+        for _ in range(20):  # passes after it stopped
+            pool.reprobe()
+        assert fleet.provider.calls.count("create") == 2, "no third machine"
+        assert not [h for h in fleet.hosts.values() if not h.released]
+        (event,) = stopped()
+        assert event["summary"].startswith("renting stopped for the shared pool's machines for drawing: 2 machines in a "
+                                           "row failed their preparation the same way, the last saying: its agent "
+                                           "could not install pytorch: pytorch 2.15.0.3 is not installed")
+        assert "until its lease is extended or another is opened" in event["summary"]
+        assert fleet.last_refusal == event["summary"]
+        (lease,) = http.get("/pool/status").json()["open_leases"]
+        (stop,) = lease["renting_stopped"]
+        assert (stop["failures"], stop["profile"], stop["workload"], stop["group"]) == (2, None, None, ["drawing"])
+        assert "GB free" in stop["words"] and stop["said"] == event["summary"]
+
+        # The operator acts: the lease extended. The next machine installs, and serves.
+        agent.answers, agent.install = [said(INSTALLED)], None
+        extended = http.patch(f"/pool/leases/{lease['lease_id']}", json={"max_spend": 3.0, "confirm": 3.0})
+        assert extended.status_code == 200, extended.text
+        pass_until(pool, lambda: any(h.state == "ready" and not h.released for h in fleet.hosts.values()))
+        (resumed,) = pool.supervisor.events.recent(50, kind="renting_resumed")
+        assert resumed["summary"].startswith("renting again for the shared pool's machines for drawing: its lease was "
+                                             "extended since it stopped")
+        assert http.get("/pool/status").json()["open_leases"][0]["renting_stopped"] == []
+        assert len(stopped()) == 1, "said once"
 
 
 @pytest.mark.parametrize(("answer", "why"), [

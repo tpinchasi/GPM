@@ -65,6 +65,21 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Fix: a rented machine's disk holds its agent's install and floor; machines failing alike stop
+  the renting** (D3xx-rented-disk, number and versions to be given at merge — CHANGELOG rows say
+  "next minor" for gpm-agent and gpm-server, `pyproject.toml` versions not raised; 2026-12-08;
+  branch `fix/rented-disk-and-repeated-failures` from `main` 09e554a, committed locally, **not
+  pushed**). Found live on 2026-12-08: seven RunPod machines rented and released in nine minutes
+  (about $0.10) for a 6.9 GB `pytorch` build, each agent's engines' volume 21.4 GB free where it
+  needed 12.9 GB and kept 10 GB. The disk is placed per volume from the agent package's own figures
+  (the same build now asks 41 GB: RunPod container disk 25 GB, volume 18 GB); Ollama's and ONNX
+  Runtime's weights are placed on RunPod's container disk, where they land; the second machine in a
+  row released for the same failure in its agent's words stops renting for that workload group or
+  profile until the operator extends the lease or applies the configuration. Tested against the
+  fake provider; related files green; the full suite not run (the laptop's memory). Before merging:
+  the owner's word to push; a decision number and versions; and, with the owner's word, one capped
+  RunPod rental of the same build to see it install and serve. Overlaps the Ollama-on-AMD branch in
+  RunPod's create and `renting.py`.
 - **Out of service gives the machine's memory back — built against fakes** (D306; gpm-agent 0.60.0,
   gpm-server 0.111.0; 2026-12-07/08; branch `feat/out-of-service-frees-memory`, committed locally,
   **not pushed**; `main` merged into it at d5607f0). Once no request is on a host taken out of service, the pool
@@ -858,6 +873,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D3xx-rented-disk; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
 | 2026-12-08 | **Out of service, three last changes** (D306; gpm-agent 0.60.0, gpm-server 0.111.0; local, not pushed). A state file that cannot be written takes the change all the same and says so (`state_not_written`, in the agent's answer, the status and the agent panel) — it was refused, which kept a host with a full disk out of service; the decision log is told only where the memory ends, so an agent restarted while out is not said again; a return's keeper look begins once one begun while out has ended, so a vLLM starts at once rather than at the next look. A test per change, each failing without it. |
 | 2026-12-08 | **Out of service, the second review's findings fixed; numbered D306 and merged with `main`** (gpm-agent 0.60.0, gpm-server 0.111.0; branch `feat/out-of-service-frees-memory`, local, not pushed). A return loads what is on disk at once beside a download from before (it waited for that download); an agent older than the word is sent nothing while out (it would have fetched, loaded and deleted by the set); `given_back` only once a give-back has run, and a vLLM still starting reads `giving_back`, not `kept`; a load under way at the word is given back with the rest; `left_out` read from the agent's facts (new `out_of_service` there), and a return refused for an unwritable state file says so. A test per fix, each failing without it; related files green; the full suite not run (the laptop's memory). |
 | 2026-12-07 | **Out of service gives the machine's memory back, built against fakes** (D306; branch `feat/out-of-service-frees-memory`, committed locally, not pushed; versions not raised). The hold verb gains `out_of_service`; the agent unloads the pool's models and keeps each on disk, keeps its engine stopped through its keeper and its restarts (the live sighting: a killed whisper-server started again two minutes later), and returned starts it at once; the supervisor tells it once the router's counts show nothing on the host; status, console, events and make-room follow. Tests per engine against fakes; related files green; the full suite not run (the laptop's memory). |

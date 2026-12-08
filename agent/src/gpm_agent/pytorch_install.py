@@ -50,6 +50,7 @@ from .vllm_install import (
     capability,
     driver_key,
     index_arguments,
+    install_need_bytes,
     machine_glibc,
     move_environment,
     nvidia_cards,
@@ -567,7 +568,7 @@ class PytorchSource:
         work = engine_dir / WORK
         await asyncio.to_thread(shutil.rmtree, work, True)
         if room is not None:
-            room(locked.size_bytes * UNPACKED_MARGIN, (
+            room(install_need_bytes(locked), (
                 f"its locked set's wheels, {installs.size_words(locked.size_bytes)}, held while they install, "
                 f"and the environment they make: up to {UNPACKED_MARGIN} times that"
             ))

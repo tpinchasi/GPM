@@ -888,6 +888,39 @@ def source_for(
     return None
 
 
+def newest_install_need_bytes(engine: str, system: str, processor: str) -> Optional[int]:
+    """What installing the newest version of `engine` this agent carries a locked set for asks free on
+    the engines' volume, beyond the owner's floor, on a machine of this system and processor: the most
+    any of that version's sets there asks — one a Python and an accelerator — each by the installer's
+    own rule (`vllm_install.install_need_bytes`), the figure its check before an install compares.
+
+    None where `engine` is not installed from a locked set this agent carries for such a machine: an
+    archive's or a build's need is known only from the release read when it is fetched. Read by the
+    pool to size the disk of a machine it rents (D3xx-rented-disk), from the very package it puts there."""
+    table = RELEASES.get(engine)
+    if not isinstance(table, LockedRelease):
+        return None
+    from .vllm_install import install_need_bytes
+
+    sets: list[tuple[str, Any]]
+    if table.engine == "pytorch":
+        from .pytorch_install import load_sets as pytorch_sets
+
+        sets = [(s.version, s) for s in pytorch_sets() if s.system == system and s.platform == processor]
+    elif table.engine == "onnx":
+        from .onnx_install import load_sets as onnx_sets
+
+        sets = [(s.onnxruntime, s) for s in onnx_sets() if s.system == system and s.platform == processor]
+    else:
+        from .vllm_install import load_sets as vllm_sets
+
+        sets = [(s.vllm, s) for s in vllm_sets() if system == LINUX and s.platform == processor]
+    if not sets:
+        return None
+    newest = max(version_key(version) for version, _ in sets)
+    return max(install_need_bytes(locked) for version, locked in sets if version_key(version) == newest)
+
+
 # --- the record of what is installed ---
 
 

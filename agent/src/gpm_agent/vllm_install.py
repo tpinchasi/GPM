@@ -220,6 +220,15 @@ INDEX_ENV = "GPM_PYPI_INDEX"
 #: an estimate (decisions.md, Unverified assumptions).
 UNPACKED_MARGIN = 4
 
+
+def install_need_bytes(locked: Any) -> int:
+    """What installing a locked set asks free on the engines' volume, beyond the owner's floor
+    (`min_free_disk_gb`): its wheels, held while they install, and the environment they make —
+    `UNPACKED_MARGIN` times the wheels. The one figure: each locked set's install checks its room
+    by it, and the pool sizes the disk of a machine it rents by it (`installs.newest_install_need_bytes`,
+    D3xx-rented-disk)."""
+    return int(locked.size_bytes) * UNPACKED_MARGIN
+
 #: Making the environment: seconds (ensurepip installs pip into it from the wheel Python carries).
 VENV_TIMEOUT_S = 10 * 60.0
 #: Installing a set: gigabytes from PyPI, tens of minutes on a slow line. Three hours means
@@ -581,7 +590,7 @@ class VllmSource:
         # An install stopped half-way left its wheels here: gone before the room is asked for.
         await asyncio.to_thread(shutil.rmtree, work, True)
         if room is not None:
-            room(locked.size_bytes * UNPACKED_MARGIN, (
+            room(install_need_bytes(locked), (
                 f"its locked set's wheels, {installs.size_words(locked.size_bytes)}, held while they install, "
                 f"and the environment they make: up to {UNPACKED_MARGIN} times that"
             ))
