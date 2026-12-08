@@ -1232,7 +1232,7 @@ def test_speech_without_a_long_pause_or_without_sound_comes_back_as_it_was():
 def test_every_answer_has_its_long_pauses_shortened_before_its_speed_and_its_watermark(monkeypatch):
     loaded = speaking()
     long_pause = numpy.concatenate([_tone(0.5), _hush(1.5), _tone(0.5)])
-    monkeypatch.setattr(loaded.model, "speak", lambda *args: (long_pause, RATE))
+    monkeypatch.setattr(loaded.model, "speak", lambda *args, **kwargs: (long_pause, RATE))
     stretched = []
     monkeypatch.setattr(pytorch_server, "stretch", lambda samples, speed: stretched.append(len(samples)) or samples)
     pytorch_server.text_to_speech(loaded, {"text": "Hello", "format": "wav", "speed": 1.5}, None, lambda: None)

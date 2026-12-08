@@ -30,6 +30,11 @@ refuses the connection is passed over for the next. The machine counts as servin
 when every copy answers: its worker count was set for all of its cards, and a host running on
 half of them is not what was bought.
 
+**A caller that goes is let go upstream** (D312): until the engine's answer
+begins, the wait for it is raced against the caller's connection, and a caller that closes it
+cancels the request to the engine — its connection closed, which is how each engine here hears a
+caller went and stops the work. Once an answer streams, the stream's own end does the same.
+
 Started by the machine's own start-up command, which also starts the engines and writes the map
 of model to upstream. The pool names a model; it never names a port, a path or a command.
 
@@ -245,6 +250,44 @@ def _refusal(status_code: int, kind: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": kind}}, status_code=status_code)
 
 
+class _CallerGone(Exception):
+    """The caller closed its connection before the engine's answer began."""
+
+
+async def _until_gone(request: Request) -> None:
+    """Returns once the caller has closed its connection: the server's next message after the
+    body, once it is read, is its disconnect."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _unless_gone(request: Request, work: Awaitable[Any]) -> Any:
+    """`work`'s result, unless the caller goes first (D312): then `work` is
+    cancelled — the request to the engine ended and its connection closed, so the engine stops —
+    and `_CallerGone` is raised. What `work` raises is raised."""
+    task = asyncio.ensure_future(work)
+    watch = asyncio.ensure_future(_until_gone(request))
+    try:
+        await asyncio.wait({task, watch}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        task.cancel()
+        raise
+    finally:
+        watch.cancel()
+    if task.done():
+        return task.result()
+    task.cancel()
+    await asyncio.wait({task})  # its end, whatever it was; the handler's own cancellation still raised
+    if not task.cancelled():
+        task.exception()  # what it raised as it ended is nobody's now: taken, so it is not logged as lost
+    raise _CallerGone()
+
+
+def _let_go(model: Optional[str]) -> Response:
+    log.info("the caller of a request for %.200r went before its answer began: the engine's request ended", model)
+    return Response(status_code=499)
+
+
 async def _bounded_body(request: Request, limit: int) -> Optional[bytes]:
     """The whole body, or None when it is over `limit`: refused on its declared length before
     any of it is read, and counted as it is read, since a length need not be declared."""
@@ -396,7 +439,9 @@ def create_app(
             for url in candidates:
                 in_flight[url] = in_flight.get(url, 0) + 1
                 try:
-                    answer = await http.post(f"{url}{path}", content=body, headers=headers)
+                    answer = await _unless_gone(request, http.post(f"{url}{path}", content=body, headers=headers))
+                except _CallerGone:
+                    return _let_go(model)
                 except httpx.ConnectError as exc:
                     log.warning("the copy of %.200r at %s refused the connection: %s", model, url, exc)
                     refused = exc
@@ -413,9 +458,9 @@ def create_app(
                 )
             return did_not_answer(model, refused)
 
-        return await relayed(candidates, path, body, headers, model)
+        return await relayed(request, candidates, path, body, headers, model)
 
-    async def relayed(candidates: list[str], path: str, body: bytes, headers: dict[str, str],
+    async def relayed(request: Request, candidates: list[str], path: str, body: bytes, headers: dict[str, str],
                       model: Optional[str]) -> Response:
         # Streaming: the engine's answer is opened before this one is, so its status and type
         # are the ones the client gets — a refusal is not a 200 — and it is closed when the
@@ -427,10 +472,15 @@ def create_app(
         for url in candidates:
             in_flight[url] = in_flight.get(url, 0) + 1
             try:
-                upstream = await http.send(
-                    http.build_request("POST", f"{url}{path}", content=body, headers=headers), stream=True)
+                # Raced against the caller: an engine answering in one piece (an upload's
+                # transcript, a request that does not stream) begins its answer only at its end.
+                upstream = await _unless_gone(request, http.send(
+                    http.build_request("POST", f"{url}{path}", content=body, headers=headers), stream=True))
                 chosen = url
                 break
+            except _CallerGone:
+                in_flight[url] -= 1
+                return _let_go(model)
             except httpx.ConnectError as exc:
                 log.warning("the copy of %.200r at %s refused the connection: %s", model, url, exc)
                 refused = exc
@@ -599,7 +649,7 @@ def _ollama_routes(
         # relayed as it comes: Ollama's own paths stream unless a request says not to, and an
         # answer in one piece is relayed whole all the same.
         candidates = sorted(urls, key=lambda url: in_flight.get(url, 0))
-        return await relayed(candidates, path, body, headers, request.headers.get(MODEL_HEADER))
+        return await relayed(request, candidates, path, body, headers, request.headers.get(MODEL_HEADER))
 
     return [
         Route("/", running, methods=["GET"]),

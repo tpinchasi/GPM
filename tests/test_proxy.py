@@ -685,3 +685,77 @@ async def test_a_body_over_the_bound_is_refused_before_an_engine_sees_it(tmp_pat
         assert answer.json()["error"]["type"] == "request_too_large"
     assert at_the_bound.status_code == 200
     assert len(engines.seen) == 1, "only the body within the bound was forwarded"
+
+
+# --- a caller that goes is let go upstream (D312) ---
+
+
+async def hung_up_while_waiting(tmp_path, body: dict, *, engine="vllm", path="/v1/chat/completions"):
+    """A request whose engine has not begun its answer when its caller hangs up: whether the
+    request to the engine was ended (its connection closed), and what the caller was sent."""
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def handler(request):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            ended.set()
+            raise
+        return httpx.Response(200, json={"too": "late"})
+
+    if engine == "ollama":
+        mapping = {"servers": [{"card": "0", "url": "http://127.0.0.1:8001"}]}
+    else:
+        mapping = {BIG: "http://127.0.0.1:8001"}
+    app = create_app(upstream_file(tmp_path, mapping), engine=engine,
+                     client=httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=60))
+    data = json.dumps(body).encode()
+    hang_up = asyncio.Event()
+    messages = [{"type": "http.request", "body": data, "more_body": False}]
+    sent = []
+
+    async def receive():
+        if messages:
+            return messages.pop(0)
+        await hang_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+             "root_path": "", "headers": [(b"content-type", b"application/json"),
+                                          (b"content-length", str(len(data)).encode())],
+             "client": ("127.0.0.1", 50000), "server": ("proxy", 80)}
+    call = asyncio.create_task(app(scope, receive, send))
+    await asyncio.wait_for(started.wait(), 5)
+    hang_up.set()
+    await asyncio.wait_for(call, 5)
+    return ended.is_set(), sent
+
+
+async def test_a_caller_that_hangs_up_before_a_whole_answer_ends_the_engines_request(tmp_path):
+    ended, sent = await hung_up_while_waiting(tmp_path, {"model": BIG, "stream": False})
+    assert ended, "the request to the engine was ended, its connection closed"
+    assert sent[0]["status"] == 499
+
+
+async def test_a_caller_that_hangs_up_before_a_stream_begins_ends_the_engines_request(tmp_path):
+    """An engine answering in one piece begins its answer only at its end — an upload's transcript,
+    or Ollama's paths, which are always relayed as they come."""
+    ended, _ = await hung_up_while_waiting(tmp_path, {"model": BIG, "stream": True})
+    assert ended
+    ended, _ = await hung_up_while_waiting(tmp_path, {"model": BIG, "stream": False}, engine="ollama",
+                                           path="/api/chat")
+    assert ended
+
+
+async def test_a_caller_still_there_is_answered_whole_as_before(tmp_path):
+    engines = Engines()
+    async with proxy_for(tmp_path, engines) as proxy:
+        answer = await proxy.post("/v1/chat/completions", json={"model": BIG})
+        streamed = await proxy.post("/v1/chat/completions", json={"model": SMALL, "stream": True})
+    assert answer.status_code == 200 and answer.json()["served_by"] == BIG
+    assert streamed.status_code == 200 and b"[DONE]" in streamed.content

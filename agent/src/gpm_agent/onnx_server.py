@@ -12,6 +12,11 @@ and prepares each input and reads each output as the build declares (D179): a pi
 resized and normalised; named features put in the model's order; scores softmaxed, labelled and cut
 to the best *k*. Requests for one build that arrive together run as one batch.
 
+**A caller that goes stops its work** (D312): a request whose connection closed
+before its batch ran is left out of it, and a batch running when every request in it has gone is
+ended by ONNX Runtime's own terminate flag (`RunOptions.terminate`), set from the waiting request's
+thread. A batch with one request still waiting runs on for it.
+
 Only the runtime's own operators run: no custom-operator library is ever registered, so a file
 runs no code. This module imports nothing from the agent: it is copied into the private
 environment and run there with `python -I`.
@@ -26,6 +31,8 @@ import io
 import json
 import logging
 import queue
+import select
+import socket
 import sys
 import threading
 import time
@@ -40,6 +47,8 @@ MAX_BODY = 64 * 1024 * 1024
 MAX_PIXELS = 64 * 1024 * 1024
 #: How long the first request of a batch waits for others to join it.
 BATCH_WINDOW_S = 0.005
+#: How often a request waiting for its batch looks whether its caller is still there.
+GONE_LOOK_S = 0.1
 
 #: ONNX Runtime's element type names, and numpy's.
 _DTYPES = {
@@ -55,6 +64,10 @@ class BadInput(ValueError):
 
 class ModelFault(RuntimeError):
     """The build does not match what it declares (a label count, a shape): answered 500."""
+
+
+class Cancelled(Exception):
+    """The caller went before its answer was ready (D312)."""
 
 
 # --- preparing inputs (D179) ---
@@ -150,6 +163,10 @@ class Build:
             raise ModelFault("it needs a card, and this machine runs ONNX builds on the processor")
 
         self.tag, self.spec, self.max_batch = tag, spec, max(1, int(max_batch or 1))
+        #: Each batch's own run options, so the batch alone can be told to end (D312).
+        self.run_options = onnxruntime.RunOptions
+        #: Held while a request is marked gone or a batch is chosen and begun: never both at once.
+        self.lock = threading.Lock()
         options = onnxruntime.SessionOptions()
         options.log_severity_level = 3
         self.session = onnxruntime.InferenceSession(path, sess_options=options, providers=providers)
@@ -250,14 +267,28 @@ class Build:
                 answer[name] = np.asarray(value).tolist()
         return answer
 
-    def run(self, prepared: dict[str, Any]) -> dict[str, Any]:
-        """One example, batched with any others that arrive within the window."""
+    def run(self, prepared: dict[str, Any], gone: Optional[Any] = None) -> dict[str, Any]:
+        """One example, batched with any others that arrive within the window. With `gone`, its
+        caller is looked for while it waits: gone, the example is left out of a batch not yet begun,
+        a running batch whose every example's caller has gone is told to end, and `Cancelled` is
+        raised (D312)."""
         job = _Job(prepared)
         self.queue.put(job)
-        job.done.wait()
+        while not job.done.wait(GONE_LOOK_S if gone is not None else None):
+            if gone():
+                self._abandon(job)
+                raise Cancelled("the caller went")
         if job.error is not None:
             raise job.error
         return job.answer
+
+    def _abandon(self, job: "_Job") -> None:
+        with self.lock:
+            job.abandoned = True
+            batch = job.batch
+            if batch is not None and all(other.abandoned for other in batch.jobs):
+                batch.options.terminate = True
+                batch.ended = True
 
     def _batches(self) -> None:
         np = _np()
@@ -278,18 +309,32 @@ class Build:
             for job in jobs:
                 key = tuple(sorted((name, array.shape) for name, array in job.prepared.items()))
                 groups.setdefault(key, []).append(job)
-            for group in groups.values():
+            for chosen in groups.values():
+                with self.lock:
+                    # An example whose caller went before its batch began is never run.
+                    group = [job for job in chosen if not job.abandoned]
+                    batch = _Batch(group, self.run_options())
+                    for job in group:
+                        job.batch = batch
+                for job in chosen:
+                    if job.abandoned:
+                        job.done.set()
+                if not group:
+                    continue
                 try:
                     feeds = {name: np.stack([job.prepared[name] for job in group]) for name in group[0].prepared}
                     names = sorted({d["output"] for d in self.spec["outputs"].values()})
-                    produced = dict(zip(names, self.session.run(names, feeds), strict=True))
+                    produced = dict(zip(names, self.session.run(names, feeds, batch.options), strict=True))
                     for row, job in enumerate(group):
                         job.answer = self.read(produced, row)
                 except Exception as exc:  # noqa: BLE001 — one batch's failure is its requests', never the server's
+                    if batch.ended:
+                        log.info("a batch of %s was ended: every caller in it had gone", self.tag)
                     for job in group:
                         job.error = exc if isinstance(exc, (BadInput, ModelFault)) else ModelFault(
                             f"the model failed to run: {exc.__class__.__name__}: {str(exc)[:300]}")
                 for job in group:
+                    job.batch = None
                     job.done.set()
 
 
@@ -299,6 +344,16 @@ class _Job:
         self.answer: dict[str, Any] = {}
         self.error: Optional[Exception] = None
         self.done = threading.Event()
+        #: Whether its caller went; and the batch it runs in, while it runs.
+        self.abandoned = False
+        self.batch: Optional[_Batch] = None
+
+
+class _Batch:
+    """The examples run together, and the run options that can tell their run to end."""
+
+    def __init__(self, jobs: list[_Job], options: Any):
+        self.jobs, self.options, self.ended = jobs, options, False
 
 
 # --- the server ---
@@ -329,11 +384,28 @@ def _handler(builds: Builds) -> type[BaseHTTPRequestHandler]:
 
         def _send(self, status: int, body: dict[str, Any]) -> None:
             data = json.dumps(body, separators=(",", ":")).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.close_connection = True  # the caller went
+
+        def gone(self) -> bool:
+            """Whether the caller has closed its connection: readable, with nothing to read. By poll
+            where the system has it: select reaches no descriptor past 1023, and raises for one."""
+            try:
+                if hasattr(select, "poll"):
+                    poller = select.poll()
+                    poller.register(self.connection, select.POLLIN)
+                    readable = bool(poller.poll(0))
+                else:
+                    readable = bool(select.select([self.connection], [], [], 0)[0])
+                return readable and self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                return True
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/health":
@@ -371,7 +443,11 @@ def _handler(builds: Builds) -> type[BaseHTTPRequestHandler]:
                 self._send(503 if why else 404, {"error": {"message": f"{tag} did not load: {why}" if why else f"{tag} is not served here"}})
                 return
             try:
-                answer = build.run(build.prepare(body.get("inputs")))
+                answer = build.run(build.prepare(body.get("inputs")), gone=self.gone)
+            except Cancelled as exc:
+                self.close_connection = True
+                self._send(504, {"error": {"message": str(exc), "type": "cancelled"}})
+                return
             except BadInput as exc:
                 self._send(400, {"error": {"message": str(exc), "type": "bad_input"}})
                 return

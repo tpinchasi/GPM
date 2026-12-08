@@ -82,15 +82,30 @@ balance is counted down from (a typed balance can be older than the retention).
   profile until the operator extends the lease or applies the configuration. Tested against the
   fake provider; related files green. Next: one capped RunPod rental of the same build ($2, the
   owner's) to see it install and serve.
+- **Fix: every runner the agent writes stops when its caller goes; the router on the machine passes it on — built
+  against fakes** (D312; gpm-agent 0.65.0; 2026-12-08; branch `fix/every-runner-stops`, main with D310 and D311
+  merged in). The owner: Stop is to stop the model mid-flight for
+  every model. Pictures and clips: one rule read from what each call takes — step callback, else the older
+  `callback` every step, else the scheduler's `step`, else a hook before each pass of the denoiser — on every stage,
+  a two-stage pipeline's prior included. Speech: once a generated patch (a hook before the decoder of patches).
+  ONNX: a request whose caller went is left out of its batch; a batch whose every caller went is ended by ONNX
+  Runtime's terminate flag. The router on the machine: a caller that goes before the engine's answer begins ends the
+  request to the engine (before, it waited for the engine's whole answer or its headers). Ollama, vLLM, whisper.cpp
+  and llama.cpp's server already stop on a closed connection (read from their source; decisions, Verified facts) —
+  unchanged. Still run to their end: a step on the device, the decode after the last step, a load and its warm-up,
+  one-pass work (speech's watermark, speed and encoding), `container` builds, whisper.cpp's upload and conversion.
+  Reviewed independently; its findings fixed — among them one since D310: the wrapped scheduler `step` hid its
+  signature, so a modular pipeline whose scheduler draws noise each step was handed no generator (one seed, two
+  pictures). Next: the live check below, after the deploy.
 - **Fix: a modular pipeline's picture stops within a step when its caller goes — built against fakes**
   (D310; gpm-agent 0.63.0; 2026-12-08; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3
   picture's caller went 61 s into 127 s, the router freed its slot, and the GPU drew on to the end — a modular
   pipeline's call takes no step callback, so the server checked it at no step (D239 (3) had taken that as the price).
   The server now puts the step check on the pipeline's own scheduler's `step` for the length of one call (a pre-hook
   on its `transformer`/`unet` where it has no scheduler), taken off however the call ends. Reviewed independently.
-  Next: a pull request at the owner's word; then the live check below ("Not yet run on real hardware"). **Open, the
-  owner's call:** the same gap in five whole pipelines on the list that take only diffusers' older `callback`, and in
-  the prior stage of three two-stage pipelines (named in the decision) — the same mechanism would close it.
+  Next: the live check below ("Not yet run on real hardware"). The same gap
+  in the pipelines that take only diffusers' older `callback`, and in two-stage pipelines' prior stage, is closed by
+  D312 (next).
 - **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
   unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
   An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
@@ -762,14 +777,21 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   the host published as `rocm-ollama`; then a chat request through the pool, and the lease ended.
   MI300X is $2.39 an hour in the recorded catalog (out of stock when recorded; MI350X, $5.49 an
   hour, is left out by the 3.0 ceiling); about 30–45 minutes: about $1.50–2 with the disk.
+- **D312 (every runner stops when its caller goes):** tested against fakes (a pipeline with only the
+  older callback, one with none, one that copies its scheduler, both kinds of prior stage, a speech package's
+  patch loop, ONNX batches held and ended, the router's wait raced against a hung-up caller) and against ONNX
+  Runtime itself (a run of 2^40 loop trips ended by a closed connection). **The live check is pending**, when the
+  pool is idle, one at a time on the Mac: drop the caller of a picture by a whole pipeline (SDXL) a few steps in, of a
+  speech request (VoxCPM2) a few seconds in, and of a slow ONNX request, and see each engine idle within a step, a
+  patch or a batch; then a long Ollama answer through the router dropped mid-way, the runner's work ending.
 - **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
   pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
   scheduler and a stand-in transformer (decisions, Verified facts). **Run live on the Mac on 2026-12-08 (gpm-agent
   0.63.0): it did not stop** — the caller dropped 60 s in, the GPU drew on 89 s; the engine's log showed the 16 steps
   queued and checked in 0.2 s, PyTorch's Metal backend not waiting for them. Fixed by D311 (each check waits for
-  the device first). **D311's live check is pending**: ask the FLUX 3 build for a picture, drop the caller some
-  seconds in, and see the request recorded `cancelled` and the GPU idle within one step, not at the picture's end;
-  then one picture with a short `deadline_s`, answered `504 deadline`.
+  the device first). **D311 run live on the Mac on 2026-12-08 (gpm-agent 0.64.0): stopped** — the FLUX 3 build's
+  caller dropped 60 s in, the GPU idle 2 s later, the engine's `Cancelled: the caller went`, the router's record
+  `cancelled`. Not yet run: one picture with a short `deadline_s`, answered `504 deadline`.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -958,6 +980,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 | Date | What happened |
 |---|---|
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
+| 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D312, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review, its findings fixed (the wrapped scheduler `step` now shows its own signature, so the library still hands it the generator — a D310 regression for noise-drawing schedulers; `poll` for a caller's connection). Live check pending. |
 | 2026-12-08 | **Fix: on a Mac a picture whose caller goes stops at the step the GPU is at** (D311, amends D310 and D216; gpm-agent 0.64.0; branch `fix/stop-waits-for-gpu`). D310 was deployed and checked live: the FLUX 3 build's caller went 60 s in and the GPU drew on 89 s — the engine's log showed all 16 steps queued and checked in 0.2 s, PyTorch's Metal backend not waiting for its work. At a picture's or a clip's step end the runner now first waits for the device's queued work (`finish_queued`: `torch.mps.synchronize()` on a Mac; nothing on an NVIDIA card, whose launch queue is bounded); checks that follow no device work do not wait (review: the wait is the whole GPU's). Three tests; related files 659 passed. Live check after the deploy. |
 | 2026-12-08 | **Fix: a modular pipeline's picture stops within a step when its caller goes or its deadline passes** (D310, amends D239 (3); gpm-agent 0.63.0; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3 picture's caller went 61 s into a 127 s drawing; the router freed its slot, the GPU drew on 66 s. `ModularDrawing` now takes `callback_on_step_end` and, for one call, wraps its pipeline's own scheduler's `step` with the request's check (a forward pre-hook on `transformer`/`unet` where there is no scheduler), restored in a `finally`. One request per build at a time (its worker), so the instance wrap is the request's alone. Read in diffusers 0.43.0: every listed modular pipeline steps `components.scheduler` once a step and its blocks re-raise what they catch; checked by hand on the processor with the library's own blocks and scheduler. A call that ends with no step checked is said in the log. Other paths checked: `InTurns`, `ClipInTurns` and `ClipFromPicture` already forward the callback; clips are never modular (only text-to-image has a modular list); reference pictures go through the same `ModularDrawing`. **Found in review, not fixed (scope):** five whole pipelines on the list take only diffusers' older `callback` (IF, Kandinsky 2.1 combined, PixArt α/Σ/Σ-PAG) and are checked at no step, and three two-stage pipelines' prior stages are unchecked; recorded in the decision and the spec. Reviewed independently once; its findings fixed (docs narrowed, the log line, two tests). Tests: six new (seven cases) in `tests/test_pytorch_server.py`, one over HTTP with a caller that hangs up. Not run on the Mac through the pool. |
 | 2026-12-08 | **The hub's token from a file the owner names** (D307; gpm-agent 0.61.0; branch `feat/hub-token-file`, local, not pushed). `hub_token_file`, a machine setting: an absolute path whose first line is the hub's token, read at each request to the hub's own host where the agent's environment has no `HF_TOKEN` — for an agent started with the machine, which is given only `PATH`. A missing or empty file is no token, said once by its path; one others can read is used and said once. Never in `os.environ`, a log or an answer; the tests that hold `HF_TOKEN` from engine servers now hold the file's token too. The unverified assumption about login agents and `HF_TOKEN` moved to verified facts, with how the hub's own library keeps its token file. Related tests only, at `-n 4`. |
