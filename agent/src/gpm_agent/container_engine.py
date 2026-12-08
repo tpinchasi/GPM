@@ -21,6 +21,18 @@ A container runs its image's own code on this machine. It runs only while the po
 `containers.enabled` is on (the pool sends no container build otherwise) and never where this
 machine's owner set `run_containers: never`. A private image is pulled with the machine's own
 login, read from Docker's configuration here (`auths`), never sent by the pool (D181).
+
+**Out of service with no Docker running** (D308): a container is told to hold none by removing it,
+which needs Docker. Where Docker's socket is not at the agent's address (nor a link to one that is),
+no Docker runs here and none of its containers does, so none is left to remove: the memory is given
+back, and why is said. A socket that refuses the connection, or a Docker that does not answer in
+time, is not that — a daemon killed leaves its socket behind and its containers running, and a busy
+one may still run them — so the removal is refused, said with why, and tried again at the next set.
+A socket this agent may not look at is not known to be gone, so it is dialled the same way.
+Limits — each said given back while it runs, and removed at the first set after Docker answers
+again: a container that outlives its daemon under Docker's live-restore on Linux, its socket
+removed by a clean stop; one under a daemon whose socket this agent's settings no longer name; and
+one Docker starts again by its restart policy as Docker comes back, before it answers.
 """
 
 from __future__ import annotations
@@ -55,6 +67,8 @@ WEIGHTS_MOUNT = "/gpm/weights"
 WEIGHTS_ENV = "GPM_WEIGHTS"
 #: How many patterns a build's weights may name, and how long each may be.
 MOST_PATTERNS, LONGEST_PATTERN = 64, 512
+#: Why a give-back had nothing to remove (D308): no socket of Docker's here.
+NO_DOCKER = "Docker is not running here (its socket is not there), so none of its containers runs"
 
 
 def weights_directory(hub: str, include: Optional[list[str]]) -> str:
@@ -218,12 +232,27 @@ class ContainerFacts:
         if getattr(self.settings, "run_containers", "follow") == "never":
             raise _refused("this machine's owner has set run_containers: never — it runs no container")
 
+    def _socket(self) -> Optional[Path]:
+        """Docker's socket this agent dials, or None where it is known not to be there (nor a link
+        to one that is). One this agent may not look at — a folder it may not open — is taken to be
+        there and dialled: it may be Docker's, its containers running."""
+        named = getattr(self.settings, "docker_socket", None)
+        socket = Path(named).expanduser() if named else default_socket()
+        if socket is None:
+            return None
+        try:
+            socket.stat()  # follows a link: one to a socket that is gone is not there
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            pass  # not known to be gone: dialled, and refused with why if it cannot be
+        return socket
+
     def _docker(self) -> httpx.AsyncClient:
         if self.docker_transport is not None:
             return httpx.AsyncClient(transport=self.docker_transport, base_url="http://docker", timeout=60)
-        named = getattr(self.settings, "docker_socket", None)
-        socket = Path(named).expanduser() if named else default_socket()
-        if socket is None or not socket.exists():
+        socket = self._socket()
+        if socket is None:
             raise _refused("Docker's socket is not here: install Docker, or set docker_socket in this agent's settings")
         return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(socket)), base_url="http://docker",
                                  timeout=httpx.Timeout(60.0, read=600.0))
@@ -392,12 +421,20 @@ class ContainerFacts:
                 await docker.post(f"/containers/{cid}/stop", params={"t": str(STOP_GRACE_S)})
                 await docker.delete(f"/containers/{cid}", params={"force": "true"})
 
-    async def keep_only(self, client: httpx.AsyncClient, tags: Collection[str]) -> None:
+    async def keep_only(self, client: httpx.AsyncClient, tags: Collection[str]) -> Optional[str]:
+        """Remove each container of this agent's whose build is not in `tags`. Where Docker's socket
+        is not here, no Docker runs and none of its containers does, so nothing is left to remove: the
+        words saying so are returned rather than a refusal, so a host out of service is said given
+        back (D308). A socket that refuses the connection, a Docker that does not answer in time or
+        answers an error, still refuses: a daemon killed, or one busy, may still run them."""
         if self.in_place:
-            return  # nothing runs here but the image itself
+            return None  # nothing runs here but the image itself
+        if self.docker_transport is None and self._socket() is None:
+            return NO_DOCKER
         wanted = set(tags)
         async with self._docker() as docker:
             await self._remove(docker, lambda t: t not in wanted)
+        return None
 
     async def delete(self, client: httpx.AsyncClient, tag: str) -> None:
         weights = self._weights_dir(tag)

@@ -313,7 +313,8 @@ its facts do not say `out_of_service` — would take such a set for one in servi
 nothing while its host is out, as before the word, and said `kept`.
 
 **Said.** Each host out of service has `memory_out_of_service` in `/pool/status` — `given_back`
-(none of its models loaded, once a give-back has run; its engine's server stopped, where it was),
+(none of its models loaded, once a give-back has run; its engine's server stopped, where it was;
+its agent's words where its engine found none running — a container with no Docker running there, D308),
 `giving_back`, `waiting`
 (the router, or the requests on it), `unknown` (its agent does not answer: told once it does, with
 how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-agent startup add`,
