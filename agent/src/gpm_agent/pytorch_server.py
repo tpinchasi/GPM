@@ -1718,7 +1718,7 @@ DENOISERS = ("transformer", "unet")
 def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], scheduler_name: str = "scheduler",
                    denoisers: tuple[str, ...] = DENOISERS, said_if_none: bool = True) -> Iterator[None]:
     """For one call of a pipeline whose call takes no step callback (D310,
-    D3xx-every-runner-stops): `check(index, timestep)` run once a step, so what it raises stops the
+    D312): `check(index, timestep)` run once a step, so what it raises stops the
     run there. It is put on the pipeline's scheduler (`scheduler_name`), whose `step` the library's
     denoising loops call once a step by the pipeline's own component — before the step's latents are
     moved, after its pass of the model that denoises (twice a step for a scheduler of the second
@@ -1774,13 +1774,13 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], s
                 hook.remove()
     if not checked[0] and said_if_none:
         log.warning("a call of %s ended with no step its server could check: a request to it is stopped only at "
-                    "its end (D3xx-every-runner-stops)", type(pipeline).__name__)
+                    "its end (D312)", type(pipeline).__name__)
 
 
 def step_checked(pipeline: Any, accepts: Collection[str], kwargs: dict[str, Any],
                  on_step: Callable[[Optional[int]], None],
                  finish_queued: Callable[[], None] = lambda: None) -> contextlib.ExitStack:
-    """The request's step check put on every stage of one call of `pipeline` (D3xx-every-runner-stops),
+    """The request's step check put on every stage of one call of `pipeline` (D312),
     by what its call takes — a rule, not a list of pipelines: its step callback
     (`callback_on_step_end`), else the library's older one (`callback`, asked every step), else at its
     scheduler's step (`_checked_steps`); and the first stage of a pipeline of two — its prior — by
@@ -1991,7 +1991,7 @@ def answer_in_words(drawing: Any, entry: dict[str, Any], inputs: dict[str, Any],
     stopped: list[Cancelled] = []
 
     def after_each_token(*_: Any, **__: Any) -> bool:
-        # No wait for the device's queue here (D311, D3xx-every-runner-stops): the library's generation
+        # No wait for the device's queue here (D311, D312): the library's generation
         # reads each token's stop flag back on the host — on a Mac one token late, so the host never
         # waits on the GPU — so the host is at most a token ahead, and a wait per token would undo
         # that overlap to stop one token sooner.
@@ -2732,7 +2732,7 @@ class VoxCPM2Speech:
               step: Optional[Callable[[], None]] = None) -> tuple[Any, int]:
         """`step` is called before each patch of speech the model generates — before each pass of
         its decoder of patches, which its generation loop runs once a patch and which calls back
-        after none — and raises `Cancelled` to stop there (D3xx-every-runner-stops). The hook is on
+        after none — and raises `Cancelled` to stop there (D312). The hook is on
         this build's own decoder for this call alone, taken off however it ends. It waits for no work
         queued on the device (D311): the loop reads each patch's stop flag back on the host, so the
         host is never more than a patch ahead."""
@@ -3152,7 +3152,7 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     to the speed asked, **always marked** with the build's watermark — no input or setting goes
     around it (D266) — and encoded as asked (D269). A request is stopped between the stages, and
     inside the speaking once each patch of speech the model generates, by its loader's own hook
-    (D3xx-every-runner-stops); the watermark, the speed and the encoding run to their end."""
+    (D312); the watermark, the speed and the encoding run to their end."""
     watermark = getattr(speaking, "watermark", None)
     if not callable(watermark):
         raise ModelFault("this speech build has no watermark, so it speaks nothing (D266)")

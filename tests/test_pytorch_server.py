@@ -2411,7 +2411,7 @@ def test_a_modular_drawing_whose_caller_hangs_up_is_stopped_within_the_step():
     assert build.busy == 0 and not build.worker.locked() and left_as_it_was(loop)
 
 
-# --- every pipeline's call checked between steps, by what it takes (D3xx-every-runner-stops) ---
+# --- every pipeline's call checked between steps, by what it takes (D312) ---
 
 
 class OlderCallback:

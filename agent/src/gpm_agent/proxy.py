@@ -30,7 +30,7 @@ refuses the connection is passed over for the next. The machine counts as servin
 when every copy answers: its worker count was set for all of its cards, and a host running on
 half of them is not what was bought.
 
-**A caller that goes is let go upstream** (D3xx-every-runner-stops): until the engine's answer
+**A caller that goes is let go upstream** (D312): until the engine's answer
 begins, the wait for it is raced against the caller's connection, and a caller that closes it
 cancels the request to the engine — its connection closed, which is how each engine here hears a
 caller went and stops the work. Once an answer streams, the stream's own end does the same.
@@ -262,7 +262,7 @@ async def _until_gone(request: Request) -> None:
 
 
 async def _unless_gone(request: Request, work: Awaitable[Any]) -> Any:
-    """`work`'s result, unless the caller goes first (D3xx-every-runner-stops): then `work` is
+    """`work`'s result, unless the caller goes first (D312): then `work` is
     cancelled — the request to the engine ended and its connection closed, so the engine stops —
     and `_CallerGone` is raised. What `work` raises is raised."""
     task = asyncio.ensure_future(work)

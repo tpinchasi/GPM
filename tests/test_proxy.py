@@ -687,7 +687,7 @@ async def test_a_body_over_the_bound_is_refused_before_an_engine_sees_it(tmp_pat
     assert len(engines.seen) == 1, "only the body within the bound was forwarded"
 
 
-# --- a caller that goes is let go upstream (D3xx-every-runner-stops) ---
+# --- a caller that goes is let go upstream (D312) ---
 
 
 async def hung_up_while_waiting(tmp_path, body: dict, *, engine="vllm", path="/v1/chat/completions"):

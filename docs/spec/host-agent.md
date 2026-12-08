@@ -212,7 +212,7 @@ one — `HF_TOKEN` in the agent's environment, else the owner's `hub_token_file`
 only to the hub's own host — the scheme, host and port of `HF_ENDPOINT` — never on a
 redirect to another host, never from https to plain http, and at most 5 redirects are followed.
 
-**A request whose caller goes stops on the machine too** (D3xx-every-runner-stops), not only at the pool's router,
+**A request whose caller goes stops on the machine too** (D312), not only at the pool's router,
 which closes its connection (app contract §5 rule 1): the router on the machine closes its own to the
 engine (§2.2), and the engine stops where it is. The agent's own servers stop within a step, a token,
 a patch or a batch: `pytorch` as its server's section says (below); the ONNX server's handler looks
@@ -493,7 +493,7 @@ step, after the step's pass of the model that denoises and before the latents mo
 that holds no scheduler, before each pass of that model (`transformer`, else `unet`) by a hook. Either is
 set on that build's own component alone, which one request uses at a time (its worker) — the wrapped
 `step` showing the step's own signature, which the library reads to hand it the request's generator
-(D3xx-every-runner-stops) — and taken off
+(D312) — and taken off
 however the call ends — answered, stopped or failed — so nothing of a request outlives it. A call that
 ends with no step checked (a pipeline with neither, or one whose loop steps another scheduler) is said
 in the server's log. The stop is raised through the blocks as it was raised (each logs it, in its own
@@ -849,7 +849,7 @@ every shorter pause, are left as they are, and an answer with no sound is left w
 **A speech request is stopped** when its deadline passes or its caller goes (`504`): between its
 stages, and inside the speaking once a generated patch — before the model's decoder of patches, which
 the package's generation passes through once a patch, by a hook set for that call alone and taken off
-however it ends (D3xx-every-runner-stops). The watermark, the speed change and the encoding of the finished speech
+however it ends (D312). The watermark, the speed change and the encoding of the finished speech
 run to their end.
 **Asked with `"read_as": true` among its inputs** (D280) it answers `{"read_as", "hebrew"}`
 instead — the text it would hand its model, decided by the same code as its speech (so with no
@@ -895,7 +895,7 @@ past a `deadline_s` the request sends (a positive number of seconds, else `400`)
 build's load and for the worker included; a load once begun runs to its end — and is stopped
 between steps, in every stage of its call, when the deadline passes or its caller has closed the
 connection (`504`). **Where each step is checked is a rule read from what the call takes, not a list of
-pipelines** (D3xx-every-runner-stops): its step callback (`callback_on_step_end`); else the library's older one
+pipelines** (D312): its step callback (`callback_on_step_end`); else the library's older one
 (`callback`, asked every step); else at its scheduler's `step`, as a modular pipeline is (D310, above);
 else before each pass of its model that denoises. The first stage of a pipeline of two — its prior — is
 checked by that stage's own callback (`prior_callback_on_step_end`), else at its `prior_scheduler`'s
@@ -929,7 +929,7 @@ archive is already on every host the pool creates.
 | Between copies | The one with the fewest requests in flight from the router; a copy that refuses the connection is passed over for the next, since it never saw the request (D107) |
 | Translates | **Nothing.** The request leaves as it arrived, byte for byte, with only the upstream chosen; the pool's `X-GPM-*` headers end here |
 | Streams | A JSON request as its `stream` field says; an upload's answer always, with the engine's status and type, since whether it streams is a field of the form |
-| A caller that goes | Until the engine's answer begins — a whole answer awaited, or a stream whose engine sends its headers only at its end (an upload's transcript; Ollama's) — the wait is raced against the caller's connection, and a caller that closes it ends the request to the engine at once, its connection closed, so the engine sees its own caller go (D3xx-every-runner-stops); answered `499`, to no one. Once an answer streams, the stream's end on the caller's going closes it the same way |
+| A caller that goes | Until the engine's answer begins — a whole answer awaited, or a stream whose engine sends its headers only at its end (an upload's transcript; Ollama's) — the wait is raced against the caller's connection, and a caller that closes it ends the request to the engine at once, its connection closed, so the engine sees its own caller go (D312); answered `499`, to no one. Once an answer streams, the stream's end on the caller's going closes it the same way |
 | Bounds | A body over 65 MB — above the most `pool.max_request_mb` may be (64 MB), with room for what the pool adds when it rebuilds an upload's form to name the build — is `413 request_too_large`: refused on its declared length before it is read, and counted while it is read |
 | Errors | `{"error": {"message", "type"}}` in fixed words — never the model, header or path a caller sent, nor an exception's text, which go to its log: `path_not_served` and `model_not_found` (404), `request_too_large` (413), `upstream_unavailable` (502) |
 | `/health` | 200 only when **every** engine behind it answers — every copy of every model. A machine serving two models of three is not one the pool can call ready, nor one serving a model on one card of two |

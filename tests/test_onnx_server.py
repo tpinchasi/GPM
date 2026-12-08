@@ -274,7 +274,7 @@ def test_cudas_libraries_from_wheels_are_loaded_before_a_session_asks_for_cuda(m
     assert loaded == [], "no CUDA, nothing loaded"
 
 
-# --- a caller that goes stops its work (D3xx-every-runner-stops) ---
+# --- a caller that goes stops its work (D312) ---
 
 
 def slow(path):

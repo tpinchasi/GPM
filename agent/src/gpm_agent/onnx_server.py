@@ -12,7 +12,7 @@ and prepares each input and reads each output as the build declares (D179): a pi
 resized and normalised; named features put in the model's order; scores softmaxed, labelled and cut
 to the best *k*. Requests for one build that arrive together run as one batch.
 
-**A caller that goes stops its work** (D3xx-every-runner-stops): a request whose connection closed
+**A caller that goes stops its work** (D312): a request whose connection closed
 before its batch ran is left out of it, and a batch running when every request in it has gone is
 ended by ONNX Runtime's own terminate flag (`RunOptions.terminate`), set from the waiting request's
 thread. A batch with one request still waiting runs on for it.
@@ -67,7 +67,7 @@ class ModelFault(RuntimeError):
 
 
 class Cancelled(Exception):
-    """The caller went before its answer was ready (D3xx-every-runner-stops)."""
+    """The caller went before its answer was ready (D312)."""
 
 
 # --- preparing inputs (D179) ---
@@ -163,7 +163,7 @@ class Build:
             raise ModelFault("it needs a card, and this machine runs ONNX builds on the processor")
 
         self.tag, self.spec, self.max_batch = tag, spec, max(1, int(max_batch or 1))
-        #: Each batch's own run options, so the batch alone can be told to end (D3xx-every-runner-stops).
+        #: Each batch's own run options, so the batch alone can be told to end (D312).
         self.run_options = onnxruntime.RunOptions
         #: Held while a request is marked gone or a batch is chosen and begun: never both at once.
         self.lock = threading.Lock()
@@ -271,7 +271,7 @@ class Build:
         """One example, batched with any others that arrive within the window. With `gone`, its
         caller is looked for while it waits: gone, the example is left out of a batch not yet begun,
         a running batch whose every example's caller has gone is told to end, and `Cancelled` is
-        raised (D3xx-every-runner-stops)."""
+        raised (D312)."""
         job = _Job(prepared)
         self.queue.put(job)
         while not job.done.wait(GONE_LOOK_S if gone is not None else None):
