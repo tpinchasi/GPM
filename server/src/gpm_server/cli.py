@@ -635,7 +635,7 @@ def _workload(args: argparse.Namespace) -> int:
             from . import run_limits
 
             try:
-                longest = [run_limits.parse(said, f"--max-run for {model}") for model, said in zip(models, args.max_run)]
+                longest = [run_limits.parse(said, f"--max-run for {model}") for model, said in zip(models, args.max_run, strict=True)]
             except ValueError as bad:
                 print(str(bad), file=sys.stderr)
                 return 2
