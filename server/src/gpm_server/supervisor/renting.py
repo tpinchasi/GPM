@@ -2666,13 +2666,12 @@ class Fleet:
     def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
                             needs: frozenset[str]) -> tuple[Optional[str], str]:
         """The engine's own image for a machine of a platform other than its first, which it names
-        apart (`image_tag_suffix`, D309): the release its first platform's machines are
-        started from (D177) where the registry was seen to list that release's image for this
-        platform too, else the version it ships — with the engine's suffix:
-        `ollama/ollama:0.40.15-rocm`. One version source for both makers' machines. No driver is
-        matched here: a line's driver floor is NVIDIA's numbering, and an AMD machine's driver is
-        held to its own maker's floor by the search (`min_rocm_driver_version`). An image the
-        operator pinned is refused when the file loads, and again here."""
+        apart (`image_tag_suffix`, D309): the release followed for this platform's machines
+        (D177, D316) — its own line, judged by its own machines — else the version the engine
+        ships, with the engine's suffix: `ollama/ollama:0.40.15-rocm`. No driver is matched here: a
+        line's driver floor is NVIDIA's numbering, and an AMD machine's driver is held to its own
+        maker's floor by the search (`min_rocm_driver_version`). An image the operator pinned is
+        refused when the file loads, and again here."""
         if not tracks_latest:
             return None, (f"image: machines for {engine} are searched for on {platform}, and the image pinned "
                           "for it says no platform — it is taken for the engine's first; leave it unpinned")
@@ -2687,8 +2686,8 @@ class Fleet:
         found = engine_platform_image(self._engine_named(engine), shipped, platform)
         if found is None:
             return None, f"image: the {engine} engine names no image for {platform} machines"
-        return found, (f"the engine's {platform} image of {shipped} — the shipped version's, until the registry "
-                       "is seen to list the followed release's")
+        return found, (f"the engine's {platform} image of {shipped} — the shipped version's, until a release is "
+                       f"followed for {platform} machines")
 
     async def why_it_never_started(self, host: RentedHost, tail: int = 80) -> Optional[str]:
         """What the machine itself said, for a host that never answered (D78).

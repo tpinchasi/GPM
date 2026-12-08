@@ -70,6 +70,16 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **A release judged per card maker (D316, gpm-server 0.116.0) — built against fakes on branch
+  `feat/release-judged-per-maker`, committed locally, not pushed** (the owner's choice on D309 (e)).
+  The release tracker follows Ollama's `-rocm` image as AMD's own line: the newest release whose
+  `-rocm` is listed for x86-64, on trial until an AMD host serves, dropped for AMD's machines alone
+  after two that never answered (back to the last release that served on them, else the release
+  before or the shipped version's `-rocm`, the registry asked again at once); NVIDIA's line never
+  waits on it, and the reverse — and every line's drop now goes back to its last release that served. State saved by 0.113.0 is read with AMD's
+  machines on the release they started from, now on trial for them. Next: review, the full suite,
+  a pull request on the owner's word; a live check would be an AMD machine on a release of its own.
+
 - **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
   0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
   facts (decisions).
@@ -618,14 +628,12 @@ balance is counted down from (a typed balance can be older than the retention).
   whose rented profiles include a `container` build, cannot search `[rocm]` at all; the AMD check ran
   with Ollama's profiles alone. (d) `min_rocm_driver_version` is unset
   by default: RunPod says no driver, so a default would rent no AMD pod; nothing holds an AMD pod's
-  driver (ROCm v7) before the bid. (e) **A release is judged by NVIDIA's hosts alone**: an AMD host
-  neither proves nor drops it, so a pool renting AMD's alone keeps a new release on trial and a
-  broken `-rocm` image is not dropped by itself (each such host is given up and its machine
-  avoided, within the lease's cap). Nor can the operator step in: an image pinned is refused while
-  a search is for `rocm`, and the tracker has no drop by hand, so the only way out is to take the
-  AMD search out of the file. Options: judge it per platform (a release failing on AMD's sends
-  AMD's machines back to the shipped version's `-rocm` image, NVIDIA's line untouched — the two
-  makers' machines then run different versions), or allow pinning an explicit `-rocm` tag. (f) **A server per AMD card**
+  driver (ROCm v7) before the bid. (e) **Decided (D316, owner 2026-12-08: "recommended"):
+  a release is judged per card maker** — built on `feat/release-judged-per-maker` (gpm-server
+  0.116.0, not pushed). AMD's machines follow their own `-rocm` release, proven and dropped by AMD's
+  hosts alone, back to their last good release (or the shipped version's `-rocm`); NVIDIA's line
+  untouched, and the reverse; the two makers' machines may run different versions, and the Engine
+  tab, `renting.images` and the image events say so. (f) **A server per AMD card**
   — not built: the agent's launcher pins by `CUDA_VISIBLE_DEVICES`; pinning AMD's needs
   `ROCR_VISIBLE_DEVICES`' order checked (D302 (5)) and an agent change. (g) D303 (e) changes for
   Ollama: `rented.capabilities: [rocm]` loads and rents AMD's. (h) The next engines on AMD's cards:
@@ -932,6 +940,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **A release judged per card maker, built against fakes** (D316, gpm-server 0.116.0; branch `feat/release-judged-per-maker` from main at 39a411a, local, not pushed; the owner's choice on D309 (e)). Each platform whose image the engine publishes apart (Ollama's `-rocm`) is a line of its own in the release tracker, judged by its own machines; a drop goes back to the last release that served there (found by an independent review: going back one release could reach a never-judged one, or the very release dropped); the tracker's saved state is read without a version switch; the Engine tab, `renting.images` and the image events name the platform and say where the makers' releases differ. Related tests only (tracker, AMD, console, profiles); nothing rented, no provider called. |
 | 2026-12-08 | **Live checks of the day's merges (D309, D311–D313), on the owner's pool and on RunPod** (main 5dabe4d deployed at 14:09). Stop, on the Mac: FLUX 3, VoxCPM2 and Gemma 4 E4B each dropped mid-way, GPU idle 2 s later; a Wan 2.2 5B clip deleted, stopped at its step's end (26 s). On a RunPod L4 ($0.12): SDXL installed and served on the disk D313 sizes (container 25 GB, volume 77 GB), and a dropped picture stopped within about a step on CUDA. On a RunPod MI300X ($0.15): Ollama's `-rocm` image served Gemma 4 E4B wholly on the card. Found: `X-GPM-Deadline` does not stop work already running (as the contract says, but not as its header reads), and a clip model only a rented machine serves gets no machine from the shared lease unless the lease over-asks — both owner decisions. VACE on a 48 GB card not run: no such card on a CUDA 13 host stayed free on RunPod. RunPod's stock of a type came and went within minutes all day (MI300X, A40). Each check's config restored to the owner's afterwards. Four of the unverified assumptions moved to Verified facts. |
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
 | 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D312, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review, its findings fixed (the wrapped scheduler `step` now shows its own signature, so the library still hands it the generator — a D310 regression for noise-drawing schedulers; `poll` for a caller's connection). Live check pending. |
