@@ -65,6 +65,16 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Fix: a modular pipeline's picture stops within a step when its caller goes — built against fakes**
+  (D3xx-modular-cancel, numbered at merge; gpm-agent next minor; 2026-12-08; branch
+  `worktree-agent-aec3daa0670234255` from `main` 0d0ef8c, committed locally, **not pushed**). Seen live: a FLUX 3
+  picture's caller went 61 s into 127 s, the router freed its slot, and the GPU drew on to the end — a modular
+  pipeline's call takes no step callback, so the server checked it at no step (D239 (3) had taken that as the price).
+  The server now puts the step check on the pipeline's own scheduler's `step` for the length of one call (a pre-hook
+  on its `transformer`/`unet` where it has no scheduler), taken off however the call ends. Reviewed independently.
+  Next: a pull request at the owner's word; then the live check below ("Not yet run on real hardware"). **Open, the
+  owner's call:** the same gap in five whole pipelines on the list that take only diffusers' older `callback`, and in
+  the prior stage of three two-stage pipelines (named in the decision) — the same mechanism would close it.
 - **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
   unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
   An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
@@ -679,6 +689,12 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D3xx-modular-cancel (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
+  pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
+  scheduler and a stand-in transformer (decisions, Verified facts); **the live check is pending** — not run through the
+  pool on the Mac. First run, when the pool is idle: ask the FLUX 3 build for a picture, drop the caller some seconds
+  in, and see the request recorded `cancelled` and the GPU idle within one step (a few seconds), not at the picture's
+  end; then one picture with a short `deadline_s`, answered `504 deadline`.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -865,6 +881,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **Fix: a modular pipeline's picture stops within a step when its caller goes or its deadline passes** (D3xx-modular-cancel, amends D239 (3); gpm-agent next minor; branch `worktree-agent-aec3daa0670234255`, local, not pushed). Seen live: a FLUX 3 picture's caller went 61 s into a 127 s drawing; the router freed its slot, the GPU drew on 66 s. `ModularDrawing` now takes `callback_on_step_end` and, for one call, wraps its pipeline's own scheduler's `step` with the request's check (a forward pre-hook on `transformer`/`unet` where there is no scheduler), restored in a `finally`. One request per build at a time (its worker), so the instance wrap is the request's alone. Read in diffusers 0.43.0: every listed modular pipeline steps `components.scheduler` once a step and its blocks re-raise what they catch; checked by hand on the processor with the library's own blocks and scheduler. A call that ends with no step checked is said in the log. Other paths checked: `InTurns`, `ClipInTurns` and `ClipFromPicture` already forward the callback; clips are never modular (only text-to-image has a modular list); reference pictures go through the same `ModularDrawing`. **Found in review, not fixed (scope):** five whole pipelines on the list take only diffusers' older `callback` (IF, Kandinsky 2.1 combined, PixArt α/Σ/Σ-PAG) and are checked at no step, and three two-stage pipelines' prior stages are unchecked; recorded in the decision and the spec. Reviewed independently once; its findings fixed (docs narrowed, the log line, two tests). Tests: six new (seven cases) in `tests/test_pytorch_server.py`, one over HTTP with a caller that hangs up. Not run on the Mac through the pool. |
 | 2026-12-08 | **The hub's token from a file the owner names** (D307; gpm-agent 0.61.0; branch `feat/hub-token-file`, local, not pushed). `hub_token_file`, a machine setting: an absolute path whose first line is the hub's token, read at each request to the hub's own host where the agent's environment has no `HF_TOKEN` — for an agent started with the machine, which is given only `PATH`. A missing or empty file is no token, said once by its path; one others can read is used and said once. Never in `os.environ`, a log or an answer; the tests that hold `HF_TOKEN` from engine servers now hold the file's token too. The unverified assumption about login agents and `HF_TOKEN` moved to verified facts, with how the hub's own library keeps its token file. Related tests only, at `-n 4`. |
 | 2026-12-08 | **Out of service, three last changes** (D306; gpm-agent 0.60.0, gpm-server 0.111.0; local, not pushed). A state file that cannot be written takes the change all the same and says so (`state_not_written`, in the agent's answer, the status and the agent panel) — it was refused, which kept a host with a full disk out of service; the decision log is told only where the memory ends, so an agent restarted while out is not said again; a return's keeper look begins once one begun while out has ended, so a vLLM starts at once rather than at the next look. A test per change, each failing without it. |
 | 2026-12-08 | **Out of service, the second review's findings fixed; numbered D306 and merged with `main`** (gpm-agent 0.60.0, gpm-server 0.111.0; branch `feat/out-of-service-frees-memory`, local, not pushed). A return loads what is on disk at once beside a download from before (it waited for that download); an agent older than the word is sent nothing while out (it would have fetched, loaded and deleted by the set); `given_back` only once a give-back has run, and a vLLM still starting reads `giving_back`, not `kept`; a load under way at the word is given back with the rest; `left_out` read from the agent's facts (new `out_of_service` there), and a return refused for an unwritable state file says so. A test per fix, each failing without it; related files green; the full suite not run (the laptop's memory). |
