@@ -6,6 +6,11 @@ every request path, every `REFRESH_S`. Only the engine's own repository, by a ta
 release tags (digits and dots, as each engine writes them): never a nightly, a release candidate,
 another accelerator's build or a floating tag. What is chosen is a version tag, the same pinned
 form an operator writes (threat model T10), recorded with the digest the registry gave for it.
+An engine whose machines may be of another platform (Ollama's AMD cards, D309) starts
+them from the same version's image for it (`0.40.15-rocm`): where a pool's search may be for that
+platform, a version is taken only where the registry lists that image too, and a machine of it
+starts from the followed version only once that image has been seen listed — the shipped one's
+until then. A version is judged by hosts started from the line's own image alone.
 
 A new version must prove itself. Until a host started from it has served, it is on trial: a host
 from it whose engine never answers counts against it, and after `FAILURES_TO_DROP` such hosts it
@@ -22,7 +27,7 @@ import dataclasses
 import json
 import re
 import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 import httpx
 
@@ -72,10 +77,33 @@ def tracked(engine: str) -> tuple[Track, ...]:
     return TRACKS.get(engine, ())
 
 
-def newest(tags: Any, track: Track, dropped: set[str] = frozenset()) -> Optional[tuple[str, str]]:
+def _listed(tags: Any) -> dict[str, dict[str, Any]]:
+    """The registry's tags by name."""
+    return {tag["name"]: tag for tag in tags if isinstance(tag, dict) and isinstance(tag.get("name"), str)} \
+        if isinstance(tags, list) else {}
+
+
+def _version(track: Track, name: Optional[str]) -> Optional[tuple[int, ...]]:
+    match = re.compile(track.pattern).match(name or "")
+    return tuple(int(n) for n in match.groups()) if match else None
+
+
+def _for_x86(tag: dict[str, Any]) -> bool:
+    """Whether a listed tag has an image for x86-64 — or does not say which it has."""
+    images = tag.get("images")
+    return not (isinstance(images, list) and images and not any(
+        isinstance(i, dict) and i.get("architecture") == "amd64" for i in images))
+
+
+def newest(tags: Any, track: Track, dropped: set[str] = frozenset(),
+           also: tuple[str, ...] = ()) -> Optional[tuple[str, str]]:
     """The newest release tag of this line the registry lists for x86-64, with its digest — never
-    one dropped. Versions compare by their numbers, never by date or by the order listed."""
+    one dropped. Versions compare by their numbers, never by date or by the order listed. `also`:
+    the suffixes of the same version's images for the engine's other platforms (Ollama's `-rocm`,
+    D309) — a version is taken only where each of those is listed for x86-64 too, so a
+    machine of every platform starts from the one version followed."""
     pattern = re.compile(track.pattern)
+    listed = _listed(tags)
     best: Optional[tuple[tuple[int, ...], str, str]] = None
     for tag in tags if isinstance(tags, list) else []:
         if not isinstance(tag, dict) or not isinstance(tag.get("name"), str):
@@ -84,9 +112,9 @@ def newest(tags: Any, track: Track, dropped: set[str] = frozenset()) -> Optional
         match = pattern.match(name)
         if not match or name in dropped or len(name) > 128:
             continue
-        images = tag.get("images")
-        if isinstance(images, list) and images and not any(
-                isinstance(i, dict) and i.get("architecture") == "amd64" for i in images):
+        if not _for_x86(tag):
+            continue
+        if any(f"{name}{suffix}" not in listed or not _for_x86(listed[f"{name}{suffix}"]) for suffix in also):
             continue
         version = tuple(int(n) for n in match.groups())
         digest = tag.get("digest") if isinstance(tag.get("digest"), str) else ""
@@ -136,22 +164,33 @@ class ImageTracker:
                         (META_KEY, json.dumps(self.state, sort_keys=True)))
 
     def line(self, track: Track) -> dict[str, Any]:
+        # `with`: the suffixes of the tag's images for the engine's other platforms seen listed for it
+        # (D309); `asked_with`: those the registry was last asked about.
         return self.state.setdefault(track.key, {"repo": track.repo, "tag": None, "digest": "", "previous": None,
                                                   "proven": False, "failures": 0, "dropped": [], "changed_at": None,
-                                                  "checked_at": None})
+                                                  "checked_at": None, "with": [], "asked_with": []})
 
     # --- asking the registry ---
 
-    def due(self, engines: list[str]) -> bool:
+    def due(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None) -> bool:
+        """Whether the registry is to be asked: `REFRESH_S` after it last was — or at once where a
+        line is now to be followed with an image for another platform it was not asked about
+        (`also`, by engine: a search for AMD's cards put in the file, D309)."""
         now = time.time()
         if now < self._next_try:
             return False
-        checked = [self.line(t).get("checked_at") or 0 for e in engines for t in tracked(e)]
-        return any(now - c >= REFRESH_S for c in checked)
+        lines = [(e, self.line(t)) for e in engines for t in tracked(e)]
+        if any(set((also or {}).get(e, ())) - set(line.get("asked_with") or []) for e, line in lines):
+            return True
+        return any(now - (line.get("checked_at") or 0) >= REFRESH_S for _, line in lines)
 
-    async def refresh(self, engines: list[str]) -> None:
+    async def refresh(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None) -> None:
         """Ask the registry for each line's newest release and take it where it is new. A failure
-        keeps what each line has, and is asked again after `RETRY_S`."""
+        keeps what each line has, and is asked again after `RETRY_S`. `also`, by engine: the
+        suffixes of the version's images for the other platforms a search may rent its machines on
+        (`PoolConfig.rented_image_suffixes`, D309) — a version is taken only where those
+        are listed too, and a line never goes back to an older version while its own is still
+        listed."""
         listings: dict[str, Any] = {}
         try:
             for engine in engines:
@@ -166,16 +205,27 @@ class ImageTracker:
         self.problem = None
         now = time.time()
         for engine in engines:
+            suffixes = tuple(sorted((also or {}).get(engine, ())))
             for track in tracked(engine):
                 state = self.line(track)
                 state["checked_at"] = now
-                found = newest(listings.get(track.repo), track, set(state["dropped"]))
-                if found is None or found[0] == state["tag"]:
+                state["asked_with"] = list(suffixes)
+                listing = listings.get(track.repo)
+                listed = _listed(listing)
+                found = newest(listing, track, set(state["dropped"]), suffixes)
+                held = state["tag"]
+                if (found is not None and held in listed and _for_x86(listed[held])
+                        and (_version(track, found[0]) or ()) < (_version(track, held) or ())):
+                    found = None  # its own release lacks another platform's image: kept, never gone back on
+                if found is None or found[0] == held:
+                    if held in listed:  # an answer that does not name its release says nothing of it
+                        state["with"] = [x for x in suffixes if f"{held}{x}" in listed
+                                         and _for_x86(listed[f"{held}{x}"])]
                     continue
                 tag, digest = found
                 was = state["tag"]
                 state.update({"previous": was, "tag": tag, "digest": digest, "proven": False, "failures": 0,
-                              "changed_at": now})
+                              "changed_at": now, "with": list(suffixes)})
                 self.events.record(
                     "engine_image_new",
                     f"rented hosts of {engine} now start from {track.repo}:{tag}"
@@ -197,9 +247,23 @@ class ImageTracker:
                             track.note + ("" if state["proven"] else " — new, on trial")))
         return out or fallback
 
+    def platform_image(self, engine: str, suffix: str) -> Optional[tuple[str, str]]:
+        """The followed release's image for another of the engine's platforms (D309) —
+        `ollama/ollama:0.40.15-rocm` — with its note, where the registry was seen to list it; None
+        otherwise (the shipped version's is used)."""
+        for track in tracked(engine):
+            state = self.line(track)
+            if state["tag"] and suffix in (state.get("with") or []):
+                return (f"{track.repo}:{state['tag']}{suffix}",
+                        track.note + ("" if state["proven"] else " — new, on trial"))
+        return None
+
     def outcome(self, image: Optional[str], served: bool) -> None:
         """A host started from `image` served, or its engine never answered. Only a version on
-        trial is judged by it."""
+        trial is judged by it, and only by a host started from the line's own image: one started
+        from its image for another platform (`0.40.15-rocm`, D309) neither proves nor
+        drops it — a fault of one maker's machines must not drop a release for the other's, nor a
+        release serving on one be taken as proven on the other."""
         if not image:
             return
         for engine, tracks in TRACKS.items():
@@ -217,8 +281,11 @@ class ImageTracker:
                     if state["failures"] >= FAILURES_TO_DROP:
                         dropped = state["tag"]
                         state["dropped"] = sorted(set(state["dropped"]) | {dropped})
+                        # The release gone back to has its other platforms' images looked for again,
+                        # at once (`due`): until then those machines start from the shipped version's.
                         state.update({"tag": state["previous"], "previous": None, "proven": bool(state["previous"]),
-                                      "failures": 0, "digest": "", "changed_at": time.time()})
+                                      "failures": 0, "digest": "", "changed_at": time.time(),
+                                      "with": [], "asked_with": []})
                         self.events.record(
                             "engine_image_dropped",
                             f"{track.repo}:{dropped}: {FAILURES_TO_DROP} hosts started from it never answered, so "
@@ -230,8 +297,11 @@ class ImageTracker:
                 return
 
     def view(self, engine: str) -> list[dict[str, Any]]:
-        """What the console and the status show: each line's image, the one before, and since when."""
+        """What the console and the status show: each line's image, the one before, and since when;
+        `platform_images`, the same release's images for the engine's other platforms seen listed
+        (D309) — one not there is started from the shipped version's."""
         return [{"line": t.key, "repo": t.repo, "image": f"{t.repo}:{s['tag']}" if s["tag"] else None,
+                 "platform_images": [f"{t.repo}:{s['tag']}{x}" for x in s.get("with") or []] if s["tag"] else [],
                  "digest": s["digest"], "previous": f"{t.repo}:{s['previous']}" if s["previous"] else None,
                  "on_trial": bool(s["tag"]) and not s["proven"], "dropped": s["dropped"], "changed_at": s["changed_at"],
                  "checked_at": s["checked_at"], "min_driver": t.min_driver, "note": t.note}

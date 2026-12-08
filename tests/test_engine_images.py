@@ -26,6 +26,11 @@ def tags(*names, arch="amd64"):
     return [{"name": n, "digest": f"sha256:{i:064x}", "images": [{"architecture": arch}]} for i, n in enumerate(names, 1)]
 
 
+def releases(*versions):
+    """Ollama's releases as its registry lists them: each with the same version's ROCm image beside it."""
+    return tags(*(name for v in versions for name in (v, f"{v}-rocm")))
+
+
 def registry(listing: dict):
     calls = []
 
@@ -54,7 +59,7 @@ def test_only_release_tags_are_taken_newest_by_number():
 
 
 def test_a_new_release_is_taken_on_trial_proven_by_a_host_that_serves(tmp_path):
-    fetch, calls = registry({"ollama/ollama": tags("0.40.14", "0.40.15")})
+    fetch, calls = registry({"ollama/ollama": releases("0.40.14", "0.40.15")})
     images, db = tracker(tmp_path, fetch)
     try:
         assert images.due(["ollama"])
@@ -71,13 +76,13 @@ def test_a_new_release_is_taken_on_trial_proven_by_a_host_that_serves(tmp_path):
 
 
 def test_a_release_whose_hosts_never_answer_is_dropped_for_the_one_before(tmp_path):
-    listing = {"ollama/ollama": tags("0.40.14")}
+    listing = {"ollama/ollama": releases("0.40.14")}
     fetch, _ = registry(listing)
     images, db = tracker(tmp_path, fetch)
     try:
         asyncio.run(images.refresh(["ollama"]))
         images.outcome("ollama/ollama:0.40.14", served=True)
-        listing["ollama/ollama"] = tags("0.40.14", "0.40.15")
+        listing["ollama/ollama"] = releases("0.40.14", "0.40.15")
         images.state["ollama"]["checked_at"] = 0
         asyncio.run(images.refresh(["ollama"]))
         assert images.images("ollama", [])[0][0] == "ollama/ollama:0.40.15"
@@ -92,6 +97,92 @@ def test_a_release_whose_hosts_never_answer_is_dropped_for_the_one_before(tmp_pa
         assert images.images("ollama", [])[0][0] == "ollama/ollama:0.40.14", "never taken again on its own"
         images.outcome("ollama/ollama:0.40.13", served=False)  # not the one on trial: changes nothing
         assert images.view("ollama")[0]["dropped"] == ["0.40.15"]
+    finally:
+        db.close()
+
+
+def test_a_version_is_followed_only_where_its_image_for_amds_cards_is_listed_too(tmp_path):
+    """Ollama's machines on AMD's cards start from the version NVIDIA's start from, built for ROCm
+    (`-rocm`, D309): where a search may be for AMD's cards, a release whose ROCm image is
+    not listed yet — or not for x86-64 — is not taken, so no machine of either maker is left without
+    its image. A pool that never searches for them follows Ollama's releases as before."""
+    rocm = ("-rocm",)
+    assert newest(tags("0.41.0", "0.40.15", "0.40.15-rocm"), OLLAMA, also=rocm)[0] == "0.40.15"
+    assert newest(tags("0.41.0") + tags("0.41.0-rocm", arch="arm64") + releases("0.40.15"), OLLAMA,
+                  also=rocm)[0] == "0.40.15", "its ROCm image built for x86-64"
+    assert newest(releases("0.41.0", "0.40.15"), OLLAMA, also=rocm)[0] == "0.41.0"
+    assert newest(tags("0.41.0", "0.40.15"), OLLAMA)[0] == "0.41.0", "nothing more asked where none is said"
+
+    listing = {"ollama/ollama": tags("0.41.0") + releases("0.40.15")}
+    fetch, calls = registry(listing)
+    images, db = tracker(tmp_path, fetch)
+    try:
+        asyncio.run(images.refresh(["ollama"], {"ollama": rocm}))
+        assert images.images("ollama", [])[0][0] == "ollama/ollama:0.40.15"
+        assert images.platform_image("ollama", "-rocm") == ("ollama/ollama:0.40.15-rocm", "Ollama's own image — new, on trial")
+        assert images.view("ollama")[0]["platform_images"] == ["ollama/ollama:0.40.15-rocm"], "the Engine tab says it"
+        # An answer that does not name the release followed says nothing of its ROCm image: kept.
+        listing["ollama/ollama"] = {"oops": 1}
+        images.state["ollama"]["checked_at"] = 0
+        asyncio.run(images.refresh(["ollama"], {"ollama": rocm}))
+        assert images.platform_image("ollama", "-rocm")[0] == "ollama/ollama:0.40.15-rocm"
+        listing["ollama/ollama"] = tags("0.40.15")
+        images.state["ollama"]["checked_at"] = 0
+        asyncio.run(images.refresh(["ollama"], {"ollama": rocm}))
+        assert images.platform_image("ollama", "-rocm") is None, "one that names it without its ROCm image is heard"
+        listing["ollama/ollama"] = tags("0.41.0") + releases("0.40.15")
+    finally:
+        db.close()
+
+    (tmp_path / "nvidia").mkdir()
+    nvidia_only, db = tracker(tmp_path / "nvidia", fetch)
+    try:
+        asyncio.run(nvidia_only.refresh(["ollama"]))
+        assert nvidia_only.images("ollama", [])[0][0] == "ollama/ollama:0.41.0", "no search for AMD's: as before"
+        assert nvidia_only.platform_image("ollama", "-rocm") is None, "its ROCm image never looked for"
+
+        # A search for AMD's cards put in the file: the registry is asked at once, not in six hours.
+        assert not nvidia_only.due(["ollama"]) and nvidia_only.due(["ollama"], {"ollama": rocm})
+        asyncio.run(nvidia_only.refresh(["ollama"], {"ollama": rocm}))
+        assert nvidia_only.images("ollama", [])[0][0] == "ollama/ollama:0.41.0", \
+            "never gone back to an older release while its own is listed"
+        assert nvidia_only.platform_image("ollama", "-rocm") is None, "AMD's machines start from the shipped one's"
+        assert not nvidia_only.due(["ollama"], {"ollama": rocm}), "asked once, not every pass"
+        listing["ollama/ollama"] = releases("0.41.0", "0.40.15")
+        nvidia_only.state["ollama"]["checked_at"] = 0
+        asyncio.run(nvidia_only.refresh(["ollama"], {"ollama": rocm}))
+        assert nvidia_only.platform_image("ollama", "-rocm")[0] == "ollama/ollama:0.41.0-rocm", "once it is listed"
+        assert len(calls) == 6
+    finally:
+        db.close()
+
+
+def test_a_host_from_a_versions_image_for_amds_cards_neither_proves_nor_drops_it(tmp_path):
+    """A release is judged by hosts started from the line's own image alone: a fault of one maker's
+    machines does not drop it for the other's, nor does it serving on one prove it on the other
+    (D309)."""
+    listing = {"ollama/ollama": releases("0.40.14")}
+    fetch, _ = registry(listing)
+    images, db = tracker(tmp_path, fetch)
+    try:
+        asyncio.run(images.refresh(["ollama"], {"ollama": ("-rocm",)}))
+        images.outcome("ollama/ollama:0.40.14-rocm", served=True)
+        assert images.view("ollama")[0]["on_trial"] is True, "an AMD machine serving proves nothing for NVIDIA's"
+        images.outcome("ollama/ollama:0.40.14-rocm", served=False)
+        images.outcome("ollama/ollama:0.40.14-rocm", served=False)
+        assert images.images("ollama", [])[0][0] == "ollama/ollama:0.40.14", "nor do two that never answered drop it"
+        assert images.state["ollama"]["failures"] == 0 and images.view("ollama")[0]["dropped"] == []
+
+        # Dropped by the line's own hosts, the release gone back to has its ROCm image looked for again.
+        listing["ollama/ollama"] = releases("0.40.14", "0.40.15")
+        images.state["ollama"]["checked_at"] = 0
+        asyncio.run(images.refresh(["ollama"], {"ollama": ("-rocm",)}))
+        images.outcome("ollama/ollama:0.40.15", served=False)
+        images.outcome("ollama/ollama:0.40.15", served=False)
+        assert images.images("ollama", [])[0][0] == "ollama/ollama:0.40.14"
+        assert images.platform_image("ollama", "-rocm") is None and images.due(["ollama"], {"ollama": ("-rocm",)})
+        asyncio.run(images.refresh(["ollama"], {"ollama": ("-rocm",)}))
+        assert images.platform_image("ollama", "-rocm")[0] == "ollama/ollama:0.40.14-rocm"
     finally:
         db.close()
 

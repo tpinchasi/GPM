@@ -161,6 +161,9 @@ class ModelWork:
         #: Why each model of the set still loaded could not be unloaded, while out of service: held
         #: for ever by the machine's owner, an engine its owner runs, a failure.
         self.left_loaded: dict[str, str] = {}
+        #: Why the last give-back found nothing to stop, where its engine said: a container with no
+        #: Docker running here (D308).
+        self.nothing_to_stop: Optional[str] = None
         #: Whether a give-back has run to its end since the host was taken out of service: until it
         #: has, nothing loaded is not memory given back — a server still starting holds the card
         #: before it says it serves anything.
@@ -344,6 +347,7 @@ class ModelWork:
             log.info("the pool %s", "took this host out of service: every model of its set is unloaded and kept on "
                      "disk until it returns" if out_of_service else "returned this host to service")
             self.left_loaded = {}
+            self.nothing_to_stop = None
             self._given_back = False
             returned = not out_of_service
             if not out_of_service:
@@ -462,6 +466,8 @@ class ModelWork:
             **({"given_back": self._given_back} if self.out_of_service else {}),
             # Why a model of the set is still loaded out of service, where it could not be unloaded.
             **({"left_loaded": dict(self.left_loaded)} if self.out_of_service and self.left_loaded else {}),
+            # Why nothing was there to stop, where the engine said: Docker not running here.
+            **({"nothing_to_stop": self.nothing_to_stop} if self.out_of_service and self.nothing_to_stop else {}),
             # An engine that serves only what it was started with picks up a downloaded model
             # when it is started again (D97). The pool reads this and asks for the restart.
             "loads_by_restart": restarts,
@@ -707,9 +713,10 @@ class ModelWork:
         what it holds: an engine whose server this agent starts with what it holds (`keep_only`:
         whisper.cpp, a container, ONNX, `pytorch`, and vLLM where this agent runs it) is told to
         hold none, which stops its server — and, the agent's own record of what it served being
-        gone, its keeper does not start it again; Ollama, which loads and unloads one model at a
-        time, has each loaded model of the set released from this agent's pin and unloaded now
-        (`keep_alive: 0`, D274). Never a model the machine's owner holds for ever (Ollama's
+        gone, its keeper does not start it again; one that finds nothing running to stop says why
+        (`nothing_to_stop`: a container with no Docker running here); Ollama, which loads and
+        unloads one model at a time, has each loaded model of the set released from this agent's
+        pin and unloaded now (`keep_alive: 0`, D274). Never a model the machine's owner holds for ever (Ollama's
         `keep_alive: -1`), said with why in `left_loaded`, nor one of the owner's own. Nothing
         is deleted, and the pool's set is unchanged, so no model is taken for one that left it
         (D289)."""
@@ -727,6 +734,8 @@ class ModelWork:
         why: dict[str, str] = {}
         # Whether an engine refused only for now — a server still starting — so the give-back has not run.
         not_yet = False
+        # Why the engine had nothing to stop, where it says: a container with no Docker running here.
+        nothing_to_stop: Optional[str] = None
         # The pool's: its set, and what this agent pinned or fetched for it (D289) — never the owner's own.
         ours = set(self.desired.tags) | self.pinned_by_agent | self.fetched_by_agent
         keep_only = getattr(self.engine, "keep_only", None)
@@ -734,12 +743,13 @@ class ModelWork:
         try:
             if keep_only is not None:
                 try:
-                    await keep_only(self.client, ())
+                    said = await keep_only(self.client, ())
                 except (EngineRefused, httpx.HTTPError, OSError) as exc:
                     stopped = str(exc) or type(exc).__name__
                     why.update({tag: stopped for tag in self.desired.tags})
                     not_yet = isinstance(exc, EngineBusy)
                 else:
+                    nothing_to_stop = said if isinstance(said, str) and said else None
                     if self.pinned_by_agent:
                         # Every server that held them stopped: no pin of this agent's outlives it.
                         self.pinned_by_agent.clear()
@@ -783,6 +793,7 @@ class ModelWork:
             # One whose engine could not be stopped is said too, loaded or not yet: a server still
             # starting holds the card before it says it serves.
             self.left_loaded = {tag: why.get(tag) or "still loaded" for tag in sorted((still & ours) | set(why))}
+            self.nothing_to_stop = nothing_to_stop
             # One refused only for now is tried again at the pool's next set: not given back yet.
             self._given_back = not not_yet
 
