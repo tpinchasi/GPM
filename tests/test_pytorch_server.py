@@ -2411,6 +2411,240 @@ def test_a_modular_drawing_whose_caller_hangs_up_is_stopped_within_the_step():
     assert build.busy == 0 and not build.worker.locked() and left_as_it_was(loop)
 
 
+# --- every pipeline's call checked between steps, by what it takes (D312) ---
+
+
+class OlderCallback:
+    """A pipeline whose call takes only the library's older step callback, called every
+    `callback_steps` steps with the step, its timestep and the latents."""
+
+    def __init__(self):
+        self.steps_run = 0
+
+    def __call__(self, prompt, num_inference_steps=30, generator=None, callback=None, callback_steps=1):
+        self.asked_every = callback_steps
+        for index in range(num_inference_steps):
+            self.steps_run += 1
+            if callback is not None and index % callback_steps == 0:
+                callback(index, 1000 - index, None)
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class NoCallback:
+    """A whole pipeline whose call takes no step callback at all, its loop stepping its scheduler
+    once a step; one that makes a second scheduler for its sound copies its own, as the library's do."""
+
+    def __init__(self, copies=False):
+        self.scheduler, self.copies = Scheduler(), copies
+
+    def __call__(self, prompt, num_inference_steps=30, generator=None):
+        import copy
+
+        sound = copy.deepcopy(self.scheduler) if self.copies else None
+        for index in range(num_inference_steps):
+            self.scheduler.step(None, index, 0)
+            if sound is not None:
+                sound.step(None, index, 0)
+        self.sound = sound
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class TwoStages:
+    """A pipeline of two: its prior's steps first, by its `prior_scheduler`, then its decoder's,
+    by its `scheduler` — each stage calling back as its call says it takes."""
+
+    def __init__(self):
+        self.prior_scheduler, self.scheduler = Scheduler(), Scheduler()
+
+    def decode(self, steps, back):
+        for index in range(steps):
+            self.scheduler.step(None, index, 0)
+            back(index)
+        return types.SimpleNamespace(images=[Picture()])
+
+
+class PriorCalledBack(TwoStages):
+    def __call__(self, prompt, num_inference_steps=30, generator=None, callback_on_step_end=None,
+                 prior_callback_on_step_end=None):
+        for index in range(10):
+            self.prior_scheduler.step(None, index, 0)
+            if prior_callback_on_step_end is not None:
+                prior_callback_on_step_end(self, index, index, {})
+        return self.decode(num_inference_steps,
+                           lambda index: callback_on_step_end and callback_on_step_end(self, index, index, {}))
+
+
+class PriorUnheard(TwoStages):
+    """Its call takes the older callback, which only its decoder calls."""
+
+    def __call__(self, prompt, num_inference_steps=30, generator=None, callback=None, callback_steps=1):
+        for index in range(10):
+            self.prior_scheduler.step(None, index, 0)
+        return self.decode(num_inference_steps, lambda index: callback and callback(index, index, None))
+
+
+def gone_after(n):
+    asked = []
+
+    def step():
+        asked.append(1)
+        if len(asked) > n:
+            raise Cancelled("the caller went")
+
+    return step, asked
+
+
+def test_a_pipeline_that_takes_only_the_older_callback_is_asked_every_step_and_stopped():
+    drawing = OlderCallback()
+    step, asked = gone_after(3)
+    with pytest.raises(Cancelled, match="the caller went"):
+        pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 50}, SHAPE), Runtime(GB), step)
+    assert drawing.asked_every == 1 and drawing.steps_run == 4, "stopped at the fourth step, not the fiftieth"
+
+
+def test_a_whole_pipeline_that_takes_no_step_callback_is_checked_at_its_schedulers_step():
+    drawing = NoCallback()
+    step, asked = gone_after(3)
+    with pytest.raises(Cancelled):
+        pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 50}, SHAPE), Runtime(GB), step)
+    assert drawing.scheduler.stepped == 3 and "step" not in vars(drawing.scheduler)
+    pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 5}, SHAPE), Runtime(GB), lambda: None)
+    assert drawing.scheduler.stepped == 8
+
+
+def test_a_scheduler_the_pipeline_copies_during_the_call_steps_itself_checked_too():
+    """The library makes a clip's sound scheduler as a copy of its own (diffusers 0.43.0): a check
+    put on the scheduler must not have the copy step the original."""
+    drawing, checked = NoCallback(copies=True), []
+    pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 4}, SHAPE), Runtime(GB),
+                                 lambda: checked.append(1))
+    assert drawing.scheduler.stepped == 4 and drawing.sound.stepped == 4, "each stepped itself"
+    assert len(checked) == 8, "both checked"
+    assert "step" not in vars(drawing.scheduler)
+    loop = ModularLoop()
+    import copy
+
+    with pytorch_server._checked_steps(loop, lambda index, timestep: None):
+        twin = copy.deepcopy(loop.scheduler)
+        twin.step(None, 0, 0)
+    assert (loop.scheduler.stepped, twin.stepped) == (0, 1) and left_as_it_was(loop)
+
+
+@pytest.mark.parametrize("kind, steps", [(OlderCallback, 3), (NoCallback, 3), (PriorCalledBack, 10 + 3),
+                                         (PriorUnheard, 10 + 3)],
+                         ids=["older callback", "at its scheduler", "prior by its own callback", "prior at its scheduler"])
+def test_every_step_the_rule_checks_is_checked_once_the_device_has_done_it(kind, steps):
+    """D311 on every path of the rule, either stage: each check follows a wait for the work queued on
+    the device, so a caller gone is seen at the step the device is at."""
+    said = []
+    runtime = Runtime(GB)
+    runtime.finish_queued = lambda: said.append("waited")
+    pytorch_server.text_to_image(kind(), checked_inputs({"prompt": "x", "steps": 3}, SHAPE), runtime,
+                                 lambda: said.append("checked"))
+    assert said == ["waited", "checked"] * steps, said
+
+
+def test_a_checked_schedulers_step_keeps_its_signature_so_the_library_still_hands_it_the_generator():
+    """The library reads a scheduler's `step` signature to decide whether to hand it the request's
+    generator and `eta` (diffusers' `prepare_extra_step_kwargs`, a modular pipeline's
+    `prepare_extra_kwargs`): a wrapped step showing `(*args, **kwargs)` would be handed neither, and a
+    seeded picture would draw its noise from the process's own generator."""
+
+    class Seeded(Scheduler):
+        def step(self, model_output, timestep, sample, eta=0.0, generator=None, return_dict=True):
+            self.given = generator
+            return super().step(model_output, timestep, sample, return_dict)
+
+    pipeline, checked = types.SimpleNamespace(scheduler=Seeded()), []
+    with pytorch_server._checked_steps(pipeline, lambda index, timestep: checked.append(timestep)):
+        taken = inspect.signature(pipeline.scheduler.step).parameters
+        assert list(taken) == ["model_output", "timestep", "sample", "eta", "generator", "return_dict"]
+        extra = {name: value for name, value in (("eta", 0.0), ("generator", "the request's")) if name in taken}
+        pipeline.scheduler.step(None, 7, 0, **extra)
+    assert pipeline.scheduler.given == "the request's" and checked == [7]
+    assert "step" not in vars(pipeline.scheduler)
+
+
+@pytest.mark.parametrize("kind", [PriorCalledBack, PriorUnheard], ids=["by its own callback", "at its prior scheduler"])
+def test_the_first_stage_of_a_pipeline_of_two_is_checked_too(kind):
+    drawing = kind()
+    step, asked = gone_after(3)
+    with pytest.raises(Cancelled):
+        pytorch_server.text_to_image(drawing, checked_inputs({"prompt": "x", "steps": 20}, SHAPE), Runtime(GB), step)
+    assert drawing.scheduler.stepped == 0, "stopped in the prior: the decoder never began"
+    assert drawing.prior_scheduler.stepped <= 4 and "step" not in vars(drawing.prior_scheduler)
+
+
+class PatchedSpeaker:
+    """A speech model as its loader holds it: a decoder of patches the generation loop passes
+    through once a patch, which calls back after none."""
+
+    def __init__(self, patches=40):
+        self.feat_decoder, self.patches, self.sample_rate = Denoiser(), patches, 16_000
+
+    def build_prompt_cache(self, **kwargs):
+        return {"sample": kwargs}
+
+    def generate_with_prompt_cache(self, **kwargs):
+        for _ in range(self.patches):
+            self.feat_decoder(0)
+        return Wave(), None, None
+
+
+class Wave:
+    """What the package hands back: a tensor, brought to the processor as numbers."""
+
+    def squeeze(self, axis):
+        return self
+
+    def float(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        import numpy
+
+        return numpy.zeros(160, dtype="float32")
+
+
+def test_speech_is_stopped_within_a_patch_when_its_caller_goes():
+    model = PatchedSpeaker()
+    speaker = pytorch_server.VoxCPM2Speech(model, types.SimpleNamespace(manual_seed=lambda seed: None))
+    step, asked = gone_after(5)
+    with pytest.raises(Cancelled):
+        speaker.speak("hello", None, None, 7, step=step)
+    assert model.feat_decoder.passes == 5 and model.feat_decoder.hooks == {}, "stopped before the sixth patch"
+    samples, rate = speaker.speak("hello", None, None, 7, step=lambda: None)
+    assert len(samples) == 160 and rate == 16_000 and model.feat_decoder.hooks == {}
+    speaker.speak("hello", None, None, 7)
+    assert model.feat_decoder.passes == 5 + 40 + 40
+
+
+def test_a_speech_request_hands_its_step_check_to_the_speaking():
+    seen = {}
+
+    class Speaking:
+        voices = {"default": {"seed": 1}}
+        hebrew = None
+
+        @staticmethod
+        def watermark(samples, rate):
+            return samples
+
+        class model:  # noqa: N801 — the attribute the runner reads
+            @staticmethod
+            def speak(text, sample_path, sample_text, seed, step=None):
+                seen["step"] = step
+                raise Cancelled("the caller went")
+
+    step = lambda: None  # noqa: E731
+    with pytest.raises(Cancelled):
+        pytorch_server.text_to_speech(Speaking, {"text": "hello"}, None, step)
+    assert seen["step"] is step
+
+
 # --- reference pictures (D242) ---
 
 
