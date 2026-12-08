@@ -88,7 +88,7 @@ class Speaker:
         self.calls: list[dict[str, Any]] = []
         self.delay: Any = None
 
-    def speak(self, text: str, sample_path: Any, sample_text: Any, seed: int) -> tuple[Any, int]:
+    def speak(self, text: str, sample_path: Any, sample_text: Any, seed: int, step: Any = None) -> tuple[Any, int]:
         sent = open(sample_path, "rb").read() if sample_path else None
         self.calls.append({"text": text, "path": sample_path, "sample": sent, "sample_text": sample_text, "seed": seed})
         if self.delay is not None:

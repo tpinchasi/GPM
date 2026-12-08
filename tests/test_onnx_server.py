@@ -272,3 +272,128 @@ def test_cudas_libraries_from_wheels_are_loaded_before_a_session_asks_for_cuda(m
     loaded.clear()
     onnx_server.providers_here()
     assert loaded == [], "no CUDA, nothing loaded"
+
+
+# --- a caller that goes stops its work (D3xx-every-runner-stops) ---
+
+
+def slow(path):
+    """`t` [N, 8] put through a matrix and tanh `trips` times — the largest of the batch's — so a
+    request may run for as long as it asks."""
+    body = helper.make_graph(
+        [helper.make_node("Identity", ["cond_in"], ["cond_out"]),
+         helper.make_node("MatMul", ["acc_in", "w"], ["mm"]),
+         helper.make_node("Tanh", ["mm"], ["acc_out"])],
+        "body",
+        [helper.make_tensor_value_info("i", TensorProto.INT64, []),
+         helper.make_tensor_value_info("cond_in", TensorProto.BOOL, []),
+         helper.make_tensor_value_info("acc_in", TensorProto.FLOAT, ["N", 8])],
+        [helper.make_tensor_value_info("cond_out", TensorProto.BOOL, []),
+         helper.make_tensor_value_info("acc_out", TensorProto.FLOAT, ["N", 8])],
+        [helper.make_tensor("w", TensorProto.FLOAT, [8, 8], [1.0 if r == c else 0.0 for r in range(8) for c in range(8)])],
+    )
+    graph = helper.make_graph(
+        [helper.make_node("ReduceMax", ["trips"], ["m"], keepdims=0),
+         helper.make_node("Constant", [], ["cond"], value=helper.make_tensor("c", TensorProto.BOOL, [], [True])),
+         helper.make_node("Loop", ["m", "cond", "t"], ["v"], body=body)],
+        "slow",
+        [helper.make_tensor_value_info("trips", TensorProto.INT64, ["N"]),
+         helper.make_tensor_value_info("t", TensorProto.FLOAT, ["N", 8])],
+        [helper.make_tensor_value_info("v", TensorProto.FLOAT, ["N", 8])],
+    )
+    return save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)]), path)
+
+
+SLOW_SPEC = {"inputs": {"trips": {"as": "value", "input": "trips"}, "t": {"as": "tensor", "input": "t"}},
+             "outputs": {"v": {"as": "vector", "output": "v"}}}
+
+
+class HeldSession:
+    """A session whose runs are held until let go — or until their run options say to end, as
+    ONNX Runtime's do — recording what each run was given."""
+
+    def __init__(self):
+        self.runs, self.ended = [], []
+        self.running, self.go_on = threading.Event(), threading.Event()
+
+    def run(self, names, feeds, options=None):
+        self.runs.append({name: value.tolist() for name, value in feeds.items()})
+        self.running.set()
+        for _ in range(1000):  # held 10 s at most, so a test that fails never hangs the run
+            if self.go_on.wait(0.01):
+                break
+            if options is not None and options.terminate:
+                self.ended.append(len(self.runs))
+                raise RuntimeError("Exiting due to terminate flag being set to true.")
+        return [feeds["t"]]
+
+
+def held_build(tmp_path):
+    build = onnx_server.Build("a/b/id.onnx", identity(tmp_path / "i.onnx"), TENSOR_SPEC, 4, CPU)
+    build.session = HeldSession()
+    return build
+
+
+def test_an_example_whose_caller_went_before_its_batch_began_is_never_run(tmp_path):
+    build = held_build(tmp_path)
+    first = concurrent.futures.ThreadPoolExecutor(2)
+    held = first.submit(build.run, build.prepare({"t": [1, 1, 1]}))
+    assert build.session.running.wait(5), "the first is running, holding the build's batches"
+    with pytest.raises(onnx_server.Cancelled):
+        build.run(build.prepare({"t": [2, 2, 2]}), gone=lambda: True)
+    build.session.go_on.set()
+    assert held.result(5) == {"v": [1.0, 1.0, 1.0]}
+    assert build.run(build.prepare({"t": [3, 3, 3]})) == {"v": [3.0, 3.0, 3.0]}
+    assert [run["t"] for run in build.session.runs] == [[[1, 1, 1]], [[3, 3, 3]]], "the second never ran"
+    first.shutdown()
+
+
+def test_a_running_batch_ends_when_every_caller_in_it_has_gone_and_runs_on_for_one_still_there(tmp_path, monkeypatch):
+    build = held_build(tmp_path)
+    leaving = threading.Event()
+    with pytest.raises(onnx_server.Cancelled):
+        threading.Timer(0.2, leaving.set).start()
+        build.run(build.prepare({"t": [1, 1, 1]}), gone=leaving.is_set)
+    for _ in range(200):
+        if build.session.ended:
+            break
+        threading.Event().wait(0.01)
+    assert build.session.ended == [1], "its run told to end"
+    # Two in one batch, one of whose callers goes: the batch runs on for the other.
+    monkeypatch.setattr(onnx_server, "BATCH_WINDOW_S", 0.5)
+    build = held_build(tmp_path)
+    leaving.clear()
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        stays = pool.submit(build.run, build.prepare({"t": [1, 1, 1]}), gone=lambda: False)
+        goes = pool.submit(build.run, build.prepare({"t": [2, 2, 2]}), gone=leaving.is_set)
+        assert build.session.running.wait(5)
+        leaving.set()
+        with pytest.raises(onnx_server.Cancelled):
+            goes.result(5)
+        threading.Event().wait(0.2)
+        build.session.go_on.set()
+        assert stays.result(5) == {"v": [1.0, 1.0, 1.0]}
+    assert build.session.ended == [] and len(build.session.runs[0]["t"]) == 2, "one batch of two, not ended"
+
+
+def test_a_caller_that_hangs_up_ends_its_run_in_onnx_runtime(tmp_path):
+    """Against ONNX Runtime itself: a run of hours, its caller gone, is ended, and the build's next
+    request is answered at once."""
+    import socket
+
+    plan = {"a/b/slow.onnx": {"path": slow(tmp_path / "s.onnx"), "spec": SLOW_SPEC, "max_batch": 1}}
+    running = onnx_server.serve(plan, 0, CPU)
+    threading.Thread(target=running.serve_forever, daemon=True).start()
+    try:
+        body = json.dumps({"model": "a/b/slow.onnx", "inputs": {"trips": 2**40, "t": [0.5] * 8}}).encode()
+        caller = socket.create_connection(("127.0.0.1", running.server_address[1]), timeout=10)
+        caller.sendall(b"POST /v1/predict HTTP/1.1\r\nHost: engine\r\nContent-Type: application/json\r\n"
+                       b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        threading.Event().wait(0.5)  # under way
+        caller.close()
+        with httpx.Client(base_url=f"http://127.0.0.1:{running.server_address[1]}", timeout=20) as client:
+            answer = client.post("/v1/predict", json={"model": "a/b/slow.onnx", "inputs": {"trips": 1, "t": [0.5] * 8}})
+        assert answer.status_code == 200 and answer.json()["outputs"]["v"][0] == pytest.approx(0.4621, abs=1e-3)
+    finally:
+        running.shutdown()
+        running.server_close()

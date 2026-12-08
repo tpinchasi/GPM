@@ -1691,24 +1691,27 @@ class ClipFromPicture:
         return drawing(**embeds, **{name: value for name, value in asked.items() if value is not None})
 
 
-#: The components a modular pipeline's model that denoises is held under, where it has no scheduler
-#: to check its steps at (D3xx-modular-cancel).
+#: The components a pipeline's model that denoises is held under, where it has no scheduler to
+#: check its steps at (D3xx-modular-cancel).
 DENOISERS = ("transformer", "unet")
 
 
 @contextlib.contextmanager
-def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -> Iterator[None]:
-    """For one call of a modular pipeline (D3xx-modular-cancel), whose blocks call back after no
-    step: `check(index, timestep)` run once a step, so what it raises stops the run there. It is put
-    on the pipeline's scheduler, whose `step` each modular pipeline on the task's list calls once a
-    step by the pipeline's own component — before the step's latents are moved, after its pass of
-    the model that denoises (twice a step for a scheduler of the second order). Where the pipeline
-    holds no scheduler, it runs before each pass of that model (a hook), its index then counting
-    passes. Either is set on this pipeline's own component alone and taken off however the call
-    ends, so nothing of the request is left on it. A call that ends with no step checked — a
-    pipeline with neither, or one whose loop steps another scheduler — is said in the log: its
-    requests are stopped only at their end. What `check` raises leaves the blocks as it was raised:
-    each logs it and raises it again."""
+def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], scheduler_name: str = "scheduler",
+                   denoisers: tuple[str, ...] = DENOISERS) -> Iterator[None]:
+    """For one call of a pipeline whose call takes no step callback (D3xx-modular-cancel,
+    D3xx-every-runner-stops): `check(index, timestep)` run once a step, so what it raises stops the
+    run there. It is put on the pipeline's scheduler (`scheduler_name`), whose `step` the library's
+    denoising loops call once a step by the pipeline's own component — before the step's latents are
+    moved, after its pass of the model that denoises (twice a step for a scheduler of the second
+    order). Where the pipeline holds no such scheduler, it runs before each pass of that model (a
+    hook on the first of `denoisers` it holds), its index then counting passes. Either is set on this
+    pipeline's own component alone and taken off however the call ends, so nothing of the request
+    is left on it. The wrapped `step` is bound to its scheduler, so a copy the pipeline makes of it
+    during the call (a second scheduler for its sound) steps itself, checked too. A call that ends
+    with no step checked — a pipeline with neither, or one whose loop steps another scheduler — is
+    said in the log: its requests are stopped only at their end. What `check` raises leaves the
+    pipeline as it was raised."""
     if check is None:
         yield
         return
@@ -1719,17 +1722,16 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -
         checked[0] += 1
         check(next(counted), timestep)
 
-    scheduler = getattr(pipeline, "scheduler", None)
-    inner = getattr(scheduler, "step", None)
-    if callable(inner) and hasattr(scheduler, "__dict__"):
+    scheduler = getattr(pipeline, scheduler_name, None)
+    if callable(getattr(scheduler, "step", None)) and hasattr(scheduler, "__dict__"):
         own = vars(scheduler).get("step")
         had = "step" in vars(scheduler)
 
-        def step(*args: Any, **kwargs: Any) -> Any:
+        def step(this: Any, *args: Any, **kwargs: Any) -> Any:
             each(kwargs.get("timestep", args[1] if len(args) > 1 else None))
-            return inner(*args, **kwargs)
+            return own(*args, **kwargs) if had else type(this).step(this, *args, **kwargs)
 
-        scheduler.step = step
+        scheduler.step = types.MethodType(step, scheduler)
         try:
             yield
         finally:
@@ -1738,7 +1740,7 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -
             else:
                 del scheduler.step
     else:
-        denoiser = next((model for model in (getattr(pipeline, name, None) for name in DENOISERS)
+        denoiser = next((model for model in (getattr(pipeline, name, None) for name in denoisers)
                          if callable(getattr(model, "register_forward_pre_hook", None))), None)
         hook = denoiser.register_forward_pre_hook(lambda module, args: each(None)) if denoiser is not None else None
         try:
@@ -1748,7 +1750,50 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]]) -
                 hook.remove()
     if not checked[0]:
         log.warning("a call of %s ended with no step its server could check: a request to it is stopped only at "
-                    "its end (D3xx-modular-cancel)", type(pipeline).__name__)
+                    "its end (D3xx-every-runner-stops)", type(pipeline).__name__)
+
+
+def step_checked(pipeline: Any, accepts: Collection[str], kwargs: dict[str, Any],
+                 on_step: Callable[[Optional[int]], None]) -> contextlib.ExitStack:
+    """The request's step check put on every stage of one call of `pipeline` (D3xx-every-runner-stops),
+    by what its call takes — a rule, not a list of pipelines: its step callback
+    (`callback_on_step_end`), else the library's older one (`callback`, asked every step), else at its
+    scheduler's step (`_checked_steps`); and the first stage of a pipeline of two — its prior — by
+    that stage's own callback (`prior_callback_on_step_end`), else at its `prior_scheduler`'s step where
+    it holds one. `on_step(index)` is told each step of the main stage, and `on_step(None)` each of
+    the prior's. Its own callbacks go in `kwargs`; what it sets on the pipeline is undone when the
+    stack it hands back is closed — the call is made inside it, entered at once — and at once where
+    setting it fails part way."""
+    with contextlib.ExitStack() as stack:
+        _put_step_checks(stack, pipeline, accepts, kwargs, on_step)
+        return stack.pop_all()
+
+
+def _put_step_checks(stack: contextlib.ExitStack, pipeline: Any, accepts: Collection[str], kwargs: dict[str, Any],
+                     on_step: Callable[[Optional[int]], None]) -> None:
+    if "callback_on_step_end" in accepts:
+        def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            on_step(index)
+            return tensors
+
+        kwargs["callback_on_step_end"] = each_step
+    elif "callback" in accepts:
+        def each_older(index: int, timestep: Any, latents: Any) -> None:
+            on_step(index)
+
+        kwargs["callback"] = each_older
+        if "callback_steps" in accepts:
+            kwargs["callback_steps"] = 1
+    else:
+        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(index)))
+    if "prior_callback_on_step_end" in accepts:
+        def each_prior(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            on_step(None)
+            return tensors
+
+        kwargs["prior_callback_on_step_end"] = each_prior
+    elif getattr(pipeline, "prior_scheduler", None) is not None:
+        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(None), "prior_scheduler", ()))
 
 
 class ModularDrawing:
@@ -1870,18 +1915,13 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         if "image" not in accepts:
             raise BadInput("this build takes no reference pictures")
         kwargs["image"] = list(inputs["images"])
-    if "callback_on_step_end" in accepts:
-        def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
-            step()
-            return tensors
-
-        kwargs["callback_on_step_end"] = each_step
     steps = kwargs.get("num_inference_steps")
     if steps is None and "num_inference_steps" in accepts:
         default = accepts["num_inference_steps"].default
         steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     started = time.monotonic()
-    image = pipeline(**kwargs).images[0]
+    with step_checked(pipeline, accepts, kwargs, lambda index: step()):
+        image = pipeline(**kwargs).images[0]
     seconds = time.monotonic() - started
     out = io.BytesIO()
     image.save(out, format="PNG")
@@ -2161,15 +2201,10 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         default = accepts["num_inference_steps"].default
         steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     total = steps if isinstance(steps, int) and not isinstance(steps, bool) and steps > 0 else None
-    if "callback_on_step_end" in accepts:
-        def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
-            step(index + 1, total)
-            return tensors
-
-        kwargs["callback_on_step_end"] = each_step
     step(0, total)
     started = time.monotonic()
-    made = pipeline(**kwargs)
+    with step_checked(pipeline, accepts, kwargs, lambda index: step() if index is None else step(index + 1, total)):
+        made = pipeline(**kwargs)
     frames = made.frames[0]
     heard = clip_sound(made, getattr(_drawing(pipeline), sound, None)) if sound is not None else None
     del made
@@ -2643,19 +2678,30 @@ class VoxCPM2Speech:
     def __init__(self, model: Any, torch: Any) -> None:
         self.model, self.torch = model, torch
 
-    def speak(self, text: str, sample_path: Optional[str], sample_text: Optional[str], seed: int) -> tuple[Any, int]:
-        # The model draws its noise from PyTorch's own generator, seeded here for the request.
-        self.torch.manual_seed(int(seed))
-        cache = None
-        if sample_path is not None:
-            # With its transcript, the sample is both the voice and the speech the text continues
-            # from — the package's best cloning; without, the voice alone.
-            cache = self.model.build_prompt_cache(
-                prompt_text=sample_text, prompt_wav_path=sample_path if sample_text is not None else None,
-                reference_wav_path=sample_path)
-        wav, _, _ = self.model.generate_with_prompt_cache(
-            target_text=text, prompt_cache=cache, min_len=2, max_len=VOXCPM2_MAX_LEN, inference_timesteps=10,
-            cfg_value=2.0, retry_badcase=True, retry_badcase_max_times=3, retry_badcase_ratio_threshold=6.0)
+    def speak(self, text: str, sample_path: Optional[str], sample_text: Optional[str], seed: int,
+              step: Optional[Callable[[], None]] = None) -> tuple[Any, int]:
+        """`step` is called before each patch of speech the model generates — before each pass of
+        its decoder of patches, which its generation loop runs once a patch and which calls back
+        after none — and raises `Cancelled` to stop there (D3xx-every-runner-stops). The hook is on
+        this build's own decoder for this call alone, taken off however it ends."""
+        hook = self.model.feat_decoder.register_forward_pre_hook(lambda module, args: step()) \
+            if step is not None else None
+        try:
+            # The model draws its noise from PyTorch's own generator, seeded here for the request.
+            self.torch.manual_seed(int(seed))
+            cache = None
+            if sample_path is not None:
+                # With its transcript, the sample is both the voice and the speech the text continues
+                # from — the package's best cloning; without, the voice alone.
+                cache = self.model.build_prompt_cache(
+                    prompt_text=sample_text, prompt_wav_path=sample_path if sample_text is not None else None,
+                    reference_wav_path=sample_path)
+            wav, _, _ = self.model.generate_with_prompt_cache(
+                target_text=text, prompt_cache=cache, min_len=2, max_len=VOXCPM2_MAX_LEN, inference_timesteps=10,
+                cfg_value=2.0, retry_badcase=True, retry_badcase_max_times=3, retry_badcase_ratio_threshold=6.0)
+        finally:
+            if hook is not None:
+                hook.remove()
         return wav.squeeze(0).float().cpu().numpy(), int(self.model.sample_rate)
 
 
@@ -3052,8 +3098,9 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
     letters with no stress mark, where the build has its Hebrew step: D267, D275, D291), and so is
     the sample's transcript (D287); then spoken, brought
     to the speed asked, **always marked** with the build's watermark — no input or setting goes
-    around it (D266) — and encoded as asked (D269). The package calls back after no step of its
-    own, so a request is stopped between the stages, and never inside one."""
+    around it (D266) — and encoded as asked (D269). A request is stopped between the stages, and
+    inside the speaking once each patch of speech the model generates, by its loader's own hook
+    (D3xx-every-runner-stops); the watermark, the speed and the encoding run to their end."""
     watermark = getattr(speaking, "watermark", None)
     if not callable(watermark):
         raise ModelFault("this speech build has no watermark, so it speaks nothing (D266)")
@@ -3082,7 +3129,7 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
             where = os.path.join(work, "sample.wav")
             with open(where, "wb") as handle:
                 handle.write(sample.wav)
-        samples, rate = speaking.model.speak(text, where, transcript, seed)
+        samples, rate = speaking.model.speak(text, where, transcript, seed, step=step)
     step()
     # Its long silences in mid-speech shortened (D285), before the speed and the watermark: the mark
     # is always on the samples answered.
