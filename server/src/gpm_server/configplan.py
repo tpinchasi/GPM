@@ -197,6 +197,18 @@ def _setup_words(setup: Any) -> str:
     return ", ".join(said) or "its defaults"
 
 
+def _left_out(old: Any, new: Any) -> str:
+    """What a host out of service leaves on its machine when the pool stops sending its agent a set
+    (D306): told out of service, the agent keeps its models unloaded and its engine stopped until a
+    set comes without the word — which then never comes."""
+    if not old.disabled or old.agent is None or not old.agent.manage_models:
+        return ""
+    if new is not None and new.agent is not None and new.agent.manage_models:
+        return ""
+    return ("; out of service, its agent keeps its models unloaded and its engine stopped until it is sent its set "
+            "again, which it no longer will be — return the host to service first if they are wanted back there")
+
+
 def plan_changes(
     current: PoolConfig,
     candidate: PoolConfig,
@@ -221,7 +233,8 @@ def plan_changes(
         joins = "on disk" if after[host_id].residency == "on_demand" else "resident"
         changes.append(Change("host_added", f"host {host_id!r} is added; it will be probed and joins once the whole model set is {joins}"))
     for host_id in sorted(before.keys() - after.keys()):
-        changes.append(Change("host_removed", f"host {host_id!r} is removed; it will be drained and stop receiving requests"))
+        changes.append(Change("host_removed", f"host {host_id!r} is removed; it will be drained and stop receiving requests"
+                              + _left_out(before[host_id], None)))
     for host_id in sorted(after.keys() & before.keys()):
         old, new = before[host_id], after[host_id]
         if old.transport != new.transport:
@@ -238,6 +251,10 @@ def plan_changes(
             if stranded:
                 detail += (f"; no host in service holds {', '.join(stranded)} then, so requests for "
                            f"{'it' if len(stranded) == 1 else 'them'} are refused until it returns")
+            if new.agent is not None and new.agent.manage_models:
+                # Its memory, given back and taken again (D306).
+                detail += ("; once no request is on it, its agent unloads its models — each stays on disk"
+                           if new.disabled else "; its agent loads its pinned models again")
             changes.append(Change("host_disabled", detail))
         if old.agent != new.agent:
             if new.agent is None:
@@ -248,7 +265,7 @@ def plan_changes(
                              if new.agent.manage_models else "; it reports only, because manage_models is off"))
             else:
                 detail = f"host {host_id!r}'s agent moves to {_where(new.agent)}; traffic to its engine is not interrupted"
-            changes.append(Change("host_agent", detail))
+            changes.append(Change("host_agent", detail + _left_out(old, new)))
         if old.residency != new.residency:
             if new.residency == "on_demand":
                 detail = (f"host {host_id!r} becomes on-demand: each of its models is routable once it is on disk, "

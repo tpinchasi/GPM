@@ -35,6 +35,9 @@ class AgentView:
     #: Where the machine stands against the model set it was asked to hold, when it manages one.
     models: Optional[dict[str, Any]] = None
     asked_at: float = dataclasses.field(default_factory=time.time)
+    #: Why the agent refused the set it was last sent, in its own words — None where it took it, or
+    #: did not answer.
+    refused: Optional[str] = None
 
     @property
     def derived_capabilities(self) -> Optional[frozenset[str]]:
@@ -90,29 +93,55 @@ async def hold(
     *, transport: Optional[httpx.AsyncBaseTransport] = None,
     specs: Optional[dict[str, dict[str, Any]]] = None,
     residency_of: Optional[dict[str, str]] = None,
+    out_of_service: bool = False,
 ) -> Optional[dict[str, Any]]:
+    """Where the machine stands, from `hold_answer` — None on any failure."""
+    models, _ = await hold_answer(agent, tags, residency, transport=transport, specs=specs,
+                                  residency_of=residency_of, out_of_service=out_of_service)
+    return models
+
+
+async def hold_answer(
+    agent: AgentConfig, tags: Iterable[str], residency: str,
+    *, transport: Optional[httpx.AsyncBaseTransport] = None,
+    specs: Optional[dict[str, dict[str, Any]]] = None,
+    residency_of: Optional[dict[str, str]] = None,
+    out_of_service: bool = False,
+) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Send the whole desired state; read back where the machine stands. The agent works in
     the background and answers at once, so this never waits on a download. None on any failure:
-    the facts call already said whether the agent answers, and the next pass says it all again.
+    the facts call already said whether the agent answers, and the next pass says it all again —
+    with, where the agent refused the set, why in its own words.
 
     `specs`, by tag, are a trained model's declarations (D179, D180) — data, never a path, a URL
     or a command — sent only where there are some, so every other body is as it was.
     `residency_of`, by tag, the builds held otherwise than `residency` says (D272) — sent only
-    where there are some, for the same reason."""
+    where there are some, for the same reason. `out_of_service` (D306): the host is out of
+    service, and its agent unloads every model of the set and keeps each on disk — sent only
+    when it is so."""
     key = agent.key()
     if key is None:
-        return None
+        return None, f"agent key missing: environment variable {agent.bearer_env} is not set"
     body: dict[str, Any] = {"tags": sorted(tags), "residency": residency}
     if specs:
         body["specs"] = specs
     if residency_of:
         body["residency_of"] = dict(sorted(residency_of.items()))
+    if out_of_service:
+        body["out_of_service"] = True
     try:
         async with _client(agent, key, transport) as client:
             response = await client.put(f"/agent/v{PROTOCOL}/models", json=body)
-        return response.json() if response.status_code == 200 else None
+        if response.status_code == 200:
+            return response.json(), None
     except (httpx.HTTPError, ValueError):
-        return None
+        return None, None
+    try:
+        said = response.json()
+    except ValueError:
+        said = None
+    detail = said.get("detail") if isinstance(said, dict) else None
+    return None, printable(detail) if detail else f"it answered {response.status_code}"
 
 
 async def send_file(
@@ -414,6 +443,122 @@ def duration_words(seconds: float) -> str:
     if seconds >= 90:
         return f"{seconds / 60:.0f} minutes"
     return f"{max(seconds, 1):.0f} seconds"
+
+
+def bring_back(view: Optional[AgentView]) -> Optional[str]:
+    """How to bring back an agent that does not answer, in plain words — None while it answers, or
+    while what stands in the way is not the agent being down (its key, its forward). The pool only
+    dials an agent (D40): it cannot start one, so the machine's owner does (D154)."""
+    if view is None or view.reachable or not (view.detail or "").startswith("agent unreachable"):
+        return None
+    return ("its agent does not answer, and the pool, which only dials it, cannot start it: start it on that "
+            "machine with \"gpm-agent serve\"; \"gpm-agent startup add\" there starts it with the machine from then on")
+
+
+#: Where an out-of-service host's memory stands that the decision log is told of when it comes to
+#: be so (D306): where it ends — given back, or kept. Waiting on requests, unloading and an agent not
+#: answering are said in the status alone, so an agent that restarts or falls silent meanwhile and
+#: gives its memory back again is not said again; its silence has its own event (`agent_unreachable`).
+MEMORY_SAID = frozenset({"given_back", "kept"})
+
+
+def state_not_written(view: Optional[AgentView]) -> Optional[str]:
+    """Where an agent could not write its state file (a full disk), in plain words — None where it
+    could, or did not say (D306). It holds what it was last sent all the same; restarted before the
+    file is written, it reads the older word, which the pool's next set corrects."""
+    report = view.models if view is not None and view.reachable and isinstance(view.models, dict) else None
+    why = report.get("state_not_written") if report is not None else None
+    if not why:
+        return None
+    holds = "out of service" if report.get("out_of_service") is True else "in service"
+    return (f"its agent could not write its state file ({printable(why)}): it holds the host {holds} all the same, "
+            "and restarted before the file is written it reads the word before, until the pool's next set")
+
+
+def older_than_out_of_service(view: Optional[AgentView]) -> bool:
+    """Whether the agent's facts show it older than out of service's word (D306): it would take a set
+    said out of service for one in service — loading, fetching and deleting by it — so it is sent
+    none while its host is out, as before the word. False where it has not answered."""
+    return view is not None and isinstance(view.facts, dict) and "out_of_service" not in view.facts
+
+
+def memory_out_of_service(
+    agent: Optional[AgentConfig], view: Optional[AgentView], *, waiting: Optional[str] = None,
+    unsettled: Optional[str] = None, held_for_cards: Optional[str] = None,
+) -> dict[str, Any]:
+    """Where the memory of a host out of service stands (D306), from its agent's last answer: a
+    `memory` word, a `detail` for an operator, and the models of its set still `loaded`. Pure.
+
+    - `given_back` — its agent said it unloads out of service, and none of its models is loaded;
+    - `giving_back` — told, and some still loaded, its agent at work on them;
+    - `waiting` — a request is still on it, or the router may yet send it one; or not asked yet;
+    - `unknown` — its agent does not answer: told once it does, if it is still out of service;
+    - `kept` — nothing will unload them: no agent, one that does not manage its models or is older
+      than this, a set held back (D161, D289), or every model loaded is one its agent cannot
+      unload (the machine owner's own pin, a vLLM its owner runs), with why."""
+    if agent is None:
+        return {"memory": "kept", "detail": "it has no agent, so nothing asks its engine to unload what it holds",
+                "loaded": []}
+    if not agent.manage_models:
+        return {"memory": "kept", "detail": "its agent does not manage its models (manage_models: false), so it is "
+                                            "not asked to unload them", "loaded": []}
+    if view is not None and view.reachable is False:
+        down = bring_back(view)
+        return {"memory": "unknown", "detail": f"its agent cannot be reached ({view.detail or 'silent'}); its models are "
+                                               "unloaded once it answers" + (f" — {down}" if down else ""), "loaded": []}
+    if older_than_out_of_service(view) or (view is not None and view.facts is None and isinstance(view.models, dict)
+                                           and "out_of_service" not in view.models):
+        return {"memory": "kept", "detail": OLDER_AGENT, "loaded": _loaded(view.models if view else None)}
+    if unsettled or held_for_cards:
+        return {"memory": "kept", "detail": f"its agent is sent no set, so it is not asked to unload it: "
+                                            f"{unsettled or held_for_cards}", "loaded": []}
+    if waiting is not None or view is None:
+        return {"memory": "waiting", "detail": waiting or "its agent has not been asked yet", "loaded": []}
+    report = view.models
+    if not isinstance(report, dict) or report.get("out_of_service") is not True:
+        refused = f"its agent refused it: {view.refused}" if view.refused else "its agent did not say where its models stand"
+        return {"memory": "unknown", "detail": f"{refused}; asked again next pass", "loaded": []}
+    found = _memory_said(report)
+    unwritten = state_not_written(view)
+    return {**found, "detail": f"{found['detail']}; {unwritten}"} if unwritten else found
+
+
+def _memory_said(report: dict[str, Any]) -> dict[str, Any]:
+    """Where the memory stands, from the answer of an agent that took the host out of service."""
+    left = report.get("left_loaded") if isinstance(report.get("left_loaded"), dict) else {}
+    # Each model of its set loaded, and each its agent says it left loaded — a model of the pool's
+    # outside the set, or one whose engine could not be stopped while it was still starting.
+    loaded = sorted(set(_loaded(report)) | {tag for tag in left if isinstance(tag, str)})
+    if report.get("given_back") is False:
+        # Told, and not given back once yet: a server still starting holds the card before it says
+        # it serves anything, so nothing loaded is not yet memory given back.
+        waits = "; ".join(f"{tag}: {str(left[tag])[:300]}" for tag in loaded if tag in left and left[tag] != "still loaded")
+        return {"memory": "giving_back", "detail": "its agent is giving its models' memory back"
+                                                   + (f": {', '.join(loaded)} still loaded" if loaded else "")
+                                                   + (f" — {waits}" if waits else ""),
+                "loaded": loaded}
+    if not loaded:
+        stopped = "" if report.get("engine_answers") else "; its engine's server is stopped or does not answer"
+        return {"memory": "given_back", "detail": f"none of its models is loaded{stopped}; each stays on disk and is "
+                                                  "loaded again as configured when it returns to service", "loaded": []}
+    why = {tag: str(left[tag])[:300] for tag in loaded if tag in left and left[tag] != "still loaded"}
+    could_not = "its agent could not unload " + "; ".join(f"{tag}: {said}" for tag, said in why.items())
+    if len(why) == len(loaded):
+        return {"memory": "kept", "detail": could_not, "loaded": loaded}
+    unloading = [tag for tag in loaded if tag not in why]
+    return {"memory": "giving_back", "detail": f"its agent is unloading {', '.join(unloading)}"
+                                               + (f"; {could_not}" if why else ""), "loaded": loaded}
+
+
+OLDER_AGENT = ("its agent is older than this pool and keeps its models loaded out of service, so it is sent "
+               "nothing while it is: upgrade gpm-agent there, to 0.60.0 or later")
+
+
+def _loaded(report: Optional[dict[str, Any]]) -> list[str]:
+    """The models of the set an agent's answer says are loaded."""
+    models = report.get("models") if isinstance(report, dict) else None
+    return sorted({m["tag"] for m in models or []
+                   if isinstance(m, dict) and isinstance(m.get("tag"), str) and m.get("loaded") is True})
 
 
 def residency_unheard(models: Optional[dict[str, Any]], residency_of: dict[str, str]) -> bool:

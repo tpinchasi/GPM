@@ -536,6 +536,11 @@ class EngineRefused(Exception):
     """The engine said no. The message is the engine's, passed on to the operator."""
 
 
+class EngineBusy(EngineRefused):
+    """A refusal that ends by itself — a server still being started or switched — said as any, and
+    asked again at the next pass rather than taken for one that stands."""
+
+
 class UnloadRefused(EngineRefused):
     """An unload the engine will not make (D274), by its code — `model_pinned`, `model_busy` —
     and its words."""
@@ -778,6 +783,25 @@ class VllmFacts:
         finally:
             if model_volume.READ_PATH.is_dir() or model_volume.FILL_PATH.is_dir():
                 self.sources[tag] = (report, round(time.monotonic() - started, 1))
+
+    async def keep_only(self, client: httpx.AsyncClient, tags: Any) -> None:
+        """Hold none of the models — a host out of service (D306), the only time the model work asks
+        this of vLLM: each model is a process started with it, so holding none is stopping it. Where
+        this agent runs vLLM (D157) it is stopped, and its keeper starts none while the pool holds
+        none here (`VllmServer.to_start`). Where the machine's owner runs it, this agent
+        cannot stop it: said, as an engine's refusal. With models named it does nothing: what vLLM
+        runs follows the set by a restart (D159)."""
+        if tags:
+            return
+        if self.installer is None:
+            raise EngineRefused("the machine's owner runs vLLM here with their own command, which this agent "
+                                "cannot stop: it keeps its card until its owner stops it")
+        from .models import Refused  # the model work imports this module
+
+        try:
+            await self.installer.stop()
+        except Refused as no:
+            raise (EngineBusy if no.error == "busy" else EngineRefused)(no.detail) from no
 
     async def hold(self, client: httpx.AsyncClient, tag: str, *, pinned: bool) -> None:
         """Serving a model here is a property of how the engine was started, not something that

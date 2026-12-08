@@ -245,6 +245,34 @@ def test_only_an_image_by_digest_is_a_container_build(docker, tmp_path, tag):
     run(scenario())
 
 
+def test_out_of_service_the_container_is_removed_its_image_kept_and_run_again_on_return(docker, tmp_path):
+    """D306: a container holds its model for its whole life, so out of service it is removed — never
+    its image, which the return runs again without a pull."""
+    engine = engine_on(docker, tmp_path)
+    body = {"tags": [IMAGE], "residency": "pinned", "specs": {IMAGE: {"engine": "container", "port": 8080}}}
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=engine.settings.engine_url, timeout=10) as client:
+            work = ModelWork(engine, client, free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+            await work.apply(body)
+            await work._task
+            assert (await engine.describe(client))["models_loaded"] == [IMAGE]
+
+            await work.apply({**body, "out_of_service": True})
+            await work._giving_back
+            out = await engine.describe(client)
+            await work.apply(body)  # returned to service
+            await work._task
+            back = await engine.describe(client)
+            await work.aclose()
+        return out, back
+
+    out, back = run(scenario())
+    assert out["models_loaded"] == [] and out["models_on_disk"] == [{"tag": IMAGE, "size_bytes": 1000}]
+    assert back["models_loaded"] == [IMAGE] and len(docker.created) == 2
+    assert len(docker.pull_headers) == 1, "its image kept: never pulled again"
+
+
 def test_a_login_is_read_for_the_images_registry_only(tmp_path):
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"auths": {"registry.example": {"auth": base64.b64encode(b"u:p").decode()}}}))

@@ -1071,6 +1071,9 @@ class CounterRow:
     #: A hosted API its provider said is out of money (D164): what it said, and when.
     out_of_funds: Optional[str] = None
     out_of_funds_at: Optional[float] = None
+    #: When the router wrote this row — read back only, never written from here: what tells the
+    #: supervisor the router has looked at the host table since it changed (D306).
+    updated_at: Optional[float] = None
 
 
 class HostCounters:
@@ -1125,6 +1128,7 @@ class HostCounters:
                 borrowed=row["borrowed"],
                 out_of_funds=row["out_of_funds"],
                 out_of_funds_at=row["out_of_funds_at"],
+                updated_at=row["updated_at"],
             )
             for row in rows
         }

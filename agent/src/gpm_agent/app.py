@@ -454,14 +454,20 @@ class EngineUnit:
                 before_pass=self.before_pass if installer is not None else None,
                 pull_lock=pull_lock,
                 models_path=settings.models_path,
+                on_return=installer.start_now if installer is not None and hasattr(installer, "start_now") else None,
+                before_return=self.look_again if installer is not None else None,
             )
             if engine is not None else None
         )
         if installer is not None and self.work is not None and hasattr(installer.server, "held"):
             # What the pool told this engine to hold, once it has said: the model work starts blank,
-            # and the pool's first pass replaces that with its set.
-            work, untold = self.work, self.work.desired
-            installer.server.held = lambda: None if work.desired is untold else work.desired.tags
+            # and the pool's first pass replaces that with its set. For vLLM, none out of service
+            # (D306) — read by its keeper, which then starts no vLLM, after an agent restart as well.
+            # Ollama's servers per card are planned for the set as ever: out of service they hold
+            # nothing, and their layout is not changed for it.
+            work, untold, vllm = self.work, self.work.desired, self.runs_vllm
+            installer.server.held = lambda: () if vllm and work.out_of_service else (
+                None if work.desired is untold else work.desired.tags)
         self.control = EngineControl(settings, engine, self.client, installer) if engine is not None else None
 
     async def keep(self) -> None:
@@ -492,6 +498,19 @@ class EngineUnit:
         task = self.look()
         if not self.runs_vllm:
             await asyncio.shield(task)
+
+    async def look_again(self) -> None:
+        """A look begun now, once any look in flight has ended — for a return to service (D306), since
+        one begun while out decided to start nothing. Waited for as `before_pass` waits; for vLLM, whose
+        start takes minutes, not: its look begins when the one in flight ends."""
+        before = self.looking
+        if before is not None and not before.done():
+            if self.runs_vllm:
+                before.add_done_callback(lambda ended: None if ended.cancelled() else self.look())
+                return
+            with contextlib.suppress(Exception):
+                await asyncio.shield(before)
+        await self.before_pass()
 
     async def keep_running(self) -> None:
         """Start the engine this agent runs when the agent starts, and again whenever it stops."""
@@ -534,7 +553,14 @@ class EngineUnit:
             # What the engine was last started with, as written here — None if never.
             "engine_environment": applied,
             "engine_settings": engine.settings_from_environment(applied) if engine else None,
+            # Whether it keeps its models unloaded as out of service (D306) — said at every look, so
+            # the pool tells an agent that knows the word from an older one before it sends a set,
+            # and an agent still out of service after its host returned, from its answer alone.
+            "out_of_service": self.out_of_service(),
         }
+
+    def out_of_service(self) -> bool:
+        return self.work is not None and self.work.out_of_service
 
     async def facts_or_failure(self) -> dict[str, Any]:
         """This engine's facts — or, where they cannot be read, its section saying so: the engine
@@ -558,6 +584,7 @@ class EngineUnit:
                 },
                 "engine_environment": None,
                 "engine_settings": None,
+                "out_of_service": self.out_of_service(),
                 "error": said,
             }
         self.facts_failing = False

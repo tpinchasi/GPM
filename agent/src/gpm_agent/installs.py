@@ -1262,6 +1262,25 @@ class Installer:
             self._save()
         return problem
 
+    async def stop(self) -> None:
+        """Stop the server this agent runs, keeping every version and model on disk — for a host the
+        pool took out of service (D306), whose engine its keeper then does not start, since the
+        pool holds none there. Refused, saying so, while a switch or a start is under way: the
+        pool asks again at its next pass. An error from the system that kept it from stopping is
+        raised as an OSError, as the server's own stop raises it."""
+        if self.busy or self._lock.locked():
+            raise Refused(409, "busy", f"{self.source.engine} is being started or {self._doing()}; it is stopped "
+                          "once that is done")
+        async with self._lock:
+            stopped = await self._stop()
+        if stopped is not None:
+            raise OSError(f"{self.source.engine} could not be stopped: {stopped}")
+
+    def start_now(self) -> None:
+        """Let the next look start the server at once, whatever wait a failed start left: the pool
+        returned this host to service (D306), and its engine is wanted up now."""
+        self._start_retry_at = 0.0
+
     async def ensure_running(self) -> None:
         """Start the running version if this agent's server is not up: when the agent starts, and
         on the pool's passes after it has stopped. Never over something it did not start.

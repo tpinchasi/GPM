@@ -169,6 +169,14 @@ stateDiagram-v2
 model can be served (§3, D277). `parked` means stopped by the
 pool with disk and models kept: not routable, billing storage only.
 
+**`disabled` — out of service — gives the machine's memory back** (D306). Routing to it stops at once; the
+requests already on it finish. Once the router can send it nothing more and none is on it, its agent
+unloads every model it holds for the pool and keeps each on disk, and keeps its engine from loading
+one until the host returns — through an agent restart too. An operator returning it gets its pinned
+models loaded again and its engine started at once, whatever had stopped it. A host with no agent,
+or one whose agent does not manage its models, keeps what it holds, and says so
+([supervisor.md](supervisor.md) §3.4).
+
 ## 2. Workers
 
 A **worker** belongs to one host and serves one request at a time. It is a first-class object —

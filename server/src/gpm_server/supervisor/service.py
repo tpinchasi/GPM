@@ -137,6 +137,18 @@ class SupervisedHost:
     #: Whether its set is held back because its agent cannot read its cards (D289), so the event
     #: is said once, not every pass.
     held_for_cards: bool = False
+    #: When the host table first said it out of service since it last served (D306): its agent is
+    #: told to unload once the router has read the table after that and has no request on it.
+    out_of_service_since: Optional[float] = None
+    #: Where its memory stands while out of service (D306) — `{memory, detail, loaded}` — as the last
+    #: pass found it; None in service.
+    memory: Optional[dict[str, Any]] = None
+    #: What of that the decision log was last told, so each change is said once, never each pass.
+    memory_said: Optional[str] = None
+    #: Whether its agent last said it keeps its models unloaded as out of service — in its facts at
+    #: every look, or its answer to a set (D306): a host returned whose agent has not taken its set
+    #: again says so, since its agent keeps its engine stopped. Kept only while the agent is silent.
+    agent_left_out: bool = False
 
     @property
     def host_id(self) -> str:
@@ -1239,8 +1251,15 @@ class Supervisor:
 
     async def _ask_agent(self, host: SupervisedHost) -> None:
         """Before the probe, so a platform the agent found decides which build the probe looks
-        for. A silent agent changes nothing: the host is judged by its engine, as ever."""
-        if host.config.agent is None or host.config.disabled:
+        for. A silent agent changes nothing: the host is judged by its engine, as ever.
+
+        A host out of service is asked too (D306): once no request is on it, its agent is told to
+        unload every model of its set and keep each on disk — and nothing else is asked of it."""
+        if not host.config.disabled and (host.memory is not None or host.memory_said is not None):
+            host.memory = host.memory_said = None  # back in service: its agent holds its set again
+        if host.config.agent is None:
+            if host.config.disabled and host.config.kind != "hosted":
+                self._say_memory(host, None)  # a machine nothing on it can be asked to unload
             return
         before = host.capabilities
         was_reachable = host.agent.reachable if host.agent else None
@@ -1274,26 +1293,99 @@ class Supervisor:
             host.held_for_cards = held is not None
             if held is not None:
                 self.events.record("set_held_for_cards", f"host {host.host_id}: {held}", host_id=host.host_id)
+        out = host.config.disabled
+        if host.agent.reachable and isinstance(host.agent.facts, dict) and "out_of_service" in host.agent.facts:
+            # Whether it keeps its models unloaded as out of service, as it says at every look (D306):
+            # an agent left so after its host returned is seen from its answer, a supervisor
+            # restarted meanwhile too.
+            host.agent_left_out = host.agent.facts["out_of_service"] is True
+        # Out of service, the requests on it finish first: told once the router routes none there (D306).
+        waiting = self._still_routed(host) if out else None
         if (host.agent.reachable and host.config.agent.manage_models and self._engine_unsettled(host) is None
-                and held is None):
+                and held is None and waiting is None
+                # An agent older than the word would take the set for one in service — loading,
+                # fetching and deleting by it — so it is sent none while out, as before (D306).
+                and not (out and agents.older_than_out_of_service(host.agent))):
             # Never before an `auto` host's engine is known: its set would be empty, and an agent
             # told to hold nothing may remove what it has. Nor while the machine runs another
             # engine than the configuration names: those builds would be the wrong engine's. Nor
             # while its platform is unknown for cards its agent cannot read (D289).
-            # After the platform is known, so the machine is asked for the right builds.
-            models = await agents.hold(
+            # After the platform is known, so the machine is asked for the right builds. Out of
+            # service, the same set, said out of service: its agent unloads it and keeps it on disk —
+            # a set the pool shrank instead would have its agent delete what left it (D289).
+            models, refused = await agents.hold_answer(
                 host.agent_endpoint, host.required_tags, host.config.residency, transport=self._agent_transport,
                 specs=self.with_memory_figures(self.config.trained_build_specs(sorted(host.required_tags)),
                                                machine_platform(host.agent.facts)),
                 residency_of={tag: said for tag, said in host.model_residency.items() if tag in host.required_tags},
+                out_of_service=out,
             )
-            host.agent = dataclasses.replace(host.agent, models=models)
-            self._deliver_uploads(host, models)
+            host.agent = dataclasses.replace(host.agent, models=models, refused=refused)
+            if isinstance(models, dict):
+                host.agent_left_out = models.get("out_of_service") is True
+            if not out:
+                self._deliver_uploads(host, models)
             for kind, summary, numbers in agents.model_events(models_before, models):
                 self.events.record(kind, f"host {host.host_id}: {summary}", host_id=host.host_id, numbers=numbers)
         elif host.agent.reachable is False and models_before is not None:
             host.agent = dataclasses.replace(host.agent, models=None)
+        elif out and host.agent.reachable and models_before is not None:
+            # Out of service and not told — a request still on it, or an agent older than the word:
+            # it holds what it last said it did, which make-room counts (D273) until its agent has
+            # unloaded it.
+            host.agent = dataclasses.replace(host.agent, models=models_before)
+        if out:
+            # Nothing more is asked of a host out of service: no engine version, no file sent.
+            self._say_memory(host, waiting)
+            return
+        if host.agent_left_out:
+            # Returned, and its agent not sent its set since, or refusing it: it keeps its models
+            # unloaded and its engine stopped until it takes it — said, with why, rather than taken
+            # for an engine down.
+            why = ("its agent does not answer" if not host.agent.reachable
+                   else "its agent does not manage its models (manage_models: false)" if not host.config.agent.manage_models
+                   else self._engine_unsettled(host) or held
+                   or (f"its agent refused it: {host.agent.refused}" if host.agent.refused
+                       else "its agent did not answer it"))
+            host.memory = {"memory": "left_out", "loaded": [],
+                           "detail": "its agent still keeps its models unloaded and its engine stopped, as out of "
+                                     f"service, until it is sent its set again: {why}"}
         await self._say_engine_version(host)
+
+    def _still_routed(self, host: SupervisedHost) -> Optional[str]:
+        """Why a host out of service may still have a request on it, in words — None once it has none
+        and the router sends it none (D306). The router stops routing to it once it reads the host
+        table saying so, and writes its count of each host's requests after every read: a count it
+        wrote two of its looks after the table first said so is one taken after it read that; a
+        request already on the host is in it, and is waited for."""
+        since = host.out_of_service_since
+        counter = self.counters.all().get(host.host_id)
+        if (since is None or counter is None or counter.updated_at is None
+                or counter.updated_at < since + 2 * self.config.pool.host_table_poll_s):
+            stale = time.time() - counter.updated_at if counter is not None and counter.updated_at is not None else None
+            if stale is not None and stale > max(30.0, 10 * self.config.pool.host_table_poll_s):
+                return (f"waiting for the router to stop sending it requests — its counts were last written "
+                        f"{agents.duration_words(stale)} ago: is the router running?")
+            return "waiting for the router to stop sending it requests"
+        if counter.busy:
+            return f"waiting for the {counter.busy} request{'s' if counter.busy != 1 else ''} on it to finish"
+        return None
+
+    def _say_memory(self, host: SupervisedHost, waiting: Optional[str]) -> None:
+        """Where an out-of-service host's memory stands (D306), kept for its status and said in the
+        decision log when it changes — never once per pass."""
+        found = agents.memory_out_of_service(
+            host.config.agent, host.agent, waiting=waiting,
+            unsettled=self._engine_unsettled(host) if host.config.agent is not None else None,
+            held_for_cards=self._held_for_cards(host) if host.config.agent is not None else None,
+        )
+        host.memory = found
+        # Said when it comes to be so — not again after an agent that flapped, or a request waited for.
+        if found["memory"] not in agents.MEMORY_SAID or found["memory"] == host.memory_said:
+            return
+        host.memory_said = found["memory"]
+        self.events.record("out_of_service_memory", f"host {host.host_id}: out of service — {found['detail']}",
+                           host_id=host.host_id, numbers={"memory": found["memory"], "loaded": found.get("loaded") or []})
 
     def with_memory_figures(self, specs: dict[str, dict[str, Any]],
                             platform: Optional[str] = None) -> dict[str, dict[str, Any]]:
@@ -1507,7 +1599,7 @@ class Supervisor:
         background: a restart waits for the engine to answer."""
         engine_name = self.engine_name_of(host)
         if host.config.disabled or host.agent is None or not host.agent.reachable or engine_name is None:
-            return  # a host out of service keeps its agent's last answer, and is asked nothing
+            return  # a host out of service is asked only to unload its models (D306), never to start
         try:
             engine = self.engine_for(host)
         except Exception:  # noqa: BLE001 - an engine that cannot be loaded is reported elsewhere
@@ -2326,6 +2418,12 @@ class Supervisor:
                     last_error=host.last_error,
                 )
             )
+            # When the table first said it out of service — after the row is written, so the router
+            # cannot have read it out of service earlier than this (D306).
+            if host.state is not HostState.DISABLED:
+                host.out_of_service_since = None
+            elif host.out_of_service_since is None:
+                host.out_of_service_since = time.time()
 
     def tunnel_status(self, host_id: str) -> Optional[dict[str, object]]:
         tunnel = self.hosts[host_id].tunnel
