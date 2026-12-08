@@ -7,7 +7,7 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-06
+## Current state — 2026-12-08
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
@@ -27,21 +27,19 @@ speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 an
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
 **S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
-`main` is at **gpm-server 0.104.0, gpm-client 0.19.1, gpm-agent 0.55.0** (6db56c5, after #200),
+`main` is at **gpm-server 0.113.0, gpm-client 0.19.1, gpm-agent 0.66.0** (5dabe4d, after #216),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
-**AMD support, stage 1 built against fakes** (2026-12-07; branch `feat/rented-maker-match`, main
-merged into it after renting (#204) and again after the AMD card facts (#205, at 2b89732),
-committed locally, **not pushed**; **D303**, gpm-server **0.108.0**): a machine is rented only where its offer says its
+**AMD support, stage 1 — merged** (2026-12-07; #206; **D303**, gpm-server **0.108.0**): a machine is rented only where its offer says its
 cards are the maker's its engine's image is built for — every engine, every image path — and a
-rented host's platform is its offer's. Nothing AMD is rented yet (below).
+rented host's platform is its offer's. The first AMD machine was rented on 2026-12-08 (below).
 
-**AMD support, stage 2 built against fakes: Ollama on AMD's cards** (2026-12-08; branch
-`feat/ollama-on-amd`; **D309**, gpm-server 0.112.0). `offer_policy.accelerators:
-[rocm]` rents an Ollama machine on AMD's cards from `ollama/ollama:<version>-rocm`; every file that
-loaded before rents as it did. Nothing AMD has been rented: the first live check (an MI300X on
-RunPod, $5 cap) is the owner's (below).
+**AMD support, stage 2: Ollama on AMD's cards — merged (#212) and run live** (2026-12-08; **D309**,
+gpm-server 0.112.0). `offer_policy.accelerators: [rocm]` rents an Ollama machine on AMD's cards from
+`ollama/ollama:<version>-rocm`; every file that loaded before rents as it did. Live the same day: an
+MI300X on RunPod ($2.39 an hour) started `ollama/ollama:0.40.21-rocm`, was ready 2.3 minutes after the
+rent and held Gemma 4 E4B wholly in the card's memory (`size_vram` equal to `size`); $0.15.
 
 **In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
 
@@ -61,9 +59,10 @@ balance is counted down from (a typed balance can be older than the retention).
   Klein, VoxCPM2, Wan 2.2 TI2V-5B and Wan 2.1 VACE 14B in 8 bits on the `pytorch` engine, `on_demand`;
   reserve 2 GB; `videos: { fps: 16, max_run_s: 43200 }` for VACE),
   `anthropic`, `gemini`, `openai` and `ollama-cloud`, the two-engine rented config (no lease open);
-  on main abda605 (gpm-server 0.104.0 / gpm-agent 0.54.0, every agent) since the evening of
-  2026-12-06. #200 (gpm-agent 0.55.0) changes nothing on a Mac and is not deployed. Started and
-  stopped by its own `start.sh` / `stop.sh`; nothing starts it at login.
+  on main 5dabe4d (gpm-server 0.113.0 / gpm-agent 0.66.0, every agent) since 14:09 on 2026-12-08.
+  `mac-whisper`, `mac-onnx` and `mac-container` are out of service (`disabled`). The agents are
+  launchd jobs that start at login; the router and supervisor are started and stopped by the pool's
+  own `start.sh` / `stop.sh`.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   **stopped since 2026-12-01 at the owner's word** and left stopped (its launchd jobs booted out) to
   give FLUX room. It is not this repository's code; its console lacks everything
@@ -71,105 +70,40 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **Fix: a rented machine's disk holds its agent's install and floor; machines failing alike stop
-  the renting** (D313; gpm-agent 0.66.0, gpm-server 0.113.0; 2026-12-08; branch
-  `fix/rented-disk-and-repeated-failures`, main merged in). Found live on 2026-12-08: seven RunPod machines rented and released in nine minutes
-  (about $0.10) for a 6.9 GB `pytorch` build, each agent's engines' volume 21.4 GB free where it
-  needed 12.9 GB and kept 10 GB. The disk is placed per volume from the agent package's own figures
-  (the same build now asks 41 GB: RunPod container disk 25 GB, volume 18 GB); Ollama's and ONNX
-  Runtime's weights are placed on RunPod's container disk, where they land; the second machine in a
-  row released for the same failure in its agent's words stops renting for that workload group or
-  profile until the operator extends the lease or applies the configuration. Tested against the
-  fake provider; related files green. Next: one capped RunPod rental of the same build ($2, the
-  owner's) to see it install and serve.
-- **Fix: every runner the agent writes stops when its caller goes; the router on the machine passes it on — built
-  against fakes** (D312; gpm-agent 0.65.0; 2026-12-08; branch `fix/every-runner-stops`, main with D310 and D311
-  merged in). The owner: Stop is to stop the model mid-flight for
-  every model. Pictures and clips: one rule read from what each call takes — step callback, else the older
-  `callback` every step, else the scheduler's `step`, else a hook before each pass of the denoiser — on every stage,
-  a two-stage pipeline's prior included. Speech: once a generated patch (a hook before the decoder of patches).
-  ONNX: a request whose caller went is left out of its batch; a batch whose every caller went is ended by ONNX
-  Runtime's terminate flag. The router on the machine: a caller that goes before the engine's answer begins ends the
-  request to the engine (before, it waited for the engine's whole answer or its headers). Ollama, vLLM, whisper.cpp
-  and llama.cpp's server already stop on a closed connection (read from their source; decisions, Verified facts) —
-  unchanged. Still run to their end: a step on the device, the decode after the last step, a load and its warm-up,
-  one-pass work (speech's watermark, speed and encoding), `container` builds, whisper.cpp's upload and conversion.
-  Reviewed independently; its findings fixed — among them one since D310: the wrapped scheduler `step` hid its
-  signature, so a modular pipeline whose scheduler draws noise each step was handed no generator (one seed, two
-  pictures). Next: the live check below, after the deploy.
-- **Fix: a modular pipeline's picture stops within a step when its caller goes — built against fakes**
-  (D310; gpm-agent 0.63.0; 2026-12-08; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3
-  picture's caller went 61 s into 127 s, the router freed its slot, and the GPU drew on to the end — a modular
-  pipeline's call takes no step callback, so the server checked it at no step (D239 (3) had taken that as the price).
-  The server now puts the step check on the pipeline's own scheduler's `step` for the length of one call (a pre-hook
-  on its `transformer`/`unet` where it has no scheduler), taken off however the call ends. Reviewed independently.
-  Next: the live check below ("Not yet run on real hardware"). The same gap
-  in the pipelines that take only diffusers' older `callback`, and in two-stage pipelines' prior stage, is closed by
-  D312 (next).
-- **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
-  unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
-  An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
-  `hub_token_file` in its settings now names a file whose first line is the token (the hub CLI's own
-  `~/.cache/huggingface/token` will do), read at each use where the environment has no `HF_TOKEN`; never
-  put in any environment, log or answer. Next: an independent review, then a pull request at the owner's
-  word. Not run on a machine started at login yet.
-- **AMD (ROCm) support, stage 2: Ollama on AMD's cards — built against fakes** (D309,
-  gpm-server 0.112.0; 2026-12-08; branch `feat/ollama-on-amd`; the owner: "make sure that we support
-  all"). Reviewed independently; its findings fixed (the tracker's `-rocm` asked only where a search
-  may be for AMD's, never going back, and judged by NVIDIA's hosts alone; a plug-in of two platforms
-  and one image rents as under D303; Verda offers no AMD type). Ollama says `("cuda", "rocm")` and `image_tag_suffix = {"rocm": "-rocm"}`. The
-  platform searched for is the first, in the engine's order, that `rented.capabilities` and the
-  search in force's `accelerators` leave, and builds follow it: `[rocm]` (or `rented.capabilities:
-  [rocm]`) now loads for Ollama and rents AMD's cards; no list, `[cuda, rocm]` and `[rocm, cuda]`
-  rent NVIDIA's as before. A machine of AMD's starts from the version NVIDIA's start from, with
-  `-rocm` (where a search may be for AMD's, the tracker takes a release only where its `-rocm` is
-  listed for x86-64 and never goes back while its own is listed; else the shipped version's -rocm);
-  a release is judged by hosts of its own image alone; a pinned image with a search for AMD's cards
-  is refused at load. Verda offers no AMD type (its container start passes NVIDIA's cards alone).
-  New `offer_policy.min_rocm_driver_version` (unset by default; RunPod says no driver), and
-  `min_driver_version` is judged on NVIDIA's offers alone. An AMD machine of two or more cards stays
-  one Ollama server; the host is published `rocm-ollama`. D81's check already reads ROCm's memory as
-  the card's (Ollama's `size_vram`, read in its source). RunPod's create for MI300X is tested on the
-  recorded catalog; Vast's `gpu_arch: amd` still unseen. Every other engine is still refused
-  `[rocm]`. Ollama's tag scheme, ROCm v7 floor, image base and `size_vram` are in Verified facts.
-  No agent change, no verb, no schema change. **Next: the owner's live check** (Not yet run, below),
-  then the pull request at the owner's word.
-- **Out of service gives the machine's memory back — built against fakes** (D306; gpm-agent 0.60.0,
-  gpm-server 0.111.0; 2026-12-07/08; branch `feat/out-of-service-frees-memory`, committed locally,
-  **not pushed**; `main` merged into it at d5607f0). Once no request is on a host taken out of service, the pool
-  sends its agent the same set said `out_of_service`; the agent unloads every model the pool put there
-  and keeps each on disk, stops an engine that holds its model for its server's life and keeps it
-  stopped through its keeper and its own restarts; returned, it loads the pinned models again and starts
-  the engine at once. No new verb. The status and console say where the memory stands, and how to bring
-  back an agent that does not answer. host-agent.md's "taking the machine out of service gives the card
-  back" for vLLM had never been built; it is now. Named limits (D306): a router that stalls past two of
-  its looks, or two routers during a hand-over, could let one request start as the models unload; a
-  host removed, or its agent, while out of service leaves that agent out for good (the plan says so).
-  A return takes what is on disk at once, beside a download from before; an agent older than 0.60.0
-  is sent nothing while its host is out, as before, and said `kept`. Reviewed independently twice; the
-  findings fixed. Before merging: the owner's word to push; then a check on the laptop's pool, one host
-  at a time (take `mac-whisper` out, see its server stop and stay stopped, return it). A state file
-  that cannot be written (a full disk) stops nothing: the change is taken and said until it is written
-  (the coordinator's call, 2026-12-08, from the owner's "it needs to be fault tolerant").
-- **Fix: on a Mac, a `pytorch` load unloads an idle build macOS has compressed** (2026-12-07;
-  branch `fix/mac-memory-held-counted-once`, local commits, not pushed; gpm-agent 0.59.0,
-  gpm-server 0.110.0, main merged into it after #207). **D305**:
-  measured live — a picture build refused `503 does_not_fit` for hours beside an idle speech build
-  of 12.7 GB that was never unloaded; unloaded by hand, `kern.memorystatus_level` rose from 58 to
-  81. The level counts a compressed build as used and D251 took it off again; the load's yield
-  check now counts what the idle builds hold as given back in full, unloads them one at a time and
-  reads the figure again after each (D222's 30 s), stopping as soon as the load fits. A request's
-  own check is unchanged. A refused load says the request's own need and what unloading would give
-  back; the pool's round across engines (D273) nets out `yielding_bytes`. Next: push and a pull
-  request at the owner's word; deploy to `~/gpm-pool` only when idle
-  (restart-only-when-idle), then ask the picture build beside an idle compressed build again.
-- **Fix: a rented machine whose agent installs its engine waits for the install** (2026-12-07;
-  branch `fix/rented-engine-install-wait`, local commits, not pushed). **D304**, gpm-server 0.109.0:
-  found in the RunPod check of a `pytorch` machine — released 52 s after its agent went on, "PyTorch
-  is not installed here yet". The pool now reads the *set engine version* answer, holds nothing
-  until the engine runs, and releases the machine at once in the agent's words when the install
-  fails or is not allowed. Merged with main at D303 / gpm-server 0.108.0. Next: the pull request,
-  at the owner's word; then the rented `pytorch` check again.
+- **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
+  0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
+  facts (decisions).
+  - **Stop stops the model mid-flight, every model** (D310 #213, D311 #214, D312 #215; the owner: "this
+    should be for all model"). On the Mac a FLUX 3 picture, a VoxCPM2 speech request and a Gemma 4 E4B
+    answer, each dropped mid-way, left the GPU idle 2 s later, the router's record `cancelled`; a Wan
+    2.2 5B clip deleted after its first step ended at that step's end, the GPU idle 26 s after the
+    delete. On an NVIDIA card (a rented L4): a dropped SDXL picture let the next one, sent at the drop,
+    run as fast as one alone — a stop within about a step with no wait for the device, as D311
+    assumed. Not run live: ONNX (`mac-onnx` is out of service), a clip on CUDA.
+  - **A rented machine's disk sized per volume; the same preparation failure twice stops the
+    renting** (D313, #216). SDXL (a 6.9 GB `pytorch` build) on a RunPod L4 at $0.71 an hour: container
+    disk 25 GB and volume 77 GB (the two meeting `min_disk_gb: 100`), its engine installed and the
+    build fetched, ready 5.2 minutes after the rent, a picture in 21.9 s; $0.12 in all. The stop after
+    two like failures was not exercised (nothing failed).
+  - **Ollama on AMD's cards** (D309, #212): above, under Current state. Three of its unverified
+    assumptions are now Verified facts; the agent's card count on an AMD pod was not read and stays
+    unverified.
+  - **The hub's token from a file the owner names** (D307, #210): in use on the owner's Mac since the
+    morning's deploy.
+- **VACE 14B in 8 bits on a 48 GB card (the owner's, $5 cap)** — not run: no 48 GB card on a CUDA 13
+  host was free on RunPod for more than a few minutes at a time on 2026-12-08 (an A40 came and went
+  before the pool's 120 s overflow rule let it rent). Running it needs a lease over-asking for workers
+  (an owner decision below: a model only a rented machine serves) and `mac-pytorch` taken out of
+  service for its length, since the Mac holds the same build and would take the job. Config kept as
+  `~/gpm-pool/pool.yaml.vace-48gb-1208`.
+- **The owner's answers to the open decisions found by today's live checks** (below): a deadline that
+  passes while the engine works, and a clip model only a rented machine serves.
+- **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
+  (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
+  `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
+  stopped with nothing loaded; still to run: one host out and back, its pinned model loading again.
+  D305 (#208), a `pytorch` load on a Mac unloads an idle build macOS compressed — still to see live.
+  D304 (#207), a rented machine waits for its agent's engine install — run live in D313's SDXL check.
 
 - **AMD (ROCm) support, stage 1: the cards' maker is matched for every engine rented today** (D303,
   built 2026-12-07 against fakes and the recorded catalogs; the owner: "we need to support AMD all
@@ -648,13 +582,41 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
+- **A deadline that passes while the engine works** (found live 2026-12-08). The router reads
+  `X-GPM-Deadline` three times: a request whose deadline has passed when it arrives is refused, one
+  whose deadline passes while it waits in the queue is dropped, and one that failed is not sent to
+  another host past it. Nothing ends a request already running: a FLUX 3 picture sent with a deadline
+  120 s ahead drew on to 148 s and was answered `200`. Nor does anything estimate whether a request
+  could answer in time, though the contract's §5 rule 5 says the router "does not start one that
+  cannot produce a first byte in time", and the header's row calls the answer "useless" after it. A
+  clip's `deadline_s` is the pool's `videos.max_run_s` or its task's own, never the app's header.
+  Options: (1) keep the behaviour and correct rule 5 and the header's row to say it; (2) the router
+  also ends the request to the engine when the deadline passes before the app has its first byte,
+  answering `504 deadline_exceeded` — the path a caller that goes already takes (D312), so the engine
+  stops within a step; a stream already begun runs on; rule 5's "cannot produce a first byte in time"
+  is corrected either way. Recommended: (2).
+- **A model of the set that only a rented machine serves** (found live 2026-12-08, with a clip
+  model). With static renting, the shared lease rents only when the whole pool is short of workers
+  (its plan: "1 wanted, 10 already available"), never because one model has no ready machine: a
+  request for such a model is answered `503 no_eligible_host` at once and is not counted as demand,
+  and a clip job (app keys only; run on the shared workload's machines only) waits and fails
+  `no_capacity`. The VACE check's lease had to ask for 11 workers, one more than the pool held,
+  before the pool searched for its machine. What exists: `rented.dynamic.min_hosts: 1` keeps one machine rented while a
+  lease is open, bought as the profile holding a model no rented host serves. Options: (1) say so —
+  a pool whose set includes a model only rented machines serve sets `rented.dynamic.min_hosts` (no
+  code; it pays for that machine the whole lease long); (2) a request or job for a model of the set
+  no ready machine serves counts as demand for the rented profile holding it (a request answered
+  `503` with `Retry-After` while the machine comes); (3) a workload's key may start clip jobs, run on
+  its own machines. Simplest: (1); (2) is the one that rents only when asked.
 - **D309, Ollama on AMD's cards** (asked 2026-12-08, with the build): (a) **which
   platform is searched**: the engine's order, so `[rocm]` alone (or `rented.capabilities: [rocm]`)
   rents AMD's and a list naming both rents NVIDIA's — or the list's order (a `[rocm, cuda]` file
   that loaded would start renting AMD's silently). (b) **AMD's when no NVIDIA machine passes** —
   not built: a second search a pass and builds per platform. (c) **A platform per engine in a pool
   of profiles** — not built: a pool of Ollama beside vLLM cannot put Ollama on AMD's cards (the
-  search is the pool's, and `[rocm]` is refused for vLLM). (d) `min_rocm_driver_version` is unset
+  search is the pool's, and `[rocm]` is refused for vLLM). Met live on 2026-12-08: the owner's file,
+  whose rented profiles include a `container` build, cannot search `[rocm]` at all; the AMD check ran
+  with Ollama's profiles alone. (d) `min_rocm_driver_version` is unset
   by default: RunPod says no driver, so a default would rent no AMD pod; nothing holds an AMD pod's
   driver (ROCm v7) before the bid. (e) **A release is judged by NVIDIA's hosts alone**: an AMD host
   neither proves nor drops it, so a pool renting AMD's alone keeps a new release on trial and a
@@ -765,25 +727,13 @@ balance is counted down from (a typed balance can be older than the retention).
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
-- **D309 (Ollama on AMD's cards):** against the fake provider, RunPod's recorded catalog
-  (MI300X put in stock in the test) and a stand-in Ollama `/api/ps`; nothing AMD has been rented.
-  **The live check (the owner's, $5 cap)**: a RunPod connection; `rented.engine: ollama`, no image
-  pinned (or `latest`); `offer_policy: {accelerators: [rocm], max_all_in_hourly: 3.0, min_disk_gb:
-  40}`; one small model (a ~5 GB Ollama build); a lease of `workers: 1`, `max_hours: 1`,
-  `max_spend: 5`. Watch: the plan's acquire step says `rocm`; the event log names
-  `ollama/ollama:<version>-rocm` and an MI300X (or MI350X) offer; `host_ready`, and no
-  `engine_without_accelerator`; the agent's facts (`GET /agent/v1/facts`) list `rocm` cards and how
-  many (one, or the host's eight — Unverified assumptions); `/api/ps` `size_vram` equal to `size`;
-  the host published as `rocm-ollama`; then a chat request through the pool, and the lease ended.
-  MI300X is $2.39 an hour in the recorded catalog (out of stock when recorded; MI350X, $5.49 an
-  hour, is left out by the 3.0 ceiling); about 30–45 minutes: about $1.50–2 with the disk.
-- **D312 (every runner stops when its caller goes):** tested against fakes (a pipeline with only the
-  older callback, one with none, one that copies its scheduler, both kinds of prior stage, a speech package's
-  patch loop, ONNX batches held and ended, the router's wait raced against a hung-up caller) and against ONNX
-  Runtime itself (a run of 2^40 loop trips ended by a closed connection). **The live check is pending**, when the
-  pool is idle, one at a time on the Mac: drop the caller of a picture by a whole pipeline (SDXL) a few steps in, of a
-  speech request (VoxCPM2) a few seconds in, and of a slow ONNX request, and see each engine idle within a step, a
-  patch or a batch; then a long Ollama answer through the router dropped mid-way, the runner's work ending.
+- **D309 (Ollama on AMD's cards):** run live on 2026-12-08 (Current state). Not read: the agent's
+  facts on the AMD pod (how many cards it lists; Unverified assumptions). Not seen: a Vast machine
+  named `gpu_arch: amd`.
+- **D312 (every runner stops when its caller goes):** run live on 2026-12-08 on the Mac (a picture, a
+  speech request, an Ollama answer, a clip deleted) and on a rented L4 (a whole-pipeline SDXL picture):
+  Next actions. Not run: a slow ONNX request dropped (`mac-onnx` is out of service), a clip deleted on
+  CUDA; vLLM's and whisper.cpp's own stops are read from their source only.
 - **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
   pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
   scheduler and a stand-in transformer (decisions, Verified facts). **Run live on the Mac on 2026-12-08 (gpm-agent
@@ -791,7 +741,10 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   queued and checked in 0.2 s, PyTorch's Metal backend not waiting for them. Fixed by D311 (each check waits for
   the device first). **D311 run live on the Mac on 2026-12-08 (gpm-agent 0.64.0): stopped** — the FLUX 3 build's
   caller dropped 60 s in, the GPU idle 2 s later, the engine's `Cancelled: the caller went`, the router's record
-  `cancelled`. Not yet run: one picture with a short `deadline_s`, answered `504 deadline`.
+  `cancelled`. Not yet run: the engine's own deadline stopping a picture (`deadline_s` on `/v1/predict`,
+  answered `504 deadline`). A picture's `X-GPM-Deadline` passing mid-drawing was tried live the same
+  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` (Open
+  owner decisions).
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -802,13 +755,13 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   has not run on the Mac. First run: the picture build asked for beside an idle compressed build
   (the server's log says the unload, and the load goes ahead). Unmeasured: whether the level lags
   an unload (the wait covers up to 30 s).
-- **D304 (waiting for a rented machine's engine install):** against a stand-in agent and the real
-  agent's installer with a held source; first live run is the next rented `pytorch` check.
+- **D304 (waiting for a rented machine's engine install):** run live on 2026-12-08 in D313's SDXL
+  check on a RunPod L4 (the engine installed, then the build fetched; ready in 5.2 minutes).
 - **D303 (the cards' maker matched for every rented engine):** tested against the fake provider and
   the recorded RunPod and Verda catalogs; Vast's `gpu_arch` condition and its rows' maker checked
   by read-only searches on 2026-12-07 (above; nothing rented). Not seen: an AMD row on Vast, so
-  the value Vast names AMD's cards by is unverified. Never started: any shipped engine's image on an
-  AMD card — the reason each says `cuda` alone.
+  the value Vast names AMD's cards by is unverified. Started on an AMD card: Ollama's `-rocm` image
+  (D309, 2026-12-08); every other engine still says `cuda` alone.
 - **D302 (AMD cards in the agent's facts):** tested only against made-up kernel files and made-up
   `amd-smi` and `rocm-smi` output, written from the kernel's and AMD's documentation and the tools'
   source; no machine with an AMD card was at hand. First run: `gpm-agent`'s facts on any Linux
@@ -979,6 +932,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **Live checks of the day's merges (D309, D311–D313), on the owner's pool and on RunPod** (main 5dabe4d deployed at 14:09). Stop, on the Mac: FLUX 3, VoxCPM2 and Gemma 4 E4B each dropped mid-way, GPU idle 2 s later; a Wan 2.2 5B clip deleted, stopped at its step's end (26 s). On a RunPod L4 ($0.12): SDXL installed and served on the disk D313 sizes (container 25 GB, volume 77 GB), and a dropped picture stopped within about a step on CUDA. On a RunPod MI300X ($0.15): Ollama's `-rocm` image served Gemma 4 E4B wholly on the card. Found: `X-GPM-Deadline` does not stop work already running (as the contract says, but not as its header reads), and a clip model only a rented machine serves gets no machine from the shared lease unless the lease over-asks — both owner decisions. VACE on a 48 GB card not run: no such card on a CUDA 13 host stayed free on RunPod. RunPod's stock of a type came and went within minutes all day (MI300X, A40). Each check's config restored to the owner's afterwards. Four of the unverified assumptions moved to Verified facts. |
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
 | 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D312, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review, its findings fixed (the wrapped scheduler `step` now shows its own signature, so the library still hands it the generator — a D310 regression for noise-drawing schedulers; `poll` for a caller's connection). Live check pending. |
 | 2026-12-08 | **Fix: on a Mac a picture whose caller goes stops at the step the GPU is at** (D311, amends D310 and D216; gpm-agent 0.64.0; branch `fix/stop-waits-for-gpu`). D310 was deployed and checked live: the FLUX 3 build's caller went 60 s in and the GPU drew on 89 s — the engine's log showed all 16 steps queued and checked in 0.2 s, PyTorch's Metal backend not waiting for its work. At a picture's or a clip's step end the runner now first waits for the device's queued work (`finish_queued`: `torch.mps.synchronize()` on a Mac; nothing on an NVIDIA card, whose launch queue is bounded); checks that follow no device work do not wait (review: the wait is the whole GPU's). Three tests; related files 659 passed. Live check after the deploy. |
