@@ -70,26 +70,28 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **D314 built, committed locally on `feat/run-limit-per-model`, not pushed** (gpm-server 0.117.0,
-  gpm-agent 0.67.0, gpm-client 0.20.0): `X-GPM-Deadline` bounds the wait and nothing more, as it
+- **A run's limit per model (D314, gpm-server 0.117.0, gpm-agent 0.67.0, gpm-client 0.20.0) — merged
+  on 2026-12-08, not yet run live**: `X-GPM-Deadline` bounds the wait and nothing more, as it
   always did — the contract's §5 rule 5 and the header's row corrected to say so — and each model of
   a workload may carry `max_run_s` (the shared workload's in `pool.max_run_s`), past which the router
   ends the engine's request as Stop does and answers `504 run_limit_exceeded`, or cuts a stream
   begun. A clip under the shared workload keeps `videos.max_run_s` and its task's 24 h unless
   `pool.max_run_s` raises, lifts or lowers its model's; the `pytorch` engine takes the pool's
-  `X-GPM-Run-Limit-S`. Next: the full suite, a PR on the owner's word, then a live check on the
-  owner's pool — a picture with a short `pool.max_run_s` stopped mid-drawing (GPU idle, `504`, the
+  `X-GPM-Run-Limit-S`. A whole answer (a picture) is still cut at `pool.upstream_read_timeout_s`
+  (300 s by default) — the longest an engine may stay silent — whatever its limit: a FLUX 3 edit on
+  the owner's Mac was cut there on 2026-12-08 (one the same morning took 288 s); an owner decision
+  below. Next: a live check on the owner's pool — a picture with a short `pool.max_run_s` stopped mid-drawing (GPU idle, `504`, the
   log's `run_limit_exceeded`), and a chat stream cut at its limit read by the OpenAI SDK (an
   unverified assumption: that it reads the cut as an error).
-- **A release judged per card maker (D316, gpm-server 0.116.0) — built against fakes on branch
-  `feat/release-judged-per-maker`, committed locally, not pushed** (the owner's choice on D309 (e)).
+- **A release judged per card maker (D316, #218, gpm-server 0.116.0) — merged and deployed on the
+  owner's pool on 2026-12-08** (the owner's choice on D309 (e)).
   The release tracker follows Ollama's `-rocm` image as AMD's own line: the newest release whose
   `-rocm` is listed for x86-64, on trial until an AMD host serves, dropped for AMD's machines alone
   after two that never answered (back to the last release that served on them, else the release
   before or the shipped version's `-rocm`, the registry asked again at once); NVIDIA's line never
   waits on it, and the reverse — and every line's drop now goes back to its last release that served. State saved by 0.113.0 is read with AMD's
-  machines on the release they started from, now on trial for them. Next: review, the full suite,
-  a pull request on the owner's word; a live check would be an AMD machine on a release of its own.
+  machines on the release they started from, now on trial for them. Not run live: that would be an
+  AMD machine on a release of its own.
 
 - **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
   0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
@@ -604,6 +606,15 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
+- **A whole answer that takes longer than `pool.upstream_read_timeout_s`** (found 2026-12-08). A
+  picture is answered whole, so its engine sends nothing until it is done, and the router cuts it at
+  the longest an engine may stay silent (`upstream_read_timeout_s`, 300 s by default) with `504
+  generation_timeout` — whatever D314's limit for its model says, unset (no limit) included. A FLUX 3
+  edit from a 1024-pixel photo on the owner's Mac was cut there (one the same morning took 288 s).
+  Options: (1) the owner's pool raises `pool.upstream_read_timeout_s` (no code; every engine may
+  then stay silent that long before it is given up on); (2) a model's run limit governs a whole
+  answer instead: the read waits as long as its limit, without end where it has none (a small router
+  change; an engine that hangs mid-answer then holds its worker until the limit, or for good).
 - **A model of the set that only a rented machine serves** (found live 2026-12-08, with a clip
   model). With static renting, the shared lease rents only when the whole pool is short of workers
   (its plan: "1 wanted, 10 already available"), never because one model has no ready machine: a
