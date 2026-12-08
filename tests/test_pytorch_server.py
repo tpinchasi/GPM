@@ -345,24 +345,35 @@ def test_each_steps_check_waits_for_the_work_queued_on_the_device_first():
     with pytest.raises(Cancelled, match="the caller went"):
         made.predict("a", {"prompt": "x", "steps": 50}, gone)
     assert said == ["waited", "checked", "waited", "checked"], "each check after the device caught up"
+    # A check that follows no work on the device — a clip's frame encoded from memory, a voice's
+    # stage — does not wait: the wait is the whole device's, other builds' steps included.
+    said.clear()
+    made._stepper(made.clock() + 60, never_gone)()
+    assert said == []
 
 
-def test_the_device_waited_for_is_the_gpu_on_a_mac_and_nothing_on_a_card():
+def test_the_device_waited_for_is_the_gpu_on_a_mac_and_nothing_on_a_card(caplog):
     from gpm_agent.pytorch_server import CudaRuntime, MpsRuntime
 
-    class Mps:
+    class Device:
         synchronized = 0
 
-        def synchronize(self):
+        def synchronize(self, *args):
             self.synchronized += 1
 
-    torch = types.SimpleNamespace(mps=Mps())
+    torch = types.SimpleNamespace(mps=Device(), cuda=Device())
     MpsRuntime(torch).finish_queued()
     assert torch.mps.synchronized == 1
-    # A failure to wait is said, never raised: the check goes on where the host is.
+    CudaRuntime.finish_queued(object.__new__(CudaRuntime))
+    assert torch.cuda.synchronized == 0, "a card's bounded queue keeps the host near it: nothing waited for"
+    # A failure to wait is said once, never raised: the check goes on where the host is.
     torch.mps.synchronize = lambda: (_ for _ in ()).throw(RuntimeError("no Metal"))
-    MpsRuntime(torch).finish_queued()
-    assert CudaRuntime.finish_queued is not MpsRuntime.finish_queued
+    mac = MpsRuntime(torch)
+    with caplog.at_level("WARNING"):
+        mac.finish_queued()
+        mac.finish_queued()
+    assert [r.getMessage() for r in caplog.records].count(
+        "the GPU's queued work could not be waited for, so a request is checked where the host is, not the GPU: no Metal") == 1
 
 
 def test_one_worker_per_build():

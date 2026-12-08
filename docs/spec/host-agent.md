@@ -875,10 +875,12 @@ past a `deadline_s` the request sends (a positive number of seconds, else `400`)
 build's load and for the worker included; a load once begun runs to its end — and is stopped
 between steps — a pipeline that takes a step callback (`callback_on_step_end`) calls back after each,
 and a modular pipeline is checked at each step by its scheduler (D310, above) — when the
-deadline passes or its caller has closed the connection (`504`). Each check first waits for the work
-queued on the device (D311): on a Mac, PyTorch's Metal backend queues a pipeline's steps without
-waiting for them, so a check is made where the GPU is, not where the host got to; on an NVIDIA card,
-whose queue of launches is bounded, nothing is waited for. A pipeline on the list that takes only
+deadline passes or its caller has closed the connection (`504`). At a step's end — a picture's or a
+clip's — the runner first waits for the work queued on the device (D311): on a Mac, PyTorch's Metal
+backend queues a pipeline's steps without waiting for them, so the check is made where the GPU is,
+not where the host got to; on an NVIDIA card, whose queue of launches is bounded, nothing is waited
+for. A check that follows no work on the device (a clip's frame encoded, a voice's stage) does not
+wait: the wait is the whole device's. A pipeline on the list that takes only
 the library's older `callback`, and the prior stage of a two-stage pipeline, are not stopped before
 they end. `404` for a build it does not serve, `503` for one that does not fit
 (`does_not_fit`) or would not load, `413` for a body over 1 MB (the connection then closed).

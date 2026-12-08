@@ -1169,6 +1169,21 @@ def test_a_clips_build_in_turns_encodes_both_prompts_alone_and_draws_from_them_w
     assert out["frames"] == 5 and out["steps"] == 3
 
 
+def test_a_clips_step_is_checked_once_the_device_has_done_it():
+    """On a Mac PyTorch queues a pipeline's steps without waiting for them (D311): each step's end
+    waits for the device's queued work, then checks the request — so a caller gone is seen at the
+    step the device is at. The check before the first step, and each frame's, wait for nothing."""
+    said = []
+    runtime = Runtime()
+    runtime.finish_queued = lambda: said.append("waited")
+    pytorch_server.text_to_video(FakeWan(runtime), ask(steps=2), runtime,
+                                 lambda done=None, total=None: said.append(f"checked {done}"))
+    assert said[:5] == ["checked 0", "waited", "checked 1", "waited", "checked 2"], said
+    # Its frames, encoded from memory, are checked each without a wait: the wait is the whole
+    # device's, other builds' steps included.
+    assert said[5:] and set(said[5:]) == {"checked None"}, said
+
+
 def test_every_pipeline_a_task_may_load_in_turns_has_its_encoding_here():
     for name, task in pytorch_builds.tasks().items():
         # A model package's task (speech, D265) loads nothing in turns.
