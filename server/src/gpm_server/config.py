@@ -2638,6 +2638,19 @@ class PoolConfig(BaseModel):
         servable = self._servable_by(host)
         return servable[:1]
 
+    def models_only_rented(self) -> list[str]:
+        """The models of the shared lease's rented set that no machine of the operator's in service
+        holds (D315): a request or a clip job for one is met by a machine the shared lease rents
+        for it, or not at all. A machine of the operator's that holds it, in whatever state, is
+        waited for instead, as `503 no_lease` waits for it; one out of service is not (D99). Empty
+        while the pool rents nothing: renting not set up (D172), or no rented host allowed. The
+        router and the supervisor both read this, so what one tells an app the other acts on."""
+        if self.rented is None or not self.rented.set_up or self.limits.max_rented_hosts <= 0:
+            return []
+        owned = {name for host in self.hosts if host.kind != "hosted" and not host.disabled
+                 for name in self.models_held_by(host)}
+        return [name for name in self._rented_models() if name not in owned]
+
     def models_held_elsewhere(self, host_id: str) -> set[str]:
         """The models something other than this configured host holds or names: another host — a
         hosted API, and one out of service, included (D113) — the rented hosts, a model profile,

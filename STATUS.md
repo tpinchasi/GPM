@@ -27,6 +27,7 @@ speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 an
 as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
 **S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
+**D315 built on `feat/rent-for-unserved-model`, not pushed** (gpm-server 0.115.0: a request or clip job for a model only a rented machine serves rents a machine for it, `503 machine_starting` meanwhile).
 `main` is at **gpm-server 0.113.0, gpm-client 0.19.1, gpm-agent 0.66.0** (5dabe4d, after #216),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
@@ -92,12 +93,21 @@ balance is counted down from (a typed balance can be older than the retention).
     morning's deploy.
 - **VACE 14B in 8 bits on a 48 GB card (the owner's, $5 cap)** — not run: no 48 GB card on a CUDA 13
   host was free on RunPod for more than a few minutes at a time on 2026-12-08 (an A40 came and went
-  before the pool's 120 s overflow rule let it rent). Running it needs a lease over-asking for workers
-  (an owner decision below: a model only a rented machine serves) and `mac-pytorch` taken out of
-  service for its length, since the Mac holds the same build and would take the job. Config kept as
-  `~/gpm-pool/pool.yaml.vace-48gb-1208`.
-- **The owner's answers to the open decisions found by today's live checks** (below): a deadline that
-  passes while the engine works, and a clip model only a rented machine serves.
+  before the pool's 120 s overflow rule let it rent). Once D315 is merged and deployed (below) it no
+  longer needs a lease over-asking for workers: a lease that may rent, with `workers: 1` and the $5
+  cap, and the clip job itself asks for the machine, rented at once. `mac-pytorch` must still be taken
+  out of service for its length, since the Mac holds the same build — and while it is in service the
+  model is not one only a rented machine serves, so nothing is rented. Config kept as
+  `~/gpm-pool/pool.yaml.vace-48gb-1208`; its lease is to be set to `workers: 1`. Also the first live
+  run of D315: the job queued, the plan's `acquire_for_model` step, the `rented` event's `for_model`,
+  and the machine parked once unused.
+- **The owner's answer to the open decision found by 2026-12-08's live checks** (below): a deadline
+  that passes while the engine works. (The other, a model only a rented machine serves, is decided:
+  D315.)
+- **D315 — a model only a rented machine serves gets a machine when asked for** (owner's option (2),
+  2026-12-08; branch `feat/rent-for-unserved-model`, local, not pushed; gpm-server 0.115.0). Built
+  against the fake provider and engines; to review, run the full suite, push and merge on the owner's
+  word, then run live with the VACE check above.
 - **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
   (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
   `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
@@ -595,19 +605,6 @@ balance is counted down from (a typed balance can be older than the retention).
   answering `504 deadline_exceeded` — the path a caller that goes already takes (D312), so the engine
   stops within a step; a stream already begun runs on; rule 5's "cannot produce a first byte in time"
   is corrected either way. Recommended: (2).
-- **A model of the set that only a rented machine serves** (found live 2026-12-08, with a clip
-  model). With static renting, the shared lease rents only when the whole pool is short of workers
-  (its plan: "1 wanted, 10 already available"), never because one model has no ready machine: a
-  request for such a model is answered `503 no_eligible_host` at once and is not counted as demand,
-  and a clip job (app keys only; run on the shared workload's machines only) waits and fails
-  `no_capacity`. The VACE check's lease had to ask for 11 workers, one more than the pool held,
-  before the pool searched for its machine. What exists: `rented.dynamic.min_hosts: 1` keeps one machine rented while a
-  lease is open, bought as the profile holding a model no rented host serves. Options: (1) say so —
-  a pool whose set includes a model only rented machines serve sets `rented.dynamic.min_hosts` (no
-  code; it pays for that machine the whole lease long); (2) a request or job for a model of the set
-  no ready machine serves counts as demand for the rented profile holding it (a request answered
-  `503` with `Retry-After` while the machine comes); (3) a workload's key may start clip jobs, run on
-  its own machines. Simplest: (1); (2) is the one that rents only when asked.
 - **D309, Ollama on AMD's cards** (asked 2026-12-08, with the build): (a) **which
   platform is searched**: the engine's order, so `[rocm]` alone (or `rented.capabilities: [rocm]`)
   rents AMD's and a list naming both rents NVIDIA's — or the list's order (a `[rocm, cuda]` file
@@ -932,6 +929,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **A model only a rented machine serves gets a machine when it is asked for** (D315, the owner's option (2); gpm-server 0.115.0; branch `feat/rent-for-unserved-model`, local, not pushed). The router answers such a request `503 machine_starting` (Retry-After 30 s) while a lease that may rent is open; the supervisor counts those refusals of the last minute and the queued clip jobs, and rents one machine per model at once — a parked one first, never past the lease's workers (counted over rented machines), every cap re-checked after the strategy, nothing with no lease, `allow_rent` off, a spent lease or renting stopped. Once unused it goes by D64's limits, not D95's hold. Plan step `acquire_for_model`; `rented` events carry `for_model`. Amends D64, D66, D95, D111, D213, D257 and the app contract. 36 new tests (`tests/test_rent_for_unserved_model.py`), each rule checked by removing it; `test_no_lease.py` updated where the answer is now `machine_starting`. Not run live. |
 | 2026-12-08 | **Live checks of the day's merges (D309, D311–D313), on the owner's pool and on RunPod** (main 5dabe4d deployed at 14:09). Stop, on the Mac: FLUX 3, VoxCPM2 and Gemma 4 E4B each dropped mid-way, GPU idle 2 s later; a Wan 2.2 5B clip deleted, stopped at its step's end (26 s). On a RunPod L4 ($0.12): SDXL installed and served on the disk D313 sizes (container 25 GB, volume 77 GB), and a dropped picture stopped within about a step on CUDA. On a RunPod MI300X ($0.15): Ollama's `-rocm` image served Gemma 4 E4B wholly on the card. Found: `X-GPM-Deadline` does not stop work already running (as the contract says, but not as its header reads), and a clip model only a rented machine serves gets no machine from the shared lease unless the lease over-asks — both owner decisions. VACE on a 48 GB card not run: no such card on a CUDA 13 host stayed free on RunPod. RunPod's stock of a type came and went within minutes all day (MI300X, A40). Each check's config restored to the owner's afterwards. Four of the unverified assumptions moved to Verified facts. |
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
 | 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D312, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review, its findings fixed (the wrapped scheduler `step` now shows its own signature, so the library still hands it the generator — a D310 regression for noise-drawing schedulers; `poll` for a caller's connection). Live check pending. |

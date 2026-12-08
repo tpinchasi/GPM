@@ -90,6 +90,7 @@ from ..strategies import (
     decide_eviction,
     decide_ramp,
     decide_rent,
+    decide_rent_for_model,
     decide_teardown,
     driver_below,
     filter_name,
@@ -866,6 +867,16 @@ class Fleet:
         self.balances: dict[str, float] = {}
         #: When a refusal for an account's balance was last recorded, by connection: said, not repeated.
         self._balance_said: dict[str, float] = {}
+        #: The models of the shared lease's rented set that no machine of the operator's in service
+        #: holds (D315), and what asks for each now — requests refused `machine_starting` in the
+        #: last minute, clip jobs queued — as the supervisor read them this pass. Measurements, not
+        #: state: replaced every pass.
+        self.only_rented: frozenset[str] = frozenset()
+        self.asked_unserved: dict[str, tuple[int, int]] = {}
+        #: The last word said for each such model's renting, so a refusal that has not changed is
+        #: not written down again every pass (D82's rule); and the hosts already said to be kept.
+        self._said_for_model: dict[str, str] = {}
+        self._said_kept_alone: set[str] = set()
 
     # --- connections (D129) ---
 
@@ -1098,10 +1109,17 @@ class Fleet:
         workloads: Optional[Sequence[Any]] = None,
         loads: Optional[Mapping[str, Load]] = None,
         pressures: Optional[Mapping[str, bool]] = None,
+        only_rented: Optional[frozenset[str]] = None,
+        asked_unserved: Optional[Mapping[str, tuple[int, int]]] = None,
     ) -> None:
         # What each model's traffic is waiting on, for deciding which model to buy for (D95).
         # Held for this pass only: it is a measurement, not state.
         self._waiting_by_model = dict(waiting_by_model or {})
+        # The models only a rented machine could serve, and what asks for them (D315): likewise.
+        self.only_rented = frozenset(only_rented or ())
+        self.asked_unserved = {model: asked for model, asked in (asked_unserved or {}).items()
+                               if model in self.only_rented}
+        self._said_kept_alone &= {h.host_id for h in self.hosts.values() if not h.released}
         if workloads is not None:
             self.workloads = {w.name: w for w in workloads if w.active}
         await self.finish_draining(busy or {})
@@ -2262,6 +2280,22 @@ class Fleet:
                 return True
         return False
 
+    def alone_serving(self, host: RentedHost) -> list[str]:
+        """The models no machine of the operator's in service holds (D315) that this host of the
+        shared workload alone serves among its rented machines — one ready or on its way counts
+        as cover, one leaving does not. Such a host is never surplus to the lease's overflow, and
+        goes when unused (D64): the model's next request rents a machine back."""
+        if host.workload is not None or not self.only_rented:
+            return []
+        return [
+            name for name in self.models_of(host)
+            if name in self.only_rented and not any(
+                other.host_id != host.host_id and other.state in ("ready", "scheduling", "preparing")
+                and name in self.models_of(other)
+                for other in self.hosts_of(None)
+            )
+        ]
+
     def models_of(self, host: RentedHost) -> list[str]:
         """What this host was bought to serve, falling back to the rented set for one bought
         before the pool assigned models."""
@@ -2978,6 +3012,44 @@ class Fleet:
                 step["would_rent"] = False
                 step["refused_by_caps"] = "no offer passed the policy"
         steps.append(step)
+        steps.extend(self._plan_for_unserved(lease))
+        return steps
+
+    def _plan_for_unserved(self, lease: Optional[Lease]) -> list[dict]:
+        """What the next pass would rent for each model of the set no ready machine serves that is
+        asked for (D315), by the same strategy and caps the pass weighs — as measured at the last
+        pass. Asks no market: the acquire step's search is the pool's, and this one's machine is
+        searched for only when it is rented."""
+        steps = []
+        for model in self.unserved_asked():
+            decision = self.decision_for_model(lease, model)
+            requests, jobs = self.asked_unserved.get(model, (0, 0))
+            profile, holds = self.machine_for_model(model, lease.lease_id if lease else None)
+            step: dict[str, Any] = {
+                "step": "acquire_for_model",
+                "model": model,
+                "requests_refused": requests,
+                "jobs_queued": jobs,
+                "profile": profile,
+                "models": list(holds),
+                "would_rent": decision.rent,
+                "reasons": decision.reasons,
+            }
+            if decision.rent and lease is not None:
+                parked = next((h.host_id for h in self.hosts_of(None)
+                               if h.state == "parked" and model in self.models_of(h)), None)
+                refusal = self._refuse_for_caps(Demand(wanted_workers=lease.workers, ready_workers_higher_tiers=0,
+                                                       rented_workers=0), lease)
+                stopped = self.stop_in_force(self.shared_stop_key(lease.lease_id, profile, holds))
+                if parked is not None:
+                    step["would_restart"] = parked
+                elif refusal is not None:
+                    step["would_rent"] = False
+                    step["refused_by_caps"] = refusal
+                elif stopped is not None:
+                    step["would_rent"] = False
+                    step["renting_stopped"] = stopped.refusal
+            steps.append(step)
         return steps
 
     async def market_preview(
@@ -4012,13 +4084,16 @@ class Fleet:
     # --- parking (spec §8) ---
 
     async def restart_parked(self, lease: Lease, workload: Optional[str] = None,
-                             group: Optional[tuple[str, ...]] = None) -> Optional[RentedHost]:
+                             group: Optional[tuple[str, ...]] = None,
+                             holding: Optional[str] = None) -> Optional[RentedHost]:
         """Parked hosts are tried before new offers: no download, minutes instead of tens of
         minutes. It must still win the auction on that machine within the ceilings. Only this
         demand's own: another workload's host holds another model (D115), and another group's
-        other models (D118)."""
+        other models (D118). `holding`: only one that holds this model — the one asked for (D315)."""
         for host in self.hosts_of(workload, group):
             if host.state != "parked":
+                continue
+            if holding is not None and holding not in self.models_of(host):
                 continue
             if host.connection_name not in self.searchable():
                 continue  # a disabled connection rents nothing, a restart included (D129)
@@ -4710,6 +4785,12 @@ class Fleet:
                 burst=self.rented_burst_of(workload),
             )
             return
+        # A model of the set no ready machine serves, asked for: a machine for it, whatever the
+        # lease's own demand says (D315) — before it, and under every allocation. One machine for
+        # each such model, each re-checked on its own; the lease's own demand is weighed again on
+        # the next pass, with what this rented counted.
+        if await self.rent_for_unserved(lease):
+            return
         if self.rented.allocation == "dynamic" and lease is not None:
             await self._acquire_dynamically(lease, ready_workers_higher_tiers, load, unit=unit)
             return
@@ -4784,6 +4865,105 @@ class Fleet:
             pending_profile=profile,
             workers_on_their_way=on_their_way,
         )
+
+    # --- a model of the set no ready machine serves, asked for (D315) ---
+
+    def unserved_asked(self) -> list[str]:
+        """The models asked for that no ready machine of the shared workload serves now, most asked
+        first, ties to the operator's order. A request refused a moment before its machine became
+        ready asks for nothing more: the machine is there."""
+        ready = {model for host in self.hosts_of(None) if host.state == "ready" for model in self.models_of(host)}
+        order = {name: i for i, name in enumerate(self.config.pool.model_set)}
+        asked = [model for model, (requests, jobs) in self.asked_unserved.items()
+                 if (requests or jobs) and model not in ready]
+        return sorted(asked, key=lambda m: (-sum(self.asked_unserved[m]), order.get(m, len(order)), m))
+
+    def profile_for_model(self, model: str, lease_id: Optional[str] = None) -> Optional[str]:
+        """The profile a machine for this model is bought as (D315): of the rented profiles holding
+        it, in the operator's order, the first a machine can be rented as — not one whose builds
+        cannot be sized (D301), have no platform to search for (D303), or whose renting stopped
+        (D313) — else the first, which then says why it rents nothing. None where the pool rents
+        without profiles."""
+        profiles = self.rented.profiles_rented()
+        holding = [name for name in profiles if model in profiles[name]]
+        if not holding:
+            return None
+        return next((name for name in holding if not self._profile_rents_nothing(name, profiles[name])
+                     and not self._profile_stopped(name, lease_id)), holding[0])
+
+    def machine_for_model(self, model: str, lease_id: Optional[str] = None) -> tuple[Optional[str], tuple[str, ...]]:
+        """What a machine bought for this model holds (D315): its profile's models; one model where
+        the engine serves one a host (D94); otherwise the rented set, as every rented host holds."""
+        profile = self.profile_for_model(model, lease_id)
+        if profile is not None:
+            return profile, tuple(self.rented.model_profiles[profile])
+        if self.one_model_per_host:
+            return None, (model,)
+        return None, tuple(self.rented_models)
+
+    def decision_for_model(self, lease: Optional[Lease], model: str) -> Any:
+        """The strategy's word on renting for this model now, with what it was weighed on: the
+        machines of the shared workload on their way that hold it, and the workers it rents."""
+        live = self.hosts_of(None)
+        on_its_way = sum(1 for h in live if h.state in ("scheduling", "preparing") and model in self.models_of(h))
+        rented_workers = sum(h.workers for h in live if h.state in ("ready", "scheduling", "preparing"))
+        requests, jobs = self.asked_unserved.get(model, (0, 0))
+        return decide_rent_for_model(
+            model, requests, jobs, self._lease_view(lease) if lease else None, self.rented.scale,
+            on_its_way=on_its_way, rented_workers=rented_workers, lease_workers=lease.workers if lease else 0,
+        )
+
+    def _say_for_model(self, model: str, why: str, asked: str, lease: Optional[Lease]) -> None:
+        """Why nothing is rented for this model, written down when it changes, per model (D82's
+        rule): the pass asks every few seconds, and what asks changes with every request."""
+        if self._said_for_model.get(model) == why:
+            return
+        self._said_for_model[model] = why
+        self.events.record("rent_refused", f"{asked}; nothing rented: {why}", numbers={"for_model": model},
+                           lease_id=lease.lease_id if lease else None)
+
+    async def rent_for_unserved(self, lease: Optional[Lease]) -> bool:
+        """Rent, under the shared lease, a machine for each model of the set no ready machine
+        serves that requests or clip jobs ask for (D315). A machine of it that is parked comes back
+        first — it holds the model, so nothing is downloaded. The strategy decides; every cap is then
+        re-checked, and the rental itself holds every ceiling of the offer search. True when a
+        machine was rented or restarted."""
+        acted = False
+        asked = self.unserved_asked()
+        for model in list(self._said_for_model):
+            if model not in asked:
+                del self._said_for_model[model]  # no longer asked for: a new ask is said afresh
+        for model in asked:
+            decision = self.decision_for_model(lease, model)
+            said = decision.reasons[-1]  # what asked for it
+            if not decision.rent:
+                # Without a lease the app was told so (`no_lease`), and a machine on its way is
+                # what was asked for: neither is news for the decision log.
+                if lease is not None and "on its way" not in decision.reasons[0]:
+                    self._say_for_model(model, decision.reasons[0], said, lease)
+                continue
+            assert lease is not None
+            back = await self.restart_parked(lease, None, None, holding=model)
+            if back is not None:
+                acted = True
+                continue
+            # Every cap, re-checked after the strategy has had its say.
+            demand = Demand(wanted_workers=lease.workers, ready_workers_higher_tiers=0,
+                            rented_workers=sum(h.workers for h in self.hosts_of(None) if h.state == "ready"),
+                            rented_hosts=len([h for h in self.hosts.values() if not h.released]))
+            refusal = self._refuse_for_caps(demand, lease)
+            if refusal is not None:
+                self._say_for_model(model, refusal, said, lease)
+                continue
+            host = await self.rent_one(lease, list(decision.reasons), for_model=model)
+            if host is None:
+                # The rental says its own refusal where it is news (no offer, a balance, D301, D303);
+                # this says which model went without, once.
+                self._say_for_model(model, self.last_refusal or "no machine was rented", said, lease)
+                continue
+            self._said_for_model.pop(model, None)
+            acted = True
+        return acted
 
     async def _acquire_dynamically(
         self, lease: Lease, ready_workers_higher_tiers: int, load: Optional[Load],
@@ -5475,7 +5655,7 @@ class Fleet:
         self, lease: Lease, reasons: list[str],
         offer_id: Optional[str] = None, kind: Optional[str] = None,
         workload: Optional[str] = None, group: Optional[tuple[str, ...]] = None,
-        connection: Optional[str] = None, burst: bool = False,
+        connection: Optional[str] = None, burst: bool = False, for_model: Optional[str] = None,
     ) -> Optional[RentedHost]:
         """Rent the best offer — or, when an operator named one, exactly that one.
 
@@ -5483,6 +5663,9 @@ class Fleet:
         offer still has to pass every hard filter and every ceiling, and if it has gone, or no
         longer passes, nothing else is rented in its place: the operator asked for that host,
         not for a host (D55).
+
+        `for_model`: the shared lease's machine is bought for this model of the set, which no ready
+        machine serves and something asks for (D315) — as the profile holding it, never another.
         """
         self.last_refusal = None
         self.last_budget_bound = False
@@ -5509,12 +5692,14 @@ class Fleet:
             # Which profile and models this machine is bought for, decided before the search: what
             # it will hold sets the least card and disk worth looking at (D94, D111).
             # An offer the operator named is that machine, not a replacement: holds are left alone.
-            profile = self.profile_for_new_host(lease.lease_id, holds=offer_id is None)
-            if profile is not None:
-                for_this_host = tuple(self.rented.model_profiles[profile])
-                builds = dict(self.rented.model_profiles[profile])
+            if for_model is not None:
+                # For the model asked for, and nothing else (D315).
+                profile, for_this_host = self.machine_for_model(for_model, lease.lease_id)
             else:
-                for_this_host, builds = self.models_for_new_host(), {}
+                profile = self.profile_for_new_host(lease.lease_id, holds=offer_id is None)
+                for_this_host = (tuple(self.rented.model_profiles[profile]) if profile is not None
+                                 else self.models_for_new_host())
+            builds = dict(self.rented.model_profiles[profile]) if profile is not None else {}
             cards_per_copy = self.rented.cards_per_copy(profile)
         unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
         # Said per machine asked for — a workload's group, or the shared lease's profile — so one
@@ -5903,6 +6088,9 @@ class Fleet:
                     # from the hosts this names, released ones too (D165).
                     "workload": workload,
                     "burst": burst,
+                    # The model of the set it was rented for, asked for and served by no ready
+                    # machine (D315); None for the lease's own demand.
+                    "for_model": for_model,
                 },
                 host_id=host_id,
                 lease_id=lease.lease_id,
@@ -6550,18 +6738,34 @@ class Fleet:
                 # reserved for the run, and reaping one only rents it again next pass (D115). While
                 # a steady switch hands over (S19 5b), those of the kind in force are the ones kept.
                 continue
-            if self.last_host_serving(host):
+            idle = action.reasons[0].startswith("idle")
+            alone = self.alone_serving(host)
+            if alone and "overflow" in action.reasons[0]:
+                # The only machine serving a model no machine of the operator's in service holds
+                # (D315): the pool-wide overflow says nothing of that model, so it is not surplus.
+                # Unused, it goes by D64's limits, and the model's next request rents a machine back.
+                if host.host_id not in self._said_kept_alone:
+                    self._said_kept_alone.add(host.host_id)
+                    self.events.record(
+                        "teardown_declined",
+                        f"{host.host_id}: kept — the only machine serving {', '.join(alone)}, which no machine "
+                        "of the operator's in service holds; it goes once unused",
+                        numbers={"models": alone},
+                        host_id=host.host_id,
+                    )
+                continue
+            if not alone and self.last_host_serving(host):
                 # Taking it would leave a model with nowhere to go, and every request for it
                 # would be refused until another machine was bought and prepared — minutes at
                 # best (D95). A host doing nothing is cheaper than a model that cannot be
-                # served at all; the lease's caps still bound what this costs.
+                # served at all; the lease's caps still bound what this costs. Not where the
+                # model is one only a rented machine serves: its next request rents one (D315).
                 self.events.record(
                     "teardown_declined",
                     f"{host.host_id}: kept — the only host serving {', '.join(host.models)}",
                     host_id=host.host_id,
                 )
                 continue
-            idle = action.reasons[0].startswith("idle")
             if action.host_id in held and not idle:
                 continue  # prepared and inside its hold: not surplus yet. Unused is another matter (D64)
             if idle:
