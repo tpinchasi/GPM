@@ -25,7 +25,7 @@ import ssl
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Union
 
 import httpx
 
@@ -232,30 +232,36 @@ class WorkloadProvisioner:
               max_spend: Optional[float], machines: str, idle_end_minutes: Optional[float],
               models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
               bursts: Optional[Mapping[str, Any]] = None, serve: Optional[Mapping[str, Any]] = None,
-              profile: Optional[str] = None) -> dict:
-        """One model — `model`, `latency_s`, `parallel` — or several, each with its own target:
-        `models={"chat": {"latency_s": 20, "parallel": 16}, "embed": {...}}` (D118). `parallel`
-        0 is a model served by hosted APIs alone, which needs no `latency_s` (D165)."""
+              profile: Optional[str] = None, max_run_s: Optional[Union[float, str]] = None) -> dict:
+        """One model — `model`, `latency_s`, `parallel`, and optionally `max_run_s` — or several, each
+        with its own target: `models={"chat": {"latency_s": 20, "parallel": 16, "max_run_s": 120},
+        "embed": {...}}` (D118). `parallel` 0 is a model served by hosted APIs alone, which needs no
+        `latency_s` (D165). `max_run_s` is the longest one run of the model may take before the pool
+        stops it and answers `504 run_limit_exceeded` (D314): seconds, or "unlimited"; unset, none."""
         if (model is None) == (models is None):
             raise ValueError("name one model, or several with models= — not both, not neither")
+        if models is not None and max_run_s is not None:
+            raise ValueError("with models=, give each model its own max_run_s inside models")
 
-        def target(name: str, latency: Any, answers: Any) -> dict[str, Any]:
+        def target(name: str, latency: Any, answers: Any, longest: Any) -> dict[str, Any]:
             if answers is None or (latency is None and answers != 0):
                 raise ValueError(f"{name!r} needs parallel, and latency_s unless parallel is 0 (hosted APIs alone)")
             entry: dict[str, Any] = {"model": name, "parallel": answers}
             if latency is not None:
                 entry["latency_s"] = latency
+            if longest is not None:
+                entry["max_run_s"] = longest  # checked by the pool, which says what it takes
             return entry
 
         if models is not None:
             listed = []
             for name, wanted in models.items():
                 if not isinstance(wanted, Mapping):
-                    raise ValueError(f"models[{name!r}] is {{latency_s, parallel}}")
-                listed.append(target(name, wanted.get("latency_s"), wanted.get("parallel")))
+                    raise ValueError(f"models[{name!r}] is {{latency_s, parallel, max_run_s}}")
+                listed.append(target(name, wanted.get("latency_s"), wanted.get("parallel"), wanted.get("max_run_s")))
             body: dict[str, Any] = {"models": listed, "placement": placement}
         else:
-            body = target(model, latency_s, parallel)
+            body = target(model, latency_s, parallel, max_run_s)
         body.update({"hours": hours, "machines": machines})
         if max_spend is not None:
             body["max_spend"] = max_spend
@@ -276,10 +282,10 @@ class WorkloadProvisioner:
                       models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
                       machines: str = "roi", bursts: Optional[Mapping[str, Any]] = None,
                       serve: Optional[Mapping[str, Any]] = None, profile: Optional[str] = None,
-                      timeout_s: float = 120.0) -> dict:
+                      max_run_s: Optional[Union[float, str]] = None, timeout_s: float = 120.0) -> dict:
         """What creating it would do — its start, its first host, its price. Spends nothing."""
         body = {"kind": "plan", **self._body(model, latency_s, parallel, hours, max_spend, machines, None,
-                                             models, placement, bursts, serve, profile)}
+                                             models, placement, bursts, serve, profile, max_run_s)}
         return self._ask(body, timeout_s)["plan"]
 
     def workload(self, model: Optional[str] = None, *, latency_s: Optional[float] = None,
@@ -287,7 +293,8 @@ class WorkloadProvisioner:
                  models: Optional[Mapping[str, Mapping[str, Any]]] = None, placement: str = "auto",
                  machines: str = "roi", idle_end_minutes: Optional[float] = None, certs: bool = False,
                  bursts: Optional[Mapping[str, Any]] = None, serve: Optional[Mapping[str, Any]] = None,
-                 profile: Optional[str] = None, wait_until: str = "created", timeout_s: float = 1800.0) -> Workload:
+                 profile: Optional[str] = None, max_run_s: Optional[Union[float, str]] = None,
+                 wait_until: str = "created", timeout_s: float = 1800.0) -> Workload:
         """Create a workload and hand back a `Workload` bound to it — a context manager that ends
         it on leaving. One model, or several with `models=` — each with its own latency target and
         answers at once, placed on the pool's hosts as it prices cheaper (D118). `wait_until` is
@@ -316,13 +323,18 @@ class WorkloadProvisioner:
         `profile=` names one of the pool's model profiles: its hosts are bought as that profile,
         fetching its builds and running its engine — how a model the pool's default engine has no
         build of is rented. The profile must hold every model named; without one, each model takes
-        the build of the pool's default rented engine."""
+        the build of the pool's default rented engine.
+
+        `max_run_s=` (one model; with `models=`, each model's own) is the longest one run of the
+        model may take on its engine, from when the pool sends it there until its answer has all
+        come back: past it the pool stops the model and answers `504 run_limit_exceeded`, or cuts a
+        stream already begun (D314). Seconds, or "unlimited"; unset, no limit."""
         if wait_until not in ("created", "serving"):
             raise ValueError("wait_until is 'created' or 'serving'")
         key = "gpmw_" + secrets.token_hex(32)
         body = {"kind": "create", "key_hash": hashlib.sha256(key.encode()).hexdigest(),
                 **self._body(model, latency_s, parallel, hours, max_spend, machines, idle_end_minutes,
-                             models, placement, bursts, serve, profile)}
+                             models, placement, bursts, serve, profile, max_run_s)}
         private_pem = None
         if certs:
             private_pem, body["csr"] = _certificate_request()

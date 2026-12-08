@@ -213,6 +213,11 @@ class ClientGone(Exception):
     """The client disconnected while its request was still queued."""
 
 
+class RunLimitPassed(Exception):
+    """A run passed its model's limit (D314): its request to the engine is ended, as a caller that
+    goes ends it (D312), so the engine stops within its step."""
+
+
 #: Reads a request in Anthropic's format where no engine of this pool serves it natively — it is
 #: then translated for every host (S12). The engines that do serve it read it the same way.
 _ANTHROPIC_READER = AnthropicHostedEngine()
@@ -558,14 +563,18 @@ async def _wait_for_disconnect(request: Request) -> None:
         await asyncio.sleep(0.2)
 
 
-async def _unless_gone(request: Request, work: Any) -> Any:
+async def _unless_gone(request: Request, work: Any, until: Optional[float] = None) -> Any:
     """`work`'s result — unless the client goes away first, when `work` is cancelled and
     `ClientGone` raised. App contract §5 rule 1: cancel on disconnect, queued *or generating*;
-    a whole answer is generating until its first byte, and a buffered one until its last."""
+    a whole answer is generating until its first byte, and a buffered one until its last.
+
+    `until` (the monotonic clock) is the run's limit (D314): passed first, `work` is cancelled the
+    same way — its request to the engine ended — and `RunLimitPassed` raised."""
     task = asyncio.ensure_future(work)
     gone = asyncio.create_task(_wait_for_disconnect(request))
+    timeout = None if until is None else max(0.0, until - time.monotonic())
     try:
-        done, _ = await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait({task, gone}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
     except asyncio.CancelledError:
         task.cancel()
         raise
@@ -576,7 +585,31 @@ async def _unless_gone(request: Request, work: Any) -> Any:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
-    raise ClientGone()
+    if gone in done:
+        raise ClientGone()
+    raise RunLimitPassed()
+
+
+async def _within(chunks: AsyncIterator[bytes], until: float) -> AsyncIterator[bytes]:
+    """`chunks` as they come, until the run's limit (D314): `RunLimitPassed` once it passes, the
+    read waiting then cancelled — which ends the request to the engine, its connection closed. One
+    timer for each read, and none at all for a request with no limit: it is not wrapped."""
+    reading = chunks.__aiter__()
+    while True:
+        left = until - time.monotonic()
+        if left <= 0:
+            raise RunLimitPassed()
+        timer = asyncio.timeout(left)
+        try:
+            async with timer:
+                chunk = await reading.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            if timer.expired():
+                raise RunLimitPassed() from None
+            raise
+        yield chunk
 
 
 async def _acquire(state: RouterState, request: Request, need: Need, request_id: str, deadline: float, exclude: frozenset[str]) -> Assignment:
@@ -2167,6 +2200,20 @@ def create_app(
         queue_deadline = started + state.config.pool.queue_timeout_s
         if request_deadline is not None:
             queue_deadline = min(queue_deadline, request_deadline)
+        # How long the model may run (D314): its workload's limit for it — the pool's file for the
+        # shared one — from when an engine is sent the request until its answer has all come back.
+        # `X-GPM-Deadline` is not it: a deadline bounds the wait, never a run once sent.
+        run_limit = state.run_limit_for(who.workload, requested)
+        run_until: Optional[float] = None
+
+        def past_its_limit() -> Response:
+            whose = (f"workload {who.workload!r} sets" if who.workload is not None
+                     else "the pool sets for its shared workload (pool.max_run_s)")
+            return _error(
+                504, "run_limit_exceeded", "run_limit_exceeded",
+                f"{requested!r} ran past {run_limit:g} s, the longest one run of it may take as {whose}; "
+                "its engine was stopped and it was not run again",
+            )
 
         excluded: set[str] = set()
         assignment: Optional[Assignment] = None
@@ -2380,9 +2427,13 @@ def create_app(
             # headers arrive only after the whole generation, so measuring from after `send`
             # would report a 46-second answer as under a millisecond (seen live).
             dispatched_at = time.monotonic()
+            # Each run is measured from when its engine is sent it: one run again elsewhere, its
+            # first host lost before any of it reached the app, has its own (D314).
+            run_until = None if run_limit is None else dispatched_at + run_limit
             attempts += 1
             try:
-                upstream = await _unless_gone(request, assignment.host.client.send(upstream_request, stream=True))
+                upstream = await _unless_gone(request, assignment.host.client.send(upstream_request, stream=True),
+                                              run_until)
             except ClientGone:
                 # Gone while the engine worked on a whole answer: closing the upstream request
                 # stops the generation, and the worker is free now rather than when it ends.
@@ -2391,6 +2442,17 @@ def create_app(
                     await record("cancelled", reason="client_disconnected", host_id=assignment.host.host_id,
                                  queue_wait_ms=wait_s * 1000)
                 return Response(status_code=499)
+            except RunLimitPassed:
+                # Past its model's limit before its answer began (D314): ended as a caller that goes
+                # ends it — the engine sees its connection close and stops within its step (D312) —
+                # answered, and not run again elsewhere: it would take as long again.
+                with anyio.CancelScope(shield=True):
+                    await free(assignment, cost=None)
+                    await record("failed", status_code=504, reason="run_limit_exceeded",
+                                 host_id=assignment.host.host_id, model_served=assignment.variant.tag,
+                                 runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
+                                 latency_ms=(time.monotonic() - dispatched_at) * 1000)
+                return past_its_limit()
             except httpx.ReadTimeout:
                 # The whole request was sent and the engine was still working when the read time
                 # ran out — long work, not a dead host (D144). Running it again elsewhere would
@@ -2505,7 +2567,7 @@ def create_app(
                 return False
 
             try:
-                overflowed = await _unless_gone(request, fill())
+                overflowed = await _unless_gone(request, fill(), run_until)
             except (asyncio.CancelledError, ClientGone) as gone:
                 with anyio.CancelScope(shield=True):
                     await upstream.aclose()
@@ -2515,6 +2577,17 @@ def create_app(
                 if isinstance(gone, ClientGone):
                     return Response(status_code=499)
                 raise
+            except RunLimitPassed:
+                # Past its limit while held (D314): nothing has reached the app, so it is answered
+                # whole — and not run again, as a host lost here would be: it would take as long again.
+                with anyio.CancelScope(shield=True):
+                    await upstream.aclose()
+                    await free(assignment, cost=None)
+                    await record("failed", status_code=504, reason="run_limit_exceeded",
+                                 host_id=assignment.host.host_id, model_served=assignment.variant.tag,
+                                 runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
+                                 latency_ms=(time.monotonic() - dispatched_at) * 1000)
+                return past_its_limit()
             except Exception as exc:  # noqa: BLE001 — every upstream failure means the same here
                 host_id = assignment.host.host_id
                 assignment.host.failures += 1
@@ -2555,6 +2628,9 @@ def create_app(
         held = assignment
         prefix = b"".join(buffered)
         rest = raw if prefix else upstream.aiter_raw()
+        if run_until is not None:
+            # A stream runs to its limit too (D314): cut there, its engine's request ended.
+            rest = _within(rest, run_until)
 
         if delivery == "buffered":
             # Whole, and byte-identical to what the engine sent: the frames are the engine's
@@ -2684,13 +2760,19 @@ def create_app(
             except asyncio.CancelledError:
                 outcome = "cancelled"
                 raise
+            except RunLimitPassed:
+                # Past its model's limit mid-stream (D314): the app's connection is closed before the
+                # stream's own end — as a host lost mid-stream leaves it — and the engine's request
+                # ended below. Not the host's failure.
+                outcome = "run_limit"
+                raise
             except Exception:
                 outcome = "stream_error"
                 raise
             finally:
                 if outcome == "ok":
                     held.host.requests_served += 1
-                else:
+                elif outcome != "run_limit":
                     held.host.failures += 1
                 # The client may already be gone; closing the upstream request frees the
                 # worker and stops work nobody is listening to.
@@ -2710,8 +2792,11 @@ def create_app(
                         # A stream cut before its usage came is charged what was held for it.
                         charged = _charge(state, held, counted, send_path, facts)
                     await free(held, cost=charged.get("cost_usd") if held.hold is not None else 0.0)
+                    said = engine_refusal(upstream.status_code, bytes(refusal_body)) if refusal_body is not None else {}
+                    if outcome == "run_limit":
+                        said = {"reason": "run_limit_exceeded"}
                     await record(
-                        outcome,
+                        "failed" if outcome == "run_limit" else outcome,
                         host_id=held.host.host_id,
                         worker_id=held.worker.worker_id,
                         model_served=held.variant.tag,
@@ -2725,7 +2810,7 @@ def create_app(
                         concurrency=concurrency,
                         model_concurrency=model_concurrency,
                         **charged,
-                        **(engine_refusal(upstream.status_code, bytes(refusal_body)) if refusal_body is not None else {}),
+                        **said,
                     )
 
         # Ahead of a stream only the most it may cost can be said; what it cost is in the request

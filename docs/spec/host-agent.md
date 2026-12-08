@@ -656,7 +656,14 @@ the catalog says nothing of, D143).
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of
-`videos.max_run_s` and that deadline, and waits a minute longer, so the engine's own is said. Asked with `progress`, it is answered
+`videos.max_run_s` and that deadline, and waits a minute longer, so the engine's own is said. **The
+pool's run limit** (D314, gpm-agent 0.67.0) takes the place of the task's or the server's own deadline
+where the request carries it, longer as well as shorter: `X-GPM-Run-Limit-S: <seconds>` (above 0, at
+most 7 days) or `none` (7 days, the most any request runs here); anything else is `400 bad_input`. The
+body's `deadline_s` still only shortens it. Only the pool sends the header — its router drops an
+application's `X-GPM-*` headers before a request reaches an engine — and only for a clip whose model
+has a limit of the shared workload's (`pool.max_run_s`); it is a header of the request, not a verb.
+An engine before 0.67.0 ignores it, and stops at its task's own or the body's `deadline_s`. Asked with `progress`, it is answered
 `application/x-ndjson`, chunked, one JSON object a line: `{"step": n, "steps": total}` before the first
 step and after each, `{}` every 15 seconds meanwhile, and last `{"model", "outputs"}` or
 `{"error": {"message", "type"}}`. The stream begins at its first line, so a request refused before

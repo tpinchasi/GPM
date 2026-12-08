@@ -1056,6 +1056,16 @@ Per request:
    (workloads.md §14.5).
 5. If the chosen host fails before the first response byte, retry **once** on the next eligible
    host in the same order. A failure mid-stream is surfaced unchanged.
+6. **Its model's run limit** (D314; app-contract.md §5 rule 6): the request's workload's `max_run_s`
+   for the model it asked for — the shared workload's from `pool.max_run_s` — read from what the
+   router already holds. Counted from the request's send to its engine, each attempt its own. It is
+   the timeout of the waits the router already makes — for the engine's headers, for an answer it
+   holds — and bounds each read of a stream by what is left; no task is added, and a request with no
+   limit is not wrapped. A request naming one of the model's builds by its tag is held to the model's
+   limit. Past it, the router cancels the wait, which closes the engine's
+   connection (D312), frees the worker, and answers `504 run_limit_exceeded` — or, a stream begun,
+   closes the app's connection before the stream's end. Not run again, and not counted as the
+   host's failure. `X-GPM-Deadline` plays no part once a request is sent.
 
 Two consequences of routing to rented hosts last:
 
@@ -1081,6 +1091,12 @@ router's process, looks every `videos.poll_s`, and while it runs fewer than `vid
    `no_capacity`.
 2. **Runs** it as one `predict` on that build's engine, its step events read as they come
    (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.
+   A run's limit is its model's in `pool.max_run_s` where the pool's file sets one (D314) — seconds,
+   longer or shorter than the defaults, or `unlimited` — sent to the engine as `X-GPM-Run-Limit-S`
+   (`none` for unlimited) and, where it is a number, as the body's `deadline_s` too; unset, the
+   defaults as before: the shorter of `videos.max_run_s` and the task's own deadline, sent as
+   `deadline_s` alone. The runner waits that and a minute more; with no limit it sets no timer, and
+   the engine's own most (7 days) ends the run. Past it the job fails `deadline`, not run again.
 3. **Keeps** the clip sealed to the job's public key (D258) in the clip store (D259), and
    completes the job in the same transaction that names the file.
 
@@ -1106,6 +1122,9 @@ outcome, the workload it was for, and — for a named app key on the shared pool
 it). Measures built on output tokens read only the kinds that produce them. It is the source for the
 console, for idle detection, for corrupt-output counters, and for the offline join described in
 §4.3. It contains **no prompt or completion text**.
+
+**A run stopped at its model's limit** (D314) is `failed`, reason `run_limit_exceeded`: status
+`504`, or the status a stream was sent with where one was cut. Its host's failures are not counted.
 
 **Why an engine refused** (D261): where an engine answers `4xx` or `5xx` with a JSON error, the
 router keeps its code as `reason` where it is one (lowercase letters and `_`, at most 40) and, where

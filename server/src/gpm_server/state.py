@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import httpx
 
-from . import picture_links, voices
+from . import picture_links, run_limits, voices
 from .catalog import for_engine
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
@@ -149,6 +149,38 @@ class RouterState:
             burst = None  # written by a newer supervisor, or damaged: no spill rather than a guess
         self._bursts[workload] = (raw, burst)
         return burst
+
+    def run_limit_for(self, workload: Optional[str], model: str) -> Optional[float]:
+        """How long one run of `model` may take on its engine for a request of `workload`, in
+        seconds — None for no limit (D314): a workload's own for that model, given when it was made;
+        the shared workload's from the pool's file (`pool.max_run_s`). A request naming one of the
+        model's builds by its tag (hosts-routing-capacity.md §4.1) is held to the model's limit:
+        naming the build is no way around it. Read from what the router already holds."""
+        if workload is None:
+            return run_limits.seconds(self.shared_run_limit(model))
+        spec = self.registry.workloads.get(workload)
+        if spec is None:
+            return None
+        target = spec.target(model)
+        if target is None:
+            named = next((m for m, tag in spec.builds.items() if tag == model), None)
+            target = spec.target(named) if named is not None else None
+        return target.max_run_s if target is not None else None
+
+    def shared_run_limit(self, model: str) -> Optional[run_limits.Setting]:
+        """The shared workload's limit for `model` as the pool's file says it (`pool.max_run_s`):
+        seconds, `unlimited`, or None where it says nothing — for a model of the set, or a build of
+        one named by its tag."""
+        limits = self.config.pool.max_run_s
+        if not limits:
+            return None
+        if model in limits or model in self.config.pool.model_set:
+            return limits.get(model)
+        for name in self.config.pool.model_set:
+            entry = self.config.catalog.get(name)
+            if name in limits and entry is not None and any(v.tag == model for v in entry.variants):
+                return limits[name]
+        return None
 
     def plan_for(self, workload: Optional[str]) -> Any:
         """A workload's serving plan (S19), or None where its policy carries none — parsed once
