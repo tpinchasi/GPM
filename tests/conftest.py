@@ -59,6 +59,15 @@ def _no_runner_reading(monkeypatch):
     monkeypatch.setattr("gpm_agent.runner_memory.for_this_system", lambda sys_platform=None: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_hub_token_file(monkeypatch):
+    """Every test starts with no hub token file (D307): an agent a test made with one sets it for its
+    process, as the agent's start does, and the next test must not read it."""
+    from gpm_agent import modelhub
+
+    monkeypatch.setattr(modelhub, "_token_file", modelhub.TokenFile())
+
+
 @pytest.fixture
 def allow_size_lookups():
     """Asked for by a test of the supervisor's own size lookups (D207), which points them at

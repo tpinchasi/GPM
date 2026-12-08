@@ -291,8 +291,15 @@ async def test_a_repository_that_would_run_code_is_refused_before_any_weights_mo
     assert not modelhub.is_complete(tmp_path / "models" / directory_name(engine.specs[TAG]))
 
 
-async def test_the_machines_token_goes_to_the_hubs_host_only_never_on_a_redirect(tmp_path, monkeypatch):
-    monkeypatch.setenv("HF_TOKEN", "hf_fake")
+@pytest.mark.parametrize("kept_in", ["environment", "hub_token_file"])
+async def test_the_machines_token_goes_to_the_hubs_host_only_never_on_a_redirect(tmp_path, monkeypatch, kept_in):
+    if kept_in == "environment":
+        monkeypatch.setenv("HF_TOKEN", "hf_fake")
+    else:  # the owner's file, for an agent started with the machine (D307)
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+        (tmp_path / "hub-token").write_text("hf_fake\n")
+        modelhub.use_token_file(str(tmp_path / "hub-token"))
     hub = Hub()
     await pull(engine_for(tmp_path, hub))
     to_hub = [r for r in hub.seen if r.url.host == "hub.example"]
@@ -706,14 +713,24 @@ async def test_at_start_the_agent_asks_what_its_token_may_do_and_warns_where_it_
     hub.whoami = {"auth": {"accessToken": {"role": "read"}}}
     assert await engine.check_hub_token() == {"can_write": False, "where": []}
     monkeypatch.delenv("HF_TOKEN")
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
     assert await engine.check_hub_token() is None, "no token: nothing asked"
+    # The owner's file, where the environment has none (D307): asked with what it holds.
+    (tmp_path / "hub-token").write_text("hf_fake_from_file\n")
+    modelhub.use_token_file(str(tmp_path / "hub-token"))
+    assert await engine.check_hub_token() == {"can_write": False, "where": []}
+    assert hub.seen[-1].url.path == "/api/whoami-v2" and hub.seen[-1].headers["authorization"] == "Bearer hf_fake_from_file"
+    assert "hf_fake_from_file" not in caplog.text
 
 
 def test_the_token_never_reaches_the_server_it_starts(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf_fake")
     monkeypatch.setenv("TRUST_REMOTE_CODE", "1")
+    (tmp_path / "hub-token").write_text("hf_fake_from_file\n")
+    modelhub.use_token_file(str(tmp_path / "hub-token"))  # the owner's file (D307): read, never put in any environment
     environment = pytorch_engine.server_environment(tmp_path)
     assert "HF_TOKEN" not in environment and "TRUST_REMOTE_CODE" not in environment
+    assert not [name for name, value in environment.items() if "hf_fake" in value]
     assert environment["HF_HUB_OFFLINE"] == "1" and environment["DIFFUSERS_DISABLE_REMOTE_CODE"] == "1"
 
 
