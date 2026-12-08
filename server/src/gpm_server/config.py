@@ -2651,6 +2651,44 @@ class PoolConfig(BaseModel):
                  for name in self.models_held_by(host)}
         return [name for name in self._rented_models() if name not in owned]
 
+    def rented_machines_for(self, model: str) -> list[tuple[str, tuple[Any, ...]]]:
+        """Each machine the shared lease could rent for this model (D315), as (its engine, the
+        builds of the model it would hold, in the catalog's order): one per rented profile holding
+        the model, in the operator's order, holding that profile's build; without profiles, the
+        rented engine's builds. A request is answered `machine_starting`, and a clip job asks for
+        a machine, only where every one of them would serve it — so whichever the supervisor
+        rents, the request it was rented for is served, and no machine is rented and parked over
+        and over for a request it can never take."""
+        from .catalog import variants_for_host
+
+        rented = self.rented
+        if rented is None or not rented.set_up:
+            return []
+        if rented.rent_profiles:
+            machines = []
+            for name, builds in rented.profiles_rented().items():
+                if model not in builds:
+                    continue
+                engine = self.profile_engine(name)
+                group = variants_for_host([model], self.catalog, self.rented_capabilities(engine), engine)[model]
+                machines.append((engine, tuple(v for v in group if v.tag == builds[model])))
+            return machines
+        if model not in self._rented_models():
+            return []
+        engine = self.rented_engine()
+        return [(engine, variants_for_host([model], self.catalog, self.rented_capabilities(engine), engine)[model])]
+
+    def every_rented_machine_does(self, model: str, kind: str, named: Optional[str] = None) -> bool:
+        """Whether every machine the shared lease could rent for this model holds a build of it
+        that does this kind — the build a job named by its tag, where it named one (D315)."""
+        machines = self.rented_machines_for(model)
+        traits = self.build_traits()
+        return bool(machines) and all(
+            any(kind in traits.get(build.tag, (frozenset(), None))[0]
+                for build in builds if named in (None, model) or build.tag == named)
+            for _engine, builds in machines
+        )
+
     def models_held_elsewhere(self, host_id: str) -> set[str]:
         """The models something other than this configured host holds or names: another host — a
         hosted API, and one out of service, included (D113) — the rented hosts, a model profile,

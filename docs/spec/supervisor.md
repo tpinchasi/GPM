@@ -486,8 +486,11 @@ rented by its own floor and ramp, unchanged.
 
 **What asks.** The router answers the shared workload's request for such a model that no ready
 machine serves `503 machine_starting` while a shared lease that may rent is open
-([app-contract.md](app-contract.md) §2), and logs it with that reason. Each pass the supervisor
-counts, per model, those refusals in the last minute and the clip jobs `queued`; a model asked for
+([app-contract.md](app-contract.md) §2) — only where every machine the lease could rent for the
+model would serve the request: its path's engine, its kind, what it carries, a schema or runtime
+class asked for — and logs it with that reason. Each pass the supervisor counts, per model, those
+refusals in the last minute and the clip jobs `queued` — a job only where every such machine makes
+clips; a model asked for
 that no ready rented machine of the shared workload serves is rented for. Nothing passes between
 the two processes but those rows.
 
@@ -515,14 +518,15 @@ one model a host, else the rented set.
 
 **Released when unused.** A machine alone serving such a model is never surplus to the overflow
 (said once, `teardown_declined`); it goes by §9's idle limits, and the model's next request rents
-one back.
+one back — unless it is also the last rented machine serving a model the operator's machine holds,
+which keeps it as before (hosts-routing-capacity.md §3).
 
 **What is said.** The plan has a step per such model asked for: `acquire_for_model`, with the
 model, `requests_refused`, `jobs_queued`, the `profile` and `models` a machine would hold,
 `would_rent` and its `reasons`, and `would_restart` (a parked machine), `refused_by_caps` or
 `renting_stopped` — asking no market. The `rented` event's numbers carry `for_model`. A refusal is
 a `rent_refused` event naming the model and what asked (`for_model`), written when its reason
-changes — not for a machine already on its way, nor with no lease, which the app was told.
+changes, its figures aside — not for a machine already on its way, nor with no lease, which the app was told.
 
 ## 6. Rented hosts — bidding, holding
 

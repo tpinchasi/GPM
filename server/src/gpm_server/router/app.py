@@ -1101,7 +1101,7 @@ def create_app(
         From the router's snapshot alone, after `_no_lease` has looked at the lease table."""
         if need.workload is not None or "rented" in need.kept_off:
             return None
-        return state.machine_starting_for(need.model, may_use_hosted=need.hosted_after is not None)
+        return state.machine_starting_for(need)
 
     # --- programs asking for their own workloads (D117) ---
     #

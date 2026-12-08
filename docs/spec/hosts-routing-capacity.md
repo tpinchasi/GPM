@@ -372,8 +372,8 @@ the largest model gets a fraction of the cache it would have had to itself.
 Which model a new rented host is bought for (D95): a model **no host serves at all** first —
 availability before capacity, since no throughput elsewhere makes up for a model that cannot be
 served — then, among covered models, the one whose requests are queueing most. A host that is
-the only one serving one of its models is **never torn down** — except where no machine of the
-operator's in service holds that model: such a host goes once unused, and the model's next request
+the only one serving one of its models is **never torn down** — except where its only such
+models are ones no machine of the operator's in service holds: such a host goes once unused, and the model's next request
 rents a machine back (D315, [supervisor.md](supervisor.md) §5.2).
 
 With `declared`, the pool **refuses at load** any configuration where some model in its set would
@@ -994,9 +994,11 @@ while such a lease is open: without one it is parked or leaving, and nothing res
 other case is answered as before (`preparing`, `hosts_unreachable`, `no_eligible_host`) — but one.
 
 **A machine being rented for it.** Where such a lease *is* open, a request with an app key for a
-model that only a machine the pool rents could serve — no configured machine in service holds it,
-no hosted API the request may reach does (`models_only_rented`, computed from the configuration
-alone) — and that no ready machine serves is answered `503 machine_starting` (`Retry-After` 30 s),
+model that only a machine the pool rents could serve — no configured machine in service holds it
+(`models_only_rented`, computed from the configuration alone), and no hosted API the request may
+reach does — that every machine the lease could rent for it would serve (its path's engine, its
+kind, what it carries, a schema or runtime class asked for: `rented_machines_for`), and that no
+ready machine serves is answered `503 machine_starting` (`Retry-After` 30 s),
 the detail saying a machine is being rented for it or naming the rented machine on its way (D315).
 Never to a workload's key, nor to a request kept off rented machines. The request's log row carries
 that reason, and the supervisor counts those rows — the last minute's — as asking for a machine for
@@ -1093,7 +1095,8 @@ router's process, looks every `videos.poll_s`, and while it runs fewer than `vid
    most 30 s at a time. None free, the job goes back to the queue untried and is looked at again in a
    while; one that has waited `videos.max_queued_s` since it last went into the queue fails
    `no_capacity`. A job queued for a model only a machine the pool rents could serve asks the
-   shared lease for a machine for it, as a refused request does (D315, [supervisor.md](supervisor.md)
+   shared lease for a machine for it, as a refused request does, where every machine it could rent
+   for the model makes clips (D315, [supervisor.md](supervisor.md)
    §5.2).
 2. **Runs** it as one `predict` on that build's engine, its step events read as they come
    (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.

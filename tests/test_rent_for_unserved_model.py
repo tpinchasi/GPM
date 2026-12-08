@@ -125,6 +125,79 @@ def test_a_pool_that_rents_nothing_has_none():
     assert config(limits={"max_rented_hosts": 0}).models_only_rented() == []
 
 
+def test_the_machines_the_lease_could_rent_for_a_model_are_its_profiles():
+    machines = config(rent=("clips", "both"), model_profiles={
+        "clips": {CLIP: CLIP_REPO}, "both": {CHAT: CHAT_REPO, CLIP: CLIP_REPO}}).rented_machines_for(CLIP)
+    assert [(engine, [b.tag for b in builds]) for engine, builds in machines] == [
+        ("vllm", [CLIP_REPO]), ("vllm", [CLIP_REPO])]
+    assert config().rented_machines_for(OWNED) == [], "no profile the lease rents holds it"
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+DRAWER = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype": "float16", "size_gb": 10.0,
+          "weights": {"hub": "owner/drawing-model", "revision": COMMIT}}
+CLIPPER = {**DRAWER, "tag": "clipper", "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_gb": 30.0}
+
+
+def pictures_pool(build):
+    """A pool of no machine of its own that rents `pytorch` machines for one model."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["made"], "models_per_host": "declared"},
+        "auth": {"app_keys": ["k"]},
+        "catalog": {"made": {"variants": [build]}},
+        "hosts": [],
+        "rented": {"provider": "fake", "engine": "pytorch", "workers": 1, "models": ["made"],
+                   "bidding": {"premium": 0.02}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}},
+    })
+
+
+def test_a_queued_job_asks_only_where_every_machine_the_lease_could_rent_makes_clips(tmp_path):
+    """From review: a job for a model whose rented build makes no clips would rent a machine, see it
+    given up unused, and rent it again for as long as the job stays queued."""
+    from types import SimpleNamespace
+
+    from gpm_server.engines import VIDEO
+    from gpm_server.supervisor.service import Supervisor
+
+    assert pictures_pool(CLIPPER).every_rented_machine_does("made", VIDEO)
+    assert pictures_pool(CLIPPER).every_rented_machine_does("made", VIDEO, "clipper"), "named by its build's tag"
+    assert not pictures_pool(DRAWER).every_rented_machine_does("made", VIDEO)
+    database = Database(tmp_path / "jobs.sqlite3")
+    now = time.time()
+    database.execute(
+        "INSERT INTO video_jobs (id, owner, model, status, seconds, size, request, public_key, created_at, "
+        "queued_at) VALUES (?, ?, ?, 'queued', 1, '640x480', '{}', ?, ?, ?)",
+        ("video_" + "0" * 32, "owner", "made", b"\0" * 32, now, now))
+    try:
+        for build, asked in ((CLIPPER, {"made": (0, 1)}), (DRAWER, {})):
+            supervisor = SimpleNamespace(config=pictures_pool(build), db=database,
+                                         MACHINE_ASKED_WINDOW_S=Supervisor.MACHINE_ASKED_WINDOW_S)
+            assert Supervisor._asked_unserved(supervisor, frozenset({"made"})) == asked
+    finally:
+        database.close()
+
+
+def test_a_machine_bought_for_one_model_of_a_spread_set_is_published_holding_it_alone(make_fleet):
+    """From review: where each machine holds one model of the set (D94), a ready one was published
+    holding them all — so a request for another read it as ready and holding its model, and never
+    asked for a machine of its own."""
+    from types import SimpleNamespace
+
+    from gpm_server.catalog import variants_for_host
+    from gpm_server.supervisor.service import Supervisor
+
+    cfg = without_profiles(engine="vllm", image="vastai/vllm:v0.29.0-cuda-12.9")
+    fleet = make_fleet(cfg)
+    assert fleet.one_model_per_host
+    variants = variants_for_host([CHAT, CLIP], cfg.catalog, cfg.rented_capabilities("vllm"), "vllm")
+    supervisor = SimpleNamespace(config=cfg, fleet=fleet)
+    bought = SimpleNamespace(builds={}, models=(CLIP,))
+    assert set(Supervisor._rented_variants_of(supervisor, bought, variants, "vllm")) == {CLIP}
+    earlier = SimpleNamespace(builds={}, models=())
+    assert set(Supervisor._rented_variants_of(supervisor, earlier, variants, "vllm")) == {CHAT, CLIP}, (
+        "one bought before models were assigned holds the whole set (D97)")
+
+
 # --- the strategy ---
 
 
@@ -376,6 +449,36 @@ async def test_a_model_the_operators_machine_holds_keeps_d95_as_it_was(make_flee
                for e in fleet.events.recent(limit=50))
 
 
+async def test_a_machine_also_last_serving_a_model_the_operator_holds_keeps_d95_for_it(make_fleet):
+    """From review: a machine bought for a model only rented machines serve, whose profile also
+    holds one the operator's machine holds, is still the last rented host serving that one — D95
+    keeps it for that model as it did before."""
+    fleet = make_fleet(config(rent=("mixed", "chat"), teardown={"park_when_idle": False}, model_profiles={
+        "mixed": {OWNED: OWNED_REPO, CLIP: CLIP_REPO}, "chat": {CHAT: CHAT_REPO}}))
+    open_lease(fleet)
+    await run_pass(fleet, asked={CLIP: (1, 0)})
+    (host,) = live(fleet)
+    ready(host)
+    await run_pass(fleet, idle={host.host_id: 400})
+    assert not host.released
+    assert any(e["kind"] == "teardown_declined" and "the only host serving" in e["summary"]
+               for e in fleet.events.recent(limit=50))
+
+
+async def test_a_refusal_whose_figures_alone_moved_is_said_once(make_fleet, monkeypatch):
+    """From review: in the lease's last hour its hours left change every 36 s in the second
+    decimal; a refusal compared with them would be written that often."""
+    fleet = make_fleet(config())
+    open_lease(fleet, max_hours=0.9)
+    start = time.time()
+    for minute in range(3):
+        monkeypatch.setattr(time, "time", lambda m=minute: start + 72 * m)
+        await run_pass(fleet, asked={CLIP: (1, 0)})
+    assert live(fleet) == []
+    refused = [e for e in fleet.events.recent(limit=50) if e["kind"] == "rent_refused"]
+    assert len(refused) == 1 and "0.90h left" in refused[0]["summary"]
+
+
 # --- the plan says it ---
 
 
@@ -432,7 +535,7 @@ def test_a_request_is_told_a_machine_is_starting_and_the_next_pass_rents_it():
         assert answer.status_code == 503 and answer.headers["Retry-After"] == "30"
         body = answer.json()
         assert body["reason"] == "machine_starting" and body["retry_after_s"] == 30
-        assert "renting one for it" in body["detail"]
+        assert "starting one for it" in body["detail"]
         assert pool.wait_for_log(1)[0]["reason"] == "machine_starting"
 
         pool.reprobe()
@@ -451,7 +554,9 @@ def test_a_request_is_told_a_machine_is_starting_and_the_next_pass_rents_it():
         assert len(rented_hosts(pool)) == 1
 
 
-def test_a_queued_clip_job_rents_a_machine_for_its_model():
+def test_a_queued_job_for_a_model_its_machine_would_not_make_clips_of_rents_nothing():
+    """The supervisor's own read of the job table: a job the machine could never run asks for none.
+    (Where it would make clips the job asks as a request does — above, from the same table.)"""
     with end_to_end() as pool:
         pool.supervisor.fleet.open_lease(workers=1, max_hours=2, max_spend=2.0, allow_rent=True)
         now = time.time()
@@ -461,8 +566,34 @@ def test_a_queued_clip_job_rents_a_machine_for_its_model():
             "queued_at) VALUES (?, ?, ?, 'queued', 1, '640x480', '{}', ?, ?, ?)",
             ("video_" + "0" * 32, "owner", RENTED_MODEL, b"\0" * 32, now, now))
         pool.reprobe()
-        (host,) = rented_hosts(pool)
-        assert host.models == (RENTED_MODEL,)
+        assert rented_hosts(pool) == []
+
+
+KIND_CATALOG = {
+    OWNED: {"variants": [{"tag": OWNED, "engine": "ollama"}]},
+    RENTED_MODEL: {"variants": [{"tag": "rented-chat", "engine": "ollama", "serves": ["chat"]},
+                                {"tag": "rented-embed", "engine": "ollama", "serves": ["embed"]}]},
+}
+
+
+def test_a_request_no_machine_the_lease_could_rent_would_serve_asks_for_none():
+    """From review: the model's rented profile holds a build that only chats. An embedding for it
+    was told a machine was starting, and asked for one — rented, unused, parked, and restarted for
+    the next embedding, over and over. Only a request every such machine would serve asks."""
+    renting = {key: value for key, value in RENTING.items() if key != "models"}
+    with pool_harness([EngineSpec(id="laptop", resident={OWNED}, workers=2)], model_set=[OWNED, RENTED_MODEL],
+                      catalog=KIND_CATALOG, pool_settings={"models_per_host": "declared"},
+                      host_overrides={"laptop": {"models": [OWNED]}},
+                      rented={**renting, "model_profiles": {"chat": {RENTED_MODEL: "rented-chat"}},
+                              "rent_profiles": ["chat"]}) as pool:
+        pool.stop_supervisor()
+        LeaseStore(pool.database).open(workers=1, max_hours=2, max_spend=2.0, allow_rent=True)
+        pool.loop.run(pool.state.registry.refresh())
+        with pool.client() as client:
+            embedding = client.post("/v1/embeddings", json={"model": RENTED_MODEL, "input": "hi"})
+        assert embedding.status_code == 503 and embedding.json()["reason"] == "no_eligible_host"
+        assert pool.wait_for_log(1)[0]["reason"] == "no_eligible_host", "nothing for the supervisor to count"
+        assert ask(pool, RENTED_MODEL).json()["reason"] == "machine_starting", "a chat would be served"
 
 
 def test_a_model_the_operators_ready_machine_serves_is_answered_as_before():

@@ -39,7 +39,7 @@ from ..config import (
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
 from ..directory import Directory, machine_platform, record_measurements, with_memory_figures
-from ..engines import Engine, get_engine, takes_models_by_restart
+from ..engines import VIDEO, Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
 from ..providers.base import ProviderAuthError, ProviderError, takes_credential
@@ -1230,7 +1230,11 @@ class Supervisor:
         queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' GROUP BY model")
         for row in queued:
             for model in models(row["model"]):
-                asked.setdefault(model, [0, 0])[1] += int(row["n"])
+                # Only where every machine the lease could rent for it makes clips — as the router
+                # tells a request only where every one would serve it — so no machine is rented,
+                # given up and rented again for a job it can never run.
+                if self.config.every_rented_machine_does(model, VIDEO, row["model"]):
+                    asked.setdefault(model, [0, 0])[1] += int(row["n"])
         return {model: (counts[0], counts[1]) for model, counts in asked.items()}
 
     def _pressure(self, workload: Optional[str] = None, group: Optional[tuple] = None) -> bool:
@@ -2190,6 +2194,11 @@ class Supervisor:
         runs = engine or self.config.rented_engine()
         if capabilities is None:
             capabilities = self.config.rented_capabilities(runs)
+        # A machine bought for one model of a set spread across machines (D94) holds that one and
+        # no other: published as holding the rest, a request for another would read it as theirs
+        # — as on its way, or ready and holding it (D315 reads both).
+        bought_for = (set(getattr(host, "models", None) or ()) if not builds and self.fleet is not None
+                      and self.fleet.one_model_per_host else set())
         published = {}
         for name, group in variants.items():
             if builds:
@@ -2200,6 +2209,8 @@ class Supervisor:
                     v for v in literal_variants_for_host([name], self.config.catalog, capabilities, runs).values()
                     if v.tag == builds[name]
                 )
+            elif bought_for and name not in bought_for:
+                continue
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published
 

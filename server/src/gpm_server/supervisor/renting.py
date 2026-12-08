@@ -2260,16 +2260,19 @@ class Fleet:
         fewest = min(candidates, key=lambda name: (serving[name], candidates.index(name)))
         return (fewest,)
 
-    def last_host_serving(self, host: RentedHost) -> bool:
+    def last_host_serving(self, host: RentedHost, but_not: frozenset[str] = frozenset()) -> bool:
         """Would taking this host leave one of its models with no host at all (D95)?
 
         Only where a host holds a single model: with the whole set on every host, any remaining
         host still serves everything, and the question does not arise. A host that is being
-        released, or is not serving, does not count as cover.
+        released, or is not serving, does not count as cover. `but_not`: models not weighed — a
+        shared host's models only a rented machine serves, which go by D64's limits (D315).
         """
         if not self.hosts_hold_part_of_the_set or not host.models:
             return False
         for name in host.models:
+            if name in but_not:
+                continue
             others = [
                 other for other in self.hosts_of(host.workload)
                 if other.host_id != host.host_id
@@ -4914,10 +4917,13 @@ class Fleet:
 
     def _say_for_model(self, model: str, why: str, asked: str, lease: Optional[Lease]) -> None:
         """Why nothing is rented for this model, written down when it changes, per model (D82's
-        rule): the pass asks every few seconds, and what asks changes with every request."""
-        if self._said_for_model.get(model) == why:
+        rule): the pass asks every few seconds, and what asks changes with every request. A
+        reason whose figures alone moved — the lease's hours left, the offers seen — has not
+        changed: compared without them, or the lease's last hour would say it every 36 s."""
+        said = re.sub(r"\d+(?:\.\d+)?", "#", why)
+        if self._said_for_model.get(model) == said:
             return
-        self._said_for_model[model] = why
+        self._said_for_model[model] = said
         self.events.record("rent_refused", f"{asked}; nothing rented: {why}", numbers={"for_model": model},
                            lease_id=lease.lease_id if lease else None)
 
@@ -6753,12 +6759,13 @@ class Fleet:
                         host_id=host.host_id,
                     )
                 continue
-            if not alone and self.last_host_serving(host):
+            if self.last_host_serving(host, but_not=self.only_rented if host.workload is None else frozenset()):
                 # Taking it would leave a model with nowhere to go, and every request for it
                 # would be refused until another machine was bought and prepared — minutes at
                 # best (D95). A host doing nothing is cheaper than a model that cannot be
-                # served at all; the lease's caps still bound what this costs. Not where the
-                # model is one only a rented machine serves: its next request rents one (D315).
+                # served at all; the lease's caps still bound what this costs. Not for a model
+                # only a rented machine serves: its next request rents one (D315) — but the host
+                # is still kept for any other model of it that it alone serves.
                 self.events.record(
                     "teardown_declined",
                     f"{host.host_id}: kept — the only host serving {', '.join(host.models)}",
