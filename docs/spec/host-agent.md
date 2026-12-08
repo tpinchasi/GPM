@@ -899,8 +899,14 @@ else before each pass of its model that denoises. The first stage of a pipeline 
 checked by that stage's own callback (`prior_callback_on_step_end`), else at its `prior_scheduler`'s
 `step`. What the server sets on the pipeline is set for that call alone and taken off however it ends;
 a copy the pipeline makes of its scheduler during the call steps itself, checked; a call that ends with
-no step checked is said in the server's log. A step already on the device, and the decode after the
-last step, run to their end. `404` for a build it does not serve, `503` for one that does not fit
+no step checked is said in the server's log. At each of these — a picture's or a clip's step, of
+either stage — the runner first waits for the work queued on the device (D311): on a Mac, PyTorch's
+Metal backend queues a pipeline's steps without waiting for them, so the check is made where the GPU
+is, not where the host got to; on an NVIDIA card, whose queue of launches is bounded, nothing is waited
+for. A check that follows no work on the device (a clip's frame encoded, a voice's stage) does not
+wait: the wait is the whole device's; nor does an answer's token or a voice's patch, whose generation
+reads each one back on the host already. A step already on the device, and the decode after the last
+step, run to their end. `404` for a build it does not serve, `503` for one that does not fit
 (`does_not_fit`) or would not load, `413` for a body over 1 MB (the connection then closed).
 
 ## 2.2 The router in front of several engines (D96)

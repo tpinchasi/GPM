@@ -323,6 +323,59 @@ def test_a_request_stops_between_steps_when_its_caller_goes_or_its_deadline_pass
     assert made.builds["a"].busy == 0 and not made.builds["a"].worker.locked()
 
 
+def test_each_steps_check_waits_for_the_work_queued_on_the_device_first():
+    """Seen live on a Mac (D311): PyTorch's Metal backend queued a picture's sixteen steps in a fifth
+    of a second, each checked then while its caller was still there, and the GPU drew on for a minute
+    and a half after the caller went. Each check now waits for the device first, so a caller gone
+    while the device works through a step is seen at that step's end."""
+    made, _ = server()
+    runtime = made.runtime
+    made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
+    said = []
+
+    def finish_queued():
+        said.append("waited")
+
+    runtime.finish_queued = finish_queued
+
+    def gone():
+        said.append("checked")
+        return len([w for w in said if w == "checked"]) > 1  # the caller goes during the second step
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", {"prompt": "x", "steps": 50}, gone)
+    assert said == ["waited", "checked", "waited", "checked"], "each check after the device caught up"
+    # A check that follows no work on the device — a clip's frame encoded from memory, a voice's
+    # stage — does not wait: the wait is the whole device's, other builds' steps included.
+    said.clear()
+    made._stepper(made.clock() + 60, never_gone)()
+    assert said == []
+
+
+def test_the_device_waited_for_is_the_gpu_on_a_mac_and_nothing_on_a_card(caplog):
+    from gpm_agent.pytorch_server import CudaRuntime, MpsRuntime
+
+    class Device:
+        synchronized = 0
+
+        def synchronize(self, *args):
+            self.synchronized += 1
+
+    torch = types.SimpleNamespace(mps=Device(), cuda=Device())
+    MpsRuntime(torch).finish_queued()
+    assert torch.mps.synchronized == 1
+    CudaRuntime.finish_queued(object.__new__(CudaRuntime))
+    assert torch.cuda.synchronized == 0, "a card's bounded queue keeps the host near it: nothing waited for"
+    # A failure to wait is said once, never raised: the check goes on where the host is.
+    torch.mps.synchronize = lambda: (_ for _ in ()).throw(RuntimeError("no Metal"))
+    mac = MpsRuntime(torch)
+    with caplog.at_level("WARNING"):
+        mac.finish_queued()
+        mac.finish_queued()
+    assert [r.getMessage() for r in caplog.records].count(
+        "the GPU's queued work could not be waited for, so a request is checked where the host is, not the GPU: no Metal") == 1
+
+
 def test_one_worker_per_build():
     made, _ = server()
     made.apply_plan(plan(a=entry("a", 10 * GB, pinned=True)))
@@ -2475,6 +2528,19 @@ def test_a_scheduler_the_pipeline_copies_during_the_call_steps_itself_checked_to
         twin = copy.deepcopy(loop.scheduler)
         twin.step(None, 0, 0)
     assert (loop.scheduler.stepped, twin.stepped) == (0, 1) and left_as_it_was(loop)
+
+
+@pytest.mark.parametrize("kind", [OlderCallback, NoCallback, PriorCalledBack, PriorUnheard],
+                         ids=["older callback", "at its scheduler", "prior by its own callback", "prior at its scheduler"])
+def test_every_step_the_rule_checks_is_checked_once_the_device_has_done_it(kind):
+    """D311 on every path of the rule, either stage: each check follows a wait for the work queued on
+    the device, so a caller gone is seen at the step the device is at."""
+    said = []
+    runtime = Runtime(GB)
+    runtime.finish_queued = lambda: said.append("waited")
+    pytorch_server.text_to_image(kind(), checked_inputs({"prompt": "x", "steps": 3}, SHAPE), runtime,
+                                 lambda: said.append("checked"))
+    assert len(said) >= 6 and said == ["waited", "checked"] * (len(said) // 2), said
 
 
 @pytest.mark.parametrize("kind", [PriorCalledBack, PriorUnheard], ids=["by its own callback", "at its prior scheduler"])
