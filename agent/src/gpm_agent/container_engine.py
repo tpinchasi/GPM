@@ -28,9 +28,11 @@ no Docker runs here and none of its containers does, so none is left to remove: 
 back, and why is said. A socket that refuses the connection, or a Docker that does not answer in
 time, is not that — a daemon killed leaves its socket behind and its containers running, and a busy
 one may still run them — so the removal is refused, said with why, and tried again at the next set.
-Limit: a container can outlive its daemon under Docker's live-restore on Linux, its socket removed
-by a clean stop; it is then said given back while it runs, and removed at the first set after
-Docker answers again.
+A socket this agent may not look at is not known to be gone, so it is dialled the same way.
+Limits — each said given back while it runs, and removed at the first set after Docker answers
+again: a container that outlives its daemon under Docker's live-restore on Linux, its socket
+removed by a clean stop; one under a daemon whose socket this agent's settings no longer name; and
+one Docker starts again by its restart policy as Docker comes back, before it answers.
 """
 
 from __future__ import annotations
@@ -231,10 +233,20 @@ class ContainerFacts:
             raise _refused("this machine's owner has set run_containers: never — it runs no container")
 
     def _socket(self) -> Optional[Path]:
-        """Docker's socket this agent dials, or None where it is not there (nor a link to one that is)."""
+        """Docker's socket this agent dials, or None where it is known not to be there (nor a link
+        to one that is). One this agent may not look at — a folder it may not open — is taken to be
+        there and dialled: it may be Docker's, its containers running."""
         named = getattr(self.settings, "docker_socket", None)
         socket = Path(named).expanduser() if named else default_socket()
-        return socket if socket is not None and socket.exists() else None
+        if socket is None:
+            return None
+        try:
+            socket.stat()  # follows a link: one to a socket that is gone is not there
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            pass  # not known to be gone: dialled, and refused with why if it cannot be
+        return socket
 
     def _docker(self) -> httpx.AsyncClient:
         if self.docker_transport is not None:

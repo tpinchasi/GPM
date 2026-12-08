@@ -5,6 +5,7 @@ and never where the machine's owner said never. No Docker is needed."""
 import asyncio
 import base64
 import json
+import os
 import shutil
 import socket
 import sys
@@ -347,6 +348,21 @@ def test_a_docker_socket_that_refuses_the_connection_is_not_taken_for_none_runni
         shutil.rmtree(short, ignore_errors=True)
 
     assert "refused" in out["left_loaded"][IMAGE].lower() and "nothing_to_stop" not in out
+    assert memory_said(out)["memory"] == "kept"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="a folder this process may not open")
+def test_a_docker_socket_this_agent_may_not_look_at_is_not_taken_for_none_running(tmp_path):
+    """Only a socket known to be gone says no Docker runs: one in a folder this agent may not open may
+    be Docker's, its containers running — kept, with why, never said given back."""
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        out, _, _ = give_back_without_docker(no_docker_engine(tmp_path, closed / "docker.sock"))
+    finally:
+        closed.chmod(0o700)
+    assert out["left_loaded"][IMAGE] and "nothing_to_stop" not in out
     assert memory_said(out)["memory"] == "kept"
 
 
