@@ -2155,7 +2155,7 @@ def test_the_server_refuses_a_modular_plan_of_other_than_plain_names(tmp_path):
         pytorch_server._checked_entry("m", planned)
 
 
-# --- a modular pipeline checked between steps (D3xx-modular-cancel) ---
+# --- a modular pipeline checked between steps (D310) ---
 
 
 class Scheduler:

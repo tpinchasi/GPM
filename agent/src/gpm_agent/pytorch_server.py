@@ -1692,14 +1692,14 @@ class ClipFromPicture:
 
 
 #: The components a pipeline's model that denoises is held under, where it has no scheduler to
-#: check its steps at (D3xx-modular-cancel).
+#: check its steps at (D310).
 DENOISERS = ("transformer", "unet")
 
 
 @contextlib.contextmanager
 def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], scheduler_name: str = "scheduler",
                    denoisers: tuple[str, ...] = DENOISERS) -> Iterator[None]:
-    """For one call of a pipeline whose call takes no step callback (D3xx-modular-cancel,
+    """For one call of a pipeline whose call takes no step callback (D310,
     D3xx-every-runner-stops): `check(index, timestep)` run once a step, so what it raises stops the
     run there. It is put on the pipeline's scheduler (`scheduler_name`), whose `step` the library's
     denoising loops call once a step by the pipeline's own component — before the step's latents are
@@ -1801,7 +1801,7 @@ class ModularDrawing:
     goes to the blocks by the name they take it by, and anything they do not take is refused. Its
     blocks call back after no step, so `callback_on_step_end` is called — as a pipeline's is, with
     no tensors to change — once a step by the pipeline's own scheduler, or before each pass of its
-    model that denoises where it holds none (D3xx-modular-cancel)."""
+    model that denoises where it holds none (D310)."""
 
     def __init__(self, pipeline: Any, inputs: dict[str, Any], components: Optional[dict[str, Any]] = None) -> None:
         self.pipeline = pipeline

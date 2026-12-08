@@ -1410,6 +1410,26 @@ async def test_a_search_for_one_card_at_most_never_asks_for_more():
     assert seen == []
 
 
+async def test_an_amd_type_of_the_recorded_catalog_is_found_by_a_search_for_rocm_and_created_with_its_image():
+    """D309: Ollama's machines on AMD's cards. The recorded catalog's MI300X — out of
+    stock when it was recorded, put in stock here — is offered to a search for `rocm`, as AMD's,
+    saying no CUDA, no compute capability and no driver; and its pod is created from the image it
+    was searched for, with nothing asked of an AMD type that is not asked of NVIDIA's."""
+    rows = [dict(r, availability="HIGH") if r["id"] == "AMD Instinct MI300X OAM" else r for r in CATALOG["gpus"]]
+    rocm = dataclasses.replace(ON_DEMAND, accelerators=("rocm",))
+    offers = await provider(catalog(*rows)).search_offers(rocm)
+    assert [o.offer_id for o in offers] == ["SECURE:AMD Instinct MI300X OAM:1", "SECURE:AMD Instinct MI350 OAM:1"]
+    mi300x = offers[0]
+    assert (mi300x.accelerator, mi300x.gpu_memory_gb, mi300x.gpus) == ("rocm", 192, 1)
+    assert (mi300x.cuda_version, mi300x.compute_capability, mi300x.driver_version) == (None, None, None)
+
+    api = Api()
+    await provider(api).create(mi300x, dataclasses.replace(SPEC, image="ollama/ollama:0.40.15-rocm"), None)
+    body = api.body("POST", "/v2/pods")
+    assert body["gpu"] == {"id": "AMD Instinct MI300X OAM", "count": 1}, "no CUDA asked of it"
+    assert (body["cloud"], body["image"]) == ("SECURE", "ollama/ollama:0.40.15-rocm")
+
+
 async def test_a_pod_is_created_held_to_the_least_cuda_its_offer_was_searched_at():
     api = Api()
     await provider(api).create(await an_offer(), dataclasses.replace(SPEC, min_cuda_version="13.0"), None)

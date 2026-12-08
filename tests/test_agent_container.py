@@ -5,9 +5,14 @@ and never where the machine's owner said never. No Docker is needed."""
 import asyncio
 import base64
 import json
+import os
+import shutil
 import socket
+import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import httpx
 import pytest
@@ -271,6 +276,108 @@ def test_out_of_service_the_container_is_removed_its_image_kept_and_run_again_on
     assert out["models_loaded"] == [] and out["models_on_disk"] == [{"tag": IMAGE, "size_bytes": 1000}]
     assert back["models_loaded"] == [IMAGE] and len(docker.created) == 2
     assert len(docker.pull_headers) == 1, "its image kept: never pulled again"
+
+
+def give_back_without_docker(engine):
+    """Take the host out of service, as the pool does, on an engine with no Docker answering; then the
+    agent's answer, what its engine says it holds, and the same set in service again."""
+    body = {"tags": [IMAGE], "residency": "pinned", "specs": {IMAGE: {"engine": "container", "port": 8080}}}
+
+    async def scenario():
+        async with httpx.AsyncClient(base_url=engine.settings.engine_url, timeout=10) as client:
+            work = ModelWork(engine, client, free_disk_bytes=lambda: 10**12, min_free_disk_gb=0, allow_delete=True)
+            await work.apply({**body, "out_of_service": True})
+            await work._giving_back
+            out = await work.snapshot()
+            held = await engine.describe(client)
+            await work.apply(body)  # returned to service
+            await work._task
+            back = await work.snapshot()
+            await work.aclose()
+        return out, held, back
+
+    return run(scenario())
+
+
+def no_docker_engine(tmp_path, socket_path):
+    chosen = Settings(key_hash="x", engine="container", engine_url=f"http://127.0.0.1:{free_port()}",
+                      docker_socket=str(socket_path))
+    chosen.check()
+    return ContainerFacts(chosen, docker_config=tmp_path / "no-login.json")
+
+
+def memory_said(answer):
+    from gpm_server.config import AgentConfig
+    from gpm_server.supervisor import agents
+    from gpm_server.supervisor.agents import AgentView
+
+    agent = AgentConfig(url="http://127.0.0.1:8095", bearer_env="K")
+    return agents.memory_out_of_service(agent, AgentView(True, facts={"out_of_service": True}, models=answer))
+
+
+def test_out_of_service_with_no_docker_socket_here_its_memory_is_given_back_and_said_why(tmp_path):
+    """D308, seen live: a Mac whose Docker is not running — its socket a link to one that is gone. No
+    container of the pool's runs there, so nothing is left to remove: given back, not kept. In service,
+    a missing Docker is still the build's error, and the engine says nothing loaded either way."""
+    gone = tmp_path / "gone.sock"
+    (tmp_path / "docker.sock").symlink_to(gone)  # a link to a socket that is not there
+    out, held, back = give_back_without_docker(no_docker_engine(tmp_path, tmp_path / "docker.sock"))
+
+    assert "left_loaded" not in out and out["given_back"] is True
+    assert out["nothing_to_stop"] == "Docker is not running here (its socket is not there), so none of its containers runs"
+    said = memory_said(out)
+    assert said["memory"] == "given_back" and said["loaded"] == []
+    assert "Docker is not running here" in said["detail"] and "could not unload" not in said["detail"]
+    assert held["models_loaded"] == [], "the in-service view says the same: nothing loaded"
+    assert "nothing_to_stop" not in back
+    assert "Docker's socket is not here" in back["models"][0]["error"], "in service, still the build's error"
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32", reason="a Unix socket file")
+def test_a_docker_socket_that_refuses_the_connection_is_not_taken_for_none_running(tmp_path):
+    """A socket file left behind refuses the connection — a daemon killed leaves its containers running
+    on Linux: kept, with why, and tried again at the next set — never said given back."""
+    # Short: a Unix socket's path has a limit (104 bytes on macOS) a test's own folder can pass.
+    short = Path(tempfile.mkdtemp(prefix="gpm-"))
+    try:
+        left = short / "d.sock"
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(left))  # bound and closed, never listening: the file stays, refusing
+        out, _, _ = give_back_without_docker(no_docker_engine(tmp_path, left))
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
+
+    assert "refused" in out["left_loaded"][IMAGE].lower() and "nothing_to_stop" not in out
+    assert memory_said(out)["memory"] == "kept"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="a folder this process may not open")
+def test_a_docker_socket_this_agent_may_not_look_at_is_not_taken_for_none_running(tmp_path):
+    """Only a socket known to be gone says no Docker runs: one in a folder this agent may not open may
+    be Docker's, its containers running — kept, with why, never said given back."""
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    closed.chmod(0)
+    try:
+        out, _, _ = give_back_without_docker(no_docker_engine(tmp_path, closed / "docker.sock"))
+    finally:
+        closed.chmod(0o700)
+    assert out["left_loaded"][IMAGE] and "nothing_to_stop" not in out
+    assert memory_said(out)["memory"] == "kept"
+
+
+def test_a_docker_that_does_not_answer_in_time_is_not_taken_for_none_running(tmp_path):
+    """A daemon that is there and busy may still run the container: kept, with why, and tried again at
+    the next set — never said given back."""
+    def slow(request):
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    chosen = Settings(key_hash="x", engine="container", engine_url=f"http://127.0.0.1:{free_port()}")
+    chosen.check()
+    engine = ContainerFacts(chosen, docker_transport=httpx.MockTransport(slow), docker_config=tmp_path / "no-login.json")
+    out, _, _ = give_back_without_docker(engine)
+    assert out["left_loaded"] == {IMAGE: "timed out"} and "nothing_to_stop" not in out
+    assert memory_said(out)["memory"] == "kept"
 
 
 def test_a_login_is_read_for_the_images_registry_only(tmp_path):

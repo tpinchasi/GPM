@@ -117,11 +117,21 @@ class Engine(Protocol):
     #: D303), in the words an offer says them (`Offer.accelerator`): `cuda` for NVIDIA's, `rocm`
     #: for AMD's — what the image it starts from, or the set its agent installs there, is built
     #: for. The pool searches for a machine of the first of them, the one its builds are chosen
-    #: for — of another only where `rented.capabilities` names it — and no other: another maker's
-    #: card, or one whose maker the provider does not say, is refused before the bid, whichever
-    #: image the machine would start from. An engine that says none is taken to run on `cuda`
-    #: alone, as every rented machine was taken to before offers said who made their cards (D147).
+    #: for — of another only where the operator's lists (`rented.capabilities`, the search's
+    #: `accelerators`) leave out the ones before it (D309) — and no other: another
+    #: maker's card, or one whose maker the provider does not say, is refused before the bid,
+    #: whichever image the machine would start from. An engine that says none is taken to run on
+    #: `cuda` alone, as every rented machine was taken to before offers said who made their cards
+    #: (D147).
     accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+
+    #: For a platform after the first in `accelerators` whose image the engine publishes apart, what
+    #: its image tag adds for a machine of it — the same version built for that platform (Ollama's
+    #: `{"rocm": "-rocm"}`, D309). The pool starts such a machine from its own image of the
+    #: engine — the release it follows, or the one it ships — with this added, and refuses an image
+    #: the operator pins, which is taken for the first platform alone. A platform named here for none
+    #: runs the same images as the first, pinned ones included — as D303 took every engine's to.
+    image_tag_suffix: ClassVar[dict[str, str]] = {}
 
     def default_start_command(
         self, *, port: int, models_dir: str, agent_archive: str, proxy: bool,

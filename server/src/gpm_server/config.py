@@ -178,13 +178,51 @@ def engine_accelerators(engine: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(a for a in said if a in OFFER_ACCELERATORS))
 
 
-def rented_accelerators_of(engine: Any, capabilities: Iterable[str]) -> tuple[str, ...]:
-    """The platforms a machine rented for this engine may be (D303): its engine's, held to those
-    `rented.capabilities` names where it names any — the operator's word narrows, never widens.
-    The first is the one a search is for."""
+def rented_accelerators_of(engine: Any, capabilities: Iterable[str],
+                           allowed: Optional[Iterable[str]] = None) -> tuple[str, ...]:
+    """The platforms a machine rented for this engine may be (D303, D309): its engine's,
+    in the engine's own order, held to those `rented.capabilities` names where it names any, and
+    to those the search's own list allows (`allowed`: `offer_policy.accelerators`, or the search
+    profile's in force) where there is one — each the operator's word, each narrowing, never
+    widening. The first is the one a search is for, and the one the machine's builds are chosen
+    for: where both lists leave an engine two, its own order decides (`cuda` before `rocm`)."""
     said = engine_accelerators(engine)
     held = [c for c in capabilities if c in OFFER_ACCELERATORS]
-    return tuple(a for a in said if a in held) if held else said
+    left = tuple(a for a in said if a in held) if held else said
+    if allowed is None:
+        return left
+    narrowed = set(allowed)
+    return tuple(a for a in left if a in narrowed)
+
+
+def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
+    """What the engine's image tag adds for a machine of `platform` (D309): nothing for
+    its first platform, the one its images are built for; for another, the suffix the engine says
+    (`image_tag_suffix`: Ollama's `-rocm`) — nothing where it says none, its images running on every
+    platform it names, as D303 took every engine's to; None for a platform it does not run on."""
+    runs_on = engine_accelerators(engine)
+    if platform not in runs_on:
+        return None
+    if platform == runs_on[0]:
+        return ""
+    suffix = (getattr(engine, "image_tag_suffix", None) or {}).get(platform, "")
+    return suffix if isinstance(suffix, str) else None
+
+
+def engine_platform_image(engine: Any, image: str, platform: str) -> Optional[str]:
+    """The engine's image for a machine of `platform`, from `image` — its image for its first
+    platform, as it is followed or shipped (D309): the same where the engine names no
+    suffix for the platform, and otherwise the same version's tag with the suffix added. None for a
+    platform the engine does not run on, or where `image` carries no tag to add to (one named by
+    its digest)."""
+    suffix = platform_image_suffix(engine, platform)
+    if suffix is None:
+        return None
+    if not suffix:
+        return image
+    if "@" in image or ":" not in image.rsplit("/", 1)[-1]:
+        return None
+    return f"{image}{suffix}"
 
 
 def _no_offer_platform(engine: str) -> str:
@@ -1697,7 +1735,16 @@ class OfferPolicy(BaseModel):
     #: (D81). Below it the engine finds the card unusable and runs on the CPU — at the
     #: accelerator's price. Seen live: an A100-80GB on driver 535 under an image wanting
     #: 550, which loaded a 26B model at 100% CPU and was given up 30 minutes later.
+    #: **NVIDIA's numbering**: judged on every offer but one whose cards are AMD's (D309),
+    #: whose driver an offer says in AMD's own numbers — judged by `min_rocm_driver_version`.
     min_driver_version: Optional[str] = None
+    #: The least driver of a machine of AMD's cards (`rocm`), in AMD's own numbering as its offer
+    #: says it (`Offer.driver_version`), "major" or "major.minor" (D309): the floor per
+    #: maker beside NVIDIA's above, judged on an offer of AMD's cards alone, in the same words, and
+    #: a machine that does not say its driver refused where it is set (D81). Unset: none — no
+    #: provider seen yet reports an AMD machine's driver, so a floor raised by the pool would rent
+    #: no AMD machine at all.
+    min_rocm_driver_version: Optional[str] = None
     #: The least CUDA version, "major.minor", the machine's driver must run (D301): a driver the
     #: offer reports is held to the least driver of that CUDA major (`CUDA_DRIVER_FLOORS`); a
     #: machine whose driver is not reported, to the CUDA version its offer says it runs; one that
@@ -1720,8 +1767,10 @@ class OfferPolicy(BaseModel):
     #: `cuda` (NVIDIA's), `rocm` (AMD's). An offer whose provider does not say its cards' maker is
     #: refused wherever a list applies — and one applies to every search the pool makes (D303):
     #: the one platform the machine's engine and builds run on (`PoolConfig.rented_accelerators`,
-    #: `Fleet.accelerators_for`), which this list, where the operator writes one, only narrows,
-    #: never widens. None: no narrowing of the operator's own; an empty list is refused.
+    #: `Fleet.accelerators_for`) — the first, in the engine's own order, of those its engine runs
+    #: on that this list (the search in force's) allows: so `[rocm]` rents AMD's cards for an
+    #: engine that runs on both (Ollama), `[cuda, rocm]` NVIDIA's, as no list does (D309).
+    #: It narrows, never widens. None: no narrowing of the operator's own; an empty list is refused.
     accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
     #: Whole cards only, never a slice of one (NVIDIA's MIG) (D301). Set for a machine bought for
     #: `pytorch` builds: the agent sizes the server by the card's memory as `nvidia-smi` reads it,
@@ -2506,6 +2555,7 @@ class PoolConfig(BaseModel):
         self._each_profile_runs_one_engine()
         self._rented_engine_is_one_a_rented_host_can_run()
         self._searches_leave_each_engine_a_platform()
+        self._a_pinned_image_is_for_the_platform_searched()
         self._rented_container_builds_can_start()
         self._engine_can_hold_what_the_pool_asks()
         self._rented_machines_have_a_platform()
@@ -3048,17 +3098,22 @@ class PoolConfig(BaseModel):
         """The accelerator platforms a machine rented for this engine's builds may be (D303), the
         first the one a search is for: what the engine says its rented image runs on
         (`accelerators`; `cuda` for one that says none), held to the platforms
-        `rented.capabilities` names where it names any. Empty: no machine could be rented for it,
-        refused when the file loads. `rented.engine`'s where none is said."""
+        `rented.capabilities` names where it names any, and to those the search in force allows
+        (`offer_policy.accelerators`, or its search profile's, D309). Empty: no machine
+        could be rented for it, refused when the file loads. `rented.engine`'s where none is said."""
         if self.rented is None:
             return ()
+        return rented_accelerators_of(self._rented_engine_class(engine), self.rented.capabilities,
+                                      self.rented.policy_in_force.accelerators)
+
+    def _rented_engine_class(self, engine: Optional[str] = None) -> Any:
+        """The engine a machine is rented for, or None for one not installed — refused by its own check."""
         from .engines import EngineNotFound, get_engine
 
         try:
-            found = get_engine(engine or self.rented_engine())
+            return get_engine(engine or self.rented_engine())
         except EngineNotFound:
-            found = None  # an engine not installed is refused by its own check
-        return rented_accelerators_of(found, self.rented.capabilities)
+            return None
 
     def rented_capabilities(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
         """What builds are resolved against on a rented machine (D303): `rented.capabilities`' own
@@ -3098,12 +3153,15 @@ class PoolConfig(BaseModel):
         from .engines import EngineNotFound, get_engine
 
         for engine in self._engines_a_machine_may_be_rented_for():
-            if self.rented_accelerators(engine):
-                continue
             try:
-                runs_on = engine_accelerators(get_engine(engine))
+                found = get_engine(engine)
             except EngineNotFound:
                 continue
+            # `rented.capabilities` alone: a search's own list that leaves an engine none is said
+            # in its own words, by the check of the searches (D301).
+            if rented_accelerators_of(found, self.rented.capabilities):
+                continue
+            runs_on = engine_accelerators(found)
             if not runs_on:
                 raise ValueError(_no_offer_platform(engine))
             raise ValueError(
@@ -3136,26 +3194,28 @@ class PoolConfig(BaseModel):
         for — the shared pool's, and every profile's, a workload's included: narrowed to none, no
         machine bought for its builds could pass, and the pool would search for ever and rent
         nothing. Every engine has platforms to share (D303) — `cuda` for one that says none — and
-        the list must allow the one its machines are searched for on, the platform their builds
-        are chosen for: it narrows a search, and never picks another of the engine's."""
+        the list must leave one of those `rented.capabilities` holds the engine's machines to. What
+        it leaves, the first in the engine's order is the platform searched for and the builds are
+        chosen for (D309): a list may pick another of an engine's platforms, as
+        `rented.capabilities` may, and builds and search move together."""
         if self.rented is None:
             return
         from .engines import EngineNotFound, get_engine
 
-        policies = {"offer_policy": self.rented.offer_policy,
-                    **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
+        policies = self._searches()
         for engine in self._engines_a_machine_may_be_rented_for():
             try:
-                runs_on = engine_accelerators(get_engine(engine))
+                found = get_engine(engine)
             except EngineNotFound:
                 continue
+            runs_on = engine_accelerators(found)
             if not runs_on:
                 # Its engine names no platform an offer says, so no list leaves it one: said in
                 # those words — as it is, list or no list, once renting is set up.
                 if any(policy.accelerators is not None for policy in policies.values()):
                     raise ValueError(_no_offer_platform(engine))
                 continue
-            searched = self.rented_accelerators(engine)[:1]
+            held = rented_accelerators_of(found, self.rented.capabilities)
             for where, policy in policies.items():
                 if policy.accelerators is None:
                     continue
@@ -3165,15 +3225,76 @@ class PoolConfig(BaseModel):
                         f"only on {list(runs_on)}: no machine bought for its builds could pass — add "
                         f"{' or '.join(runs_on)} to the list, or remove it"
                     )
-                if searched and searched[0] not in policy.accelerators:
-                    # An engine of more than one platform (D303): the list allows one of them, but
-                    # not the one its machines are searched for on, which their builds were chosen for.
+                if held and not set(policy.accelerators) & set(held):
+                    # The list allows a platform of the engine's, but not one `rented.capabilities`
+                    # holds its machines to: the two together leave it none.
                     raise ValueError(
-                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and machines for the {engine} "
-                        f"engine are searched for on {searched[0]}, the platform their builds are chosen for: no "
-                        f"machine bought for its builds could pass — add {searched[0]} to the list, remove it, or "
-                        f"name the platform to search for in rented.capabilities"
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and rented.capabilities holds "
+                        f"machines for the {engine} engine to {list(held)}: no machine bought for its builds could "
+                        f"pass — add {' or '.join(held)} to the list, remove it, or remove the platform from "
+                        "rented.capabilities"
                     )
+
+    def _searches(self) -> dict[str, "OfferPolicy"]:
+        """Every search a machine may be rented under, by where it is written: the offer policy and
+        each search profile — any may be the one in force."""
+        assert self.rented is not None
+        return {"offer_policy": self.rented.offer_policy,
+                **{f"search_profiles.{name}": p for name, p in self.rented.search_profiles.items()}}
+
+    def _a_pinned_image_is_for_the_platform_searched(self) -> None:
+        """An image the operator pins says no platform (D303 (4)): it is taken for its engine's first
+        — Ollama's `cuda`. Where a search would rent another of the engine's platforms whose image
+        the engine names apart (`image_tag_suffix`, D309), a pinned image would start on
+        cards it was not taken to be built for, so the file is refused: the pool starts its own image
+        for that platform only where it chooses the image itself (the release it follows, `latest`,
+        or the version it ships). An engine that names no image apart for a platform runs the same
+        images there, pinned ones included, as D303 took every engine's to."""
+        if self.rented is None:
+            return
+        from .engines import EngineNotFound, get_engine
+
+        for engine in self._engines_a_machine_may_be_rented_for():
+            if engine == CONTAINER_ENGINE:
+                continue  # its machines start from the builds' own images, which say no platform
+            try:
+                found = get_engine(engine)
+            except EngineNotFound:
+                continue
+            first = engine_accelerators(found)[:1]
+            for where, policy in self._searches().items():
+                searched = rented_accelerators_of(found, self.rented.capabilities, policy.accelerators)[:1]
+                if not searched or searched == first or platform_image_suffix(found, searched[0]) == "":
+                    continue
+                held = [c for c in self.rented.capabilities if c in OFFER_ACCELERATORS]
+                by = ([f"rented.{where}.accelerators"] if policy.accelerators and first[0] not in policy.accelerators
+                      else []) + (["rented.capabilities"] if held and first[0] not in held else [])
+                said = f"machines for the {engine} engine are searched for on {searched[0]} ({', '.join(by)})"
+                setup = self.rented_setup(engine)
+                if not setup.tracks_latest:
+                    pinned = ", ".join(i.image for i in setup.images) or setup.image
+                    raise ValueError(
+                        f"{said}, and {self._setup_named(engine)} pins {pinned}: a pinned image says no platform and "
+                        f"is taken for the engine's first, {first[0] if first else 'cuda'} — remove it (or write "
+                        f"`latest`) so the pool starts the engine's own {searched[0]} image, or search for "
+                        f"{first[0] if first else 'cuda'} machines (D309)"
+                    )
+                if platform_image_suffix(found, searched[0]) is None:
+                    raise ValueError(f"{said}, and the {engine} engine names no image tag for {searched[0]} it can "
+                                     "be read by: no machine rented for it could start one (D309)")
+
+    def rented_image_suffixes(self, engine: Optional[str] = None) -> tuple[str, ...]:
+        """What the engine's image tags add for the platforms after its first that any search may
+        rent its machines on (`image_tag_suffix`, D309) — the offer policy's or any search
+        profile's, since any may be put in force: the release the pool follows (D177) is taken only
+        where its image for each of those is listed too. Empty for a pool that never searches for
+        another platform, which follows the engine's releases as before."""
+        found = self._rented_engine_class(engine)
+        if self.rented is None or found is None:
+            return ()
+        platforms = {a for policy in self._searches().values()
+                     for a in rented_accelerators_of(found, self.rented.capabilities, policy.accelerators)[:1]}
+        return tuple(sorted({s for p in platforms if (s := platform_image_suffix(found, p))}))
 
     def _profile_variant(self, model: str, build: str) -> Optional[Variant]:
         """The catalog's variant a profile names, or None where the catalog does not list it."""
