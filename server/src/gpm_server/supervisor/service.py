@@ -39,7 +39,7 @@ from ..config import (
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
 from ..directory import Directory, machine_platform, record_measurements, with_memory_figures
-from ..engines import Engine, get_engine, takes_models_by_restart
+from ..engines import VIDEO, Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
 from ..providers.base import ProviderAuthError, ProviderError, takes_credential
@@ -812,6 +812,7 @@ class Supervisor:
 
         if self.fleet is not None and not self._adoption_pending:
             active = await self.workloads.advance()
+            only_rented = frozenset(self.config.models_only_rented())
             await self.fleet.pass_once(
                 ready_workers_higher_tiers=self._ready_workers(),
                 idle_seconds=self._idle_seconds(),
@@ -829,6 +830,10 @@ class Supervisor:
                 pressures={(w.name, g.key): self._pressure(w.name, g.key if len(w.groups) > 1
                                                            or len(w.targets) > len(g.models) else None)
                            for w in active for g in w.groups},
+                # A model of the set no machine of the operator's in service holds, and what asks
+                # for it: the shared lease rents a machine for it when asked (D315).
+                only_rented=only_rented,
+                asked_unserved=self._asked_unserved(only_rented),
             )
             if self.config.rented and self.config.rented.workers_auto.enabled:
                 await self._adjust_workers()
@@ -1192,6 +1197,45 @@ class Supervisor:
             (time.time() - min(window, 60.0),),
         )
         return {row["model"]: int(row["n"]) for row in rows}
+
+    #: How far back a request refused `machine_starting` still asks for its model (D315): longer
+    #: than the `Retry-After` it was sent (30 s) and a pass, so an app still waiting keeps asking.
+    MACHINE_ASKED_WINDOW_S = 60.0
+
+    def _asked_unserved(self, only_rented: frozenset[str]) -> dict[str, tuple[int, int]]:
+        """What asks for each model only a rented machine could serve (D315), read from what the
+        router already writes, as the load is: its requests the router refused `machine_starting`
+        in the last minute — the shared workload's, which it told a machine is coming — and its
+        clip jobs queued now. A request names a model, or one of its builds' tags."""
+        if not only_rented:
+            return {}
+        models_of_tag: dict[str, set[str]] = {}
+        for name, entry in self.config.catalog.items():
+            for variant in entry.variants:
+                models_of_tag.setdefault(variant.tag, set()).add(name)
+
+        def models(named: str) -> set[str]:
+            return {named} & only_rented or models_of_tag.get(named, set()) & only_rented
+
+        asked: dict[str, list[int]] = {}
+        refused = self.db.query(
+            "SELECT model_requested AS model, COUNT(*) AS n FROM request_log WHERE ts > ? "
+            "AND reason = 'machine_starting' AND workload IS NULL AND model_requested IS NOT NULL "
+            "GROUP BY model_requested",
+            (time.time() - self.MACHINE_ASKED_WINDOW_S,),
+        )
+        for row in refused:
+            for model in models(row["model"]):
+                asked.setdefault(model, [0, 0])[0] += int(row["n"])
+        queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' GROUP BY model")
+        for row in queued:
+            for model in models(row["model"]):
+                # Only where every machine the lease could rent for it makes clips — as the router
+                # tells a request only where every one would serve it — so no machine is rented,
+                # given up and rented again for a job it can never run.
+                if self.config.every_rented_machine_does(model, VIDEO, row["model"]):
+                    asked.setdefault(model, [0, 0])[1] += int(row["n"])
+        return {model: (counts[0], counts[1]) for model, counts in asked.items()}
 
     def _pressure(self, workload: Optional[str] = None, group: Optional[tuple] = None) -> bool:
         """Is load asking for more than the ready hosts give? (D64)
@@ -2150,6 +2194,11 @@ class Supervisor:
         runs = engine or self.config.rented_engine()
         if capabilities is None:
             capabilities = self.config.rented_capabilities(runs)
+        # A machine bought for one model of a set spread across machines (D94) holds that one and
+        # no other: published as holding the rest, a request for another would read it as theirs
+        # — as on its way, or ready and holding it (D315 reads both).
+        bought_for = (set(getattr(host, "models", None) or ()) if not builds and self.fleet is not None
+                      and self.fleet.one_model_per_host else set())
         published = {}
         for name, group in variants.items():
             if builds:
@@ -2160,6 +2209,8 @@ class Supervisor:
                     v for v in literal_variants_for_host([name], self.config.catalog, capabilities, runs).values()
                     if v.tag == builds[name]
                 )
+            elif bought_for and name not in bought_for:
+                continue
             published[name] = tuple((v.tag, v.runtime_class, v.enforces_schema) for v in group)
         return published
 

@@ -121,9 +121,10 @@ def test_a_lease_that_may_rent_is_waited_for_before_any_machine_exists(pool):
     open_lease(pool)
     seen(pool)
     answer = ask(pool, RENTED)
-    assert answer.status_code == 503 and answer.json()["reason"] == "no_eligible_host", "as before the lease"
+    # The lease rents a machine for it, this refusal asking for one (D315): waited out, not `no_lease`.
+    assert answer.status_code == 503 and answer.json()["reason"] == "machine_starting"
     set_host(pool, "laptop", "unreachable")
-    assert ask(pool, RENTED).json()["reason"] == "hosts_unreachable"
+    assert ask(pool, RENTED).json()["reason"] == "machine_starting", "whatever the operator's machines do"
 
 
 def test_a_lease_opened_a_moment_ago_is_seen_before_the_next_poll():
@@ -133,7 +134,7 @@ def test_a_lease_opened_a_moment_ago_is_seen_before_the_next_poll():
         open_lease(pool)
         # Within CATCH_UP_S of the router's last look: it waits out the rest and looks again.
         started = time.monotonic()
-        assert ask(pool, RENTED).json()["reason"] == "no_eligible_host", "the lease table, looked at again"
+        assert ask(pool, RENTED).json()["reason"] == "machine_starting", "the lease table, looked at again"
         assert time.monotonic() - started < CATCH_UP_S + 2
 
 
@@ -156,7 +157,7 @@ def test_a_workloads_lease_is_not_the_shared_pools(pool):
 def test_a_closed_lease_leaves_no_lease(pool):
     lease = open_lease(pool)
     seen(pool)
-    assert ask(pool, RENTED).json()["reason"] == "no_eligible_host"
+    assert ask(pool, RENTED).json()["reason"] == "machine_starting"
     LeaseStore(pool.database).close(lease.lease_id, "done")
     seen(pool)
     assert ask(pool, RENTED).json()["reason"] == "no_lease"
@@ -168,7 +169,8 @@ def test_a_rented_machine_counts_only_while_a_lease_is_open(pool):
     assert ask(pool, RENTED).json()["reason"] == "no_lease"
     lease = open_lease(pool)
     seen(pool)
-    assert ask(pool, RENTED).json()["reason"] == "no_eligible_host"
+    answer = ask(pool, RENTED).json()
+    assert answer["reason"] == "machine_starting" and "rented-1, rented for it, is starting" in answer["detail"]
     LeaseStore(pool.database).close(lease.lease_id, "done")
     set_host(pool, "laptop", "unreachable")
     assert ask(pool, RENTED).json()["reason"] == "no_lease"
@@ -198,7 +200,7 @@ def test_a_lease_open_but_no_rented_profile_holds_the_model_is_no_lease():
         answer = ask(pool, SPARE)
         assert answer.status_code == 503 and answer.json()["reason"] == "no_lease"
         assert "no machine this pool rents would hold it" in answer.json()["detail"]
-        assert ask(pool, RENTED).json()["reason"] == "no_eligible_host", "the profile's own model is rented"
+        assert ask(pool, RENTED).json()["reason"] == "machine_starting", "the profile's own model is rented"
 
 
 def test_a_pool_that_rents_nothing_says_no_lease_for_a_model_only_an_out_of_service_host_holds():

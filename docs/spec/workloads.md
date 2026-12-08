@@ -129,7 +129,9 @@ workload decides which hosts are eligible at all.**
   the share rounds to nothing. A borrower does not take a shared worker that a queued shared
   request could use; a shared request that stops waiting (served, timed out, gone) wakes the
   borrowers it held back. The shared workload does not scale up for lent work: a host's borrowed
-  workers are published apart from its own. The moment one host of the workload holding the model is
+  workers are published apart from its own, and a workload's request never asks the shared lease
+  for a machine for a model only a rented machine serves — only the shared workload's own requests
+  and clip jobs do (D315, [supervisor.md](supervisor.md) §5.2). The moment one host of the workload holding the model is
   ready, borrowing for that model stops and its requests queue on the workload's own hosts: a
   workload that could always borrow would have no reason to be sized.
 - **A serving plan's `until_ready`** (§14, D198) generalises borrowing: a workload

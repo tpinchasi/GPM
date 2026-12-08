@@ -409,7 +409,9 @@ behaviour is a named, swappable strategy ([plugin-interfaces.md](plugin-interfac
 
 **Demand is the lease.** `overflow = wanted workers − ready eligible workers in higher tiers`.
 *(Scaling from observed queue depth is post-v1: a client that sizes itself from current capacity
-never builds a queue, so the signal is circular unless clients size from the lease instead.)*
+never builds a queue, so the signal is circular unless clients size from the lease instead.)* A
+model only a rented machine serves is the exception: what asks for it is a demand of its own,
+weighed first (§5.2).
 
 A host is rented when all of these hold:
 
@@ -468,6 +470,63 @@ rented:
 
 Count: `ceil(overflow / workers of the chosen offer)`. Each host must hold the pool's whole
 model set. **Parked hosts are tried first** (§8).
+
+### 5.2 A model only a rented machine serves, asked for (D315)
+
+The overflow measures the pool, not a model: a pool whose own machines are idle has no overflow,
+and a request for a model none of them holds never queues, so neither §5 nor §5.1 would ever rent
+for it. The shared lease therefore has a **second demand, per model**, under both allocations and
+weighed before the overflow or the ramp.
+
+**Which models.** Those the shared lease rents for — its profiles' models, or the rented set —
+that no machine of the operator's in service holds (`models_only_rented`; a host out of service
+does not count, nor does a hosted API). Computed from the configuration alone, so the router and
+the supervisor read one list; none while the pool rents nothing. A workload's own models are
+rented by its own floor and ramp, unchanged.
+
+**What asks.** The router answers the shared workload's request for such a model that no ready
+machine serves `503 machine_starting` while a shared lease that may rent is open
+([app-contract.md](app-contract.md) §2) — only where every machine the lease could rent for the
+model would serve the request: its path's engine, its kind, what it carries, a schema or runtime
+class asked for — and logs it with that reason. Each pass the supervisor counts, per model, those
+refusals in the last minute and the clip jobs `queued` — a job only where every such machine makes
+clips; a model asked for
+that no ready rented machine of the shared workload serves is rented for. Nothing passes between
+the two processes but those rows.
+
+A machine is rented for such a model when all of these hold:
+
+| Check | Why |
+|---|---|
+| Something asks: a request refused `machine_starting` in the last 60 s, or a clip job queued | Only when asked: nothing is kept for a model nobody uses |
+| A lease that may rent is open, with the useful hours a new host needs | §2: nothing rents without a lease |
+| No machine holding the model is `scheduling` or `preparing` | **One at a time, per model** — the machine on its way is what was asked for |
+| The shared workload's rented machines, ready or on their way, bring fewer than the lease's `workers` | The lease bounds these machines; the operator's own workers are not counted, since they are why the overflow was zero |
+| Caps allow it | hosts, hourly burn, lease dollars after the margin (§4), re-checked after the strategy; the offer search's own ceilings, sizing (D301), platform (D303) and stop (D313) after that |
+
+There is **no persistence window**: the overflow's 120 s exists so that a burst the pool's
+machines will absorb buys no download, and none will. A parked machine holding the model is
+restarted first (§8). Models are weighed in turn, most asked first, each on its own: two models
+asked for at once each get a machine in one pass where the lease's workers allow. A pass that
+rents for a model weighs the lease's own demand on the next pass, with what it rented counted.
+
+**What the machine is bought as.** The first rented profile holding the model, in the operator's
+order, that a machine can be rented as — not one that cannot be sized, has no platform to search
+for, or whose renting is stopped (which then rents nothing, and no other profile is bought in its
+place) — holding that profile's models. Without profiles: the model alone where the engine serves
+one model a host, else the rented set.
+
+**Released when unused.** A machine alone serving such a model is never surplus to the overflow
+(said once, `teardown_declined`); it goes by §9's idle limits, and the model's next request rents
+one back — unless it is also the last rented machine serving a model the operator's machine holds,
+which keeps it as before (hosts-routing-capacity.md §3).
+
+**What is said.** The plan has a step per such model asked for: `acquire_for_model`, with the
+model, `requests_refused`, `jobs_queued`, the `profile` and `models` a machine would hold,
+`would_rent` and its `reasons`, and `would_restart` (a parked machine), `refused_by_caps` or
+`renting_stopped` — asking no market. The `rented` event's numbers carry `for_model`. A refusal is
+a `rent_refused` event naming the model and what asked (`for_model`), written when its reason
+changes, its figures aside — not for a machine already on its way, nor with no lease, which the app was told.
 
 ## 6. Rented hosts — bidding, holding
 
@@ -848,7 +907,7 @@ cannot, the supervisor bids on a fresh offer and the parked host stays parked un
 | Unused for `idle_minutes` (2) | **paused** — parked where the provider can park; elsewhere it runs on (D64) |
 | Still unused `destroy_idle_minutes` (5) after its last request | destroy. Unset, this limit follows `idle_minutes` at the same ratio |
 | Load returns while a host is paused | it is restarted **at once** — no scale-up window, since a restart buys no download |
-| Overflow gone for 600 s | same, one host at a time. Deliberately slower than the 120 s scale-up, so capacity does not flap |
+| Overflow gone for 600 s | same, one host at a time. Deliberately slower than the 120 s scale-up, so capacity does not flap. Not a host alone serving a model only a rented machine serves (§5.2): the overflow says nothing of that model, so it goes only by the idle limits above |
 | Lease closed or expired | drain all rented hosts → destroy |
 | Lease budget nearly spent | stop admitting requests to rented hosts while the remaining dollars still cover the drain window, then drain → destroy |
 | Evicted and not worth holding | destroy, so storage stops billing |
@@ -861,7 +920,8 @@ cannot, the supervisor bids on a fresh offer and the parked host stays parked un
 **The lease says what may be spent, not that it must be (D64).** Once a host has been given up
 for being unused, the lease's standing demand does not bring capacity back by itself; *measured
 load* does — every ready worker busy on two passes running, or a request that waited, or was
-refused for waiting, in the last half minute. A prepared host's hold (§8) stops it being reaped as
+refused for waiting, in the last half minute — and so does a request or clip job asking for a
+model only a rented machine serves (§5.2), for that model's machine. A prepared host's hold (§8) stops it being reaped as
 surplus; it does not shelter a host nobody is using. A host the pool parked is stopped on purpose
 and is never read as an eviction.
 

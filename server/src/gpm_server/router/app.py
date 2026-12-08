@@ -118,6 +118,9 @@ _RETRY_AFTER_S = {
     "no_eligible_host": 30,
     # A workload whose own hosts are still coming up, and which may not borrow (D115).
     "workload_preparing": 30,
+    # A machine the shared lease rents for the model is being rented or started (D315): minutes,
+    # and an app still waiting asks again within the minute the supervisor counts asking over.
+    "machine_starting": 30,
     # Nothing will serve this until an operator acts: the SDK stops unless told to wait, and then
     # an operator's lease and a machine's start take minutes, not seconds.
     "no_lease": 60,
@@ -1123,6 +1126,15 @@ def create_app(
             log.exception("the lease table could not be read again; answering as if a lease may be open")
             return None
         return state.no_lease_for(need.model, may_use_hosted=may_use_hosted)
+
+    def _machine_starting(need: Need) -> Optional[str]:
+        """Why this request waits for a machine the pool rents for its model — `503
+        machine_starting`, which the supervisor counts as asking for one (D315) — or None. Only the
+        shared workload's, and never a request kept off rented machines: one would not serve it.
+        From the router's snapshot alone, after `_no_lease` has looked at the lease table."""
+        if need.workload is not None or "rented" in need.kept_off:
+            return None
+        return state.machine_starting_for(need)
 
     # --- programs asking for their own workloads (D117) ---
     #
@@ -2264,6 +2276,10 @@ def create_app(
                 if no_lease is not None:
                     await record("rejected", status_code=503, reason="no_lease")
                     return _no_capacity("no_lease", no_lease)
+                starting = _machine_starting(need)
+                if starting is not None:
+                    await record("rejected", status_code=503, reason="machine_starting")
+                    return _no_capacity("machine_starting", starting)
                 reason = _unready_reason(state)
                 await record("rejected", status_code=503, reason=reason)
                 return _no_capacity(reason, "no host is ready to serve this request")
@@ -2299,6 +2315,12 @@ def create_app(
                         "no_eligible_host",
                         f"no other host could take it after the hosted API {provider_said['host']!r} answered "
                         f"{provider_said['status']}: {provider_said['message']}", provider_said)
+                starting = _machine_starting(need)
+                if starting is not None:
+                    # Only a machine the pool rents could serve it, and none is ready: the shared
+                    # lease rents one for it, counting this refusal as the asking (D315).
+                    await record("rejected", status_code=503, reason="machine_starting")
+                    return _no_capacity("machine_starting", starting)
                 await record("rejected", status_code=503, reason="no_eligible_host")
                 # Only where nothing else explains it: a host this request already failed on may be
                 # the one that would serve it.

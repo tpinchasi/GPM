@@ -16,7 +16,7 @@ from typing import Any, Optional
 import httpx
 
 from . import picture_links, run_limits, voices
-from .catalog import for_engine
+from .catalog import for_engine, select_variant
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
 from .engines import Engine, get_engine, kinds_of
@@ -288,6 +288,13 @@ class RouterState:
             frozenset(config._rented_models())
             if rented is not None and rented.set_up and config.limits.max_rented_hosts > 0 else None
         )
+        #: Of those, the models no machine of the operator's in service holds (D315): a request for
+        #: one, with no ready machine to serve it, is what the shared lease rents a machine for —
+        #: by the same rule the supervisor reads, so what the app is told is what it acts on.
+        self._only_rented = frozenset(config.models_only_rented())
+        #: And what each machine the shared lease could rent for one would hold of it: a request is
+        #: told a machine is coming only where every such machine would serve it.
+        self._only_rented_machines = {model: config.rented_machines_for(model) for model in self._only_rented}
         # Every name a request can reach a host by — catalogued names, build tags, the model
         # set's own names — judged now. A name learned some other way is judged when asked,
         # from the same learned facts.
@@ -404,6 +411,67 @@ class RouterState:
             return f"{held}, and this pool rents no machines. Waiting cannot help until an operator acts"
         return (f"{held}, and no machine this pool rents would hold it. Waiting cannot help until an "
                 "operator acts")
+
+    def machine_starting_for(self, need: Need, now: Optional[float] = None) -> Optional[str]:
+        """The detail of `503 machine_starting` (D315) — or None, where the request is answered as
+        before. Said where the shared workload's request found no machine to take it and only a
+        machine its lease rents could serve the model: none of the operator's in service holds it
+        (`models_only_rented`), no hosted API the request may reach holds it, every machine the
+        lease could rent for it would serve this request — its path's engine, kind, inputs, schema
+        and runtime class — no machine the pool rents is ready holding it, and a lease of the
+        shared workload that may rent is open. The refusal is what the supervisor counts as asking
+        for a machine for the model. Only the router's own snapshot is read: nothing here touches
+        the database."""
+        model, may_use_hosted = need.model, need.hosted_after is not None
+        # A name as dispatch reads it: a model first, else the models a build's tag is of.
+        named = {model} if model in self.config.catalog or model in self._only_rented else set(
+            self._models_of_tag.get(model, ()))
+        asked = named & self._only_rented
+        if not asked or asked != named:
+            return None
+        for name in asked:
+            machines = self._only_rented_machines.get(name) or []
+            if not machines:
+                return None
+            for engine, builds in machines:
+                if model != name:
+                    builds = tuple(b for b in builds if b.tag == model)  # a build named by its tag
+                if need.engines and engine not in need.engines:
+                    return None
+                if select_variant(builds, frozenset(b.tag for b in builds), wants_schema=need.wants_schema,
+                                  runtime_class_pin=need.runtime_class_pin, kind=need.kind, inputs=need.inputs,
+                                  traits=self.dispatcher.traits) is None:
+                    return None  # a machine it could rent would not take it: answered as before
+        holders = self._holders.get(model)
+        if holders is None:
+            holders = self._holders_of(model)
+        if any(holder.host_id is not None and (holder.host_id not in self._hosted_ids or may_use_hosted)
+               for holder in holders):
+            return None  # a source of the operator's holds it: waited for, as before
+        if not self.registry.shared_lease_may_rent(now):
+            return None  # `no_lease` says why, where nothing else may serve it
+        coming = []
+        for host in self.hosts:
+            if host.workload is not None or host.state in (HostState.DISABLED, HostState.DRAINING):
+                continue
+            if model not in host.variants and model not in host.literal_variants:
+                continue
+            if host.hosted:
+                if may_use_hosted:
+                    return None
+                continue
+            if not host.kind.startswith("rented") or host.state is HostState.READY:
+                # The operator's own machine, or a rented one ready that holds it: this request was
+                # refused for something else about it, and is answered as before.
+                return None
+            coming.append(host.host_id)
+        if coming:
+            return (f"no machine is ready to serve {model!r} yet: {', '.join(sorted(coming))}, rented for it, "
+                    "is starting — a machine takes minutes to be ready")
+        # The lease's caps are the supervisor's to weigh (D315): where one refuses, its decision
+        # log says which, and the app is still told to wait — a machine may free, or the operator act.
+        return (f"no machine serves {model!r} now, and only one the pool rents could: it is starting one for "
+                "it under its open lease, as the lease's caps allow — a machine takes minutes to be ready")
 
     def reachable_through(self, model: str, kind: str, engines: frozenset[str]) -> bool:
         """Whether a build of the model that these engines could serve does this kind: whether a

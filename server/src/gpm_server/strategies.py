@@ -419,6 +419,58 @@ def decide_rent(demand: Demand, lease: Optional[LeaseView], cfg: ScaleConfig, of
     return RentDecision(True, count, reasons)
 
 
+def _asked_words(requests: int, jobs: int) -> str:
+    said = []
+    if requests:
+        said.append(f"{requests} request{'s' if requests != 1 else ''} refused in the last minute")
+    if jobs:
+        said.append(f"{jobs} clip job{'s' if jobs != 1 else ''} queued")
+    return " and ".join(said) or "nothing asked"
+
+
+def decide_rent_for_model(
+    model: str,
+    requests: int,
+    jobs: int,
+    lease: Optional[LeaseView],
+    cfg: ScaleConfig,
+    *,
+    on_its_way: int,
+    rented_workers: int,
+    lease_workers: int,
+) -> RentDecision:
+    """Whether the shared lease rents one machine now for a model of the set no ready machine
+    serves (D315): what asks for it is `requests` refused `machine_starting` in the last minute and
+    `jobs` clip jobs queued for it.
+
+    At once, with no persistence window: the overflow's window is there because a queue may drain
+    by itself, and nothing drains here — no machine can answer the model until one is bought. One
+    machine at a time for the model: one on its way will serve it. Never past the lease's
+    `workers`, counted over the machines it rents — the operator's own cannot serve the model, so
+    they do not use the lease up. The supervisor re-checks every cap after this returns.
+
+    Its reasons are what it does or why not, then what asked: the first does not change with every request
+    counted, so it is what is said once.
+    """
+    asked = f"{_asked_words(requests, jobs)} for {model}, which no ready machine serves"
+    if requests <= 0 and jobs <= 0:
+        return RentDecision(False, 0, [f"nothing asks for {model}"])
+    if lease is None:
+        return RentDecision(False, 0, ["no lease is open, so nothing may be rented", asked])
+    if not lease.allow_rent:
+        return RentDecision(False, 0, [f"lease {lease.lease_id} does not allow renting", asked])
+    if on_its_way > 0:
+        return RentDecision(False, 0, [f"a machine for {model} is already on its way; one at a time", asked])
+    if rented_workers >= lease_workers:
+        return RentDecision(False, 0, [
+            f"the lease's {lease_workers} worker{'s' if lease_workers != 1 else ''} "
+            f"{'are' if lease_workers != 1 else 'is'} all rented ({rented_workers})", asked])
+    if lease.hours_left < cfg.min_useful_hours:
+        return RentDecision(False, 0, [f"lease has {lease.hours_left:.2f}h left, below the {cfg.min_useful_hours}h "
+                                       "a new host needs to be worth starting", asked])
+    return RentDecision(True, 1, [f"renting one machine for {model} now", asked])
+
+
 # --- which offers are acceptable, and in what order (spec §6.1) ---
 
 
