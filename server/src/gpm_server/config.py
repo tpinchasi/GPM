@@ -3318,9 +3318,10 @@ class PoolConfig(BaseModel):
     def rented_image_suffixes(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """What the engine's image tags add for the platforms after its first that any search may
         rent its machines on (`image_tag_suffix`, D309) — the offer policy's or any search
-        profile's, since any may be put in force: the release the pool follows (D177) is taken only
-        where its image for each of those is listed too. Empty for a pool that never searches for
-        another platform, which follows the engine's releases as before."""
+        profile's, since any may be put in force: the pool follows each such platform's image as a
+        line of its own (D177, D316), a release taken for it only where its image for it is listed.
+        Empty for a pool that never searches for another platform, which follows the engine's
+        releases for its first alone."""
         found = self._rented_engine_class(engine)
         if self.rented is None or found is None:
             return ()

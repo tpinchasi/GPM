@@ -86,16 +86,16 @@ async def test_an_engine_of_two_platforms_naming_no_image_apart_runs_its_images_
     assert fleet.image_for(card("amd", "rocm"), ["org/Chat-7B"]) == (pinned, "the pool's only image")
 
 
-async def test_an_amd_machine_starts_from_the_version_nvidias_start_from_built_for_rocm(make_fleet):
+async def test_an_amd_machine_starts_from_the_release_followed_for_amds_machines_built_for_rocm(make_fleet):
     fleet = make_fleet(config("ollama", policy=ON_AMD), mixed())
-    shipped = (f"{SHIPPED}-rocm", f"the engine's rocm image of {SHIPPED} — the shipped version's, until the registry "
-                                  "is seen to list the followed release's")
+    shipped = (f"{SHIPPED}-rocm", f"the engine's rocm image of {SHIPPED} — the shipped version's, until a release is "
+                                  "followed for rocm machines")
     assert fleet.image_for(card("amd", "rocm"), ["chat:7b"]) == shipped
-    # The release followed (D177): only once its ROCm image has been seen listed beside it.
+    # The release followed (D177) for AMD's machines is their own line's (D316), never NVIDIA's.
     line = fleet.image_tracker.line(engine_images.TRACKS["ollama"][0])
-    line.update(tag="0.41.2", proven=True)
+    line.update(tag="0.41.3", proven=True)
     assert fleet.image_for(card("amd", "rocm"), ["chat:7b"]) == shipped
-    line.update({"with": ["-rocm"]})
+    line["platforms"]["-rocm"] = {**engine_images._fresh(), "tag": "0.41.2", "proven": True}
     assert fleet.image_for(card("amd", "rocm"), ["chat:7b"]) == (
         "ollama/ollama:0.41.2-rocm", "the engine's newest release, its rocm image — Ollama's own image")
 
@@ -110,6 +110,25 @@ async def test_an_amd_machine_starts_from_the_version_nvidias_start_from_built_f
     nvidia.image_tracker.line(engine_images.TRACKS["ollama"][0]).update(tag="0.41.2", proven=True)
     assert nvidia.image_for(card("nvidia"), ["chat:7b"]) == ("ollama/ollama:0.41.2", "the engine's newest release — "
                                                                                        "Ollama's own image")
+
+
+async def test_amds_next_machine_starts_from_the_last_good_rocm_image_after_two_fail_on_a_new_one(make_fleet):
+    """A new release's `-rocm` image that two AMD hosts never answered on is dropped for AMD's
+    machines: the next one rented starts from the last release that served on AMD's cards, while
+    NVIDIA's machines keep the new release, on trial for them (D316)."""
+    fleet = make_fleet(config("ollama", policy=ON_AMD), mixed())
+    line = fleet.image_tracker.line(engine_images.TRACKS["ollama"][0])
+    line.update(tag="0.41.3", previous="0.41.2", last_proven="0.41.2")
+    line["platforms"]["-rocm"] = {**engine_images._fresh(), "tag": "0.41.3", "previous": "0.41.2",
+                                  "last_proven": "0.41.2"}
+    first = await fleet.rent_one(open_lease(fleet), [])
+    assert first.image == "ollama/ollama:0.41.3-rocm"
+    for _ in range(engine_images.FAILURES_TO_DROP):
+        fleet.image_tracker.outcome(first.image, served=False)  # as a host given up never having answered
+    assert fleet.image_for(card("amd", "rocm"), ["chat:7b"]) == (
+        "ollama/ollama:0.41.2-rocm", "the engine's newest release, its rocm image — Ollama's own image")
+    assert fleet.image_tracker.images("ollama", []) == [
+        ("ollama/ollama:0.41.3", None, "Ollama's own image — new, on trial")], "NVIDIA's line untouched"
 
 
 def test_a_pinned_image_is_refused_when_machines_are_searched_for_on_amds_cards():
@@ -265,6 +284,34 @@ async def test_the_supervisor_asks_the_registry_with_what_its_file_searches_for(
         supervisor._refresh_images()
         await supervisor._image_refresh
         assert asked == [(["ollama"], {"ollama": said})]
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize("policy", [{}, ON_AMD])
+async def test_the_status_says_each_makers_release_and_where_they_differ(tmp_path, policy):
+    """The two makers' machines may run different releases (D316): `renting.images` says each
+    platform's apart — for the platforms a search may rent on — and whether it is another release."""
+    from gpm_server.supervisor.control import create_control_app
+    from test_rented_maker_match import ADMIN_KEY
+
+    database = Database(tmp_path / "pool.sqlite3")
+    try:
+        supervisor = Supervisor(config("ollama", policy=policy), database)
+        line = supervisor.fleet.image_tracker.line(engine_images.TRACKS["ollama"][0])
+        line.update(tag="0.41.3", proven=True)
+        line["platforms"]["-rocm"] = {**engine_images._fresh(), "tag": "0.41.2", "dropped": ["0.41.3"]}
+        app = create_control_app(supervisor, supervisor.config)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://pool") as client:
+            status = (await client.get("/pool/status", headers={"Authorization": f"Bearer {ADMIN_KEY}"})).json()
+        (shown,) = status["renting"]["images"]["lines"]
+        assert (shown["platform"], shown["image"], shown["on_trial"]) == ("cuda", "ollama/ollama:0.41.3", False)
+        if not policy:
+            assert shown["platforms"] == [] and shown["platform_images"] == [], "no search for AMD's: not shown"
+            return
+        (amd,) = shown["platforms"]
+        assert (amd["platform"], amd["image"], amd["on_trial"], amd["dropped"], amd["same_release"]) == (
+            "rocm", "ollama/ollama:0.41.2-rocm", True, ["0.41.3-rocm"], False)
     finally:
         database.close()
 

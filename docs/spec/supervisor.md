@@ -639,8 +639,8 @@ model set. **Parked hosts are tried first** (§8).
    platform searched for (`accelerators`). An image's platform is its engine's first: an operator
    who pins an image pins one for that maker, and a file that pins one while a search is for a
    platform whose image the engine names apart is refused at load; a machine of that platform
-   starts from the engine's own image for it — the version followed (once its image for the
-   platform is seen listed) or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`; plugin-interfaces §2, "Choosing the build per machine"). A container build that requires
+   starts from the engine's own image for it — the release followed for that platform's machines,
+   proven and dropped by them alone (D316), or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`; plugin-interfaces §2, "Choosing the build per machine"). A container build that requires
    `rocm` has no rented machine (refused when the file loads); saying a platform per image and
    per build is not built. **A machine of AMD's cards for Ollama runs one server across its
    cards**: a server per card (D190) is pinned to an NVIDIA card, so the per-card choice (D191)

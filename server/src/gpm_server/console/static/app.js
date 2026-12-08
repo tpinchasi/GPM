@@ -2985,7 +2985,9 @@ function engineSection(status) {
 }
 
 // Which image new rented machines start from (D177): the engine's newest release, on trial until
-// a machine from it serves, or the image the file names.
+// a machine from it serves, or the image the file names. Where machines may be of another
+// platform whose image the engine publishes apart (AMD's cards: -rocm), that platform's release is
+// a line of its own, judged by its own machines (D316) — so the two may differ, and it says so.
 function imagePanel(images) {
   if (!images) return null;
   if (!images.tracked) {
@@ -2994,17 +2996,33 @@ function imagePanel(images) {
       el("p", { class: "muted small-text" }, "Named in the file, so held to it. Remove rented.image (or set it to latest) to keep machines on the engine's newest release."));
   }
   const ago = (t) => (t ? `${Math.max(1, Math.round((Date.now() / 1000 - t) / 60))} min ago` : "never");
-  const lines = images.lines.filter((l) => l.image);
+  // A line with a release, or with one dropped, is shown — and one whose other platforms have one,
+  // so machines back on the shipped image never hide another maker's release, nor what was dropped.
+  const lines = images.lines.filter((l) => l.image || l.dropped.length
+    || (l.platforms || []).some((p) => p.image || p.dropped.length));
+  const judged = (onTrial, platform) => (onTrial
+    ? el("span", { class: "pill warn", title: `Dropped for the one before if two ${platform} machines from it never answer` }, "on trial")
+    : el("span", { class: "pill ok" }, "proven"));
+  const shippedAs = (image) => [el("span", { class: "mono" }, image), el("span", { class: "muted" }, " shipped")];
+  const rows = (l) => {
+    const others = l.platforms || [];
+    const own = el("li", {},
+      l.image ? [el("span", { class: "mono" }, l.image), " ", judged(l.on_trial, l.platform)] : shippedAs(images.shipped),
+      others.length ? el("span", { class: "muted" }, ` · ${l.platform} machines`) : null,
+      l.min_driver ? el("span", { class: "muted" }, ` · driver ${l.min_driver}+`) : null,
+      l.previous ? el("span", { class: "muted" }, ` · before: ${l.previous}`) : null,
+      l.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${l.dropped.join(", ")}`) : null);
+    return [own, ...others.map((p) => el("li", {},
+      p.image ? [el("span", { class: "mono" }, p.image), " ", judged(p.on_trial, p.platform)] : shippedAs(`${images.shipped}${p.suffix}`),
+      el("span", { class: "muted" }, ` · ${p.platform} machines`),
+      p.previous ? el("span", { class: "muted" }, ` · before: ${p.previous}`) : null,
+      p.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${p.dropped.join(", ")}`) : null,
+      p.same_release ? null : el("span", { class: "muted", title: "Each maker's machines follow, and judge, a release of their own" }, ` · another release than ${l.platform} machines'`)))];
+  };
   return el("div", { class: "panel image-panel" },
     el("strong", {}, `Engine image — ${images.engine}'s newest release`),
     lines.length
-      ? el("ul", { class: "plain" }, lines.map((l) => el("li", {},
-        el("span", { class: "mono" }, l.image), " ",
-        l.on_trial ? el("span", { class: "pill warn", title: "Dropped for the one before if two machines from it never answer" }, "on trial") : el("span", { class: "pill ok" }, "proven"),
-        l.min_driver ? el("span", { class: "muted" }, ` · driver ${l.min_driver}+`) : null,
-        (l.platform_images || []).length ? el("span", { class: "muted", title: "The same release built for the engine's other platforms (AMD's cards: -rocm)" }, ` · also ${l.platform_images.join(", ")}`) : null,
-        l.previous ? el("span", { class: "muted" }, ` · before: ${l.previous}`) : null,
-        l.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${l.dropped.join(", ")}`) : null)))
+      ? el("ul", { class: "plain" }, lines.flatMap(rows))
       : el("p", { class: "muted" }, el("span", { class: "mono" }, images.shipped), " — the engine's shipped image, until the registry answers."),
     el("p", { class: "muted small-text" },
       `New machines start from it; running ones keep theirs. Checked ${ago(Math.max(0, ...images.lines.map((l) => l.checked_at || 0)) || null)}.`),

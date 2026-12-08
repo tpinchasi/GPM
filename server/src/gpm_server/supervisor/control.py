@@ -1164,8 +1164,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
     def rented_images(engine: Optional[str] = None) -> dict[str, Any]:
         """Which image rented hosts of this engine (rented.engine's by default) start from now
-        (D177): the engine's newest releases, each on trial or proven, where the pool names none;
-        else the one it names."""
+        (D177): the engine's newest releases, each on trial or proven, where the pool names none —
+        for each platform a search may rent its machines on, apart (D316); else the one it names."""
         config = supervisor.config
         engine = engine or config.rented_engine()
         setup = config.rented_setup(engine)
@@ -1175,8 +1175,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         fleet = supervisor.fleet
         if fleet is None:
             return {"tracked": True, "engine": engine, "lines": [], "shipped": config.rented_image(engine)}
-        return {"tracked": True, "engine": engine, "lines": fleet.image_tracker.view(engine),
-                "shipped": config.rented_image(engine), "problem": fleet.image_tracker.problem}
+        shipped = config.rented_image(engine)
+        return {"tracked": True, "engine": engine,
+                "lines": fleet.image_tracker.view(engine, config.rented_image_suffixes(engine), shipped),
+                "shipped": shipped, "problem": fleet.image_tracker.problem}
 
     def _rentable_engines() -> list[str]:
         """Every installed engine a rented machine can run (D211): not a hosted API, not `auto`,

@@ -251,8 +251,11 @@ the one its driver can run.
   it never answer, it is dropped: new hosts go back to the release before, and the pool does not
   take the dropped one again by itself.
 - Hosts already running keep their image.
+- Ollama's machines on AMD's cards (`-rocm` images) follow and judge a release of their own: a
+  release that fails on AMD's machines sends only them back, and the reverse, so the two makers'
+  machines may run different versions.
 - The console's *Rented capacity → Engine* tab shows the image in use, whether it is on trial,
-  and any release dropped.
+  and any release dropped — for each maker's machines where both may be rented.
 - **To pin an image**, name it: `rented.image: ollama/ollama:0.40.15`, or `rented.images` for one
   per driver. `rented.image: latest` means the newest release, as when it is left out.
 
