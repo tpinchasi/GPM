@@ -71,15 +71,28 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **Fix: every runner the agent writes stops when its caller goes; the router on the machine passes it on — built
+  against fakes** (D3xx-every-runner-stops, numbered at merge; gpm-agent next minor; 2026-12-08; branch `fix/every-runner-stops`
+  from 1ac5a1d, main merged, committed locally, **not pushed**). The owner: Stop is to stop the model mid-flight for
+  every model. Pictures and clips: one rule read from what each call takes — step callback, else the older
+  `callback` every step, else the scheduler's `step`, else a hook before each pass of the denoiser — on every stage,
+  a two-stage pipeline's prior included. Speech: once a generated patch (a hook before the decoder of patches).
+  ONNX: a request whose caller went is left out of its batch; a batch whose every caller went is ended by ONNX
+  Runtime's terminate flag. The router on the machine: a caller that goes before the engine's answer begins ends the
+  request to the engine (before, it waited for the engine's whole answer or its headers). Ollama, vLLM, whisper.cpp
+  and llama.cpp's server already stop on a closed connection (read from their source; decisions, Verified facts) —
+  unchanged. Still run to their end: a step on the device, the decode after the last step, a load and its warm-up,
+  one-pass work (speech's watermark, speed and encoding), `container` builds, whisper.cpp's upload and conversion.
+  Reviewed independently. Next: a pull request at the owner's word; then the live check below.
 - **Fix: a modular pipeline's picture stops within a step when its caller goes — built against fakes**
   (D310; gpm-agent 0.63.0; 2026-12-08; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3
   picture's caller went 61 s into 127 s, the router freed its slot, and the GPU drew on to the end — a modular
   pipeline's call takes no step callback, so the server checked it at no step (D239 (3) had taken that as the price).
   The server now puts the step check on the pipeline's own scheduler's `step` for the length of one call (a pre-hook
   on its `transformer`/`unet` where it has no scheduler), taken off however the call ends. Reviewed independently.
-  Next: a pull request at the owner's word; then the live check below ("Not yet run on real hardware"). **Open, the
-  owner's call:** the same gap in five whole pipelines on the list that take only diffusers' older `callback`, and in
-  the prior stage of three two-stage pipelines (named in the decision) — the same mechanism would close it.
+  Next: a pull request at the owner's word; then the live check below ("Not yet run on real hardware"). The same gap
+  in the pipelines that take only diffusers' older `callback`, and in two-stage pipelines' prior stage, is closed by
+  D3xx-every-runner-stops (next).
 - **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
   unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
   An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
@@ -751,6 +764,13 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   the host published as `rocm-ollama`; then a chat request through the pool, and the lease ended.
   MI300X is $2.39 an hour in the recorded catalog (out of stock when recorded; MI350X, $5.49 an
   hour, is left out by the 3.0 ceiling); about 30–45 minutes: about $1.50–2 with the disk.
+- **D3xx-every-runner-stops (every runner stops when its caller goes):** tested against fakes (a pipeline with only the
+  older callback, one with none, one that copies its scheduler, both kinds of prior stage, a speech package's
+  patch loop, ONNX batches held and ended, the router's wait raced against a hung-up caller) and against ONNX
+  Runtime itself (a run of 2^40 loop trips ended by a closed connection). **The live check is pending**, when the
+  pool is idle, one at a time on the Mac: drop the caller of a picture by a whole pipeline (SDXL) a few steps in, of a
+  speech request (VoxCPM2) a few seconds in, and of a slow ONNX request, and see each engine idle within a step, a
+  patch or a batch; then a long Ollama answer through the router dropped mid-way, the runner's work ending.
 - **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
   pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
   scheduler and a stand-in transformer (decisions, Verified facts); **the live check is pending** — not run through the
@@ -944,6 +964,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D3xx-every-runner-stops, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review. Live check pending. |
 | 2026-12-08 | **Fix: a modular pipeline's picture stops within a step when its caller goes or its deadline passes** (D310, amends D239 (3); gpm-agent 0.63.0; branch `fix/modular-pipeline-stops`). Seen live: a FLUX 3 picture's caller went 61 s into a 127 s drawing; the router freed its slot, the GPU drew on 66 s. `ModularDrawing` now takes `callback_on_step_end` and, for one call, wraps its pipeline's own scheduler's `step` with the request's check (a forward pre-hook on `transformer`/`unet` where there is no scheduler), restored in a `finally`. One request per build at a time (its worker), so the instance wrap is the request's alone. Read in diffusers 0.43.0: every listed modular pipeline steps `components.scheduler` once a step and its blocks re-raise what they catch; checked by hand on the processor with the library's own blocks and scheduler. A call that ends with no step checked is said in the log. Other paths checked: `InTurns`, `ClipInTurns` and `ClipFromPicture` already forward the callback; clips are never modular (only text-to-image has a modular list); reference pictures go through the same `ModularDrawing`. **Found in review, not fixed (scope):** five whole pipelines on the list take only diffusers' older `callback` (IF, Kandinsky 2.1 combined, PixArt α/Σ/Σ-PAG) and are checked at no step, and three two-stage pipelines' prior stages are unchecked; recorded in the decision and the spec. Reviewed independently once; its findings fixed (docs narrowed, the log line, two tests). Tests: six new (seven cases) in `tests/test_pytorch_server.py`, one over HTTP with a caller that hangs up. Not run on the Mac through the pool. |
 | 2026-12-08 | **The hub's token from a file the owner names** (D307; gpm-agent 0.61.0; branch `feat/hub-token-file`, local, not pushed). `hub_token_file`, a machine setting: an absolute path whose first line is the hub's token, read at each request to the hub's own host where the agent's environment has no `HF_TOKEN` — for an agent started with the machine, which is given only `PATH`. A missing or empty file is no token, said once by its path; one others can read is used and said once. Never in `os.environ`, a log or an answer; the tests that hold `HF_TOKEN` from engine servers now hold the file's token too. The unverified assumption about login agents and `HF_TOKEN` moved to verified facts, with how the hub's own library keeps its token file. Related tests only, at `-n 4`. |
 | 2026-12-08 | **Fixed: a container host out of service with no Docker running is said `given_back`, not `kept`** (D308, amending D306; gpm-agent 0.62.0, gpm-server 0.111.1; branch `fix/container-given-back-without-docker`, rebased onto 0d0ef8c). Counted: no socket at the agent's address only; a refused connection, a timeout or an error Docker answers stay `kept` with why. Limit named: a container outliving a daemon stopped cleanly (live-restore). Reviewed independently; related tests only; not run against a real Docker on Linux |

@@ -1760,8 +1760,9 @@ def step_checked(pipeline: Any, accepts: Collection[str], kwargs: dict[str, Any]
     (`callback_on_step_end`), else the library's older one (`callback`, asked every step), else at its
     scheduler's step (`_checked_steps`); and the first stage of a pipeline of two — its prior — by
     that stage's own callback (`prior_callback_on_step_end`), else at its `prior_scheduler`'s step where
-    it holds one. `on_step(index)` is told each step of the main stage, and `on_step(None)` each of
-    the prior's. Its own callbacks go in `kwargs`; what it sets on the pipeline is undone when the
+    it holds one. `on_step(index)` is told each step of the main stage by its index where a callback
+    gives it, and `on_step(None)` each step whose index is not known — the prior's, or one checked at
+    a scheduler's step. Its own callbacks go in `kwargs`; what it sets on the pipeline is undone when the
     stack it hands back is closed — the call is made inside it, entered at once — and at once where
     setting it fails part way."""
     with contextlib.ExitStack() as stack:
@@ -1785,7 +1786,9 @@ def _put_step_checks(stack: contextlib.ExitStack, pipeline: Any, accepts: Collec
         if "callback_steps" in accepts:
             kwargs["callback_steps"] = 1
     else:
-        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(index)))
+        # A scheduler steps twice a step where it is of the second order, and a copy the pipeline
+        # makes of it steps too: its calls are no count of the steps, so none is told.
+        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(None)))
     if "prior_callback_on_step_end" in accepts:
         def each_prior(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
             on_step(None)
