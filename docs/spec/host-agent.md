@@ -491,7 +491,9 @@ pipelines take no step callback, so for the length of one call the server puts i
 pipeline's own scheduler — its `step`, which each modular pipeline on the task's list calls once a
 step, after the step's pass of the model that denoises and before the latents move — or, on a pipeline
 that holds no scheduler, before each pass of that model (`transformer`, else `unet`) by a hook. Either is
-set on that build's own component alone, which one request uses at a time (its worker), and taken off
+set on that build's own component alone, which one request uses at a time (its worker) — the wrapped
+`step` showing the step's own signature, which the library reads to hand it the request's generator
+(D3xx-every-runner-stops) — and taken off
 however the call ends — answered, stopped or failed — so nothing of a request outlives it. A call that
 ends with no step checked (a pipeline with neither, or one whose loop steps another scheduler) is said
 in the server's log. The stop is raised through the blocks as it was raised (each logs it, in its own
@@ -898,7 +900,7 @@ pipelines** (D3xx-every-runner-stops): its step callback (`callback_on_step_end`
 else before each pass of its model that denoises. The first stage of a pipeline of two — its prior — is
 checked by that stage's own callback (`prior_callback_on_step_end`), else at its `prior_scheduler`'s
 `step`. What the server sets on the pipeline is set for that call alone and taken off however it ends;
-a copy the pipeline makes of its scheduler during the call steps itself, checked; a call that ends with
+a deep copy the pipeline makes of its scheduler during the call steps itself, checked; a call that ends with
 no step checked is said in the server's log. At each of these — a picture's or a clip's step, of
 either stage — the runner first waits for the work queued on the device (D311): on a Mac, PyTorch's
 Metal backend queues a pipeline's steps without waiting for them, so the check is made where the GPU

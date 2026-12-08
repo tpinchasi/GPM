@@ -394,10 +394,16 @@ def _handler(builds: Builds) -> type[BaseHTTPRequestHandler]:
                 self.close_connection = True  # the caller went
 
         def gone(self) -> bool:
-            """Whether the caller has closed its connection: readable, with nothing to read."""
+            """Whether the caller has closed its connection: readable, with nothing to read. By poll
+            where the system has it: select reaches no descriptor past 1023, and raises for one."""
             try:
-                readable, _, _ = select.select([self.connection], [], [], 0)
-                return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                if hasattr(select, "poll"):
+                    poller = select.poll()
+                    poller.register(self.connection, select.POLLIN)
+                    readable = bool(poller.poll(0))
+                else:
+                    readable = bool(select.select([self.connection], [], [], 0)[0])
+                return readable and self.connection.recv(1, socket.MSG_PEEK) == b""
             except OSError:
                 return True
 

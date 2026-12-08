@@ -2530,9 +2530,10 @@ def test_a_scheduler_the_pipeline_copies_during_the_call_steps_itself_checked_to
     assert (loop.scheduler.stepped, twin.stepped) == (0, 1) and left_as_it_was(loop)
 
 
-@pytest.mark.parametrize("kind", [OlderCallback, NoCallback, PriorCalledBack, PriorUnheard],
+@pytest.mark.parametrize("kind, steps", [(OlderCallback, 3), (NoCallback, 3), (PriorCalledBack, 10 + 3),
+                                         (PriorUnheard, 10 + 3)],
                          ids=["older callback", "at its scheduler", "prior by its own callback", "prior at its scheduler"])
-def test_every_step_the_rule_checks_is_checked_once_the_device_has_done_it(kind):
+def test_every_step_the_rule_checks_is_checked_once_the_device_has_done_it(kind, steps):
     """D311 on every path of the rule, either stage: each check follows a wait for the work queued on
     the device, so a caller gone is seen at the step the device is at."""
     said = []
@@ -2540,7 +2541,28 @@ def test_every_step_the_rule_checks_is_checked_once_the_device_has_done_it(kind)
     runtime.finish_queued = lambda: said.append("waited")
     pytorch_server.text_to_image(kind(), checked_inputs({"prompt": "x", "steps": 3}, SHAPE), runtime,
                                  lambda: said.append("checked"))
-    assert len(said) >= 6 and said == ["waited", "checked"] * (len(said) // 2), said
+    assert said == ["waited", "checked"] * steps, said
+
+
+def test_a_checked_schedulers_step_keeps_its_signature_so_the_library_still_hands_it_the_generator():
+    """The library reads a scheduler's `step` signature to decide whether to hand it the request's
+    generator and `eta` (diffusers' `prepare_extra_step_kwargs`, a modular pipeline's
+    `prepare_extra_kwargs`): a wrapped step showing `(*args, **kwargs)` would be handed neither, and a
+    seeded picture would draw its noise from the process's own generator."""
+
+    class Seeded(Scheduler):
+        def step(self, model_output, timestep, sample, eta=0.0, generator=None, return_dict=True):
+            self.given = generator
+            return super().step(model_output, timestep, sample, return_dict)
+
+    pipeline, checked = types.SimpleNamespace(scheduler=Seeded()), []
+    with pytorch_server._checked_steps(pipeline, lambda index, timestep: checked.append(timestep)):
+        taken = inspect.signature(pipeline.scheduler.step).parameters
+        assert list(taken) == ["model_output", "timestep", "sample", "eta", "generator", "return_dict"]
+        extra = {name: value for name, value in (("eta", 0.0), ("generator", "the request's")) if name in taken}
+        pipeline.scheduler.step(None, 7, 0, **extra)
+    assert pipeline.scheduler.given == "the request's" and checked == [7]
+    assert "step" not in vars(pipeline.scheduler)
 
 
 @pytest.mark.parametrize("kind", [PriorCalledBack, PriorUnheard], ids=["by its own callback", "at its prior scheduler"])

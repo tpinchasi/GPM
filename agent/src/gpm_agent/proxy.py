@@ -277,8 +277,9 @@ async def _unless_gone(request: Request, work: Awaitable[Any]) -> Any:
     if task.done():
         return task.result()
     task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
+    await asyncio.wait({task})  # its end, whatever it was; the handler's own cancellation still raised
+    if not task.cancelled():
+        task.exception()  # what it raised as it ended is nobody's now: taken, so it is not logged as lost
     raise _CallerGone()
 
 

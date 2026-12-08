@@ -1716,7 +1716,7 @@ DENOISERS = ("transformer", "unet")
 
 @contextlib.contextmanager
 def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], scheduler_name: str = "scheduler",
-                   denoisers: tuple[str, ...] = DENOISERS) -> Iterator[None]:
+                   denoisers: tuple[str, ...] = DENOISERS, said_if_none: bool = True) -> Iterator[None]:
     """For one call of a pipeline whose call takes no step callback (D310,
     D3xx-every-runner-stops): `check(index, timestep)` run once a step, so what it raises stops the
     run there. It is put on the pipeline's scheduler (`scheduler_name`), whose `step` the library's
@@ -1725,11 +1725,11 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], s
     order). Where the pipeline holds no such scheduler, it runs before each pass of that model (a
     hook on the first of `denoisers` it holds), its index then counting passes. Either is set on this
     pipeline's own component alone and taken off however the call ends, so nothing of the request
-    is left on it. The wrapped `step` is bound to its scheduler, so a copy the pipeline makes of it
-    during the call (a second scheduler for its sound) steps itself, checked too. A call that ends
-    with no step checked — a pipeline with neither, or one whose loop steps another scheduler — is
-    said in the log: its requests are stopped only at their end. What `check` raises leaves the
-    pipeline as it was raised."""
+    is left on it. The wrapped `step` is bound to its scheduler, so a deep copy the pipeline makes of
+    it during the call (a second scheduler for its sound, as the library's do) steps itself, checked
+    too. Unless `said_if_none` is false, a call that ends with no step checked — a pipeline with
+    neither, or one whose loop steps another scheduler — is said in the log: its requests are stopped
+    only at their end. What `check` raises leaves the pipeline as it was raised."""
     if check is None:
         yield
         return
@@ -1749,6 +1749,12 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], s
             each(kwargs.get("timestep", args[1] if len(args) > 1 else None))
             return own(*args, **kwargs) if had else type(this).step(this, *args, **kwargs)
 
+        # Its signature is the step's own: the library reads it to decide what to hand it — the
+        # request's generator, `eta` — and would hand a `(*args, **kwargs)` neither, drawing a
+        # seeded picture's noise from the process's own generator.
+        wrapped = getattr(own, "__func__", None) if had else type(scheduler).step
+        if wrapped is not None:
+            step.__wrapped__ = wrapped  # type: ignore[attr-defined]
         scheduler.step = types.MethodType(step, scheduler)
         try:
             yield
@@ -1766,7 +1772,7 @@ def _checked_steps(pipeline: Any, check: Optional[Callable[[int, Any], None]], s
         finally:
             if hook is not None:
                 hook.remove()
-    if not checked[0]:
+    if not checked[0] and said_if_none:
         log.warning("a call of %s ended with no step its server could check: a request to it is stopped only at "
                     "its end (D3xx-every-runner-stops)", type(pipeline).__name__)
 
@@ -1820,7 +1826,9 @@ def _put_step_checks(stack: contextlib.ExitStack, pipeline: Any, accepts: Collec
 
         kwargs["prior_callback_on_step_end"] = each_prior
     elif getattr(pipeline, "prior_scheduler", None) is not None:
-        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(None), "prior_scheduler", ()))
+        # A prior its call did not run is no gap: its main stage is checked by its own rule.
+        stack.enter_context(_checked_steps(pipeline, lambda index, timestep: on_step(None), "prior_scheduler", (),
+                                           said_if_none=False))
 
 
 class ModularDrawing:
@@ -4694,10 +4702,16 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 pass  # the caller went
 
         def gone(self) -> bool:
-            """Whether the caller has closed its connection: readable, with nothing to read."""
+            """Whether the caller has closed its connection: readable, with nothing to read. By poll
+            where the system has it: select reaches no descriptor past 1023, and raises for one."""
             try:
-                readable, _, _ = select.select([self.connection], [], [], 0)
-                return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+                if hasattr(select, "poll"):
+                    poller = select.poll()
+                    poller.register(self.connection, select.POLLIN)
+                    readable = bool(poller.poll(0))
+                else:
+                    readable = bool(select.select([self.connection], [], [], 0)[0])
+                return readable and self.connection.recv(1, socket.MSG_PEEK) == b""
             except OSError:
                 return True
 
