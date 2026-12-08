@@ -243,7 +243,7 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
     residency_from_agent: ClassVar[bool]     # what it holds is the host agent's to say (D148)
     max_workers: ClassVar[int | None]        # requests it serves at once, where it is bounded
     accelerators: ClassVar[tuple[str, ...]]  # the platforms its rented image runs on (D303)
-    image_tag_suffix: ClassVar[dict[str, str]]  # its image's tag, per platform after the first (D3xx-amd-ollama)
+    image_tag_suffix: ClassVar[dict[str, str]]  # its image's tag, per platform after the first (D309)
 ```
 
 | Member | Guarantee |
@@ -255,7 +255,7 @@ reader where one is installed, so a version-1 plug-in never switches off what a 
 | `image_needs` | Per kind, an image capability a rented host holding such a build must start from (§"Choosing the build per machine") |
 | `residency_from_agent` | The server cannot say what it holds: the host must carry an agent that manages its models, and the host is resident in what that agent reports loaded. Refused at load without one. Where such an engine has no `observed_inputs`, what each build takes besides text is what its agent says on the build's row (`inputs`), and a build it says nothing of is unknown (D282) |
 | `max_workers` | A host running it is refused at load with more workers than this |
-| `accelerators` | The accelerator platforms the image a rented host starts from runs on, in the agent's facts' words (`cuda`, `rocm`), the engine's own order. The pool searches for a machine of one: the first that the operator's lists — `rented.capabilities` and the search's `accelerators` — leave, in this order, never the lists' (D3xx-amd-ollama); its builds are chosen for that one. Declared, never inferred from an image's name: the pool rents for the engine only a machine whose offer says its cards are that platform's, and refuses one that says another or none (D303, supervisor §6.1). It covers every image the engine is started from — its tracked line, its shipped default, an operator's `rented.image` or `rented.images`, a container build's own — save for a platform whose image the engine names apart (`image_tag_suffix`), for which an image the operator pins is refused. An engine that says none is taken to run on `cuda`, which is what an engine written before this was built for. Every shipped engine says `("cuda",)` but Ollama, `("cuda", "rocm")` |
+| `accelerators` | The accelerator platforms the image a rented host starts from runs on, in the agent's facts' words (`cuda`, `rocm`), the engine's own order. The pool searches for a machine of one: the first that the operator's lists — `rented.capabilities` and the search's `accelerators` — leave, in this order, never the lists' (D309); its builds are chosen for that one. Declared, never inferred from an image's name: the pool rents for the engine only a machine whose offer says its cards are that platform's, and refuses one that says another or none (D303, supervisor §6.1). It covers every image the engine is started from — its tracked line, its shipped default, an operator's `rented.image` or `rented.images`, a container build's own — save for a platform whose image the engine names apart (`image_tag_suffix`), for which an image the operator pins is refused. An engine that says none is taken to run on `cuda`, which is what an engine written before this was built for. Every shipped engine says `("cuda",)` but Ollama, `("cuda", "rocm")` |
 | `image_tag_suffix` | For a platform after the first in `accelerators` whose image the engine publishes apart, what that image's tag adds: the same version built for that platform (Ollama's `{"rocm": "-rocm"}`: `ollama/ollama:0.40.15-rocm`). Such a machine starts from the engine's own image — the release it follows where the registry was seen to list its image for the platform too, else its `default_image` — with this added, so both makers' machines run one version; an image the operator pins is refused for it. A platform it names none for runs the same images as the first, pinned ones included (D303's meaning). Empty for an engine of one platform |
 
 The shipped engines: **Ollama** (chat, embeddings), **vLLM** (chat, embeddings, transcription,
@@ -359,7 +359,7 @@ matched per machine as `images` are. Never `latest`, a nightly, a release candid
 accelerator's build as a line of its own. Where a search may rent the engine's machines on a
 platform whose image it names apart (`image_tag_suffix`: Ollama's `-rocm`), a release is taken only
 where that image is listed for x86-64 too, the registry is asked at once when such a search is put in
-the file, and the line never goes back to an older release while its own is listed (D3xx-amd-ollama).
+the file, and the line never goes back to an older release while its own is listed (D309).
 A new release is **on trial** until a host from it serves; two hosts from it whose engine never
 answered **drop** it for the release before, for good — judged by hosts of the line's own image
 alone, never by one of its image for another platform. Running hosts keep their image. Until the registry first answers, the engine's shipped `default_image` is used
@@ -374,7 +374,7 @@ an image's own start. On a machine with more than one NVIDIA card, once the agen
 there, the same script runs the agent's `ollama-start` instead: a server per card behind the
 router (D190, host-agent §2.4), or the one server where the models do not fit a card (D191). A
 machine of AMD's cards runs the one server across them: the per-card servers pin NVIDIA's cards
-alone (D3xx-amd-ollama). `rented.engine_start` replaces both.
+alone (D309). `rented.engine_start` replaces both.
 
 An image's `capabilities` say what it carries beyond the engine — `audio-decoding` for vLLM's
 audio extra. An engine names what its image must carry per kind (`image_needs`; vLLM:
@@ -394,7 +394,7 @@ the shipped default, `image:`, each entry of `images:` and a container build's o
 so none is started on a machine whose offer says another maker's cards or none — the search asks
 for the one platform searched for, and the image is refused for such a machine again where it is
 chosen. **A machine of a platform whose image the engine names apart** (`image_tag_suffix`) —
-searched for only where the operator's lists leave the engine's first out (D3xx-amd-ollama) —
+searched for only where the operator's lists leave the engine's first out (D309) —
 starts from the engine's own image for it: the followed version (once its image for the platform
 is seen listed) or the shipped one, with the suffix added (`ollama/ollama:0.40.15-rocm`). No driver
 is matched for it: a line's `min_driver` is NVIDIA's numbering, and an AMD machine is held to

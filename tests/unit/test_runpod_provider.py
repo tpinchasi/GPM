@@ -1411,7 +1411,7 @@ async def test_a_search_for_one_card_at_most_never_asks_for_more():
 
 
 async def test_an_amd_type_of_the_recorded_catalog_is_found_by_a_search_for_rocm_and_created_with_its_image():
-    """D3xx-amd-ollama: Ollama's machines on AMD's cards. The recorded catalog's MI300X — out of
+    """D309: Ollama's machines on AMD's cards. The recorded catalog's MI300X — out of
     stock when it was recorded, put in stock here — is offered to a search for `rocm`, as AMD's,
     saying no CUDA, no compute capability and no driver; and its pod is created from the image it
     was searched for, with nothing asked of an AMD type that is not asked of NVIDIA's."""

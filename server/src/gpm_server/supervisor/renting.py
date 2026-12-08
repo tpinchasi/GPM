@@ -1613,7 +1613,7 @@ class Fleet:
         one a search is for: what the engine says its rented image runs on — `cuda` for one that
         says none — held to the platforms `rented.capabilities` names where it names any, and to
         those the search in force allows (`offer_policy.accelerators`, or its search profile's,
-        D3xx-amd-ollama): the operator's lists pick among the engine's platforms, in its own
+        D309): the operator's lists pick among the engine's platforms, in its own
         order, and builds and search move together. `rented.engine`'s where none is said."""
         return rented_accelerators_of(self._engine_named(engine or self.config.rented_engine()),
                                       self.rented.capabilities, self.rented.policy_in_force.accelerators)
@@ -1640,7 +1640,7 @@ class Fleet:
                          base: Optional[OfferPolicy] = None) -> list[str]:
         """The one platform a machine holding these builds is searched for (D303), as the list an
         offer's cards are checked against: the first its engine's machines may be
-        (`accelerators_of`, the search in force's list included, D3xx-amd-ollama) — the one its
+        (`accelerators_of`, the search in force's list included, D309) — the one its
         builds, disk and card were chosen for (`capabilities_for`) — where `base`'s list allows it
         too. A list `base` brings that the search in force does not (a preview's, D122) narrows,
         never widens, and never picks another platform behind the builds' back. Empty where it
@@ -2125,7 +2125,7 @@ class Fleet:
         needs = self.config.image_needs(tags, engine)
         if searched and platform_image_suffix(self._engine_named(engine), searched[0]) != "":
             # A machine of another of the engine's platforms, whose image the engine names apart
-            # (D3xx-amd-ollama): the engine's own image for it, never one the operator pinned, which
+            # (D309): the engine's own image for it, never one the operator pinned, which
             # is taken for its first.
             return self._platform_image_for(offer, engine, searched[0], setup.tracks_latest, needs)
         if setup.tracks_latest and not needs:
@@ -2464,7 +2464,7 @@ class Fleet:
         "failed to start",
         "error response from daemon",
         "cuda",
-        "rocm",     # Ollama's ROCm runner, on a machine of AMD's cards (D3xx-amd-ollama)
+        "rocm",     # Ollama's ROCm runner, on a machine of AMD's cards (D309)
         "amdgpu",
     )
 
@@ -2491,7 +2491,7 @@ class Fleet:
     def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
                             needs: frozenset[str]) -> tuple[Optional[str], str]:
         """The engine's own image for a machine of a platform other than its first, which it names
-        apart (`image_tag_suffix`, D3xx-amd-ollama): the release its first platform's machines are
+        apart (`image_tag_suffix`, D309): the release its first platform's machines are
         started from (D177) where the registry was seen to list that release's image for this
         platform too, else the version it ships — with the engine's suffix:
         `ollama/ollama:0.40.15-rocm`. One version source for both makers' machines. No driver is
@@ -3511,7 +3511,7 @@ class Fleet:
 
         The cards counted are the host's platform's — its offer's, fixed at the rent (D303); NVIDIA's
         for a host rented before that was kept — as its agent lists them (D302): an AMD machine's
-        cards are counted as its own (D3xx-amd-ollama), where only NVIDIA's were, and the machine's
+        cards are counted as its own (D309), where only NVIDIA's were, and the machine's
         card count from its offer stood in for them. One server per card pins NVIDIA's cards alone
         (`CUDA_VISIBLE_DEVICES`), so a machine of another maker's cards runs the one server."""
         facts = host.agent_facts or {}

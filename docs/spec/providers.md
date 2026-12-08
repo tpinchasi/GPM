@@ -269,7 +269,7 @@ condition does not — is passed over unseen rather than refused in words (on Va
 searches checked said it, 192 of 192: decisions, Verified facts). A provider plug-in whose offers
 say no `accelerator` rents nothing for any engine until they do.
 
-**AMD's cards are rented for an engine whose image runs on them** (Ollama, D3xx-amd-ollama), where
+**AMD's cards are rented for an engine whose image runs on them** (Ollama, D309), where
 the operator's list leaves `rocm` alone (supervisor §6.1). Nothing else is asked of the provider:
 RunPod's search is the same catalog asked for AMD's types (its MI300X and MI350X), and its pod is
 created by the same request, the GPU type from the offer, with no CUDA asked; Vast's is asked

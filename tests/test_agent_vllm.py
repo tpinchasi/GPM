@@ -210,23 +210,31 @@ async def test_a_repository_the_hub_does_not_have_is_refused_plainly(tmp_path):
             await modelhub.listing(REPO, client=client)
 
 
-async def test_a_gated_repository_says_what_is_missing(tmp_path):
+async def test_a_gated_repository_says_what_is_missing(tmp_path, monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(403)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(modelhub.HubRefused, match="HF_TOKEN"):
+        with pytest.raises(modelhub.HubRefused, match="HF_TOKEN in this machine's environment, or a readable "
+                                                      "hub_token_file in the agent's settings"):
             await modelhub.listing(REPO, client=client)
 
 
-def test_the_hub_credential_comes_from_the_machine_never_from_the_pool(monkeypatch):
+def test_the_hub_credential_comes_from_the_machine_never_from_the_pool(monkeypatch, tmp_path):
     """The pool never sends a credential and the agent never accepts one: a token is the
-    machine owner's, read from the process they started."""
+    machine owner's, read from the process they started — or from the file its settings name
+    (D307), where that process has none."""
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
     assert modelhub._headers() == {}
+    (tmp_path / "hub-token").write_text("hf_test_token\n")
+    modelhub.use_token_file(str(tmp_path / "hub-token"))
+    assert modelhub._headers() == {"Authorization": "Bearer hf_test_token"}
     monkeypatch.setenv("HF_TOKEN", "secret")
-    assert modelhub._headers() == {"Authorization": "Bearer secret"}
+    assert modelhub._headers() == {"Authorization": "Bearer secret"}, "the environment first"
 
 
 # --- what the agent reports about a vLLM engine ---

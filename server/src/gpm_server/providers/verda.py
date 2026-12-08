@@ -456,7 +456,7 @@ class VerdaProvider:
         if accelerator == "rocm":
             # The host is a container this plug-in starts with NVIDIA's runtime (`--gpus all`), which
             # hands it no AMD card: such a machine would serve from its processor at its cards' price
-            # (D81). Not offered until the start passes AMD's devices (D3xx-amd-ollama).
+            # (D81). Not offered until the start passes AMD's devices (D309).
             return None
         per_gb_hourly = _DISK_PER_GB_MONTH / _HOURS_PER_MONTH
         storage = per_gb_hourly * float(query.min_disk_gb or 0)

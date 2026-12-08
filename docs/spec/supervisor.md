@@ -313,7 +313,8 @@ its facts do not say `out_of_service` — would take such a set for one in servi
 nothing while its host is out, as before the word, and said `kept`.
 
 **Said.** Each host out of service has `memory_out_of_service` in `/pool/status` — `given_back`
-(none of its models loaded, once a give-back has run; its engine's server stopped, where it was),
+(none of its models loaded, once a give-back has run; its engine's server stopped, where it was;
+its agent's words where its engine found none running — a container with no Docker running there, D308),
 `giving_back`, `waiting`
 (the router, or the requests on it), `unknown` (its agent does not answer: told once it does, with
 how to bring an agent back, which the pool cannot — `gpm-agent serve`, `gpm-agent startup add`,
@@ -346,7 +347,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
-| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **Each maker's driver by its own floor** (D3xx-amd-ollama): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver |
+| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **Each maker's driver by its own floor** (D309): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
 | Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month what the totals rose by since (D165) |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
@@ -576,7 +577,7 @@ model set. **Parked hosts are tried first** (§8).
    **A machine's cards are the maker's its engine's image is built for (D301, D303).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama says
-   `cuda` and `rocm` (D3xx-amd-ollama), every other engine rented today `cuda` alone, and one
+   `cuda` and `rocm` (D309), every other engine rented today `cuda` alone, and one
    that says none is taken to say `cuda`. Every search that leads to a rental names **one**
    platform in `accelerators` (rejection reason `accelerator`), never left unset: the first its
    engine's machines may be — **the first in the engine's own order that the operator's lists

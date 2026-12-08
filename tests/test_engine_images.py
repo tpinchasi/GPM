@@ -103,7 +103,7 @@ def test_a_release_whose_hosts_never_answer_is_dropped_for_the_one_before(tmp_pa
 
 def test_a_version_is_followed_only_where_its_image_for_amds_cards_is_listed_too(tmp_path):
     """Ollama's machines on AMD's cards start from the version NVIDIA's start from, built for ROCm
-    (`-rocm`, D3xx-amd-ollama): where a search may be for AMD's cards, a release whose ROCm image is
+    (`-rocm`, D309): where a search may be for AMD's cards, a release whose ROCm image is
     not listed yet — or not for x86-64 — is not taken, so no machine of either maker is left without
     its image. A pool that never searches for them follows Ollama's releases as before."""
     rocm = ("-rocm",)
@@ -160,7 +160,7 @@ def test_a_version_is_followed_only_where_its_image_for_amds_cards_is_listed_too
 def test_a_host_from_a_versions_image_for_amds_cards_neither_proves_nor_drops_it(tmp_path):
     """A release is judged by hosts started from the line's own image alone: a fault of one maker's
     machines does not drop it for the other's, nor does it serving on one prove it on the other
-    (D3xx-amd-ollama)."""
+    (D309)."""
     listing = {"ollama/ollama": releases("0.40.14")}
     fetch, _ = registry(listing)
     images, db = tracker(tmp_path, fetch)

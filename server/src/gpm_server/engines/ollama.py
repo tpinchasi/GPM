@@ -44,7 +44,7 @@ class OllamaEngine:
     image_words: ClassVar[tuple[str, ...]] = ("ollama",)
     #: The image a rented host starts from when the configuration names none. Pinned (T10).
     default_image: ClassVar[str] = "ollama/ollama:0.40.15"
-    #: The accelerator platforms a rented machine's cards may run (D303, D3xx-amd-ollama): NVIDIA's
+    #: The accelerator platforms a rented machine's cards may run (D303, D309): NVIDIA's
     #: first — the image above and the release line the pool follows (D177), on which rented machines
     #: have run (D147) — and AMD's, from Ollama's own ROCm image of the same version. A machine of
     #: AMD's is searched for only where the operator's list names `rocm` and not `cuda`.

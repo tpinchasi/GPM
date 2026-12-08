@@ -6,7 +6,7 @@ every request path, every `REFRESH_S`. Only the engine's own repository, by a ta
 release tags (digits and dots, as each engine writes them): never a nightly, a release candidate,
 another accelerator's build or a floating tag. What is chosen is a version tag, the same pinned
 form an operator writes (threat model T10), recorded with the digest the registry gave for it.
-An engine whose machines may be of another platform (Ollama's AMD cards, D3xx-amd-ollama) starts
+An engine whose machines may be of another platform (Ollama's AMD cards, D309) starts
 them from the same version's image for it (`0.40.15-rocm`): where a pool's search may be for that
 platform, a version is taken only where the registry lists that image too, and a machine of it
 starts from the followed version only once that image has been seen listed — the shipped one's
@@ -100,7 +100,7 @@ def newest(tags: Any, track: Track, dropped: set[str] = frozenset(),
     """The newest release tag of this line the registry lists for x86-64, with its digest — never
     one dropped. Versions compare by their numbers, never by date or by the order listed. `also`:
     the suffixes of the same version's images for the engine's other platforms (Ollama's `-rocm`,
-    D3xx-amd-ollama) — a version is taken only where each of those is listed for x86-64 too, so a
+    D309) — a version is taken only where each of those is listed for x86-64 too, so a
     machine of every platform starts from the one version followed."""
     pattern = re.compile(track.pattern)
     listed = _listed(tags)
@@ -165,7 +165,7 @@ class ImageTracker:
 
     def line(self, track: Track) -> dict[str, Any]:
         # `with`: the suffixes of the tag's images for the engine's other platforms seen listed for it
-        # (D3xx-amd-ollama); `asked_with`: those the registry was last asked about.
+        # (D309); `asked_with`: those the registry was last asked about.
         return self.state.setdefault(track.key, {"repo": track.repo, "tag": None, "digest": "", "previous": None,
                                                   "proven": False, "failures": 0, "dropped": [], "changed_at": None,
                                                   "checked_at": None, "with": [], "asked_with": []})
@@ -175,7 +175,7 @@ class ImageTracker:
     def due(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None) -> bool:
         """Whether the registry is to be asked: `REFRESH_S` after it last was — or at once where a
         line is now to be followed with an image for another platform it was not asked about
-        (`also`, by engine: a search for AMD's cards put in the file, D3xx-amd-ollama)."""
+        (`also`, by engine: a search for AMD's cards put in the file, D309)."""
         now = time.time()
         if now < self._next_try:
             return False
@@ -188,7 +188,7 @@ class ImageTracker:
         """Ask the registry for each line's newest release and take it where it is new. A failure
         keeps what each line has, and is asked again after `RETRY_S`. `also`, by engine: the
         suffixes of the version's images for the other platforms a search may rent its machines on
-        (`PoolConfig.rented_image_suffixes`, D3xx-amd-ollama) — a version is taken only where those
+        (`PoolConfig.rented_image_suffixes`, D309) — a version is taken only where those
         are listed too, and a line never goes back to an older version while its own is still
         listed."""
         listings: dict[str, Any] = {}
@@ -248,7 +248,7 @@ class ImageTracker:
         return out or fallback
 
     def platform_image(self, engine: str, suffix: str) -> Optional[tuple[str, str]]:
-        """The followed release's image for another of the engine's platforms (D3xx-amd-ollama) —
+        """The followed release's image for another of the engine's platforms (D309) —
         `ollama/ollama:0.40.15-rocm` — with its note, where the registry was seen to list it; None
         otherwise (the shipped version's is used)."""
         for track in tracked(engine):
@@ -261,7 +261,7 @@ class ImageTracker:
     def outcome(self, image: Optional[str], served: bool) -> None:
         """A host started from `image` served, or its engine never answered. Only a version on
         trial is judged by it, and only by a host started from the line's own image: one started
-        from its image for another platform (`0.40.15-rocm`, D3xx-amd-ollama) neither proves nor
+        from its image for another platform (`0.40.15-rocm`, D309) neither proves nor
         drops it — a fault of one maker's machines must not drop a release for the other's, nor a
         release serving on one be taken as proven on the other."""
         if not image:
@@ -299,7 +299,7 @@ class ImageTracker:
     def view(self, engine: str) -> list[dict[str, Any]]:
         """What the console and the status show: each line's image, the one before, and since when;
         `platform_images`, the same release's images for the engine's other platforms seen listed
-        (D3xx-amd-ollama) — one not there is started from the shipped version's."""
+        (D309) — one not there is started from the shipped version's."""
         return [{"line": t.key, "repo": t.repo, "image": f"{t.repo}:{s['tag']}" if s["tag"] else None,
                  "platform_images": [f"{t.repo}:{s['tag']}{x}" for x in s.get("with") or []] if s["tag"] else [],
                  "digest": s["digest"], "previous": f"{t.repo}:{s['previous']}" if s["previous"] else None,

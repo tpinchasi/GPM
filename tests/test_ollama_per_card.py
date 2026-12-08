@@ -1002,7 +1002,7 @@ async def test_the_agents_card_memory_wins_over_the_offers(ollama_fleet):
 
 
 async def test_a_machine_of_amds_cards_stays_one_server_and_its_cards_are_counted_as_amds(ollama_fleet):
-    """D3xx-amd-ollama: an Ollama machine rented on AMD's cards counts its platform's cards — never
+    """D309: an Ollama machine rented on AMD's cards counts its platform's cards — never
     NVIDIA's — and runs the one server across them: a server per card is pinned to an NVIDIA card
     (`CUDA_VISIBLE_DEVICES`, D190), and the agent pins no AMD card yet. Said once, in the log."""
     fleet = ollama_fleet(capabilities=[], image="latest", offer_policy={

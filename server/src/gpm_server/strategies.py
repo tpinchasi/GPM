@@ -480,7 +480,7 @@ def _cuda_refusal(offer: Offer, least: str) -> Optional[str]:
 
 def _driver_refusal(offer: Offer, policy: OfferPolicy) -> Optional[str]:
     """Why this machine's driver is below its maker's floor, in fixed words, or None (D81,
-    D3xx-amd-ollama). A driver's number is its maker's own, so each maker's cards are held to their
+    D309). A driver's number is its maker's own, so each maker's cards are held to their
     maker's floor alone: AMD's (`rocm`) to `min_rocm_driver_version`, every other offer to
     `min_driver_version`, NVIDIA's numbering — never one maker's number against the other's. A
     machine that does not say its driver is refused where its maker's floor is set: an unknown

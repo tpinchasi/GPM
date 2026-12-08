@@ -233,7 +233,7 @@ class Offer:
     #: The machine's accelerator driver, as the provider reports it ("595.84"), in its cards' maker's
     #: own numbering. None where a provider does not say. An engine image needs a floor, and a
     #: machine below it runs on the CPU instead of the accelerator being paid for (D81) — each maker's
-    #: by its own floor (`min_driver_version`, `min_rocm_driver_version`, D3xx-amd-ollama).
+    #: by its own floor (`min_driver_version`, `min_rocm_driver_version`, D309).
     driver_version: Optional[str] = None
     #: A CUDA version the machine's driver is known to run, `major.minor`, where the provider says
     #: (D301): the newest its driver runs (Vast's `cuda_max_good`), or — where the provider places a

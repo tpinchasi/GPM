@@ -180,7 +180,7 @@ def engine_accelerators(engine: Any) -> tuple[str, ...]:
 
 def rented_accelerators_of(engine: Any, capabilities: Iterable[str],
                            allowed: Optional[Iterable[str]] = None) -> tuple[str, ...]:
-    """The platforms a machine rented for this engine may be (D303, D3xx-amd-ollama): its engine's,
+    """The platforms a machine rented for this engine may be (D303, D309): its engine's,
     in the engine's own order, held to those `rented.capabilities` names where it names any, and
     to those the search's own list allows (`allowed`: `offer_policy.accelerators`, or the search
     profile's in force) where there is one — each the operator's word, each narrowing, never
@@ -196,7 +196,7 @@ def rented_accelerators_of(engine: Any, capabilities: Iterable[str],
 
 
 def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
-    """What the engine's image tag adds for a machine of `platform` (D3xx-amd-ollama): nothing for
+    """What the engine's image tag adds for a machine of `platform` (D309): nothing for
     its first platform, the one its images are built for; for another, the suffix the engine says
     (`image_tag_suffix`: Ollama's `-rocm`) — nothing where it says none, its images running on every
     platform it names, as D303 took every engine's to; None for a platform it does not run on."""
@@ -211,7 +211,7 @@ def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
 
 def engine_platform_image(engine: Any, image: str, platform: str) -> Optional[str]:
     """The engine's image for a machine of `platform`, from `image` — its image for its first
-    platform, as it is followed or shipped (D3xx-amd-ollama): the same where the engine names no
+    platform, as it is followed or shipped (D309): the same where the engine names no
     suffix for the platform, and otherwise the same version's tag with the suffix added. None for a
     platform the engine does not run on, or where `image` carries no tag to add to (one named by
     its digest)."""
@@ -1735,11 +1735,11 @@ class OfferPolicy(BaseModel):
     #: (D81). Below it the engine finds the card unusable and runs on the CPU — at the
     #: accelerator's price. Seen live: an A100-80GB on driver 535 under an image wanting
     #: 550, which loaded a 26B model at 100% CPU and was given up 30 minutes later.
-    #: **NVIDIA's numbering**: judged on every offer but one whose cards are AMD's (D3xx-amd-ollama),
+    #: **NVIDIA's numbering**: judged on every offer but one whose cards are AMD's (D309),
     #: whose driver an offer says in AMD's own numbers — judged by `min_rocm_driver_version`.
     min_driver_version: Optional[str] = None
     #: The least driver of a machine of AMD's cards (`rocm`), in AMD's own numbering as its offer
-    #: says it (`Offer.driver_version`), "major" or "major.minor" (D3xx-amd-ollama): the floor per
+    #: says it (`Offer.driver_version`), "major" or "major.minor" (D309): the floor per
     #: maker beside NVIDIA's above, judged on an offer of AMD's cards alone, in the same words, and
     #: a machine that does not say its driver refused where it is set (D81). Unset: none — no
     #: provider seen yet reports an AMD machine's driver, so a floor raised by the pool would rent
@@ -1769,7 +1769,7 @@ class OfferPolicy(BaseModel):
     #: the one platform the machine's engine and builds run on (`PoolConfig.rented_accelerators`,
     #: `Fleet.accelerators_for`) — the first, in the engine's own order, of those its engine runs
     #: on that this list (the search in force's) allows: so `[rocm]` rents AMD's cards for an
-    #: engine that runs on both (Ollama), `[cuda, rocm]` NVIDIA's, as no list does (D3xx-amd-ollama).
+    #: engine that runs on both (Ollama), `[cuda, rocm]` NVIDIA's, as no list does (D309).
     #: It narrows, never widens. None: no narrowing of the operator's own; an empty list is refused.
     accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
     #: Whole cards only, never a slice of one (NVIDIA's MIG) (D301). Set for a machine bought for
@@ -3099,7 +3099,7 @@ class PoolConfig(BaseModel):
         first the one a search is for: what the engine says its rented image runs on
         (`accelerators`; `cuda` for one that says none), held to the platforms
         `rented.capabilities` names where it names any, and to those the search in force allows
-        (`offer_policy.accelerators`, or its search profile's, D3xx-amd-ollama). Empty: no machine
+        (`offer_policy.accelerators`, or its search profile's, D309). Empty: no machine
         could be rented for it, refused when the file loads. `rented.engine`'s where none is said."""
         if self.rented is None:
             return ()
@@ -3196,7 +3196,7 @@ class PoolConfig(BaseModel):
         nothing. Every engine has platforms to share (D303) — `cuda` for one that says none — and
         the list must leave one of those `rented.capabilities` holds the engine's machines to. What
         it leaves, the first in the engine's order is the platform searched for and the builds are
-        chosen for (D3xx-amd-ollama): a list may pick another of an engine's platforms, as
+        chosen for (D309): a list may pick another of an engine's platforms, as
         `rented.capabilities` may, and builds and search move together."""
         if self.rented is None:
             return
@@ -3245,7 +3245,7 @@ class PoolConfig(BaseModel):
     def _a_pinned_image_is_for_the_platform_searched(self) -> None:
         """An image the operator pins says no platform (D303 (4)): it is taken for its engine's first
         — Ollama's `cuda`. Where a search would rent another of the engine's platforms whose image
-        the engine names apart (`image_tag_suffix`, D3xx-amd-ollama), a pinned image would start on
+        the engine names apart (`image_tag_suffix`, D309), a pinned image would start on
         cards it was not taken to be built for, so the file is refused: the pool starts its own image
         for that platform only where it chooses the image itself (the release it follows, `latest`,
         or the version it ships). An engine that names no image apart for a platform runs the same
@@ -3277,15 +3277,15 @@ class PoolConfig(BaseModel):
                         f"{said}, and {self._setup_named(engine)} pins {pinned}: a pinned image says no platform and "
                         f"is taken for the engine's first, {first[0] if first else 'cuda'} — remove it (or write "
                         f"`latest`) so the pool starts the engine's own {searched[0]} image, or search for "
-                        f"{first[0] if first else 'cuda'} machines (D3xx-amd-ollama)"
+                        f"{first[0] if first else 'cuda'} machines (D309)"
                     )
                 if platform_image_suffix(found, searched[0]) is None:
                     raise ValueError(f"{said}, and the {engine} engine names no image tag for {searched[0]} it can "
-                                     "be read by: no machine rented for it could start one (D3xx-amd-ollama)")
+                                     "be read by: no machine rented for it could start one (D309)")
 
     def rented_image_suffixes(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """What the engine's image tags add for the platforms after its first that any search may
-        rent its machines on (`image_tag_suffix`, D3xx-amd-ollama) — the offer policy's or any search
+        rent its machines on (`image_tag_suffix`, D309) — the offer policy's or any search
         profile's, since any may be put in force: the release the pool follows (D177) is taken only
         where its image for each of those is listed too. Empty for a pool that never searches for
         another platform, which follows the engine's releases as before."""

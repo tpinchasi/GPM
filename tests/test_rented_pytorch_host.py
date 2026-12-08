@@ -220,7 +220,7 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the vllm engine "
                                          r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
         chat("vllm", {"tag": "org/Chat-7B", "engine": "vllm", "size_gb": 5.0})
-    # Ollama's image has an AMD track (D3xx-amd-ollama): the same file rents its machines on AMD's cards.
+    # Ollama's image has an AMD track (D309): the same file rents its machines on AMD's cards.
     assert chat("ollama", {"tag": "chat:7b", "size_gb": 5.0}).rented_accelerators() == ("rocm",)
 
 

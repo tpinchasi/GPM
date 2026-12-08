@@ -1,4 +1,4 @@
-"""Ollama rented on AMD's cards, from its own ROCm image (D3xx-amd-ollama).
+"""Ollama rented on AMD's cards, from its own ROCm image (D309).
 
 Ollama runs on either maker's cards, from one release built twice: `ollama/ollama:<version>` for
 NVIDIA's, `ollama/ollama:<version>-rocm` for AMD's. A machine of AMD's is searched for only where

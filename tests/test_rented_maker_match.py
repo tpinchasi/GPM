@@ -143,7 +143,7 @@ async def acquire_step(fleet):
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
-    """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D3xx-amd-ollama)."""
+    """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309)."""
     said = ("cuda", "rocm") if engine == "ollama" else ("cuda",)
     assert get_engine(engine).accelerators == said
     assert engine_accelerators(get_engine(engine)) == said
@@ -363,7 +363,7 @@ async def test_an_engine_of_two_platforms_is_searched_for_on_its_first_unless_th
         make_fleet):
     """Ollama runs on either maker's cards. A machine's builds, disk and card are chosen before its
     offer, for one platform — so the search is for one: the first in the engine's order that the
-    operator's lists leave (`offer_policy.accelerators`, `rented.capabilities`, D3xx-amd-ollama),
+    operator's lists leave (`offer_policy.accelerators`, `rented.capabilities`, D309),
     and builds and search move together. Both named: NVIDIA's, the engine's first."""
     catalog = {MODEL: {"variants": [{"tag": "chat:rocm", "requires": ["rocm"], "size_gb": 5.0},
                                     {"tag": "chat:cuda", "requires": ["cuda"], "size_gb": 5.0}]}}
@@ -636,7 +636,7 @@ def test_a_platform_typed_in_rented_capabilities_narrows_the_search_and_makes_no
 @pytest.mark.parametrize("engine", ["ollama", "container"])
 def test_a_build_that_requires_amds_cards_has_no_rented_machine_yet(engine):
     """A build that says it needs AMD's card, where no search is for AMD's cards — Ollama's machines
-    are searched for on NVIDIA's unless the list leaves `rocm` alone (D3xx-amd-ollama), and the
+    are searched for on NVIDIA's unless the list leaves `rocm` alone (D309), and the
     operator's own container's image is taken for NVIDIA's — is refused when the file loads, never
     rented for and found out."""
     build = {**BUILDS[engine], "requires": ["rocm"]}
@@ -673,7 +673,7 @@ NO_PLATFORM_FOR_OLLAMA = (
 
 def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads(monkeypatch):
     """D301's check, for every engine now: each says a platform, and one that says none is `cuda`.
-    Ollama runs on AMD's cards too (D3xx-amd-ollama): `[rocm]` loads for it alone."""
+    Ollama runs on AMD's cards too (D309): `[rocm]` loads for it alone."""
     for engine in ENGINES:
         assert config(engine, policy={"accelerators": ["rocm", "cuda"]})
         if engine == "ollama":
