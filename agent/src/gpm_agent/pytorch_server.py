@@ -879,6 +879,11 @@ class _Runtime:
         """A context in which nothing is recorded for gradients (D235)."""
         return self.torch.inference_mode()
 
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the device, so that a request's check after a step falls where
+        the device is, not where the host got to (D311). Nothing here: CUDA's queue of launches is
+        bounded, so the host is never far ahead of the card."""
+
     def refusal(self, entry: dict[str, Any]) -> Optional[str]:
         """Why a planned build cannot run on this device, in fixed words — None where it can."""
         return None
@@ -911,6 +916,19 @@ class MpsRuntime(_Runtime):
             self.torch.mps.set_per_process_memory_fraction(1.0)
         except Exception as exc:  # noqa: BLE001 — the server's own check still holds
             log.warning("PyTorch's memory limit could not be set: %s", exc)
+
+    def finish_queued(self) -> None:
+        """Wait for the work queued on the GPU (D311). PyTorch's Metal backend queues a pipeline's
+        steps without waiting for them: seen live, a picture's sixteen steps were queued in a fifth of
+        a second, each checked then, and the GPU drew on for a minute and a half after its caller
+        went. Waited for, each step's check falls where the GPU is."""
+        try:
+            self.torch.mps.synchronize()
+        except Exception as exc:  # noqa: BLE001 — the check goes on where the host is
+            if not getattr(self, "_said_wait_failed", False):
+                self._said_wait_failed = True
+                log.warning("the GPU's queued work could not be waited for, so a request is checked where the "
+                            "host is, not the GPU: %s", exc)
 
     def allocated(self) -> Optional[int]:
         try:
@@ -1853,6 +1871,16 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     return load_pipeline(entry, runtime)
 
 
+def _device_waiter(runtime: Any) -> Callable[[], None]:
+    """What a runner calls at a step's end, before the request's check: its runtime's wait for the work
+    queued on the device (D311) — so the step checked is the step the device is at — or nothing where
+    the runtime has none. Only there: a check that follows no work on the device (a clip's frame
+    encoded from memory, a voice's stage) does not wait, for the wait is the whole device's, other
+    builds' steps included."""
+    wait = getattr(runtime, "finish_queued", None)
+    return wait if callable(wait) else (lambda: None)
+
+
 def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[[], None]) -> dict[str, Any]:
     """One picture, as the task's shape says (D216 (4)): `step` is called after every step, and
     raises `Cancelled` to stop the run there."""
@@ -1871,7 +1899,10 @@ def text_to_image(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             raise BadInput("this build takes no reference pictures")
         kwargs["image"] = list(inputs["images"])
     if "callback_on_step_end" in accepts:
+        finish_queued = _device_waiter(runtime)
+
         def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            finish_queued()  # the step's work queued on the device: waited for, then checked (D311)
             step()
             return tensors
 
@@ -2162,7 +2193,10 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
         steps = default if isinstance(default, int) else getattr(pipeline, "default_steps", None)
     total = steps if isinstance(steps, int) and not isinstance(steps, bool) and steps > 0 else None
     if "callback_on_step_end" in accepts:
+        finish_queued = _device_waiter(runtime)
+
         def each_step(pipe: Any, index: int, timestep: Any, tensors: dict[str, Any]) -> dict[str, Any]:
+            finish_queued()  # waited for, then checked (D311)
             step(index + 1, total)
             return tensors
 
@@ -4260,7 +4294,8 @@ class Server:
                  progress: Optional[Callable[[int, Optional[int]], None]] = None) -> Callable[..., None]:
         """What a runner calls after each step (and a clip's before each frame it encodes): it
         raises `Cancelled` where the deadline passed or the caller went, and tells `progress` the
-        step done, where it is told one."""
+        step done, where it is told one. A runner calls it at a step's end once the device has done
+        the step's queued work (`finish_queued`, D311)."""
         def step(done: Optional[int] = None, total: Optional[int] = None) -> None:
             if self.clock() > deadline:
                 raise DeadlinePassed("the request's deadline passed")
