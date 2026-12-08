@@ -237,8 +237,8 @@ def test_the_market_says_the_cards_platform_asked_for_and_why_nothing_is_searche
             page.js("location.hash = '#rented/finding'; true")
             page.until(f"{screen}.includes('No provider was asked: no offer could pass this search.')",
                        within=30, what="the reason nothing is searched")
-            assert ("machines rented for ollama run on cuda, `offer_policy.accelerators` allows rocm"
-                    in page.js(screen))
+            assert ("machines rented for ollama run on cuda, rocm, `rented.capabilities` holds them to cuda, "
+                    "`offer_policy.accelerators` allows rocm" in page.js(screen))
             # Pressing Search asks no provider either: the answer is the reason again.
             page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Search the market').click(); true")
             page.until(f"{screen}.includes('no provider asked')", within=30, what="the press's answer")

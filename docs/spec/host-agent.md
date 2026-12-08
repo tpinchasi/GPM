@@ -1296,7 +1296,10 @@ and so on — with the router (§2.2, `--engine ollama`) on the engine's port in
 
 - **Which cards.** Those `nvidia-smi` lists, or those the environment limits the machine to
   (`CUDA_VISIBLE_DEVICES`); none where `nvidia-smi` lists none — an Apple-silicon Mac, an AMD card,
-  the processor alone — and then, as on one card or more than 16, the one server as before.
+  the processor alone — and then, as on one card or more than 16, the one server as before. A
+  machine the pool rents on AMD's cards for Ollama (D309) is one: the pool asks for no
+  server per card there, and the start's count of NVIDIA cards finds none. Pinning each AMD card
+  (`ROCR_VISIBLE_DEVICES`) waits on the order AMD's runtime numbers them in (D302 (5)).
 - **Only where the models fit one card** (D191): the models held — the pool's set, on a machine the
   agent runs Ollama on (before the pool has said, every model in the store, and with none there the
   one server until it is told); every model on disk, on one the pool rents — as far as they are on disk,
