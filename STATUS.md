@@ -65,6 +65,13 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **The hub's token from a file the owner names — built against fakes** (D307; gpm-agent 0.61.0, server
+  unchanged; 2026-12-08; branch `feat/hub-token-file` from `main` 09e554a, committed locally, **not pushed**).
+  An agent started with the machine is given only `PATH`, so it could fetch no gated repository;
+  `hub_token_file` in its settings now names a file whose first line is the token (the hub CLI's own
+  `~/.cache/huggingface/token` will do), read at each use where the environment has no `HF_TOKEN`; never
+  put in any environment, log or answer. Next: an independent review, then a pull request at the owner's
+  word. Not run on a machine started at login yet.
 - **Out of service gives the machine's memory back — built against fakes** (D306; gpm-agent 0.60.0,
   gpm-server 0.111.0; 2026-12-07/08; branch `feat/out-of-service-frees-memory`, committed locally,
   **not pushed**; `main` merged into it at d5607f0). Once no request is on a host taken out of service, the pool
@@ -858,6 +865,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **The hub's token from a file the owner names** (D307; gpm-agent 0.61.0; branch `feat/hub-token-file`, local, not pushed). `hub_token_file`, a machine setting: an absolute path whose first line is the hub's token, read at each request to the hub's own host where the agent's environment has no `HF_TOKEN` — for an agent started with the machine, which is given only `PATH`. A missing or empty file is no token, said once by its path; one others can read is used and said once. Never in `os.environ`, a log or an answer; the tests that hold `HF_TOKEN` from engine servers now hold the file's token too. The unverified assumption about login agents and `HF_TOKEN` moved to verified facts, with how the hub's own library keeps its token file. Related tests only, at `-n 4`. |
 | 2026-12-08 | **Out of service, three last changes** (D306; gpm-agent 0.60.0, gpm-server 0.111.0; local, not pushed). A state file that cannot be written takes the change all the same and says so (`state_not_written`, in the agent's answer, the status and the agent panel) — it was refused, which kept a host with a full disk out of service; the decision log is told only where the memory ends, so an agent restarted while out is not said again; a return's keeper look begins once one begun while out has ended, so a vLLM starts at once rather than at the next look. A test per change, each failing without it. |
 | 2026-12-08 | **Out of service, the second review's findings fixed; numbered D306 and merged with `main`** (gpm-agent 0.60.0, gpm-server 0.111.0; branch `feat/out-of-service-frees-memory`, local, not pushed). A return loads what is on disk at once beside a download from before (it waited for that download); an agent older than the word is sent nothing while out (it would have fetched, loaded and deleted by the set); `given_back` only once a give-back has run, and a vLLM still starting reads `giving_back`, not `kept`; a load under way at the word is given back with the rest; `left_out` read from the agent's facts (new `out_of_service` there), and a return refused for an unwritable state file says so. A test per fix, each failing without it; related files green; the full suite not run (the laptop's memory). |
 | 2026-12-07 | **Out of service gives the machine's memory back, built against fakes** (D306; branch `feat/out-of-service-frees-memory`, committed locally, not pushed; versions not raised). The hold verb gains `out_of_service`; the agent unloads the pool's models and keeps each on disk, keeps its engine stopped through its keeper and its restarts (the live sighting: a killed whisper-server started again two minutes later), and returned starts it at once; the supervisor tells it once the router's counts show nothing on the host; status, console, events and make-room follow. Tests per engine against fakes; related files green; the full suite not run (the laptop's memory). |

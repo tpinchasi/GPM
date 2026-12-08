@@ -3,8 +3,9 @@
 A build is a hub repository pinned to a commit, a task from the engine's closed list
 (`pytorch_tasks.json`, which this package carries) and a precision. The agent:
 
-- **fetches** it at that commit (`modelhub`, the machine's own `HF_TOKEN` sent to the hub's host
-  only), reading the repository's JSON files first and holding them to the task's rules
+- **fetches** it at that commit (`modelhub`, the machine's own hub token — `HF_TOKEN`, or the
+  owner's `hub_token_file` (D307) — sent to the hub's host only), reading the repository's JSON
+  files first and holding them to the task's rules
   (`pytorch_builds.check_repository`) before any weights move, then only the files that check
   chooses — the task's patterns, narrowed by the build's `include`, of its variant — into a
   directory named for the repository, the commit and that choice, which it marks as its own;
@@ -1324,21 +1325,22 @@ class PytorchFacts:
     # --- the machine's hub token (D216 (5)) ---
 
     async def check_hub_token(self) -> Optional[dict[str, Any]]:
-        """What the machine's own `HF_TOKEN` may do, asked of the hub as this agent starts, and a
-        warning where it can write: a read-only token is all a fetch needs. Asked of the hub's own
-        host only, never followed elsewhere; the token is never logged or reported."""
-        if not (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")):
+        """What the machine's own hub token may do — `HF_TOKEN`, or the owner's `hub_token_file`
+        (D307) — asked of the hub as this agent starts, and a warning where it can write: a
+        read-only token is all a fetch needs. Asked of the hub's own host only, never followed
+        elsewhere; the token is never logged or reported."""
+        if modelhub.hub_token() is None:
             return None
         try:
             async with self._hub() as hub:
                 response = await modelhub._send(hub, f"{modelhub._endpoint()}/api/whoami-v2")
                 await response.aread()
             if response.status_code != 200:
-                log.warning("the hub did not say what this machine's HF_TOKEN may do (it answered %s)", response.status_code)
+                log.warning("the hub did not say what this machine's hub token may do (it answered %s)", response.status_code)
                 return None
             body = response.json()
         except (httpx.HTTPError, modelhub.HubRefused, ValueError) as exc:
-            log.warning("the hub could not be asked what this machine's HF_TOKEN may do: %s", exc.__class__.__name__)
+            log.warning("the hub could not be asked what this machine's hub token may do: %s", exc.__class__.__name__)
             return None
         token = ((body.get("auth") or {}).get("accessToken") or {}) if isinstance(body, dict) else {}
         granted = token.get("fineGrained") or {}
@@ -1352,7 +1354,7 @@ class PytorchFacts:
         if any(isinstance(p, str) and "write" in p.lower() for p in granted.get("global") or []):
             where.append("its account, globally")
         if where:
-            log.warning("this machine's HF_TOKEN can write (%s): the agent only reads from the hub, and a read-only "
+            log.warning("this machine's hub token can write (%s): the agent only reads from the hub, and a read-only "
                         "token is enough", "; ".join(where))
         return {"can_write": bool(where), "where": where}
 

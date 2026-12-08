@@ -12,6 +12,10 @@ transfer with a range request instead of starting a 19 GB file again.
 
 Nothing here takes a URL, a path or a command from the pool. The pool names a **repository**;
 this module decides what that means and where it lands.
+
+**The hub's token is the machine owner's** (D307): `HF_TOKEN` in the agent's environment, or —
+where the environment has none — the first line of the file the owner's settings name
+(`hub_token_file`), read at each use. Neither ever comes from the pool.
 """
 
 from __future__ import annotations
@@ -19,9 +23,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fnmatch
+import logging
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import AsyncIterator, Callable, Collection, Optional, TypeVar
 from urllib.parse import urlsplit
@@ -29,7 +35,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import volume as model_volume
+from .settings import WINDOWS, outside_profile
 from .volume import Expected
+
+log = logging.getLogger("gpm_agent")
 
 #: The hub this fetches from. Settable for a mirror or an air-gapped copy, by the machine's
 #: owner in the machine's own environment — never by the pool.
@@ -152,14 +161,133 @@ def directory_for(models_dir: str | Path, repo: str) -> Path:
     return Path(models_dir).expanduser() / repo.replace("/", "__")
 
 
-def _headers() -> dict[str, str]:
-    """A token if this machine's owner put one in its environment, and nothing otherwise.
+#: How much of a token file's first line is read: a hub token is a few dozen characters, and a
+#: file named by mistake is not read whole at every request.
+_TOKEN_LINE_BYTES = 4096
+#: A token that can go in a header as it is: one word of visible ASCII.
+_SENDABLE = re.compile(r"[\x21-\x7e]+")
+#: Where other users of the machine reach a file: read or written by its group or anyone.
+_OPEN_TO_OTHERS = stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH
 
-    Gated repositories need one. It is read here, from the process the owner started, and is
-    never accepted from the pool, written to disk, or reported back in any answer.
+
+class TokenFile:
+    """The file the machine's owner keeps the hub's token in (`hub_token_file`, D307), for an agent
+    whose environment has none — an agent started with the machine is given only `PATH` (D154).
+
+    Its first line, stripped, read afresh at each use, so a token rotated in the file is used
+    without a restart; an empty one is no token. What is wrong with it — no file, nothing to send
+    on its first line, a file other users of the machine can reach — is said in the log once while
+    it lasts, naming the path and never what the file holds. A file others can read is still used:
+    a token already exposed is not unexposed by refusing it, and replacing it is the owner's to do."""
+
+    def __init__(self, path: Optional[str] = None) -> None:
+        self.path = os.path.expanduser(path) if path else None
+        self._said: Optional[str] = None
+        self._said_open = False
+
+    def token(self) -> Optional[str]:
+        if self.path is None:
+            return None
+        try:
+            # Opened without waiting, and only then looked at, so what is read is what was looked at:
+            # a pipe or a device put in its place is never read, which would hold the request until
+            # something wrote to it.
+            descriptor = os.open(self.path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                found = os.fstat(descriptor)
+                if not stat.S_ISREG(found.st_mode):
+                    return self._none("is not a file")
+                with os.fdopen(descriptor, "rb", closefd=False) as handle:
+                    first = handle.readline(_TOKEN_LINE_BYTES + 1)
+            finally:
+                os.close(descriptor)
+        except FileNotFoundError:
+            return self._none("does not exist")
+        except OSError as exc:
+            return self._none(f"could not be read ({exc.strerror or type(exc).__name__})")
+        except ValueError:  # a path the system cannot name, as one holding a NUL
+            return self._none("could not be read (not a path this system can open)")
+        try:
+            token = first.decode("utf-8-sig").strip()  # a byte-order mark an editor wrote is no part of it
+        except UnicodeDecodeError:
+            token = None
+        if token == "":
+            return self._none("holds no token on its first line")
+        if token is None or len(first) > _TOKEN_LINE_BYTES or not _SENDABLE.fullmatch(token):
+            return self._none("does not hold a token on its first line: one word of letters, digits and punctuation")
+        self._said = None
+        open_to_others = (outside_profile(self.path, os.environ) is not None if WINDOWS
+                          else bool(found.st_mode & _OPEN_TO_OTHERS))
+        if open_to_others and not self._said_open:
+            log.warning(
+                "hub_token_file %s %s; its token is used, but it is a credential: %s", self.path,
+                "is not known to be under your profile, so other users of this machine may read it" if WINDOWS
+                else f"can be read or changed by other users of this machine (mode {stat.S_IMODE(found.st_mode):o})",
+                "keep it under your profile" if WINDOWS else "`chmod 600` it",
+            )
+        self._said_open = open_to_others
+        return token
+
+    def _none(self, problem: str) -> None:
+        if self._said != problem:
+            self._said = problem
+            log.warning("hub_token_file %s %s: the hub is asked without a token, and a gated repository is refused",
+                        self.path, problem)
+        return None
+
+
+#: The owner's token file, where this agent's settings name one (`use_token_file`).
+_token_file = TokenFile()
+
+
+def use_token_file(path: Optional[str]) -> None:
+    """The token file this agent's settings name (`hub_token_file`), or None — set as the agent
+    starts, from its owner's settings, never from the pool. What is wrong with the file is said now,
+    where the environment holds no token to use before it."""
+    global _token_file
+    _token_file = TokenFile(path)
+    if _token_file.path is None:
+        return
+    if _environment_token():
+        # A warning, so it is seen: an owner who replaced the file's token would wonder otherwise.
+        log.warning("hub_token_file %s is not read while this agent's environment holds a hub token (HF_TOKEN), "
+                    "which is used before it", _token_file.path)
+    else:
+        _token_file.token()
+
+
+def _environment_token() -> Optional[str]:
+    return os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or None
+
+
+def hub_token() -> Optional[str]:
+    """The machine's hub token, as it stands now: `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) in this
+    agent's environment, else the owner's token file (`TokenFile`), else None.
+
+    Gated repositories need one. It is read here, from what the owner gave the process they
+    started, and is never accepted from the pool, written anywhere, put in an environment a
+    program the agent starts could inherit, logged, or reported back in any answer.
     """
-    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    return _environment_token() or _token_file.token()
+
+
+def _headers() -> dict[str, str]:
+    """The machine's hub token as a header (`hub_token`), and nothing where there is none."""
+    token = hub_token()
     return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+#: What a refusal by the hub's own host says is missing where no token was sent (D307).
+NEEDS_TOKEN = ("a gated repository needs HF_TOKEN in this machine's environment, or a readable hub_token_file "
+               "in the agent's settings")
+#: ...and where one was.
+TOKEN_REFUSED = ("this machine's hub token was sent and refused: it may have expired, or its account may not "
+                 "have been granted this gated repository")
+
+
+def _refused_for(response: httpx.Response) -> str:
+    """Why the hub's own host answered 401 or 403: no token sent, or the one sent refused."""
+    return TOKEN_REFUSED if "authorization" in response.request.headers else NEEDS_TOKEN
 
 
 def _endpoint() -> str:
@@ -243,11 +371,8 @@ async def listing(repo: str, *, client: Optional[httpx.AsyncClient] = None,
     try:
         response = await _send(client, f"{_endpoint()}/api/models/{repo}/tree/{at}", params={"recursive": "true"})
         await response.aread()
-        if response.status_code == 401 or response.status_code == 403:
-            raise HubRefused(
-                f"the hub refused access to {repo} ({response.status_code}); a gated repository "
-                f"needs HF_TOKEN in this machine's environment"
-            )
+        if response.status_code in (401, 403):
+            raise HubRefused(f"the hub refused access to {repo} ({response.status_code}); {_refused_for(response)}")
         if response.status_code == 404:
             raise HubRefused(f"the hub has no repository {repo}")
         if response.status_code != 200:
@@ -461,6 +586,9 @@ async def _one_file(
             # The hub ignored the range and is sending the whole file; start it over rather
             # than append the beginning of a file to the middle of it.
             already = 0
+        elif response.status_code in (401, 403) and _same_host(str(response.url), _endpoint()):
+            # The hub's own host; its storage, after a redirect, never had a token to refuse.
+            raise HubRefused(f"the hub refused {entry.path} of {repo} ({response.status_code}); {_refused_for(response)}")
         elif response.status_code not in (200, 206):
             raise HubRefused(f"fetching {entry.path} from {repo} returned {response.status_code}")
         moved = told = already
