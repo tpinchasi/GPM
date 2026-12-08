@@ -20,6 +20,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
+from .. import run_limits
 from .. import workloads as math_
 from ..catalog import workload_build
 from ..ledger import LeaseRefused
@@ -157,8 +158,9 @@ class WorkloadRequest:
         if not targets:
             raise WorkloadRefused("a workload names at least one model")
         first = targets[0]
+        # One model's target is kept whole too: it may carry its own run limit (D314).
         return cls(name=name, model=first.model, latency_s=first.latency_s, parallel=first.parallel, hours=hours,
-                   targets=targets if len(targets) > 1 else (), **rest)
+                   targets=targets, **rest)
 
     @property
     def all_targets(self) -> tuple[ModelTarget, ...]:
@@ -209,14 +211,17 @@ def _whole(value: Any, name: str) -> int:
 
 def parse_targets(body: dict) -> tuple[list[ModelTarget], str]:
     """A request's models and placement, from untrusted JSON (D118): one model — `model`,
-    `latency_s`, `parallel` — or several as `models: [{model, latency_s, parallel}, ...]`. Every
-    number is refused in words, never truncated. Shared by the control API and by programs."""
+    `latency_s`, `parallel` and optionally `max_run_s` — or several as `models: [{model, latency_s,
+    parallel, max_run_s}, ...]`. Every number is refused in words, never truncated. Shared by the
+    control API and by programs. `max_run_s` (D314) is seconds or `unlimited`; unset is no limit."""
     placement = body.get("placement") or "auto"
     if placement not in PLACEMENTS:
         raise WorkloadRefused(f"placement is one of {', '.join(PLACEMENTS)}")
     if body.get("models") is not None:
         if body.get("model") is not None:
             raise WorkloadRefused("send model, or models — not both")
+        if body.get("max_run_s") is not None:
+            raise WorkloadRefused("with models, give each model its own max_run_s inside its entry")
         listed = body["models"]
         if not isinstance(listed, list) or not listed or not all(isinstance(m, dict) for m in listed):
             raise WorkloadRefused("models is a list of {model, latency_s, parallel}")
@@ -229,17 +234,23 @@ def parse_targets(body: dict) -> tuple[list[ModelTarget], str]:
             raise WorkloadRefused("each model is named: model is required")
         if entry.get("parallel") is None:
             raise WorkloadRefused(f"{model}: parallel is required — 0 for a model served by hosted APIs alone")
+        try:
+            # How long one run of it may take (D314): a workload's model runs no clip, so
+            # `unlimited` and unset are the same — no limit.
+            max_run_s = run_limits.seconds(run_limits.parse(entry.get("max_run_s"), f"{model}: max_run_s"))
+        except ValueError as bad:
+            raise WorkloadRefused(str(bad)) from None
         if entry["parallel"] == 0 and not isinstance(entry["parallel"], bool):
             # Served by hosted APIs alone (D165): no machine, so no latency a machine is sized for.
             latency = entry.get("latency_s")
             if latency not in (None, 0):
                 _finite(latency, f"{model}: latency_s")
-            targets.append(ModelTarget(model.strip(), float(latency or 0.0), 0))
+            targets.append(ModelTarget(model.strip(), float(latency or 0.0), 0, max_run_s))
             continue
         if entry.get("latency_s") is None:
             raise WorkloadRefused(f"{model}: latency_s is required where parallel is above 0")
         targets.append(ModelTarget(model.strip(), _finite(entry["latency_s"], f"{model}: latency_s"),
-                                   _whole(entry["parallel"], f"{model}: parallel")))
+                                   _whole(entry["parallel"], f"{model}: parallel"), max_run_s))
     return targets, placement
 
 
@@ -1058,8 +1069,9 @@ class Workloads:
             f"workload {req.name}: "
             # Every model not served by hosted APIs alone: a workload on reserved workers rents for
             # none of them, and is still named by them.
-            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95" for t in req.all_targets
-                         if t.model not in req.hosted_alone]
+            + "; ".join([f"{t.model} at {t.parallel} at once, {t.latency_s:g}s p95"
+                         + (f", a run ended past {t.max_run_s:g}s" if t.max_run_s is not None else "")
+                         for t in req.all_targets if t.model not in req.hosted_alone]
                         + ([f"{', '.join(req.hosted_alone)} by hosted APIs alone"] if req.hosted_alone else []))
             + (f", for {req.hours:g}h — {plan['hosts_at_start']} host(s)"
                + (f" placed {plan['placement']}" if len(req.on_machines) > 1 else f" at {plan['workers_per_host']} each")

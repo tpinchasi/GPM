@@ -59,6 +59,7 @@ from ..configplan import (
     remove_list_item,
     set_in_list_item,
     set_values,
+    without_run_limits,
 )
 from ..contract import CONTRACT_VERSION
 from ..directory import (
@@ -2626,6 +2627,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             text = set_values(text, (), {"catalog": {}})  # an emptied block reads as null, which the file refuses
         if model_set != list(config.pool.model_set):
             text = set_values(text, ("pool",), {"model_set": model_set})
+            text = without_run_limits(text, config, model_set)
         if config.pool.models_per_host == "declared" and wanted != current:
             # Each model whose entry said its residency keeps saying it (D272).
             text = set_in_list_item(text, "hosts", "id", host.id, {"models": host.models_as_written(wanted)})

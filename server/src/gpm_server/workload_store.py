@@ -38,18 +38,35 @@ def steady_of(policy: Optional[dict]) -> str:
 class ModelTarget:
     """One model a workload serves, with its own target (D118): the whole answer's p95 within
     `latency_s`, `parallel` answers at once. `parallel` 0 is a model served by hosted APIs alone
-    (D165): no machine is rented or borrowed for it, and `latency_s` (then 0) says nothing."""
+    (D165): no machine is rented or borrowed for it, and `latency_s` (then 0) says nothing.
+    `max_run_s` is the longest one run of it may take on its engine (D314); None, no limit."""
 
     model: str
     latency_s: float
     parallel: int
+    max_run_s: Optional[float] = None
 
     @property
     def on_machines(self) -> bool:
         return self.parallel > 0
 
     def as_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        """As a plan and a workload's view say it: `max_run_s` only where it has one."""
+        record = dataclasses.asdict(self)
+        if self.max_run_s is None:
+            del record["max_run_s"]
+        return record
+
+    def as_row(self) -> dict[str, Any]:
+        """As the `targets` column keeps it — never its limit, which has a column of its own: a
+        version before D314 builds a target from every key it finds there."""
+        return {"model": self.model, "latency_s": self.latency_s, "parallel": self.parallel}
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], max_run_s: Any = None) -> "ModelTarget":
+        limit = raw.get("max_run_s", max_run_s)
+        return cls(model=raw["model"], latency_s=raw["latency_s"], parallel=raw["parallel"],
+                   max_run_s=float(limit) if isinstance(limit, (int, float)) and not isinstance(limit, bool) else None)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -191,6 +208,14 @@ class Workload:
         return record
 
 
+def _targets(row: Any) -> tuple[ModelTarget, ...]:
+    """Its models' targets, each with its longest run from `run_limits` (D314)."""
+    if not row["targets"]:
+        return ()
+    limits = json.loads(row["run_limits"]) if row["run_limits"] else {}
+    return tuple(ModelTarget.from_dict(t, limits.get(t["model"])) for t in json.loads(row["targets"]))
+
+
 def _to_workload(row: Any) -> Workload:
     return Workload(
         name=row["name"], model=row["model"], builds=json.loads(row["builds"]),
@@ -201,7 +226,7 @@ def _to_workload(row: Any) -> Workload:
         ends_at=row["ends_at"],
         provisioner=row["provisioner"], idle_end_minutes=row["idle_end_minutes"],
         cert_fingerprint=row["cert_fingerprint"], serving_at=row["serving_at"],
-        targets=tuple(ModelTarget(**t) for t in json.loads(row["targets"])) if row["targets"] else (),
+        targets=_targets(row),
         placement=row["placement"] or "together",
         groups=tuple(Group.from_dict(g) for g in json.loads(row["groups"])) if row["groups"] else (),
         policy=json.loads(row["policy"]) if row["policy"] else {},
@@ -251,8 +276,9 @@ class WorkloadStore:
             INSERT INTO workloads (
                 name, model, builds, latency_s, parallel, kind, lease_id, state,
                 workers_per_host, hosts_at_start, plan, created_at, updated_at, ended_at, ends_at,
-                provisioner, idle_end_minutes, cert_fingerprint, targets, placement, groups, policy
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                provisioner, idle_end_minutes, cert_fingerprint, targets, placement, groups, policy,
+                run_limits
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 workload.name, workload.model, json.dumps(workload.builds), workload.latency_s,
@@ -260,9 +286,11 @@ class WorkloadStore:
                 workload.workers_per_host, workload.hosts_at_start, json.dumps(workload.plan),
                 workload.created_at, workload.updated_at, workload.ended_at, workload.ends_at,
                 workload.provisioner, workload.idle_end_minutes, workload.cert_fingerprint,
-                json.dumps([t.as_dict() for t in workload.targets]), workload.placement,
+                json.dumps([t.as_row() for t in workload.targets]), workload.placement,
                 json.dumps([g.as_dict() for g in workload.groups]),
                 json.dumps(workload.policy) if workload.policy else None,
+                json.dumps(limits) if (limits := {t.model: t.max_run_s for t in workload.targets
+                                                  if t.max_run_s is not None}) else None,
             ),
         )
 

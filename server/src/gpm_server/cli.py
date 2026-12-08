@@ -474,7 +474,9 @@ def _say_plan(plan: dict) -> None:
 
     def at_once(target: dict) -> str:
         latency = target.get("latency_s")
-        return f"{target['parallel']} at once" + (f", {latency:g}s p95" if latency is not None else "")
+        longest = target.get("max_run_s")
+        return (f"{target['parallel']} at once" + (f", {latency:g}s p95" if latency is not None else "")
+                + (f", a run ended past {longest:g}s" if longest is not None else ""))
 
     if len(models) > 1:
         print(f"workload {plan['name']}, for {plan['hours']:g}h:")
@@ -622,6 +624,21 @@ def _workload(args: argparse.Namespace) -> int:
             print("give a name, --hours, and for each model --model, --latency and --parallel "
                   "(repeat the three for several models)", file=sys.stderr)
             return 2
+        # Each model's longest run (D314), in step with --model where given at all: every model
+        # names its own, `unlimited` for one that has none.
+        longest: list[Any] = [None] * len(models)
+        if args.max_run:
+            if len(args.max_run) != len(models):
+                print("give --max-run once for each --model, in the same order — `unlimited` for a model "
+                      "with no limit — or not at all", file=sys.stderr)
+                return 2
+            from . import run_limits
+
+            try:
+                longest = [run_limits.parse(said, f"--max-run for {model}") for model, said in zip(models, args.max_run)]
+            except ValueError as bad:
+                print(str(bad), file=sys.stderr)
+                return 2
         body = {"name": name, "hours": args.hours, "max_spend": args.max_spend, "profile": args.profile,
                 "kind": args.kind, "placement": args.placement}
         bursts = _hosted_policy(args)
@@ -633,11 +650,12 @@ def _workload(args: argparse.Namespace) -> int:
             body["bursts"] = bursts
         if serve is not None:
             body["serve"] = serve
+        targets = [{"model": m, "latency_s": lat, "parallel": par, **({"max_run_s": most} if most is not None else {})}
+                   for m, lat, par, most in zip(models, latencies, parallels, longest, strict=True)]
         if len(models) == 1:
-            body.update({"model": models[0], "latency_s": latencies[0], "parallel": parallels[0]})
+            body.update(targets[0])
         else:
-            body["models"] = [{"model": m, "latency_s": lat, "parallel": par}
-                              for m, lat, par in zip(models, latencies, parallels, strict=True)]
+            body["models"] = targets
         status, answer = _control_json(args, "POST", "/pool/workloads/plan", body)
         if status != 200:
             print(answer.get("detail") or json.dumps(answer), file=sys.stderr)
@@ -975,6 +993,9 @@ def main(argv: list[str] | None = None) -> int:
     workload.add_argument("--latency", type=float, action="append", default=None,
                           help="that model's whole answer at p95, in seconds")
     workload.add_argument("--parallel", type=int, action="append", default=None, help="that model's answers at once")
+    workload.add_argument("--max-run", action="append", default=None, metavar="SECONDS|unlimited",
+                          help="that model's longest run: past it the pool stops it and answers 504 (D314); "
+                               "once for each --model or not at all")
     workload.add_argument("--placement", choices=["auto", "together", "apart"], default="auto",
                           help="several models: every host holds all (together), a group per model "
                                "(apart), or whichever is expected to cost less (auto)")

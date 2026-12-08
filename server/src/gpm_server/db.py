@@ -670,6 +670,9 @@ _ADDED_COLUMNS = {
         # Its spending policy (D165): `{"hosted": {...}}`, as the app or its operator stated it.
         # NULL: none — it never reaches a hosted API.
         ("policy", "TEXT"),
+        # Each model's longest run in seconds (D314), `{model: seconds}`; NULL: none has one. A
+        # column of its own, not in `targets`, which a version before reads by every key it holds.
+        ("run_limits", "TEXT"),
     ],
     "plan_rules": [
         # A rule's steady switch in force (S19 stage 5b): what the rules want, and where steady is

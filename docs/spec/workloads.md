@@ -24,9 +24,10 @@ It is always there, and it needs no change to keep working exactly as it did.
 |---|---|
 | `name` | Plain, unique in the pool; part of the host labels and the log |
 | `profile` | The model profile its hosts are bought as (hosts-routing-capacity.md §3.1): one build per model, all for the one engine its machines run (D211), and with several models the profile holds them all. Named on the create — by the operator (`--profile`, the console's *Profile*) or by a program (`profile=`, §11) — or made from the catalog's first build of each model for `rented.engine` |
-| `models` | One to four, each with its own `latency_s` and `parallel` (§12, D118). With one, the rows below are that model's |
+| `models` | One to four, each with its own `latency_s` and `parallel` (§12, D118), and optionally `max_run_s`. With one, the rows below are that model's |
 | `latency_s` | The whole answer, at p95, measured where the router hands the response to the app — after buffering, for a host that buffers (app-contract.md §5.1). Time to first byte is not a target: buffered delivery already makes it the whole generation |
 | `parallel` | How many answers at once it must serve: the lease's `workers`, the ceiling of its scaling |
+| `max_run_s` | The longest one run of the model may take (D314): seconds above 0, at most 604,800 (7 days), or `unlimited`; unset, no limit. Given on the create, and fixed for the workload's life: `--max-run`, `max_run_s` in `POST /pool/workloads` and the SDK's `workload()`, the console's *Longest run (s)*. Counted from when the router sends a request to an engine until its answer has all come back; past it the router ends the request to the engine — which stops it, as when a caller goes — and answers `504 run_limit_exceeded`, or cuts a stream already begun (app-contract.md §5 rule 6). Not run again. It never lengthens `pool.upstream_read_timeout_s`. **The shared workload's** are in the pool's file, `pool.max_run_s`: a model of `pool.model_set` to seconds or `unlimited` — a model it does not serve is refused there, and a model that leaves the set (off its last machine, say) takes its entry with it in the same write. A request naming one of a model's builds by its tag is held to the model's limit. For a clip job, which only the shared workload runs, a limit set there takes the place of the defaults, `videos.max_run_s` and the task's own deadline, longer or shorter or none (hosts-routing-capacity.md §5.1); unset, the defaults hold |
 | `lease` | Its spending authority: `workers = parallel`, `max_hours`, `max_spend`, `allow_rent`, opened by the create command and bound to the workload. Every rule of supervisor.md §2 applies; a lease that can rent must carry a dollar cap |
 | `key` | Its own bearer key, `gpmw_…`, minted at creation, stored hashed, valid while the lease is open |
 | `hosts` | The rented hosts bought for it. A workload owns no configured host; local and fixed hosts belong to the shared workload |
@@ -37,6 +38,7 @@ It is always there, and it needs no change to keep working exactly as it did.
 ```
 gpm workload plan   research-run --model gemma4:31b --latency 20 --parallel 16 --hours 6   # spends nothing
 gpm workload create research-run --model gemma4:31b --latency 20 --parallel 16 --hours 6 \
+                    [--max-run <seconds | unlimited>] \
                     [--max-spend 25.00 | --confirm-max-spend <the proposed one>] \
                     [--profile chat-fp8] [--kind roi|on_demand|interruptible] \
                     [--serve <file | ->]                                   # a serving plan, §14
@@ -375,8 +377,14 @@ gpm workload create research --hours 6 --max-spend 25 \
     --model embed-small --latency 2 --parallel 4 [--placement auto|together|apart]
 ```
 
-`POST /pool/workloads` takes `models: [{model, latency_s, parallel}, …]` and `placement` in place of
-`model`, `latency_s`, `parallel`; the SDK takes `models={name: {latency_s, parallel}}`.
+`POST /pool/workloads` takes `models: [{model, latency_s, parallel, max_run_s}, …]` and `placement` in
+place of `model`, `latency_s`, `parallel`, `max_run_s`; the SDK takes `models={name: {latency_s,
+parallel, max_run_s}}`. `max_run_s` is optional for each model; on the command line `--max-run` is
+given once for each `--model`, in the same order, or not at all — `unlimited` for a model with none.
+
+- **Each model's run limit** (§1, D314) is its own: a model of the workload with none runs on while
+  another is stopped at its own. The plan says it with each model ("a run ended past 120s"), and
+  `workload show` carries it in each model's `targets`.
 
 - **Groups.** A workload's hosts are divided into groups: a set of models every one of its hosts
   holds. *Together* is one group of every model; *apart* is one group per model. A host's group is

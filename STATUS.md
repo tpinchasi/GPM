@@ -70,6 +70,17 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **D314 built, committed locally on `feat/run-limit-per-model`, not pushed** (gpm-server 0.114.0,
+  gpm-agent 0.67.0, gpm-client 0.20.0): `X-GPM-Deadline` bounds the wait and nothing more, as it
+  always did — the contract's §5 rule 5 and the header's row corrected to say so — and each model of
+  a workload may carry `max_run_s` (the shared workload's in `pool.max_run_s`), past which the router
+  ends the engine's request as Stop does and answers `504 run_limit_exceeded`, or cuts a stream
+  begun. A clip under the shared workload keeps `videos.max_run_s` and its task's 24 h unless
+  `pool.max_run_s` raises, lifts or lowers its model's; the `pytorch` engine takes the pool's
+  `X-GPM-Run-Limit-S`. Next: the full suite, a PR on the owner's word, then a live check on the
+  owner's pool — a picture with a short `pool.max_run_s` stopped mid-drawing (GPU idle, `504`, the
+  log's `run_limit_exceeded`), and a chat stream cut at its limit read by the OpenAI SDK (an
+  unverified assumption: that it reads the cut as an error).
 - **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
   0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
   facts (decisions).
@@ -96,8 +107,9 @@ balance is counted down from (a typed balance can be older than the retention).
   (an owner decision below: a model only a rented machine serves) and `mac-pytorch` taken out of
   service for its length, since the Mac holds the same build and would take the job. Config kept as
   `~/gpm-pool/pool.yaml.vace-48gb-1208`.
-- **The owner's answers to the open decisions found by today's live checks** (below): a deadline that
-  passes while the engine works, and a clip model only a rented machine serves.
+- **The owner's answer to the open decision found by today's live checks** (below): a clip model only
+  a rented machine serves. The other — a deadline that passes while the engine works — is answered
+  and built as D314 (the first entry above).
 - **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
   (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
   `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
@@ -582,19 +594,6 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **A deadline that passes while the engine works** (found live 2026-12-08). The router reads
-  `X-GPM-Deadline` three times: a request whose deadline has passed when it arrives is refused, one
-  whose deadline passes while it waits in the queue is dropped, and one that failed is not sent to
-  another host past it. Nothing ends a request already running: a FLUX 3 picture sent with a deadline
-  120 s ahead drew on to 148 s and was answered `200`. Nor does anything estimate whether a request
-  could answer in time, though the contract's §5 rule 5 says the router "does not start one that
-  cannot produce a first byte in time", and the header's row calls the answer "useless" after it. A
-  clip's `deadline_s` is the pool's `videos.max_run_s` or its task's own, never the app's header.
-  Options: (1) keep the behaviour and correct rule 5 and the header's row to say it; (2) the router
-  also ends the request to the engine when the deadline passes before the app has its first byte,
-  answering `504 deadline_exceeded` — the path a caller that goes already takes (D312), so the engine
-  stops within a step; a stream already begun runs on; rule 5's "cannot produce a first byte in time"
-  is corrected either way. Recommended: (2).
 - **A model of the set that only a rented machine serves** (found live 2026-12-08, with a clip
   model). With static renting, the shared lease rents only when the whole pool is short of workers
   (its plan: "1 wanted, 10 already available"), never because one model has no ready machine: a
@@ -743,8 +742,8 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   caller dropped 60 s in, the GPU idle 2 s later, the engine's `Cancelled: the caller went`, the router's record
   `cancelled`. Not yet run: the engine's own deadline stopping a picture (`deadline_s` on `/v1/predict`,
   answered `504 deadline`). A picture's `X-GPM-Deadline` passing mid-drawing was tried live the same
-  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` (Open
-  owner decisions).
+  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` — as D314
+  now says it should: the header bounds the wait, and a run's limit is its model's `max_run_s`.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -932,6 +931,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-08 | **D314: a run's limit is its workload's, model by model; `X-GPM-Deadline` bounds the wait** (the owner's answer to the open decision; branch `feat/run-limit-per-model`, local, not pushed; gpm-server 0.114.0, gpm-agent 0.67.0, gpm-client 0.20.0). `max_run_s` per model on the control API, a program's request, the SDK, `--max-run` and the console's row; the shared workload's in `pool.max_run_s`. The router bounds the waits it already makes and each stream read by the limit; past it, the engine's request is ended (D312's path), `504 run_limit_exceeded` or a stream cut, not run again, logged `failed`. Clips keep their defaults unless `pool.max_run_s` sets their model's, said to the engine in `X-GPM-Run-Limit-S`. The contract's deadline rule and header row corrected, no version change. Tests against the fakes: `tests/test_run_limit_per_model.py` (41), engine and console tests beside the existing ones. Not run live. |
 | 2026-12-08 | **Live checks of the day's merges (D309, D311–D313), on the owner's pool and on RunPod** (main 5dabe4d deployed at 14:09). Stop, on the Mac: FLUX 3, VoxCPM2 and Gemma 4 E4B each dropped mid-way, GPU idle 2 s later; a Wan 2.2 5B clip deleted, stopped at its step's end (26 s). On a RunPod L4 ($0.12): SDXL installed and served on the disk D313 sizes (container 25 GB, volume 77 GB), and a dropped picture stopped within about a step on CUDA. On a RunPod MI300X ($0.15): Ollama's `-rocm` image served Gemma 4 E4B wholly on the card. Found: `X-GPM-Deadline` does not stop work already running (as the contract says, but not as its header reads), and a clip model only a rented machine serves gets no machine from the shared lease unless the lease over-asks — both owner decisions. VACE on a 48 GB card not run: no such card on a CUDA 13 host stayed free on RunPod. RunPod's stock of a type came and went within minutes all day (MI300X, A40). Each check's config restored to the owner's afterwards. Four of the unverified assumptions moved to Verified facts. |
 | 2026-12-08 | **Fix: rented disk sized per volume, and the same preparation failure twice stops the renting** (D313; branch `fix/rented-disk-and-repeated-failures`, local, not pushed; versions "next minor"). The pool counted the agent's 13 GB PyTorch environment but not the 10 GB it keeps free, so RunPod's 20 GB container disk was too small and D304 released machine after machine. The disk is now placed on the volume each part lands on, from the agent package's own install need and floor; `InstanceSpec.install_disk_gb` is `outside_models_gb`; a stop after two like failures per workload group or profile, said once, lifted by the operator's act. A test per fix, each failing without it; related files green; the full suite not run. |
 | 2026-12-08 | **Fix: every runner the agent writes stops within its step, token, patch or batch when its caller goes; the router on the machine passes the caller's going to its engine** (D312, amends D310 (5), D268 (3), D179, D96; gpm-agent next minor; branch `fix/every-runner-stops`, local, not pushed). One rule for every stage of a picture's or clip's call (step callback, older callback, scheduler step, denoiser hook; a prior by its own callback or its `prior_scheduler`); speech once a patch; ONNX batches left or ended by `RunOptions.terminate`; the router's wait raced against the caller. External engines read from source and unchanged (Ollama v0.40.21, llama.cpp b12973, vLLM v0.34.0, whisper.cpp v1.9.6). Tests fail on the old code and pass; one independent review, its findings fixed (the wrapped scheduler `step` now shows its own signature, so the library still hands it the generator — a D310 regression for noise-drawing schedulers; `poll` for a caller's connection). Live check pending. |

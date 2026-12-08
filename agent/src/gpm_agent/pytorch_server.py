@@ -62,8 +62,9 @@ memory, or on a card the memory PyTorch has reserved, its cache included, before
 emptied), raises the build's figure where it is
 more, and the cache is emptied so the memory goes back to the machine.
 
-One worker per build. A request runs to a deadline — the server's, or its task's own (a clip's),
-never past what the request says (D262) — and is cancelled between steps when its caller goes.
+One worker per build. A request runs to a deadline — the server's, or its task's own (a clip's), or
+the pool's own run limit where its router says one (`X-GPM-Run-Limit-S`, D314), never past what the
+request says (D262) — and is cancelled between steps when its caller goes.
 
 **A clip** (`text-to-video`, D262–D264) is a run of minutes or hours: its steps are streamed as
 they come, its memory is counted by its pixels and frames — the frames handed back counted beside
@@ -149,8 +150,15 @@ REFERENCE_GRID = 16
 #: How long one request may run, waiting for its build's worker and its load included — where its
 #: task names no deadline of its own (D262).
 DEADLINE_S = 600.0
-#: The longest deadline a task may name; a plan saying more is the build's failure.
+#: The longest deadline a task may name; a plan saying more is the build's failure. Also the
+#: longest a request may run here at all, whatever the pool says (D314).
 MOST_DEADLINE_S = 7 * 86400.0
+#: Where the pool's router says how long a request may run, as its own word (D314): seconds, or
+#: `none` for the longest a request may run here (`MOST_DEADLINE_S`). It takes the place of the
+#: task's or the server's own deadline, longer as well as shorter; the request's `deadline_s` still
+#: only shortens it. Only the pool sets it — its router drops an application's `X-GPM-*` headers
+#: before a request reaches an engine — so no app lengthens its own run.
+RUN_LIMIT_HEADER = "X-GPM-Run-Limit-S"
 #: How often a streamed answer says it is still there when it has nothing else to say (D262): well
 #: within the time the pool waits for a line before it takes the machine for lost.
 KEEPALIVE_S = 15.0
@@ -318,6 +326,24 @@ class BuildBusy(Exception):
 
 class DeadlinePassed(Cancelled):
     """The request's deadline passed (D262): said as such, so a job is not run again for it."""
+
+
+def run_limit_of(said: Optional[str]) -> Optional[float]:
+    """The pool's run limit for a request, from `RUN_LIMIT_HEADER` (D314): seconds, `none` for the
+    longest a request may run here, or None where the pool said nothing."""
+    if said is None:
+        return None
+    words = said.strip().lower()
+    if words == "none":
+        return MOST_DEADLINE_S
+    try:
+        value = float(words)
+    except ValueError:
+        value = float("nan")
+    if not 0 < value <= MOST_DEADLINE_S:  # a NaN is neither
+        raise BadInput(f"`{RUN_LIMIT_HEADER}` is a number of seconds above 0, at most {MOST_DEADLINE_S:.0f}, "
+                       "or none")
+    return value
 
 
 def harden_environment(environ: Any = None) -> None:
@@ -4191,10 +4217,11 @@ class Server:
 
     # --- requests ---
 
-    def _deadline_s(self, build: Build, asked: Any) -> float:
-        """How long a request may run (D262): its task's own deadline (a clip's), else the server's —
-        never past what the request says, which may only shorten it."""
-        limit = float(build.entry.get("deadline_s") or self.deadline_s)
+    def _deadline_s(self, build: Build, asked: Any, run_limit: Optional[float] = None) -> float:
+        """How long a request may run (D262): the pool's run limit where its router says one
+        (`run_limit`, D314), else its task's own deadline (a clip's), else the server's — never past
+        what the request says, which may only shorten it."""
+        limit = float(run_limit) if run_limit is not None else float(build.entry.get("deadline_s") or self.deadline_s)
         if asked is None:
             return limit
         if isinstance(asked, bool) or not isinstance(asked, (int, float)) or not asked > 0 or asked != asked:
@@ -4203,12 +4230,13 @@ class Server:
 
     def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
                 progress: Optional[Callable[[int, Optional[int]], None]] = None,
-                deadline_s: Any = None, speech: bool = False) -> dict[str, Any]:
+                deadline_s: Any = None, speech: bool = False, run_limit: Optional[float] = None) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
         words from the component of it that gives one (D243). `progress(done, total)` is told each
-        step a clip's run takes (D262); `deadline_s` shortens its deadline. `speech` is a request on
-        the speech path, which a speech build answers alone: `/v1/predict` is refused for it, so no
-        app names its voice sample (D268)."""
+        step a clip's run takes (D262); `deadline_s` shortens its deadline, and `run_limit` — the
+        pool's own word (D314) — takes its place. `speech` is a request on the speech path, which a
+        speech build answers alone: `/v1/predict` is refused for it, so no app names its voice
+        sample (D268)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -4223,7 +4251,7 @@ class Server:
                                "for it (D268)")
             if speech and (not speaks or ask is not None):
                 raise BadInput("this build speaks nothing: ask it on /v1/predict")
-            deadline = self.clock() + self._deadline_s(build, deadline_s)
+            deadline = self.clock() + self._deadline_s(build, deadline_s, run_limit)
             answering = ask == ANSWER
             if answering and not build.entry.get("answers"):
                 # Said before the build is loaded: a refusal of the request itself (D243).
@@ -4296,7 +4324,8 @@ class Server:
                 build.busy -= 1
                 self._drop_retired()
 
-    def read_as(self, tag: Any, inputs: Any, gone: Callable[[], bool], deadline_s: Any = None) -> dict[str, Any]:
+    def read_as(self, tag: Any, inputs: Any, gone: Callable[[], bool], deadline_s: Any = None,
+                run_limit: Optional[float] = None) -> dict[str, Any]:
         """How a speech build would read `inputs` aloud (D280): the text it would hand its model —
         for Hebrew, the Latin letters from its Hebrew step, with no stress mark (D291) — and whether that
         step read it, decided by `read_aloud` as speech is. Its speech model is never run: no audio,
@@ -4329,7 +4358,7 @@ class Server:
                        else build.fault if build.fault is not None else self.why_not)
                 if why:
                     raise ModelFault(why)
-            deadline = self.clock() + self._deadline_s(build, deadline_s)
+            deadline = self.clock() + self._deadline_s(build, deadline_s, run_limit)
             checked = checked_inputs(inputs, build.entry.get("speech") or {}, speaking=True)
             text = speech_text(checked, build.entry.get("voices") or {})
             point: Optional[Callable[[str], str]] = None
@@ -4794,15 +4823,17 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     return
                 self._streamed(body)
                 return
+            said_limit = self.headers.get(RUN_LIMIT_HEADER)
             if read_as:
                 status, answer, ran_and_failed = _outcome(
                     body["model"], lambda: server.read_as(body["model"], body.get("inputs"), self.gone,
-                                                          deadline_s=body.get("deadline_s")))
+                                                          deadline_s=body.get("deadline_s"),
+                                                          run_limit=run_limit_of(said_limit)))
             else:
                 status, answer, ran_and_failed = _outcome(
                     body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone,
                                                           body.get("ask"), deadline_s=body.get("deadline_s"),
-                                                          speech=speech))
+                                                          speech=speech, run_limit=run_limit_of(said_limit)))
             self._send(status, answer)
             del answer
             if ran_and_failed:
@@ -4815,11 +4846,13 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             is answered as without `progress`."""
             stream = _Stream(self)
             stream.begin()
+            said_limit = self.headers.get(RUN_LIMIT_HEADER)
             try:
                 status, answer, ran_and_failed = _outcome(
                     body["model"], lambda: server.predict(body["model"], body.get("inputs"), stream.gone,
                                                           body.get("ask"), progress=stream.step,
-                                                          deadline_s=body.get("deadline_s")))
+                                                          deadline_s=body.get("deadline_s"),
+                                                          run_limit=run_limit_of(said_limit)))
             finally:
                 stream.stop()
             stream.finish(status, answer)

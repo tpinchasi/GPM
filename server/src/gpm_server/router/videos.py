@@ -32,7 +32,7 @@ import anyio
 import httpx
 from fastapi.responses import JSONResponse, Response
 
-from .. import clip_store, pytorch_builds, sealing, video_jobs
+from .. import clip_store, pytorch_builds, run_limits, sealing, video_jobs
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
@@ -68,6 +68,10 @@ _SMALL_LINE_BYTES = 64 * 1024
 _ROOM_TYPES = frozenset({"does_not_fit", "not_loaded"})
 #: How much longer than the deadline it sends the runner waits on an engine (D262).
 RUN_MARGIN_S = 60.0
+#: Where the router says a run's limit to the engine as the pool's own word (D314): in place of its
+#: task's own deadline, longer or shorter — seconds, or `none` for the engine's longest. Only the
+#: pool sets it: an app's own `X-GPM-*` headers never reach an engine.
+RUN_LIMIT_HEADER = "x-gpm-run-limit-s"
 #: The most jobs a list answers with: a key never has more than its limits allow.
 LIST_LIMIT = 100
 #: The most clips opened at once by one router: each is held whole in memory while it is opened.
@@ -90,15 +94,19 @@ def store_for(state: Any) -> clip_store.ClipStore:
     return clip_store.of(state.config, state.db.path)
 
 
-def run_seconds(variant: Any, settings: Any) -> float:
-    """The longest one run of a job may take (D262): `videos.max_run_s`, or the deadline the
-    build's task names on its engine (`pytorch_tasks.json`) where that is shorter — the one the
-    engine itself stops at. Sent to the engine, which stops at the shorter of its own and this."""
+def run_seconds(variant: Any, settings: Any, own: Optional[run_limits.Setting] = None) -> Optional[float]:
+    """The longest one run of a job may take, or None for no limit. `own` is its model's limit as
+    the shared workload sets it in the pool's file (`pool.max_run_s`, D314): seconds or `unlimited`,
+    which take the place of both defaults — raised or lifted as well as lowered. Unset, the defaults
+    (D262): `videos.max_run_s`, or the deadline the build's task names on its engine
+    (`pytorch_tasks.json`) where that is shorter — the one the engine itself stops at."""
+    if own is not None:
+        return run_limits.seconds(own)
     run_s = float(settings.max_run_s)
     if getattr(variant, "engine", None) == PYTORCH_ENGINE:
-        own = pytorch_builds.tasks().get(getattr(variant, "task", None) or "", {}).get("deadline_s")
-        if isinstance(own, (int, float)) and not isinstance(own, bool) and own > 0:
-            run_s = min(run_s, float(own))
+        task = pytorch_builds.tasks().get(getattr(variant, "task", None) or "", {}).get("deadline_s")
+        if isinstance(task, (int, float)) and not isinstance(task, bool) and task > 0:
+            run_s = min(run_s, float(task))
     return run_s
 
 
@@ -408,7 +416,7 @@ class VideoRunner:
                 return
             try:
                 try:
-                    clip, media_type = await self._ask(assignment, job_id, inputs)
+                    clip, media_type = await self._ask(assignment, job_id, inputs, row["model"])
                 finally:
                     # Its engine has answered, one way or another: what is left is not cancelled.
                     self.settling.add(job_id)
@@ -447,20 +455,31 @@ class VideoRunner:
                         runtime_class=assignment.variant.runtime_class, kind=VIDEO, app=row["app"],
                         latency_ms=(time.monotonic() - started) * 1000, request_bytes=len(sent)))
 
-    async def _ask(self, assignment: Assignment, job_id: str, inputs: dict[str, Any]) -> tuple[bytes, str]:
+    async def _ask(self, assignment: Assignment, job_id: str, inputs: dict[str, Any],
+                   model: str) -> tuple[bytes, str]:
         """One run of the job on its engine: the build's predict, asked for its steps as they come.
         The clip and its media type; `_Lost` where the host was lost, `_Failed` where the job fails."""
         settings = self.settings
         tag = assignment.variant.tag
-        run_s = run_seconds(assignment.variant, settings)
-        body = await asyncio.to_thread(lambda: json.dumps({"model": tag, "inputs": inputs, "progress": True,
-                                                           "deadline_s": run_s}).encode())
+        # Its model's own limit where the pool's file sets one for the shared workload, whose jobs
+        # these are (D314); else the defaults, as before.
+        own = self.state.shared_run_limit(model)
+        run_s = run_seconds(assignment.variant, settings, own)
+        asked: dict[str, Any] = {"model": tag, "inputs": inputs, "progress": True}
+        if run_s is not None:
+            asked["deadline_s"] = run_s
+        body = await asyncio.to_thread(lambda: json.dumps(asked).encode())
         connect = self.state.config.pool.upstream_connect_timeout_s
+        headers = {"content-type": "application/json", "accept": f"{NDJSON}, application/json",
+                   # The build chosen, for the machine's router in front of several engines (D144).
+                   "x-gpm-model": tag}
+        if own is not None:
+            # The limit the shared workload set, said as the pool's own word: it takes the place of the
+            # task's deadline on the engine, past it too. An engine before gpm-agent 0.67.0 does not
+            # read it and still stops at its task's own, or at `deadline_s` where shorter.
+            headers[RUN_LIMIT_HEADER] = "none" if run_s is None else f"{run_s:g}"
         request = assignment.host.client.build_request(
-            "POST", PREDICT_PATH, content=body,
-            headers={"content-type": "application/json", "accept": f"{NDJSON}, application/json",
-                     # The build chosen, for the machine's router in front of several engines (D144).
-                     "x-gpm-model": tag},
+            "POST", PREDICT_PATH, content=body, headers=headers,
             timeout=httpx.Timeout(connect=connect, read=settings.event_timeout_s, write=settings.event_timeout_s,
                                   pool=connect))
         most = int(settings.max_clip_mb * 1_000_000)
@@ -468,16 +487,21 @@ class VideoRunner:
         most_line = most * 4 // 3 + 64 * 1024
         try:
             # A minute past what the engine was sent: its own deadline, said as an error line, comes
-            # first, and a clip finished at the last step is not cut off on its way.
-            async with asyncio.timeout(run_s + RUN_MARGIN_S):
+            # first, and a clip finished at the last step is not cut off on its way. No limit, no
+            # timer: the engine's own longest, or the job's removal, ends it.
+            async with asyncio.timeout(None if run_s is None else run_s + RUN_MARGIN_S):
                 upstream = await assignment.host.client.send(request, stream=True)
                 try:
                     return await self._read(upstream, job_id, most, most_line)
                 finally:
                     await upstream.aclose()
         except TimeoutError as exc:
-            raise _Failed("deadline", f"the clip was not made within {run_s:g} s (videos.max_run_s, or its task's own "
-                                      "deadline); it was not run again") from exc
+            if run_s is None:
+                raise  # not the run's limit: there is none
+            whose = ("its model's max_run_s in the pool's file" if own is not None
+                     else "videos.max_run_s, or its task's own deadline")
+            raise _Failed("deadline", f"the clip was not made within {run_s:g} s ({whose}); it was not run "
+                                      "again") from exc
         except httpx.ReadTimeout as exc:
             raise _Lost(f"the engine said nothing for {settings.event_timeout_s:g} s") from exc
         except httpx.HTTPError as exc:

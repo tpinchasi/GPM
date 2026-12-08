@@ -215,3 +215,26 @@ def test_a_workload_of_two_models_is_planned_and_created_from_the_console(pool):
         shot(page, "09-two-models-key")
     made = pool.supervisor.workloads.get("pair")
     assert set(made.models) == {BIG, SOLO}
+
+
+@pytest.mark.timeout(120)
+def test_a_models_longest_run_is_given_in_its_row_and_shown_in_the_plan(pool):  # noqa: F811
+    """D314: typed in the model's row, sent with its target, said back by the plan."""
+    with open_page(f"{pool.control_url}/ui/#workloads") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.js(HELPERS)
+        page.until("__text().includes('New workload')", within=30, what="the workloads screen")
+        page.js("__set('Name', 'research')")
+        page.js("__set('Model', 'big')")
+        page.js("__set('Answers at once', '2')")
+        page.js("__set('Hours', '2')")
+        assert page.js("__field('Longest run (s)').placeholder") == "no limit"
+        assert "longest run" not in page.js("__text()")
+        page.js("__set('Longest run (s)', '120')")
+        page.js("__click('Plan')")
+        page.until("__text().includes('starts on')", within=30, what="the plan")
+        assert "longest run120 s — past it the run is stopped and answered 504 run_limit_exceeded" in page.js("__text()")
+        code = page.js("servingCode().textContent")
+        assert "max_run_s=120," in code and "--max-run 120" in code, code

@@ -17,7 +17,9 @@ class PoolRequestError(PoolError):
 
     Raised for every 4xx other than 401 — `404 model_not_in_pool`, `400 kind_not_served`,
     `413 request_too_large` — and for a 504: `generation_timeout`, when the engine did not
-    answer within the pool's read time, and `deadline_exceeded`.
+    answer within the pool's read time; `deadline_exceeded`, when the request's deadline had
+    passed when it arrived or passed while it waited for a worker; and `run_limit_exceeded`, when the model ran past the longest
+    one run of it may take, as its workload sets it, and the pool stopped it (D314).
 
     Also raised, with status 504 and reason `read_timeout`, when the SDK's own read timeout runs
     out after the whole request was sent. That is the client's clock, not an answer from the

@@ -776,6 +776,22 @@ def test_a_clip_runs_to_its_tasks_deadline_never_past_what_the_request_says():
             made._deadline_s(clip, bad)
 
 
+def test_the_pools_run_limit_takes_the_place_of_the_tasks_deadline_and_the_request_still_shortens_it():
+    """D314: a workload may raise or lift a clip's limit; only the pool says so, in its own header."""
+    made, _ = server(deadline_s=600.0)
+    made.apply_plan(plan(clip=clip_entry("clip"), pic=picture_entry("pic")))
+    clip, pic = made.builds["clip"], made.builds["pic"]
+    assert made._deadline_s(clip, None, 2 * 86400.0) == 2 * 86400, "past its task's 24 h"
+    assert made._deadline_s(clip, 3600, 2 * 86400.0) == 3600, "the request's, where shorter"
+    assert made._deadline_s(pic, None, 30.0) == 30, "shorter than the server's too"
+    assert pytorch_server.run_limit_of(None) is None
+    assert pytorch_server.run_limit_of("172800") == 172800.0
+    assert pytorch_server.run_limit_of(" None ") == pytorch_server.MOST_DEADLINE_S, "no limit: the longest here"
+    for bad in ("0", "-1", "soon", "nan", "inf", str(8 * 86400), ""):
+        with pytest.raises(BadInput, match="X-GPM-Run-Limit-S"):
+            pytorch_server.run_limit_of(bad)
+
+
 def test_a_clip_past_its_deadline_stops_between_steps_said_as_its_deadline():
     clock = [100.0]
 
@@ -1571,6 +1587,18 @@ def test_a_deadline_passed_mid_stream_is_said_as_a_deadline(http_server):
     _, _, url = http_server
     lines = stream_lines(url, {"model": "slow", "inputs": ask(steps=20), "progress": True, "deadline_s": 0.5})
     assert lines[-1]["error"]["type"] == "deadline" and "deadline" in lines[-1]["error"]["message"]
+
+
+def test_the_pools_run_limit_said_in_its_header_ends_a_clip_at_it(http_server):
+    _, _, url = http_server
+    with httpx.Client(base_url=url, timeout=10) as client, client.stream(
+            "POST", "/v1/predict", json={"model": "slow", "inputs": ask(steps=20), "progress": True},
+            headers={pytorch_server.RUN_LIMIT_HEADER: "0.5"}) as answer:
+        lines = [json.loads(line) for line in answer.iter_lines() if line.strip()]
+    assert lines[-1]["error"]["type"] == "deadline", "the pool's limit, with no deadline_s in the body"
+    refused = httpx.post(f"{url}/v1/predict", json={"model": "clip", "inputs": ask(steps=2), "progress": True},
+                         headers={pytorch_server.RUN_LIMIT_HEADER: "forever"}, timeout=10)
+    assert refused.status_code == 400 and "X-GPM-Run-Limit-S" in refused.json()["error"]["message"]
 
 
 def test_closing_the_connection_mid_stream_cancels_the_clip_between_steps(http_server):
