@@ -7,7 +7,7 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-08
+## Current state — 2026-12-09
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
@@ -28,9 +28,10 @@ as a job #168, the `text-to-video` task #173); Models on this machine (D260, #17
 **S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
 **S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
 **D315 merged** (gpm-server 0.118.0: a request or clip job for a model only a rented machine serves rents a machine for it, `503 machine_starting` meanwhile).
-**D317 merged (#223), not deployed** (gpm-server 0.119.0: a provider the search does not ask — it sells none of the listings searched for — is said not to have been asked, and why).
-**D318 merged after D317, not deployed** (gpm-server 0.120.0: each provider holds back its own share of a lease's cap; a lease says where it stops when opened; reported charges remembered 30 days across a restart; RunPod's charge read fixed; a failed read said once).
-`main` is at **gpm-server 0.118.0, gpm-client 0.20.0, gpm-agent 0.67.0** (after D316 #218, D314 #219 and D315),
+**D317 merged (#223) and deployed** (gpm-server 0.119.0: a provider the search does not ask — it sells none of the listings searched for — is said not to have been asked, and why).
+**D318 merged (#224) and deployed** (gpm-server 0.120.0: each provider holds back its own share of a lease's cap; a lease says where it stops when opened; reported charges remembered 30 days across a restart; RunPod's charge read fixed; a failed read said once).
+**D319 merged (#225) and deployed** (gpm-server 0.121.0: a speech request may carry its voice's sample, kept nowhere, under `pool.voices.inline_samples`; gpm-chat bcc0a9d keeps its users' voices itself and sends them).
+`main` is at **gpm-server 0.121.0, gpm-client 0.20.0, gpm-agent 0.67.0** (after D317 #223, D318 #224 and D319 #225),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
 
@@ -62,8 +63,11 @@ balance is counted down from (a typed balance can be older than the retention).
   Klein, VoxCPM2, Wan 2.2 TI2V-5B and Wan 2.1 VACE 14B in 8 bits on the `pytorch` engine, `on_demand`;
   reserve 2 GB; `videos: { fps: 16, max_run_s: 43200 }` for VACE),
   `anthropic`, `gemini`, `openai` and `ollama-cloud`, the two-engine rented config (no lease open);
-  on main b4f3e59 (gpm-server 0.118.0 / gpm-agent 0.67.0, every agent) since 16:19 on 2026-12-08.
-  `mac-whisper`, `mac-onnx` and `mac-container` are out of service (`disabled`). The agents are
+  on main e5f8784 (gpm-server 0.121.0; every agent 0.67.0, unchanged since b4f3e59) since 10:36 on
+  2026-12-09, `pool.voices.inline_samples: true`. `mac-onnx` and `mac-container` are out of service
+  (`disabled`); `mac-whisper` serves: the owner's file restored at 08:42 said `disabled: true`; by 10:35 it said
+  `disabled: false` — a direct edit of the file, not through `gpm config apply` and not this session's —
+  which the 10:36 restart took up. The agents are
   launchd jobs that start at login; the router and supervisor are started and stopped by the pool's
   own `start.sh` / `stop.sh`.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
@@ -86,20 +90,18 @@ balance is counted down from (a typed balance can be older than the retention).
   demand rents its kind (a workload's by its own kind, no longer the pool's mode); `gpm config
   plan`/`validate` say a warning (`warnings`, shown by the console's Validate and Plan) where no
   enabled provider sells what `rented.mode` searches for — a plan's change line only where the change
-  causes it. Reviewed independently; full suite 5850 passed, 2 skipped. To do:
-  deploy; the live check is the plan warning and the market view
-  (`gpm market` with the mode unset, or the console's interruptible chip alone) on the owner's
-  pool — nothing rents. Left to the owner: whether `rented.mode`'s default should become `cheaper`
+  causes it. Reviewed independently; full suite 5850 passed, 2 skipped. Deployed 2026-12-09 10:36; checked
+  live: the owner's pool (mode unset) shows RunPod `asked: false` with the reason in the market view. Left to the owner: whether `rented.mode`'s default should become `cheaper`
   (below, Open owner decisions).
 
-- **D318 (each provider's own cap margin, the stop line at opening) — merged, not deployed**: once deployed, check live (read-only) that a RunPod host's charges now arrive as `reported` rows (they lag the pod's use) and that opening a lease says each provider's stop.
-- **A voice's sample sent with each speech request, kept nowhere (D319, gpm-server 0.121.0) — merged,
-  not deployed** (the owner, 2026-12-09: a voice an
+- **D318 (each provider's own cap margin, the stop line at opening) — merged (#224), deployed 2026-12-09 10:36**: checked live — a lease opened with $5 and no renting (then closed) said vast $4.50 (10%, its reports remembered from the ledger), runpod $3.75 (not reported in 30 days) and verda $3.75 (reports none). Still to see live: a RunPod host's charges arriving as `reported` rows on a rental (RunPod's records lag the pod's use; they are read only while the pod is still rented, so a pod released before its record appears earns RunPod nothing).
+- **A voice's sample sent with each speech request, kept nowhere (D319, gpm-server 0.121.0) — merged
+  (#225), deployed 2026-12-09 10:36 and checked live** (the owner, 2026-12-09: a voice an
   app's users add "should be kept in the chat itself"). Off unless `pool.voices.inline_samples` is on —
   its own switch, so `enabled` (registering) may stay off and the pool keep no voices; scoped by
-  `shared`/`workloads`; capped per app and UTC day (`max_inline_per_day`, 500). Needs: the deploy,
-  then `inline_samples` turned on in the owner's pool file and gpm-chat (bcc0a9d, which sends its
-  samples) restarted on it. Not run on the owner's pool.
+  `shared`/`workloads`; capped per app and UTC day (`max_inline_per_day`, 500). `inline_samples: true` is on in the owner's pool file
+  (backup `pool.yaml.before-inline-samples-1209`); gpm-chat bcc0a9d (its users' voices kept in its own
+  folder) restarted on it. Live check in Verified facts.
 - **A run's limit per model (D314, #219, gpm-server 0.117.0, gpm-agent 0.67.0, gpm-client 0.20.0) —
   merged, deployed and run live on 2026-12-08**: `X-GPM-Deadline` bounds the wait and nothing more, as it
   always did — the contract's §5 rule 5 and the header's row corrected to say so — and each model of
@@ -144,20 +146,17 @@ balance is counted down from (a typed balance can be older than the retention).
     unverified.
   - **The hub's token from a file the owner names** (D307, #210): in use on the owner's Mac since the
     morning's deploy.
-- **VACE 14B in 8 bits on a 48 GB card (the owner's, $5 cap)** — not run: no 48 GB card on a CUDA 13
-  host was free on RunPod for more than a few minutes at a time on 2026-12-08 (an A40 came and went
-  before the pool's 120 s overflow rule let it rent). Now that D315 is deployed (below) it no
-  longer needs a lease over-asking for workers: a lease that may rent, with `workers: 1` and the $5
-  cap, and the clip job itself asks for the machine, rented at once. `mac-pytorch` must still be taken
-  out of service for its length, since the Mac holds the same build — and while it is in service the
-  model is not one only a rented machine serves, so nothing is rented. Config kept as
-  `~/gpm-pool/pool.yaml.vace-48gb-1208`; its lease is to be set to `workers: 1`. Also the first live
-  run of D315: the job queued, the plan's `acquire_for_model` step, the `rented` event's `for_model`,
-  and the machine parked once unused.
+- **VACE 14B in 8 bits on a 48 GB card (the owner's, $5 cap) — run on 2026-12-09, and D315's first live run**:
+  with `rented.mode: on_demand` in the check's config (without it RunPod was never asked: D317) and
+  `mac-pytorch` out of service, a queued 1 s clip of `wan21-vace-14b` (4 steps, 832x480) made the
+  shared lease (`lease-f062fdbc`, `workers: 1`) rent at once: `rent_refused` for the model at 08:31,
+  a RunPod L40S on demand at $1.107/h at 08:33 ("renting one machine for wan21-vace-14b now"), ready
+  at 08:39 (29.1 GB of weights at 1.3 Gbps), the clip done at 08:39:51 by `wan21-vace-14b-int8` (28.8 s
+  on the machine; the frames show the 4 steps' streaks), released and verified at 08:40, about $0.12.
+  The owner's file was restored after it (`cmp` clean). Config kept as `~/gpm-pool/pool.yaml.vace-48gb-1209`.
 - **D315 — a model only a rented machine serves gets a machine when asked for** (owner's option (2),
-  2026-12-08; #220, gpm-server 0.118.0) — merged and deployed on 2026-12-08, built against the fake
-  provider and engines; not run live: its first live run is the VACE check above (RunPod's Secure Cloud had no NVIDIA
-  card of 44 GB or more at $1.20/h or less free on a CUDA 13 host at 16:15).
+  2026-12-08; #220, gpm-server 0.118.0) — merged and deployed on 2026-12-08; run live on 2026-12-09
+  (the VACE check above).
 - **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
   (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
   `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
@@ -639,6 +638,8 @@ balance is counted down from (a typed balance can be older than the retention).
    - A type-check in CI is deferred; `NOTICE` names the copyright holder without a legal suffix.
    - `tests/test_provisioning.py::test_a_create_sent_twice_is_one_workload` fails now and then in a
      full run (about one run in five on `main`), never alone.
+   - `tests/test_console_try_models.py::test_a_browser_draws_each_answer_as_what_it_is` failed in a
+     parallel full run on two branches on 2026-12-09, never alone and never on CI.
 
 ## Open owner decisions
 
@@ -980,6 +981,8 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-09 | **D317, D318 and D319 merged (#223, #224, #225) and deployed** (gpm-server 0.121.0 at e5f8784; agents unchanged; the pool restarted idle at 10:36). `pool.voices.inline_samples: true` applied to the owner's file; gpm-chat restarted on bcc0a9d. Live, through the pool: speech in a voice the request carried (a sample the speech model made in its own voice, no person's) 200 on mac-pytorch, the pool keeping no voice and counting one request; without consent 400 `consent_required`; gpm-chat added and deleted a voice in its own owner-only folder. A $5 lease with no renting, opened and closed, said vast $4.50, runpod $3.75, verda $3.75; the market view said why RunPod was not asked. Flaky under xdist on two branches, passing alone and on CI: `test_console_try_models::test_a_browser_draws_each_answer_as_what_it_is`. |
+| 2026-12-09 | **VACE 14B in 8 bits on a RunPod L40S, and D315's first live run** (the owner's $5 cap; about $0.12 spent). Yesterday's "no offer" was not stock: the default `rented.mode` never asked RunPod (D317). With `on_demand` in the check's config and `mac-pytorch` out of service, a queued 1 s clip made the shared lease rent an L40S at once ($1.107/h, 08:33), ready in 5.7 min, the clip done by `wan21-vace-14b-int8` at 08:39:51, the machine released and verified at 08:40; the owner's file restored (`cmp` clean). The owner then asked why the $5 lease would stop at $3.75 (D318) and why voices added in the chat were kept in GPM (D319). |
 | 2026-12-09 | **D317: a provider the search does not ask is said not to have been asked, and why** (gpm-server 0.119.0; merged as #223). Found live the same morning: with `rented.mode` unset the shared lease never asked RunPod (on demand only) for a day while the market view and the decision log said the market was searched and empty; `on_demand` rented an L40S on the next pass. What a provider sells is read from its capabilities; a search for listings it sells none of does not call it and says why — market view (`asked: false`, `why_not`), `no_offer`, the rental's refusal (so D315's `rent_refused`, `nothing_prepared`), the plan's acquire step, a workload's plan (unnamed); a parked machine is restarted from its own listing where its demand rents its kind; `gpm config plan`/`validate` warn. An independent review found seven things, all fixed: what a search did not ask kept on the fleet (a market view meanwhile overwrote it), one throttle for every demand (two demands said every pass), a restart searching both listings, the warning's "nothing will be rented" (untrue for a workload's own kind) and its change line on every plan of an unchanged file, the market view's filters and errors of providers not asked, a failing provider unnamed beside one not asked, the plural's words. Each fix fails its test when removed; full suite 5850 passed, 2 skipped. Open: `rented.mode`'s default (Open owner decisions) |
 | 2026-12-09 | **Each provider's own cap margin, and the stop line at opening** (D318, gpm-server 0.120.0). The owner asked why a $5 lease stopped at $3.75; read-only checks found the margin pool-wide (Verda's plug-in reports no charges, so every lease held back 25%), RunPod's charge read refused on every pass since it was built (`startTime` sent without `endTime`; 258 estimates, no report in the owner's ledger) and swallowed silently, and reports forgotten at each restart. The owner chose "1 and 4", then "Each provider setting of margin". Built: a margin per connection (`rented.providers.<name>.cap_safety_margin` / `margin_without_reported_charges`, default `rented.spend`'s, bounded to [0, 1)); a lease capped once Σ spend ÷ (1 − margin) per connection reaches its cap (the rule before when the margins agree), each host at its own higher figure; `stops_at` per connection and `stop_line` on opening a lease, the status's open leases, a created workload and the plan; the console's line after opening and each provider's own margin; reported charges remembered 30 days from the ledger; RunPod's window sent with its end, the tests' RunPod API refusing a start alone; `charges_unreadable` said once per connection and words. Supersedes in part D24, amends D32. Tests: the related files 537 passed; the full suite 5857 passed, 2 skipped; ruff clean. Not run live with a lease; RunPod's billing read with an end in the future was checked read-only the same morning (200, the records to date). |
 | 2026-12-09 | **D319: a speech request may carry its voice's sample, kept nowhere** (the owner's choice of three; gpm-server 0.121.0). `voice: {"audio_sample", "consent", "transcript"}` on `/v1/audio/speech`, held to a registration's checks by shared code, spoken by a build here only, never cached, logged or written; `pool.voices.inline_samples` (off; independent of `enabled`, so a pool may keep no voices while apps send theirs — changed at the coordinator's word after the first commit) and `max_inline_per_day` (500, counted per app and UTC day, given back where no host took the request). Supersedes D253 in part; amends D268 and D269. An independent review found the cap spent by `503`s the SDK waits out (now given back), whole-body work on the loop (now off it) and D268 left unmarked; all fixed. Full suite 5837 passed, 2 skipped; nothing live. |
