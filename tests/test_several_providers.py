@@ -52,8 +52,9 @@ def make_fleet(db, providers, enabled=None, **rented):
                    "transport": {"type": "http", "base_url": "http://127.0.0.1:1"}}],
         "limits": {"max_rented_hosts": 6},
         "workloads": {"min_reliability": 0.0, "eviction_prior_per_hour": 0.0},
-        # Each its own provider: a pool has one connection per provider (D133).
-        "rented": {"engine": "ollama",
+        # Each its own provider: a pool has one connection per provider (D133). Bids and spot
+        # alone, named — the default until D320 — unless a test names another mode.
+        "rented": {"engine": "ollama", "mode": "interruptible",
                    "providers": {name: {"type": f"fake-{name}", "enabled": name in enabled} for name in providers},
                    "workers": 4, "offer_policy": {"min_disk_gb": 10, "max_all_in_hourly": 2.0},
                    "bidding": {"premium": 0.02}, "scale": {"scale_up_after_s": 0}, **rented},

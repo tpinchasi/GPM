@@ -565,7 +565,8 @@ changes, its figures aside — not for a machine already on its way, nor with no
    **A provider that sells none of the listings a search is for is not asked, and that is said
    where the empty answer is** (D317). What it sells is read from what it declares — bid and spot
    offers where its capabilities say `interruptible`, on demand always — never from its name; the
-   listings are `rented.mode`'s for what the pool rents by itself, or the search's own kinds (a
+   listings are `rented.mode`'s for what the pool rents by itself (both, under `cheaper`, the
+   default where the file names none — D320), or the search's own kinds (a
    preview's, an operator's `kind`, a workload's `kind`). Which providers a search did not ask,
    and why, travels with its answer, never in a field a search made meanwhile could overwrite.
    The market view's line for it is
@@ -1059,6 +1060,8 @@ rented:
     kind: rented-interruptible
     providers: { <connection name>: { type: <provider plug-in name> } }   # D129
     # each may set its own cap_safety_margin and margin_without_reported_charges (D318)
+    mode: cheaper                              # the default (D320): bid, spot and on-demand offers, the
+                                               # cheapest expected wins; interruptible · on_demand narrow it
     transport: { type: tunnel }
     image: <pinned engine image>               # never a floating tag
     # Until both min_disk_gb and max_all_in_hourly are named, renting is not set up and nothing

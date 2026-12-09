@@ -31,6 +31,7 @@ as a job #168, the `text-to-video` task #173); Models on this machine (D260, #17
 **D317 merged (#223) and deployed** (gpm-server 0.119.0: a provider the search does not ask — it sells none of the listings searched for — is said not to have been asked, and why).
 **D318 merged (#224) and deployed** (gpm-server 0.120.0: each provider holds back its own share of a lease's cap; a lease says where it stops when opened; reported charges remembered 30 days across a restart; RunPod's charge read fixed; a failed read said once).
 **D319 merged (#225) and deployed** (gpm-server 0.121.0: a speech request may carry its voice's sample, kept nowhere, under `pool.voices.inline_samples`; gpm-chat bcc0a9d keeps its users' voices itself and sends them).
+**D320 built on `feat/rented-mode-cheaper-default`, not pushed** (gpm-server 0.122.0: `rented.mode` left unset is `cheaper` — the owner, 2026-12-09 — so a pool whose file names no mode searches bid, spot and on-demand listings and rents the cheapest expected; supersedes in part D52 and D317).
 `main` is at **gpm-server 0.121.0, gpm-client 0.20.0, gpm-agent 0.67.0** (after D317 #223, D318 #224 and D319 #225),
 unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
 part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
@@ -77,6 +78,18 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
+- **D320 — `rented.mode` left unset is `cheaper` (branch `feat/rented-mode-cheaper-default`,
+  committed, not pushed; gpm-server 0.122.0)** — the owner, 2026-12-09: "cheaper is good default",
+  answering the open decision D317 left. A file that names no mode searches bid, spot and on-demand
+  listings for the shared lease, recovery, a model asked for (D315) and a host prepared without a
+  kind, and rents the offer expected to cost least; a file naming `interruptible` or `on_demand`
+  keeps it, and no file is rewritten. Every cap, lease and ceiling still applies. Tests about bids
+  now name `mode: interruptible`; new tests show an unset mode asks a provider selling on demand
+  alone and rents there, rents whichever listing is cheaper, still refuses a fixed price above the
+  ceiling, and is not warned. Next: a pull request on the owner's word; once deployed, the owner's
+  pool (mode unset) asks RunPod — its market-view line says `asked: true` — and a lease opened
+  there may rent on demand.
+
 - **D317 — a provider the search does not ask is said not to have been asked, and why (branch
   merged as #223; gpm-server 0.119.0)** — found live on 2026-12-09:
   with `rented.mode` unset (`interruptible`) the shared lease's searches never asked RunPod, which
@@ -91,8 +104,7 @@ balance is counted down from (a typed balance can be older than the retention).
   plan`/`validate` say a warning (`warnings`, shown by the console's Validate and Plan) where no
   enabled provider sells what `rented.mode` searches for — a plan's change line only where the change
   causes it. Reviewed independently; full suite 5850 passed, 2 skipped. Deployed 2026-12-09 10:36; checked
-  live: the owner's pool (mode unset) shows RunPod `asked: false` with the reason in the market view. Left to the owner: whether `rented.mode`'s default should become `cheaper`
-  (below, Open owner decisions).
+  live: the owner's pool (mode unset) shows RunPod `asked: false` with the reason in the market view. The owner chose `cheaper` as `rented.mode`'s default: D320, below.
 
 - **D318 (each provider's own cap margin, the stop line at opening) — merged (#224), deployed 2026-12-09 10:36**: checked live — a lease opened with $5 and no renting (then closed) said vast $4.50 (10%, its reports remembered from the ledger), runpod $3.75 (not reported in 30 days) and verda $3.75 (reports none). Still to see live: a RunPod host's charges arriving as `reported` rows on a rental (RunPod's records lag the pod's use; they are read only while the pod is still rented, so a pod released before its record appears earns RunPod nothing).
 - **A voice's sample sent with each speech request, kept nowhere (D319, gpm-server 0.121.0) — merged
@@ -643,13 +655,6 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Open owner decisions
 
-- **`rented.mode`'s default** (asked 2026-12-09, with D317). Unset, it is `interruptible`: the
-  shared lease and a model asked for search bid and spot offers alone, so a pool whose providers
-  sell on demand only (RunPod today) rents nothing by itself — D317 now says so in the market view,
-  the decision log and the plan, and warns of the file. Options: (1) keep `interruptible` (no pool
-  that loaded before rents differently; the warning tells the operator to set it); (2) make it
-  `cheaper` (both listings, ranking decides: every pool with the mode unset would start renting on
-  demand where it bid, at a fixed price that can be higher).
 - **A whole answer that takes longer than `pool.upstream_read_timeout_s`** (found 2026-12-08). A
   picture is answered whole, so its engine sends nothing until it is done, and the router cuts it at
   the longest an engine may stay silent (`upstream_read_timeout_s`, 300 s by default) with `504
@@ -981,6 +986,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-09 | **D320: `rented.mode` left unset is `cheaper`** (the owner: "cheaper is good default"; gpm-server 0.122.0; branch `feat/rented-mode-cheaper-default`, committed, not pushed). Supersedes in part D52 (the default was `interruptible`) and D317's rejection of this change; the open owner decision is closed. The default moved in the configuration model and the console's fallback, which marks `cheaper` as the default; every other path already read the mode in force. D320 and the CHANGELOG say who is affected: a pool whose file names no mode now also searches on-demand listings and may rent on demand where that is cheaper all-in, or a bid where that is, within every cap; a provider selling both is asked for both (up to twice the quota rows). Tests about bids name `mode: interruptible`; five new tests for the default. Reviewed independently (its findings fixed: a host prepared without a kind named as affected, the quota cost, a stale comment, the ceiling test made to reach the pool's own refusal). |
 | 2026-12-09 | **D317, D318 and D319 merged (#223, #224, #225) and deployed** (gpm-server 0.121.0 at e5f8784; agents unchanged; the pool restarted idle at 10:36). `pool.voices.inline_samples: true` applied to the owner's file; gpm-chat restarted on bcc0a9d. Live, through the pool: speech in a voice the request carried (a sample the speech model made in its own voice, no person's) 200 on mac-pytorch, the pool keeping no voice and counting one request; without consent 400 `consent_required`; gpm-chat added and deleted a voice in its own owner-only folder. A $5 lease with no renting, opened and closed, said vast $4.50, runpod $3.75, verda $3.75; the market view said why RunPod was not asked. Flaky under xdist on two branches, passing alone and on CI: `test_console_try_models::test_a_browser_draws_each_answer_as_what_it_is`. |
 | 2026-12-09 | **VACE 14B in 8 bits on a RunPod L40S, and D315's first live run** (the owner's $5 cap; about $0.12 spent). Yesterday's "no offer" was not stock: the default `rented.mode` never asked RunPod (D317). With `on_demand` in the check's config and `mac-pytorch` out of service, a queued 1 s clip made the shared lease rent an L40S at once ($1.107/h, 08:33), ready in 5.7 min, the clip done by `wan21-vace-14b-int8` at 08:39:51, the machine released and verified at 08:40; the owner's file restored (`cmp` clean). The owner then asked why the $5 lease would stop at $3.75 (D318) and why voices added in the chat were kept in GPM (D319). |
 | 2026-12-09 | **D317: a provider the search does not ask is said not to have been asked, and why** (gpm-server 0.119.0; merged as #223). Found live the same morning: with `rented.mode` unset the shared lease never asked RunPod (on demand only) for a day while the market view and the decision log said the market was searched and empty; `on_demand` rented an L40S on the next pass. What a provider sells is read from its capabilities; a search for listings it sells none of does not call it and says why — market view (`asked: false`, `why_not`), `no_offer`, the rental's refusal (so D315's `rent_refused`, `nothing_prepared`), the plan's acquire step, a workload's plan (unnamed); a parked machine is restarted from its own listing where its demand rents its kind; `gpm config plan`/`validate` warn. An independent review found seven things, all fixed: what a search did not ask kept on the fleet (a market view meanwhile overwrote it), one throttle for every demand (two demands said every pass), a restart searching both listings, the warning's "nothing will be rented" (untrue for a workload's own kind) and its change line on every plan of an unchanged file, the market view's filters and errors of providers not asked, a failing provider unnamed beside one not asked, the plural's words. Each fix fails its test when removed; full suite 5850 passed, 2 skipped. Open: `rented.mode`'s default (Open owner decisions) |

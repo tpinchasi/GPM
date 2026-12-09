@@ -260,10 +260,14 @@ def test_a_provider_the_search_does_not_ask_is_said_and_the_file_is_warned(tmp_p
     from gpm_server.providers import default_offer
 
     config_path = tmp_path / "pool.yaml"
-    config_path.write_text(POOL_YAML + f"\nrequest_log: {tmp_path / 'gpm.sqlite3'}\n")
+    # A file that names `interruptible`: the default, `cheaper`, would ask the provider (D320).
+    bids_alone = POOL_YAML.replace("rented:\n", "rented:\n  mode: interruptible\n", 1)
+    assert bids_alone != POOL_YAML
+    config_path.write_text(bids_alone + f"\nrequest_log: {tmp_path / 'gpm.sqlite3'}\n")
     loop = BackgroundLoop()
     database = Database(tmp_path / "gpm.sqlite3")
     supervisor = Supervisor(load_config(config_path), database, config_path=str(config_path))
+    assert supervisor.config.rented.mode == "interruptible"
     provider = supervisor.fleet.provider
     provider.capabilities = dataclasses.replace(provider.capabilities, interruptible=False)
     provider.offers = [default_offer("od", "m-od", interruptible=False, all_in_hourly=0.40)]

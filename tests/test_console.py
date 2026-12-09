@@ -1181,23 +1181,24 @@ def test_the_extend_dialog_asks_for_the_worker_ceiling():
 
 
 async def test_how_the_pool_rents_is_set_where_renting_is_watched(console):
-    """Found live (D80): a pool on the default `interruptible` never asks the on-demand
+    """Found live (D80): a pool on `interruptible`, the default then, never asks the on-demand
     listing, so an operator watching a fixed-price host in the market could not learn why it
     was never rented — it was not rejected, it was never seen. The only way to change it was
-    the raw configuration file."""
+    the raw configuration file. Since D320 a file that names no mode is on `cheaper`; the
+    operator changes it here all the same."""
     supervisor, url, _, loop = console
     was = supervisor.config.rented.mode
-    assert was != "cheaper", "this pool already rents both ways; the test proves nothing"
+    assert was == "cheaper", "the file names no mode: the default (D320)"
 
     with client(url) as http:
         before = http.get("/pool/market/preview?hours=1&search=true").json()
-        answer = http.patch("/pool/config/rented", json={"mode": "cheaper"})
+        answer = http.patch("/pool/config/rented", json={"mode": "interruptible"})
         after = http.get("/pool/market/preview?hours=1&search=true").json()
 
     assert before["saved"]["mode"] == was, "the screen did not show the mode in force"
     assert answer.status_code == 200, answer.text
-    assert supervisor.config.rented.mode == "cheaper"
-    assert after["saved"]["mode"] == "cheaper", "the screen would still show the old mode"
+    assert supervisor.config.rented.mode == "interruptible"
+    assert after["saved"]["mode"] == "interruptible", "the screen would still show the old mode"
 
 
 def test_the_rented_screen_offers_every_way_of_renting():

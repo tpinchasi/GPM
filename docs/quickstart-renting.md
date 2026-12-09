@@ -142,9 +142,10 @@ uv run gpm host prepare --max-spend 1.00 --max-hours 1 --when-ready join
 ```
 
 Preparing is its own small lease with its own cap; it borrows authority from nothing else. It
-bids, brings the instance up, arms the dead-man timer, opens a tunnel, downloads your model set,
-verifies every model is resident **together**, sizes the workers, and then joins, parks or
-destroys as you asked.
+rents the offer expected to cost least — a bid, a spot price or an on-demand one, as `rented.mode`
+allows (`cheaper`, both, unless the file names one: D320; `--kind` narrows it) — brings the
+instance up, arms the dead-man timer, opens a tunnel, downloads your model set, verifies every
+model is resident **together**, sizes the workers, and then joins, parks or destroys as you asked.
 
 Watch it, then end it:
 
