@@ -1,8 +1,13 @@
-"""Voices an app registers once, with consent, to be spoken in (S24, D253 to D255).
+"""Voices an app registers once, with consent, to be spoken in (S24, D253 to D255) — or sends
+with each speech request, kept nowhere (D319).
 
 An app sends a short recording of a person who agreed to it, and says so; the pool keeps it and
-answers with the voice's id, which later speech requests name. A sample is never sent with each
-request: that would make every request a cloning request.
+answers with the voice's id, which later speech requests name. Where the operator turns on
+`pool.voices.inline_samples`, an app that keeps its users' recordings itself may instead send the
+sample with each speech request (`read_inline`): held to the same checks as a registration, spoken,
+and kept nowhere — only how many such requests each app made each UTC day is counted, never what
+they carried. That is off unless turned on, by a switch of its own — registering may be off, and
+the pool keep no voice at all: each such request clones a voice.
 
 **Sealed under the key that registered it, by construction.** The sample — with the transcript
 the app gave — is encrypted (AES-256-GCM) under a key derived (HKDF-SHA256) from the app key the
@@ -26,6 +31,7 @@ file, by its id, is ever read, written or removed there.
 
 from __future__ import annotations
 
+import binascii
 import dataclasses
 import json
 import os
@@ -60,6 +66,10 @@ MAX_NAME = 64
 MAX_TRANSCRIPT = 2000
 #: The form's fields: OpenAI's three, and the sample's transcript, which improves cloning.
 FIELDS = frozenset({"name", "audio_sample", "consent", "transcript"})
+#: How many UTC days of counts of samples sent with speech are kept, today's among them (D319):
+#: only today's counts against its cap; older days are pruned as each request is counted, so the
+#: table stays small.
+INLINE_DAYS_KEPT = 7
 #: What the app's statement is recorded as: it said the speaker agreed. The pool cannot know who
 #: is speaking; it records who said so.
 ATTESTED = "attested"
@@ -103,10 +113,13 @@ class Registration:
 
 @dataclasses.dataclass(frozen=True)
 class OpenedVoice:
-    """A voice as the speech path uses it (stage 4): the sample as registered, and what was read
-    of it. Never logged, and sent nowhere but the engine that speaks in it."""
+    """A voice as the speech path uses it (stage 4): the sample as registered — or as the request
+    carried it (D319) — and what was read of it. Never logged, and sent nowhere but the engine that
+    speaks in it."""
 
-    voice_id: str
+    #: The registered voice's id; None for a sample the request carried, which no id names: it is
+    #: never taken for a registered voice, and nothing is derived from it to be kept.
+    voice_id: Optional[str]
     sample: bytes
     format: str
     seconds: float
@@ -117,6 +130,76 @@ class OpenedVoice:
 
 def _bad(reason: str, detail: str) -> VoiceRefused:
     return VoiceRefused(400, "bad_request", reason, detail)
+
+
+# --- the checks a sample is held to, registered or carried with a request (D253, D319) ---
+
+
+def _consented(said: bool) -> None:
+    """The app's statement that the person speaking agreed: without it, nothing is cloned."""
+    if not said:
+        raise _bad("consent_required", "a voice is cloned only with consent: true — the app's statement that the "
+                                       "person speaking agreed to their voice being used")
+
+
+def _transcript(transcript: Optional[str]) -> Optional[str]:
+    """What the sample says, as the app wrote it: text of at most `MAX_TRANSCRIPT` characters; an
+    empty one is none."""
+    if transcript is None:
+        return None
+    transcript = transcript.strip() or None
+    if transcript is not None and (len(transcript) > MAX_TRANSCRIPT
+                                   or any(c in _CONTROLS and c not in "\n\t" for c in transcript)):
+        raise _bad("invalid_field", f"`transcript` is text of at most {MAX_TRANSCRIPT} characters")
+    return transcript
+
+
+def _too_large(most_bytes: int) -> VoiceRefused:
+    return VoiceRefused(413, "request_too_large", "sample_too_large",
+                        f"the sample is over this pool's {most_bytes / 1_000_000:g} MB for one voice")
+
+
+def _sample_facts(data: bytes, most_bytes: int) -> audio_header.AudioFacts:
+    """The sample, read from its header and never decoded: WAV, FLAC or MP3 of `MIN_SECONDS` to
+    `MAX_SECONDS`, at most `most_bytes`."""
+    if len(data) > most_bytes:
+        raise _too_large(most_bytes)
+    try:
+        facts = audio_header.read(data)
+    except audio_header.AudioRefused as refused:
+        raise _bad("bad_audio", refused.why) from None
+    if not MIN_SECONDS <= facts.seconds <= MAX_SECONDS:
+        raise _bad("sample_length", f"the sample is {facts.seconds:.1f} s; a voice is cloned from "
+                                    f"{MIN_SECONDS:g} to {MAX_SECONDS:g} s of speech")
+    return facts
+
+
+def read_inline(voice: dict[str, Any], most_bytes: int) -> OpenedVoice:
+    """A voice a speech request carries itself (D319) — `{"audio_sample": "<base64>", "consent":
+    true}` and, optionally, `"transcript"`, its shape already checked (`translate.speech_voice`) —
+    held to a registration's checks and opened as a registered voice is, or `VoiceRefused`.
+    `consent` is JSON's `true` and nothing else; the sample is standard base64, strictly — no
+    spaces, no line breaks, no address — its size bounded before it is decoded. Nothing of it is
+    kept: no id names it, and nothing is derived from it."""
+    _consented(voice.get("consent") is True)
+    transcript = voice.get("transcript")
+    if transcript is not None and not isinstance(transcript, str):
+        raise _bad("invalid_field", f"`transcript` is text of at most {MAX_TRANSCRIPT} characters")
+    transcript = _transcript(transcript)
+    encoded = voice.get("audio_sample")
+    if not isinstance(encoded, str):
+        raise _bad("bad_audio", "`audio_sample` is the recording's bytes as standard base64")
+    # What it decodes to, known from its length before anything is decoded (4 characters a 3 bytes).
+    if len(encoded) // 4 * 3 - encoded[-2:].count("=") > most_bytes:
+        raise _too_large(most_bytes)
+    try:
+        data = binascii.a2b_base64(encoded.encode("ascii"), strict_mode=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError):
+        raise _bad("bad_audio", "`audio_sample` is the recording's bytes as standard base64, with no spaces, line "
+                                "breaks or address before it") from None
+    facts = _sample_facts(data, most_bytes)
+    return OpenedVoice(voice_id=None, sample=data, format=facts.format, seconds=facts.seconds, rate=facts.rate,
+                       channels=facts.channels, transcript=transcript)
 
 
 def read_form(content_type: str, body: bytes, most_bytes: int) -> Registration:
@@ -137,30 +220,15 @@ def read_form(content_type: str, body: bytes, most_bytes: int) -> Registration:
         transcript = multipart.field(parts, "transcript")
     except multipart.BadUpload as bad:
         raise _bad("bad_upload", f"the registration could not be read as one clean form: {bad.why}") from None
-    if (consent or "").strip().lower() != "true":
-        raise _bad("consent_required", "a voice is registered only with consent: true — the app's statement that "
-                                       "the person speaking agreed to their voice being used")
+    _consented((consent or "").strip().lower() == "true")
     name = (name or "").strip()
     if not 1 <= len(name) <= MAX_NAME or any(c in _CONTROLS for c in name):
         raise _bad("invalid_field", f"`name` is one line of text, 1 to {MAX_NAME} characters")
-    if transcript is not None:
-        transcript = transcript.strip() or None
-        if transcript is not None and (len(transcript) > MAX_TRANSCRIPT
-                                       or any(c in _CONTROLS and c not in "\n\t" for c in transcript)):
-            raise _bad("invalid_field", f"`transcript` is text of at most {MAX_TRANSCRIPT} characters")
+    transcript = _transcript(transcript)
     sample = next((part for part in parts if part.name == "audio_sample"), None)
     if sample is None or sample.filename is None:
         raise _bad("sample_missing", "`audio_sample` is the recording, sent as a file of the form")
-    if len(sample.data) > most_bytes:
-        raise VoiceRefused(413, "request_too_large", "sample_too_large",
-                           f"the sample is over this pool's {most_bytes / 1_000_000:g} MB for one voice")
-    try:
-        facts = audio_header.read(sample.data)
-    except audio_header.AudioRefused as refused:
-        raise _bad("bad_audio", refused.why) from None
-    if not MIN_SECONDS <= facts.seconds <= MAX_SECONDS:
-        raise _bad("sample_length", f"the sample is {facts.seconds:.1f} s; a voice is registered from "
-                                    f"{MIN_SECONDS:g} to {MAX_SECONDS:g} s of speech")
+    facts = _sample_facts(sample.data, most_bytes)
     return Registration(name=name, sample=sample.data, transcript=transcript, facts=facts)
 
 
@@ -192,8 +260,14 @@ def _owner(workload: Optional[str], app: Optional[str]) -> tuple[str, str]:
     return workload or "", app or ""
 
 
+def _utc_day(when: float, ago: int = 0) -> str:
+    """The UTC day `when` falls on, or the one `ago` days before it, as `YYYY-MM-DD`."""
+    return time.strftime("%Y-%m-%d", time.gmtime(when - ago * 86_400))
+
+
 class VoiceStore:
-    """The voices' rows in the pool's database, and their sealed samples in a folder of their own.
+    """The voices' rows in the pool's database, and their sealed samples in a folder of their own;
+    and how many speech requests each app sent a sample with, each UTC day (D319) — counts alone.
     Every method does I/O: the router calls them off its event loop."""
 
     def __init__(self, database: Database, directory: Path, clock: Callable[[], float] = time.time):
@@ -297,6 +371,51 @@ class VoiceStore:
                                transcript=said.get("transcript"))
         except (OSError, InvalidTag, ValueError, KeyError, TypeError):
             return None
+
+    # --- samples sent with speech: counted, never kept (D319) ---
+
+    def count_inline(self, workload: Optional[str], app: Optional[str], most_per_day: int) -> str:
+        """Count one speech request that carries its sample against its app's UTC day — the app as
+        registrations count it: a named key's app, the configured app key, or a workload — or
+        `VoiceRefused` (`429`) once it has made `most_per_day`. Checked and counted in one
+        `BEGIN IMMEDIATE` transaction, so two requests at once never both pass the cap, across
+        processes too; days older than `INLINE_DAYS_KEPT` are pruned in the same one. Nothing of
+        the request is written but the count. Answers the day it was counted on, to give it back
+        by (`uncount_inline`)."""
+        now = self._clock()
+        day, owner = _utc_day(now), _owner(workload, app)
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM inline_voice_days WHERE day < ?", (_utc_day(now, ago=INLINE_DAYS_KEPT - 1),))
+            row = conn.execute("SELECT requests FROM inline_voice_days WHERE workload = ? AND app = ? AND day = ?",
+                               (*owner, day)).fetchone()
+            made = row[0] if row is not None else 0
+            if made >= most_per_day:
+                raise VoiceRefused(429, "too_many_requests", "inline_samples_per_day",
+                                   f"this app sent a voice's sample with {made} speech requests today (UTC), its most "
+                                   "on this pool (pool.voices.max_inline_per_day); send more tomorrow, or speak in "
+                                   "a voice registered once")
+            conn.execute("INSERT INTO inline_voice_days (workload, app, day, requests) VALUES (?, ?, ?, 1) "
+                         "ON CONFLICT (workload, app, day) DO UPDATE SET requests = requests + 1", (*owner, day))
+        return day
+
+    def uncount_inline(self, workload: Optional[str], app: Optional[str], day: str) -> None:
+        """Give back one count, on the day it was taken: a request counted that no engine was asked
+        to speak — turned away for want of a host, or its caller gone while it waited. An app's
+        client that waits out a `503` and asks again is counted once, not each time."""
+        self.db.execute("UPDATE inline_voice_days SET requests = requests - 1 "
+                        "WHERE workload = ? AND app = ? AND day = ? AND requests > 0", (*_owner(workload, app), day))
+
+    def prune_inline(self) -> None:
+        """Drop the counts of days past those kept: as each request is counted, and by the
+        supervisor's sweep, so they go even while no app sends a sample."""
+        self.db.execute("DELETE FROM inline_voice_days WHERE day < ?",
+                        (_utc_day(self._clock(), ago=INLINE_DAYS_KEPT - 1),))
+
+    def inline_today(self) -> list[dict[str, Any]]:
+        """How many speech requests each app sent a sample with today (UTC): counts alone."""
+        rows = self.db.query("SELECT workload, app, requests FROM inline_voice_days WHERE day = ? AND requests > 0 "
+                             "ORDER BY workload, app", (_utc_day(self._clock()),))
+        return [{"workload": r["workload"] or None, "app": r["app"] or None, "requests": r["requests"]} for r in rows]
 
     # --- the operator's ---
 

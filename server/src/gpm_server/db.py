@@ -461,6 +461,17 @@ CREATE TABLE IF NOT EXISTS voices (
 );
 CREATE INDEX IF NOT EXISTS voices_owner ON voices (workload, app, deleted_at);
 
+-- How many speech requests each app sent a voice's sample with, each UTC day (D319): counted
+-- against `pool.voices.max_inline_per_day`. Counts alone — never the sample, a digest of it, or
+-- the text — and only the last `voices.INLINE_DAYS_KEPT` days, pruned as each request is counted.
+CREATE TABLE IF NOT EXISTS inline_voice_days (
+    workload    TEXT NOT NULL,          -- '' the shared workload
+    app         TEXT NOT NULL,          -- a named app key's app; '' the configured key or a workload's
+    day         TEXT NOT NULL,          -- YYYY-MM-DD, UTC
+    requests    INTEGER NOT NULL,
+    PRIMARY KEY (workload, app, day)
+);
+
 -- Video as a job (S25, D256, D257): written when the router accepts it, claimed once by a
 -- router's job runner, run off the request path, and kept `videos.keep_s` from when it finished. A
 -- job is the key's that made it (`owner`, a digest of that key) and found by no other. What the app

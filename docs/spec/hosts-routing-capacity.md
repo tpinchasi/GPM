@@ -795,8 +795,9 @@ catalog:
   are a pickle are refused by name. Such a build is loaded in float32 and takes no `variant`.
   **It serves `speech` alone** (`serves`, if given, is `[speech]`): asked on OpenAI's
   `/v1/audio/speech` by translation (app contract §2), never on `/v1/predict`, which its server
-  refuses for it — so no app sends the recording it speaks in; the router sets one from a voice the
-  key registered (D268). Its inputs: `text` (≤ 500 characters), `voice`, `speed` (0.25–4), `seed`,
+  refuses for it — so no app hands the build the recording it speaks in; the router sets one from a
+  voice the key registered (D268), or from the sample the request carried once it has checked it
+  (D319). Its inputs: `text` (≤ 500 characters), `voice`, `speed` (0.25–4), `seed`,
   `format` (`mp3`, `opus`, `wav`, `flac`, `pcm`), and the router's `voice_sample` (WAV, FLAC or MP3,
   ≤ 16 MB, 1–60 s, bounded from its header before it is decoded) with its transcript. A request runs
   to the task's 300 s; what the build holds and what a request takes are measured per build (D233).

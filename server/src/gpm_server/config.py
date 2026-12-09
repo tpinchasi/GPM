@@ -1278,15 +1278,20 @@ class VoicesConfig(BaseModel):
     """Voices apps register to be spoken in (S24, D253). Off unless the operator turns it on, and
     then for the workloads named: cloning a voice is the one speech feature a stolen key could
     abuse. What is kept is sealed under the key that registered it, in a store of the voices' own
-    that never evicts (D254): full, a registration is refused."""
+    that never evicts (D254): full, a registration is refused. A sample sent with each speech
+    request instead (D319) has a switch of its own, `inline_samples`, independent of `enabled`: a
+    pool may take samples per request while it keeps no voices at all. Both reach only the keys
+    `shared` and `workloads` name."""
 
     model_config = ConfigDict(extra="forbid")
 
+    #: Whether apps may register voices, and speak in those they registered (D253).
     enabled: bool = False
-    #: Whether the shared workload's keys — the app key and every named app key — may register.
-    #: Named on its own: turning voices on for one workload never turns them on for every app key.
+    #: Whether the shared workload's keys — the app key and every named app key — may register, or
+    #: send samples with speech, each where its own switch is on. Named on its own: turning voices
+    #: on for one workload never turns them on for every app key.
     shared: bool = False
-    #: The workloads whose keys may register, by name.
+    #: The workloads whose keys may, by name — under the same two switches.
     workloads: list[str] = Field(default_factory=list)
     #: The most voices one app keeps at once: a named app key's app, the configured app key, or a
     #: workload's keys.
@@ -1307,6 +1312,14 @@ class VoicesConfig(BaseModel):
     #: find the same files wherever each was started. Changing it leaves the voices kept before
     #: where they were: they can no longer be opened.
     directory: Optional[str] = None
+    #: Whether a speech request may carry its voice's sample itself, spoken and kept nowhere (D319),
+    #: for the keys `shared` and `workloads` name. Its own switch, either way: an operator who turned
+    #: registering on did not thereby agree to a cloning request at every call, and one who keeps no
+    #: voices (`enabled` off) may still take samples apps send.
+    inline_samples: bool = False
+    #: The most speech requests carrying a sample one app may make in a UTC day — the app as
+    #: registrations count it (D319). Past it, `429 inline_samples_per_day`.
+    max_inline_per_day: int = Field(default=500, ge=1, le=1_000_000)
 
     @field_validator("directory")
     @classmethod
@@ -1316,11 +1329,28 @@ class VoicesConfig(BaseModel):
                              "must find the same files")
         return value or None
 
-    def allows(self, workload: Optional[str]) -> bool:
-        """Whether a key of this workload (None: the shared one) may register and use voices now."""
-        if not self.enabled:
-            return False
+    def _names(self, workload: Optional[str]) -> bool:
+        """Whether `shared` or `workloads` names this workload's keys (None: the shared one)."""
         return self.shared if workload is None else workload in self.workloads
+
+    def allows(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload (None: the shared one) may register voices and speak in
+        those it registered, now."""
+        return self.enabled and self._names(workload)
+
+    def allows_inline(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload may send a voice's sample with a speech request (D319):
+        `inline_samples` alone turns it on, `enabled` aside."""
+        return self.inline_samples and self._names(workload)
+
+    def why_off(self, workload: Optional[str], inline: bool = False) -> str:
+        """The setting that keeps a key of this workload from registering (or, with `inline`, from
+        sending a sample with speech): said in the refusal, so the operator knows which to change."""
+        switch = "pool.voices.inline_samples" if inline else "pool.voices.enabled"
+        if not (self.inline_samples if inline else self.enabled):
+            return f"{switch} is off"
+        named = "pool.voices.shared" if workload is None else "pool.voices.workloads"
+        return f"{switch} is on, but {named} does not name this key's workload"
 
 
 class VideoJobsConfig(BaseModel):

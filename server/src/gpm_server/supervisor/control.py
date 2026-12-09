@@ -3078,17 +3078,21 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         """The newest `limit` voices kept (at most 10 000), by workload, app, size, length and date —
         never a name, a sample or the key that registered it, which only that key opens. With
         `include_deleted`, the rows of voices gone too: who attested what, when, and when and why it
-        went."""
+        went. And how many speech requests each app sent a sample with today (UTC, D319): counts
+        alone, for nothing of those samples is kept."""
         store = supervisor.voices()
         settings = supervisor.config.pool.voices
         listed = await asyncio.to_thread(store.listed, include_deleted, min(max(limit, 1), 10_000))
         usage = await asyncio.to_thread(store.usage)
+        usage["inline_today"] = await asyncio.to_thread(store.inline_today)
         return JSONResponse({
             "voices": listed, "usage": usage,
             "settings": {"enabled": settings.enabled, "shared": settings.shared, "workloads": settings.workloads,
                          "max_per_app": settings.max_per_app, "max_mb_per_app": settings.max_mb_per_app,
                          "max_registrations_per_day": settings.max_registrations_per_day,
-                         "max_mb": settings.max_mb, "max_sample_mb": settings.max_sample_mb},
+                         "max_mb": settings.max_mb, "max_sample_mb": settings.max_sample_mb,
+                         "inline_samples": settings.inline_samples,
+                         "max_inline_per_day": settings.max_inline_per_day},
         })
 
     @app.delete("/pool/voices/{voice_id}")

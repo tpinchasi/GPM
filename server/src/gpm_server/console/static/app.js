@@ -7374,7 +7374,19 @@ function voicesSettings(settings, usage) {
     el("p", { class: "muted small-text" },
       `${usage.voices} voice(s) kept, ${voiceSize(usage.bytes)} of ${settings.max_mb} MB. Each app keeps at most ${settings.max_per_app} `
       + `voices and ${settings.max_mb_per_app} MB, and registers at most ${settings.max_registrations_per_day} a day; `
-      + `a sample is at most ${settings.max_sample_mb} MB. Settings are in the configuration (pool.voices).`));
+      + `a sample is at most ${settings.max_sample_mb} MB. Settings are in the configuration (pool.voices).`),
+    el("p", { class: "muted small-text" }, voicesSentWithSpeech(settings, usage)));
+}
+
+// Samples apps send with each speech request instead (D319): a switch of their own, apart from
+// registering's, for the same keys; kept nowhere — only how many each app sent today is counted.
+function voicesSentWithSpeech(settings, usage) {
+  if (!settings.inline_samples) return "Samples sent with speech requests are off (pool.voices.inline_samples).";
+  const who = [settings.shared ? "the shared pool's app keys" : null, ...(settings.workloads || []).map((w) => `workload ${w}`)].filter(Boolean);
+  if (!who.length) return "Samples sent with speech requests are on, but for no key yet: name the shared pool or a workload (pool.voices).";
+  const today = (usage.inline_today || []).map((row) => `${row.app || (row.workload ? `workload ${row.workload}` : "the configured app key")} ${row.requests}`);
+  return `Samples sent with speech requests are on for ${who.join(", ")}, and kept nowhere; each app sends at most ${settings.max_inline_per_day} a day (UTC). `
+    + (today.length ? `Today: ${today.join(", ")}.` : "None sent today.");
 }
 
 screens.voices = async () => {

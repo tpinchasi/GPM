@@ -537,6 +537,11 @@ class Supervisor:
         lock here never holds up a pass or the control API."""
         store = self.voices(self._voices_db)
         try:
+            # The counts of samples sent with speech, past the days kept (D319): whatever else is read.
+            store.prune_inline()
+        except Exception:  # noqa: BLE001 - pruned at the next sweep, or as the next request is counted
+            log.exception("old counts of samples sent with speech could not be pruned; tried again next time")
+        try:
             reaching = voices.reaching_keys(self.config, self._voices_db)
             revoked = voices.revoked_keys(self._voices_db)
         except Exception:  # noqa: BLE001 - a part of the keys is never judged against

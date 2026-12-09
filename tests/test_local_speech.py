@@ -1,4 +1,4 @@
-"""Speech on the pool's own machines, asked in OpenAI's format (S24 stage 4, D268, D269).
+"""Speech on the pool's own machines, asked in OpenAI's format (S24 stage 4, D268, D269, D319).
 
 Against the real router, control API and the agent's real PyTorch server, run here on loopback with
 a speech build loaded as stand-ins: a model that says silence, a watermark that marks it and a
@@ -7,6 +7,7 @@ Hebrew step that writes a vowel (`fakes.speech`). No PyTorch, no model, no downl
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import threading
@@ -353,6 +354,237 @@ def test_speech_in_a_registered_voice_is_never_kept_in_the_answer_cache(pool, tm
     assert "x-gpm-cache" not in again.headers and len(pool.machine.speaking.model.calls) == 3
     built_in = speak(pool, voice="default", headers=session)
     assert built_in.headers.get("x-gpm-cache") == "miss", "a built-in voice is the same speech every time (D245)"
+
+
+# --- a voice the request carries itself, kept nowhere (D319) ---
+
+#: Registering on for the shared pool's keys, and samples sent with speech too.
+CARRIED = {"enabled": True, "shared": True, "inline_samples": True}
+
+
+def printed_wav(seconds=8.0, rate=16_000, channels=1, width=2):
+    """A WAV whose bytes are a pattern to look for wherever the pool might have kept it."""
+    out = io.BytesIO()
+    size = int(seconds * rate) * channels * width
+    with wave.open(out, "wb") as file:
+        file.setnchannels(channels)
+        file.setsampwidth(width)
+        file.setframerate(rate)
+        file.writeframes((b"VOICEPRINT" * (size // 10 + 1))[:size])
+    return out.getvalue()
+
+
+def carried(sample=None, **fields):
+    return {"audio_sample": base64.b64encode(sample if sample is not None else printed_wav()).decode("ascii"),
+            "consent": True, **fields}
+
+
+def everything_on_disk(pool):
+    """Every byte the pool's directory holds: its database, its log of writes, and any folder of its own."""
+    files = [path for path in pool.database.path.parent.rglob("*") if path.is_file()]
+    assert pool.database.path in files
+    return b"".join(path.read_bytes() for path in files)
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED}], indirect=True)
+def test_a_voice_sent_with_the_request_is_spoken_in_and_kept_nowhere(pool):
+    sample = printed_wav()
+    voice = carried(sample, transcript="Good evening, everyone.")
+    answered = speak(pool, voice=voice, response_format="wav")
+    assert answered.status_code == 200, answered.text
+    call = pool.machine.speaking.model.calls[-1]
+    assert call["sample"][:4] == b"RIFF" and call["sample_text"] == "Good evening, everyone."
+    with wave.open(io.BytesIO(call["sample"])) as said:
+        assert said.getframerate() == 16_000 and said.getnframes() == 8 * 16_000
+    assert (samples_of(answered)[1] == int(MARK * 32767)).all(), "a cloned voice is marked as every answer is"
+    # Nothing of it kept: no voice, no file, nothing on the pool's disk but the day's count.
+    assert not pool.database.query("SELECT 1 FROM voices") and not pool.state.voices().own.exists()
+    rows = [dict(r) for r in pool.database.query("SELECT * FROM inline_voice_days")]
+    assert rows == [{"workload": "", "app": "", "day": time.strftime("%Y-%m-%d", time.gmtime()), "requests": 1}]
+    (logged,) = [r for r in pool.wait_for_log(1) if r["kind"] == "speech"]
+    assert logged["outcome"] == "ok" and logged["request_bytes"] > len(sample)
+    kept = everything_on_disk(pool)
+    assert b"VOICEPRINT" not in kept and voice["audio_sample"][400:480].encode() not in kept
+    assert b"Good evening" not in kept and b"Hello there" not in kept
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED}], indirect=True)
+def test_a_sample_sent_with_the_request_is_held_to_a_registrations_checks(pool):
+    encoded = carried()["audio_sample"]
+    cases = [
+        ({"audio_sample": "not base64!", "consent": True}, 400, "bad_audio"),
+        ({"audio_sample": encoded[:76] + "\n" + encoded[76:], "consent": True}, 400, "bad_audio"),
+        ({"audio_sample": "data:audio/wav;base64," + encoded, "consent": True}, 400, "bad_audio"),
+        ({"audio_sample": encoded[:-1], "consent": True}, 400, "bad_audio"),
+        (carried(b"OggS" + bytes(2000)), 400, "bad_audio"),
+        (carried(printed_wav()[:-100]), 400, "bad_audio"),
+        (carried(printed_wav(rate=96_000, seconds=6)), 400, "bad_audio"),
+        (carried(printed_wav(seconds=3)), 400, "sample_length"),
+        (carried(printed_wav(seconds=61)), 400, "sample_length"),
+        ({"audio_sample": encoded}, 400, "consent_required"),
+        ({"audio_sample": encoded, "consent": "true"}, 400, "consent_required"),
+        ({"audio_sample": encoded, "consent": False}, 400, "consent_required"),
+        ({"audio_sample": encoded, "consent": 1}, 400, "consent_required"),
+        (carried(transcript="y" * 2001), 400, "invalid_field"),
+        (carried(transcript=7), 400, "invalid_field"),
+        (carried(voice_url="https://example.invalid/a.wav"), 400, "invalid_voice"),
+        (carried(name="Narrator"), 400, "invalid_voice"),
+        (carried(id="voice_" + "a" * 32), 400, "invalid_voice"),
+        ({"audio_sample": 7, "consent": True}, 400, "invalid_voice"),
+        ({"consent": True}, 400, "invalid_voice"),
+    ]
+    for voice, status, reason in cases:
+        refused = speak(pool, voice=voice)
+        assert (refused.status_code, refused.json()["reason"]) == (status, reason), (reason, refused.text)
+        assert "example.invalid" not in refused.text and "VOICEPRINT" not in refused.text
+    # Each key once: one named twice is not read as whichever came last.
+    twice = ('{"model": "voice", "input": "Hello there", "voice": {"audio_sample": "%s", "consent": true, '
+             '"consent": false}}' % encoded)
+    refused = httpx.post(f"{pool.url}/v1/audio/speech", content=twice, timeout=30,
+                         headers={"Authorization": f"Bearer {APP_KEY}", "Content-Type": "application/json"})
+    assert refused.status_code == 400 and refused.json()["reason"] == "invalid_voice", refused.text
+    pool.state.config.pool.voices.max_sample_mb = 0.1
+    too_large = speak(pool, voice=carried())
+    assert too_large.status_code == 413 and too_large.json()["reason"] == "sample_too_large"
+    assert pool.machine.speaking.model.calls[-1]["text"].startswith("Hello,"), "only the warm-up ran"
+    assert not pool.database.query("SELECT 1 FROM inline_voice_days"), "nothing refused is counted"
+
+
+def test_samples_sent_with_speech_are_off_even_where_registering_is_on(pool):
+    refused = speak(pool, voice=carried())
+    assert refused.status_code == 403 and refused.json()["reason"] == "voices_off"
+    assert "pool.voices.inline_samples is off" in refused.json()["detail"]
+    assert speak(pool, voice={"id": register(pool)}).status_code == 200, "a registered voice is spoken as before"
+
+
+@pytest.mark.parametrize("pool", [{"voices": {"enabled": False, "shared": True, "inline_samples": True}}],
+                         indirect=True)
+def test_samples_sent_with_speech_need_no_registering_and_the_pool_keeps_no_voices(pool):
+    """The owner's case: the app keeps its users' recordings, and the pool keeps none."""
+    answered = speak(pool, voice=carried(), response_format="wav")
+    assert answered.status_code == 200, answered.text
+    assert pool.machine.speaking.model.calls[-1]["sample"][:4] == b"RIFF"
+    with pool.client() as client:
+        registering = client.post("/v1/audio/voices", data={"name": "Narrator", "consent": "true"},
+                                  files={"audio_sample": ("sample.wav", wav(), "audio/wav")})
+    assert registering.status_code == 403 and registering.json()["reason"] == "voices_off"
+    assert "pool.voices.enabled is off" in registering.json()["detail"]
+    registered = speak(pool, voice={"id": "voice_" + "a" * 32})
+    assert registered.status_code == 403 and "pool.voices.enabled is off" in registered.json()["detail"]
+    assert not pool.database.query("SELECT 1 FROM voices") and not pool.state.voices().own.exists()
+
+
+@pytest.mark.parametrize("pool", [{"voices": {"enabled": False, "shared": False, "workloads": ["narration"],
+                                              "inline_samples": True}}], indirect=True)
+def test_samples_sent_with_speech_are_turned_on_per_workload(pool):
+    store = WorkloadStore(pool.database)
+    now = time.time()
+    store.create(Workload(name="narration", model="voice", builds={"voice": "speaker"}, latency_s=20, parallel=1,
+                          kind="roi", lease_id="lease-n", state="serving", workers_per_host=1, hosts_at_start=1,
+                          plan={"may_borrow": True}, created_at=now, updated_at=now))
+    _, key = store.mint_key("narration")
+    pool.loop.run(pool.state.registry.refresh())
+    said = speak(pool, key=key, prefix="/w/narration", voice=carried())
+    # Past the voice's checks — on for this workload — and counted, then on to the workload's own
+    # hosts, of which this pool has none: turned away before any engine was asked, so given back.
+    assert said.status_code == 503 and said.json()["reason"] == "workload_preparing", said.text
+    assert [(r["workload"], r["app"], r["requests"]) for r in pool.database.query("SELECT * FROM inline_voice_days")] \
+        == [("narration", "", 0)]
+    refused = speak(pool, voice=carried())
+    assert refused.status_code == 403 and refused.json()["reason"] == "voices_off", "the shared app keys are not on"
+    assert "pool.voices.inline_samples is on, but pool.voices.shared does not name" in refused.json()["detail"]
+
+
+@pytest.mark.parametrize("pool", [{"voices": {**CARRIED, "max_inline_per_day": 2}}], indirect=True)
+def test_each_app_sends_samples_with_so_many_speech_requests_a_day(pool):
+    assert speak(pool, voice=carried(printed_wav(seconds=3))).status_code == 400, "refused: not counted"
+    assert [speak(pool, voice=carried()).status_code for _ in range(2)] == [200, 200]
+    past = speak(pool, voice=carried())
+    assert past.status_code == 429 and past.json()["reason"] == "inline_samples_per_day"
+    assert "pool.voices.max_inline_per_day" in past.json()["detail"]
+    assert speak(pool, voice="default").status_code == 200, "a built-in voice is not counted"
+    shop = named_key(pool, "shop")
+    assert speak(pool, key=shop, voice=carried()).status_code == 200, "another app counts its own"
+    with httpx.Client(base_url=pool.control_url, headers={"Authorization": f"Bearer {ADMIN_KEY}"}) as admin:
+        listed = admin.get("/pool/voices").json()
+    assert listed["usage"]["inline_today"] == [{"workload": None, "app": None, "requests": 2},
+                                               {"workload": None, "app": "shop", "requests": 1}]
+    assert listed["settings"]["inline_samples"] is True and listed["settings"]["max_inline_per_day"] == 2
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED}], indirect=True)
+def test_a_sample_as_large_as_a_voice_may_be_fits_one_speech_request(pool):
+    """Base64 makes it a third larger: the largest sample `max_sample_mb` (16) allows still fits the
+    request body's own bound, `pool.max_request_mb` (24) — read, decoded and checked off the loop."""
+    sample = printed_wav(seconds=41, rate=48_000, channels=2, width=4)
+    assert 15_000_000 < len(sample) <= 16_000_000
+    answered = speak(pool, voice=carried(sample), response_format="wav")
+    assert answered.status_code == 200, answered.text[:300]
+    with wave.open(io.BytesIO(pool.machine.speaking.model.calls[-1]["sample"])) as said:
+        assert said.getframerate() == 48_000 and said.getnframes() == 41 * 48_000
+
+
+@pytest.mark.parametrize("pool", [{"voices": {**CARRIED, "max_inline_per_day": 1}}], indirect=True)
+def test_a_request_no_host_took_gives_its_count_back(pool):
+    """An app's client waits out a `503` and asks again: counted once, not each time it asked."""
+    pool.state.config.pool.queue_timeout_s = 0.5
+    entered, held = threading.Event(), threading.Event()
+    real = pool.machine.speaking.model.speak
+
+    def slow(*args, **kwargs):
+        entered.set()
+        held.wait(20)
+        return real(*args, **kwargs)
+
+    pool.machine.speaking.model.speak = slow
+    try:
+        first = []
+        speaking = threading.Thread(target=lambda: first.append(speak(pool, voice="default")))
+        speaking.start()
+        assert entered.wait(10), "the host's one worker, held"
+        for _ in range(3):
+            waited = speak(pool, voice=carried())
+            assert waited.status_code == 503 and waited.json()["reason"] == "queue_timeout", waited.text
+    finally:
+        held.set()
+        speaking.join(30)
+        pool.machine.speaking.model.speak = real
+    assert first[0].status_code == 200
+    assert speak(pool, voice=carried()).status_code == 200, "three refused, none counted: the day's one is left"
+    assert speak(pool, voice=carried()).json()["reason"] == "inline_samples_per_day"
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED, "hosted": True}], indirect=True)
+def test_a_sample_sent_with_the_request_is_never_sent_to_a_hosted_api(pool):
+    refused = speak(pool, model="far-voice", voice=carried())
+    assert refused.status_code == 400 and refused.json()["reason"] == "voice_local_only"
+    assert "a voice sent with the request" in refused.json()["detail"]
+    assert not pool.database.query("SELECT 1 FROM inline_voice_days"), "refused before it was counted"
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED}], indirect=True)
+def test_speech_in_a_voice_sent_with_the_request_is_never_kept_in_the_answer_cache(pool, tmp_path):
+    pool.state.config.pool.answer_cache.enabled = True
+    pool.state.config.pool.answer_cache.directory = str(tmp_path / "kept")
+    session = {"X-GPM-Session": "talk-c"}
+    spoken = len(pool.machine.speaking.model.calls)
+    voice = carried()
+    first = speak(pool, voice=voice, headers=session)
+    again = speak(pool, voice=voice, headers=session)
+    assert first.status_code == again.status_code == 200
+    assert "x-gpm-cache" not in first.headers and "x-gpm-cache" not in again.headers
+    assert len(pool.machine.speaking.model.calls) == spoken + 2, "asked of the build both times"
+    assert not [p for p in (tmp_path / "kept").rglob("*") if p.is_file()]
+
+
+@pytest.mark.parametrize("pool", [{"voices": CARRIED}], indirect=True)
+def test_read_as_with_a_sample_sent_is_held_to_its_checks_counted_and_speaks_nothing(pool):
+    spoken = len(pool.machine.speaking.model.calls)
+    answered = read_as(pool, voice=carried())
+    assert answered.status_code == 200 and answered.json()["read_as"] == "Hello there"
+    assert len(pool.machine.speaking.model.calls) == spoken, "nothing spoken, in the sample's voice or any"
+    assert [r["requests"] for r in pool.database.query("SELECT requests FROM inline_voice_days")] == [1]
+    assert read_as(pool, voice=carried(printed_wav(seconds=3))).json()["reason"] == "sample_length"
 
 
 # --- predict is refused for a speech build, whatever the route (D268) ---
