@@ -4672,10 +4672,15 @@ const marketPanel = (market) => {
   const linesShown = Object.keys(market.by_connection || {}).length > 1;  // the table says it there
   const unaskedNote = unasked.length && !linesShown ? el("p", { class: "warn-text" },
     `${unasked.map(([name, why]) => `${name} could not be asked (${why})`).join("; ")} — the offers below are the other providers' only.`) : null;
+  // A provider this search did not ask because it sells none of the listings asked for (D317):
+  // with one provider there is no table to say it in, and "0 offers seen" would read as no stock.
+  const notAsked = Object.entries(market.by_connection || {}).filter(([, l]) => l.searchable && !l.asked && l.why_not);
+  const notAskedNote = notAsked.length && !linesShown ? el("p", { class: "warn-text" },
+    notAsked.map(([name, line]) => `${line.display_name || name} was not asked — ${line.why_not}`).join("; ")) : null;
   // Rejections with a column per provider, where more than one was asked.
   const askedNames = Object.entries(market.by_connection || {}).filter(([, l]) => l.asked && !l.error).map(([n]) => n);
   const perProvider = askedNames.length > 1;
-  return el("div", {}, unaskedNote, avoidedNote, marketLines(market), el("div", { class: "grid" },
+  return el("div", {}, unaskedNote, notAskedNote, avoidedNote, marketLines(market), el("div", { class: "grid" },
     el("div", { class: "panel" },
       el("div", { class: "stat" }, `${market.passed} pass · ${market.rejected} rejected`),
       el("div", { class: "muted" }, `${market.seen} offers seen through your policy`),
@@ -7232,7 +7237,10 @@ screens.config = async () => {
       const plan = await api.planConfig(editor.value);
       plannedText = editor.value;
       applyButton.disabled = plan.errors.length > 0;
-      refill(output, 
+      // What the file will not do as meant, whether or not this change made it so (D317) — said
+      // once: a warning this change causes is already among its lines.
+      const warnings = (plan.warnings || []).filter((w) => !plan.changes.some((c) => c.detail === w));
+      refill(output,
         plan.errors.length
           ? el("div", { class: "panel" }, el("h2", { class: "error" }, "Will not load"), el("pre", { class: "error" }, plan.errors.join("\n")))
           : el("div", { class: "panel" },
@@ -7243,7 +7251,8 @@ screens.config = async () => {
                     change.requires_retype ? el("span", { class: "pill warn" }, " must be retyped ") : null,
                     change.needs_restart ? el("span", { class: "pill warn" }, ` needs a ${change.restarts || "router"} restart `) : null,
                     change.refused ? el("div", { class: "error" }, `Refused: ${change.refused}`) : null)))
-                : el("p", { class: "muted" }, "The file parses to the same configuration."))
+                : el("p", { class: "muted" }, "The file parses to the same configuration."),
+              ...warnings.map((warning) => el("p", { class: "warn-text" }, warning)))
       );
     } catch (error) {
       refill(output, el("p", { class: "error" }, error.message));
@@ -7280,8 +7289,10 @@ screens.config = async () => {
         const button = e.target; const label = button.textContent; button.disabled = true;
         try {
           const result = await api.validateConfig(editor.value);
+          // Valid, and what will not work as meant said beside it (D317): a warning, never a refusal.
           refill(output, result.ok
-            ? el("p", { class: "ok" }, "Valid.")
+            ? el("div", {}, el("p", { class: "ok" }, "Valid."),
+              ...(result.warnings || []).map((warning) => el("p", { class: "warn-text" }, warning)))
             : el("pre", { class: "error" }, result.errors.join("\n")));
         } finally { button.disabled = false; button.textContent = label; }
       } }, "Validate"),

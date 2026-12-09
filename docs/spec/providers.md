@@ -92,7 +92,8 @@ The rest follows from that:
 - **An interruption notice**, where a provider gives one (a capability), drains the host at once,
   so the answers in flight finish or are redispatched before it goes.
 - **`rented.mode` is unchanged**: `interruptible` takes bids and spot, `on_demand` takes fixed
-  prices, `cheaper` both.
+  prices, `cheaper` both. A connection that declares no `interruptible` capability sells fixed
+  prices alone, so `interruptible` never asks it — and says so (D317, supervisor §6.1).
 
 ## 3. Every record names its connection
 
@@ -358,7 +359,10 @@ of the decision log.
 - **Choosing what to search.** A chip per enabled connection and per kind (on demand, interruptible) narrows
   the search. A search still happens only when **Search the market** is pressed (D120).
 - **A line per connection**: rows returned, rows that pass, its quota use, or why it was not
-  asked or failed.
+  asked or failed. A connection whose capabilities sell none of the listings the search is for
+  is not asked (D317): its line says so — what it sells, and the `rented.mode` or kinds that
+  would ask it — and with one connection, where there is no table of lines, the same stands above
+  the offers.
 - **One table of offers.**
   - Each row shows its connection, hardware, kind, price, all-in, download and reliability.
     A value a connection does not report shows as "—" with the default used.

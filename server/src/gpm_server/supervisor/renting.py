@@ -484,11 +484,53 @@ class Unit:
 class Found(list):
     """Offers a search found, saying whether it asked a market for them (D211): it did, or answered
     from one asked a moment ago (D206) — not where every connection was waiting out a refusal or
-    could not be reached. A list, so every caller that reads offers reads it as before."""
+    could not be reached. A list, so every caller that reads offers reads it as before.
 
-    def __init__(self, offers: Iterable[Any] = (), asked: bool = False):
+    It also carries what this search alone did — never read back from the fleet, where a search
+    run meanwhile (a preview, a plan) would have replaced it: the connections it did not ask because
+    they sell none of the listings it was for, with why (D317); whether that left none to ask; the
+    connections asked that failed, and why none answered where none did (D44); and what the
+    providers were asked to filter (D123)."""
+
+    def __init__(self, offers: Iterable[Any] = (), asked: bool = False, not_asked: Optional[Mapping[str, str]] = None,
+                 none_asked: bool = False, failed: Sequence[str] = (), error: Optional[str] = None,
+                 filters: Sequence[str] = ()):
         super().__init__(offers)
         self.asked = asked
+        self.not_asked: dict[str, str] = dict(not_asked or {})
+        self.none_asked = none_asked
+        self.failed = list(failed)
+        self.error = error
+        self.filters = list(filters)
+
+
+def not_asked_of(found: Any) -> dict[str, str]:
+    """The connections a search did not ask, and why (D317): none for a plain list of offers."""
+    return dict(getattr(found, "not_asked", None) or {})
+
+
+def _not_asked_grouped(not_asked: Mapping[str, str]) -> list[tuple[str, list[str]]]:
+    grouped: dict[str, list[str]] = {}
+    for name, why in not_asked.items():
+        grouped.setdefault(why, []).append(name)
+    return list(grouped.items())
+
+
+def not_asked_said(not_asked: Mapping[str, str]) -> Optional[str]:
+    """The connections a search did not ask, by name and why (D317), for an operator; None where
+    it asked every one it searches."""
+    return "; ".join(f"{names[0]} was not asked: it {why}" if len(names) == 1
+                     else f"{', '.join(names)} were not asked: each {why.replace('would search it', 'would search them')}"
+                     for why, names in _not_asked_grouped(not_asked)) or None
+
+
+def not_asked_unnamed(not_asked: Mapping[str, str]) -> Optional[str]:
+    """The same, for an application (a workload's plan): how many, never which — an application is
+    not told where the pool rents."""
+    return "; ".join(f"a provider here was not asked: it {why}" if len(names) == 1
+                     else f"{len(names)} providers here were not asked: each "
+                          f"{why.replace('would search it', 'would search them')}"
+                     for why, names in _not_asked_grouped(not_asked)) or None
 
 
 class SearchState:
@@ -580,6 +622,36 @@ OFFER_RATE_LIMIT_WAIT_S = 60.0
 #: made, the rental — and a provider may bill every row of each. The market barely moves in this
 #: time, and an offer taken meanwhile fails its create as it always could (`OfferGone`).
 OFFER_REUSE_S = 30.0
+
+
+#: Which listings each choice searches, (interruptible, on demand): `rented.mode`, or one search's
+#: own `kinds` (D55).
+SEARCH_KINDS = {"interruptible": (True, False), "on_demand": (False, True),
+                "cheaper": (True, True), "both": (True, True)}
+
+
+def listings_sold(capabilities: Any) -> tuple[bool, bool]:
+    """The listings a provider can offer, by what it declares (D317): (bid or spot, on demand).
+    Bid and spot offers where it declares `interruptible`; on demand always — without
+    `interruptible` every offer is on demand, and no capability says a provider sells none.
+    `capabilities` is a running plug-in's own, or the mapping its class declares."""
+    said = (capabilities.get("interruptible") if isinstance(capabilities, Mapping)
+            else getattr(capabilities, "interruptible", False))
+    return bool(said), True
+
+
+def not_searched_why(sold: tuple[bool, bool], bids: bool, fixed: bool, kinds: Optional[str],
+                     mode: str) -> Optional[str]:
+    """Why a search for these listings does not ask a provider that sells `sold`, in an operator's
+    words — or None, where it sells one of them (D317). `kinds` is the search's own choice; None
+    for the pool's `rented.mode`, which is named with the choices that would search the provider."""
+    if (bids and sold[0]) or (fixed and sold[1]):
+        return None
+    # Every provider sells on demand (`listings_sold`), so what one lacks here is bid and spot.
+    if kinds is None:
+        return (f"sells only on demand (fixed price); `rented.mode` is `{mode}`, which searches bid and spot "
+                "offers only — `on_demand` or `cheaper` would search it")
+    return f"sells only on demand (fixed price), and this search asks for bid and spot offers only (`{kinds}`)"
 
 
 def describe_query(query: OfferQuery) -> list[str]:
@@ -819,8 +891,10 @@ class Fleet:
         #: connection asked failed. One that failed beside others that answered is in `searching`.
         self.last_offer_error: Optional[str] = None
         #: The last "nothing passed the policy" written down, so a market that has not changed
-        #: is not written down again on every pass (D82).
-        self._said_nothing_passed: Optional[tuple] = None
+        #: is not written down again on every pass (D82) — by the demand it was said for (its
+        #: lease, workload, and group or profile), so two demands searching differently do not
+        #: take turns writing it (D317).
+        self._said_nothing_passed: dict[tuple, tuple] = {}
         #: The last refusal before the market written down — "cannot be sized" (D301), or no
         #: accelerator platform left to search for (D303) — for the same reason, by the machine
         #: asked for: (workload, its group) or (None, the shared lease's profile).
@@ -2994,6 +3068,10 @@ class Fleet:
             )
             step["offers_seen"] = len(offers)
             step["offers_rejected"] = {key: value for key, value in list(rejected.items())[:10]}
+            not_asked = not_asked_of(offers)
+            if not_asked:
+                # Not asked: they sell none of the listings the pool's mode searches for (D317).
+                step["not_asked"] = not_asked
             if ranked:
                 best, best_score = ranked[0]
                 bid = price_bid(best, self.rented.bidding, self.rented.policy_in_force, lease.max_all_in_hourly)
@@ -3012,7 +3090,9 @@ class Fleet:
                     step["refused_by_caps"] = burn_refusal
             else:
                 step["would_rent"] = False
-                step["refused_by_caps"] = "no offer passed the policy"
+                said = not_asked_said(not_asked)
+                step["refused_by_caps"] = ("nothing was searched" if getattr(offers, "none_asked", False)
+                                           else "no offer passed the policy") + (f"; {said}" if said else "")
         steps.append(step)
         steps.extend(self._plan_for_unserved(lease))
         return steps
@@ -3124,7 +3204,8 @@ class Fleet:
                 pair for pair in ranked if (pair[0].connection, pair[0].offer_id, pair[0].interruptible) not in cost_of]
         else:
             cost_of = {}
-        problem = self.last_offer_error if search else None
+        # This search's own answer (D317): a search run meanwhile replaces what the fleet last kept.
+        problem = (offers.error if isinstance(offers, Found) else self.last_offer_error) if search else None
         by_reason: dict[str, int] = {}
         for reasons in rejected.values():
             # An offer is counted against the first filter that stopped it.
@@ -3178,6 +3259,8 @@ class Fleet:
         # A line per provider (providers.md §7.2): asked or not and why, what it returned, what
         # passed, what stopped the rest, and its quota.
         by_connection: dict[str, dict] = {}
+        searched_bids, searched_fixed = self._KINDS[kinds or self.rented.mode]
+        asked_now: list[str] = []
         for name, settings in self.rented.providers.items():
             mine = [o for o in offers if o.connection == name]
             stopped: dict[str, int] = {}
@@ -3185,7 +3268,12 @@ class Fleet:
                 reasons = rejected.get(offer.offer_id)
                 if reasons:
                     stopped[filter_name(reasons[0])] = stopped.get(filter_name(reasons[0]), 0) + 1
-            asked = search and name in chosen
+            # Not asked where it sells none of the listings this search is for (D317), searched or
+            # not yet: "0 seen" from a provider never asked would read as no stock.
+            unsold = self.not_searched(name, searched_bids, searched_fixed, kinds)
+            asked = search and name in chosen and unsold is None
+            if asked:
+                asked_now.append(name)
             state = self.searching.get(name)
             provider = self.providers.get(name)
             by_connection[name] = {
@@ -3198,7 +3286,8 @@ class Fleet:
                     "turned off" if not settings.enabled
                     else "not running — it needs a credential, or a change to it could not be applied" if name not in self.providers
                     else "not asked: no offer could pass" if no_platform
-                    else "no search yet" if not search else "not chosen for this search"),
+                    else "not chosen for this search" if search and name not in chosen
+                    else unsold or "no search yet"),
                 "error": state.error if asked and state is not None and state.error else None,
                 "seen": len(mine),
                 "passed": sum(1 for o, _ in ranked if o.connection == name),
@@ -3219,12 +3308,15 @@ class Fleet:
             "by_connection": by_connection,
             # Filters the provider applied before answering (D123): an offer failing one is never
             # returned, so it is not counted among the rejections — said here instead.
-            "filtered_by_provider": self.last_query_filters if search else [],
+            # Empty where no provider was asked: every one sells none of the listings searched for (D317).
+            "filtered_by_provider": list(getattr(offers, "filters", None) or self.last_query_filters)
+            if search and asked_now else [],
             # None when the market really was asked. Set when it could not be, so nobody
             # reads "0 offers seen" as "there is nothing out there" (D44).
             "problem": problem,
             # A provider that could not be asked while others answered: what is shown is theirs (D129).
-            "provider_errors": ({n: self.searching[n].error for n in self.searchable()
+            # Of the providers this search asked: one not asked has no error of this search's (D317).
+            "provider_errors": ({n: self.searching[n].error for n in asked_now
                                  if n in self.searching and self.searching[n].error} if search and not problem else {}),
             # Machines skipped for now because they just failed, and why.
             "avoided": self.avoided_now(),
@@ -4109,7 +4201,14 @@ class Fleet:
                 # not cover (D188). Decided before the market is asked, and said once in a while.
                 self._say_balance_refusal(account, f"{host.host_id} stays parked: {broke}", lease, host.host_id)
                 continue
-            offers = await self._offers(connections=[host.connection_name], fresh=True)
+            # Restarted only where its demand rents its kind now (D317): a workload's machine by the
+            # workload's own kind, as its rental asks — not the pool's mode, which only the shared
+            # lease follows. Its own listing alone is asked: the machine is found nowhere else.
+            own = "interruptible" if host.offer.interruptible else "on_demand"
+            if not SEARCH_KINDS[self.kinds_rented_for(host.workload, host.burst) or self.rented.mode][
+                    0 if host.offer.interruptible else 1]:
+                continue
+            offers = await self._offers(kinds=own, connections=[host.connection_name], fresh=True)
             same_machine = next((o for o in offers if self._at(o) == self._at(host.offer)
                                  and o.interruptible == host.offer.interruptible
                                  and o.bidding == host.offer.bidding), None)
@@ -5692,7 +5791,7 @@ class Fleet:
             builds = dict(chosen_group.builds)
             cards_per_copy = chosen_group.cards_per_copy
             if kind is None and offer_id is None:
-                kind = {"on_demand": "on_demand", "interruptible": "interruptible"}.get(self.kind_in_force(workload), "both")
+                kind = self.kinds_rented_for(workload)
         else:
             # Which profile and models this machine is bought for, decided before the search: what
             # it will hold sets the least card and disk worth looking at (D94, D111).
@@ -5763,6 +5862,12 @@ class Fleet:
             return None
         offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
                                     connections=affordable if len(affordable) < len(searchable) else None)
+        # What this search did, read off its own answer (D317): another search run meanwhile — a
+        # preview, a plan — replaces what the fleet last kept.
+        not_asked, none_asked = not_asked_of(offers), bool(getattr(offers, "none_asked", False))
+        filters = list(getattr(offers, "filters", None) or self.last_query_filters)
+        failed = list(getattr(offers, "failed", None) or [])
+        error = offers.error if isinstance(offers, Found) else self.last_offer_error
         if spec is None and offer_id is None and getattr(offers, "asked", False):
             self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
         # A connection with no dead-man timer serves only short leases (spec §7): for a longer
@@ -5808,37 +5913,48 @@ class Fleet:
                 return None
             ranked = chosen  # that host, or nothing: never a substitute
         if not ranked:
+            # A provider not asked because it sells none of the listings searched for is named,
+            # with why, wherever the empty answer is said (D317): "no offers" alone reads as no
+            # stock, where the provider's market was never asked.
+            said_not_asked = not_asked_said(not_asked)
+            besides = f"; {said_not_asked}" if said_not_asked else ""
+            if error and not_asked and len(failed) == 1 and not error.startswith(f"{failed[0]}: "):
+                error = f"{failed[0]}: {error}"  # beside one named as not asked, the one that failed is named too
             self.last_refusal = (
                 f"{len(offers)} offers seen, none passed the policy" if offers
-                else (self.last_offer_error or "the market returned no offers")
-            )
+                else error or ("nothing was searched" if none_asked else "the market returned no offers")
+            ) + besides
             # A market that refuses everything refuses it again ten seconds later, and a
             # decision log filling with the same line is one an operator stops reading. Said
-            # when it changes — a different count, or a different set of reasons (D82).
+            # when it changes — a different count, or a different set of reasons (D82) — for this
+            # demand: another demand searching otherwise does not make it news (D317).
             # What the provider was asked to filter is part of what was said: a policy changed
-            # to one the provider answers with nothing is news, though nothing came back twice.
+            # to one the provider answers with nothing is news, though nothing came back twice;
+            # and so is which providers were not asked, and why.
             fingerprint = (len(offers), repr(sorted({r for rs in rejected.values() for r in rs})),
-                           tuple(self.last_query_filters))
-            if fingerprint != self._said_nothing_passed:
-                self._said_nothing_passed = fingerprint
-                asked = f" (asked of the provider: {'; '.join(self.last_query_filters)})" if self.last_query_filters else ""
+                           tuple(filters), tuple(sorted(not_asked.items())))
+            if fingerprint != self._said_nothing_passed.get((lease.lease_id, *subject)):
+                self._said_nothing_passed[(lease.lease_id, *subject)] = fingerprint
+                asked = f" (asked of the provider: {'; '.join(filters)})" if filters else ""
                 self.events.record(
                     "no_offer",
-                    f"{len(offers)} offers seen, none passed the policy; staying paused rather "
-                    "than relaxing a filter"
-                    if offers
-                    else (
-                        f"the market could not be asked: {self.last_offer_error}"
-                        if self.last_offer_error
-                        else f"no offer matches the search{asked}"
-                    ),
-                    numbers={"seen": len(offers), "rejected": rejected, "asked_of_provider": self.last_query_filters},
+                    (f"{len(offers)} offers seen, none passed the policy; staying paused rather "
+                     "than relaxing a filter"
+                     if offers
+                     else (
+                         f"the market could not be asked: {error}"
+                         if error
+                         else "nothing was searched" if none_asked
+                         else f"no offer matches the search{asked}"
+                     )) + besides,
+                    numbers={"seen": len(offers), "rejected": rejected, "asked_of_provider": filters,
+                             "not_asked": not_asked},
                     lease_id=lease.lease_id,
                 )
             return None
 
         # The market is offering something again, so the next dry spell is news once more.
-        self._said_nothing_passed = None
+        self._said_nothing_passed.pop((lease.lease_id, *subject), None)
 
         if chosen_group is not None and len(chosen_group.models) > 1:
             # Every host of a group of several models runs the same split (D118): a card that
@@ -6910,8 +7026,25 @@ class Fleet:
     # --- helpers ---
 
     #: Which listings each choice searches: (interruptible, on_demand).
-    _KINDS = {"interruptible": (True, False), "on_demand": (False, True),
-              "cheaper": (True, True), "both": (True, True)}
+    _KINDS = SEARCH_KINDS
+
+    def not_searched(self, name: str, bids: bool, fixed: bool, kinds: Optional[str] = None) -> Optional[str]:
+        """Why a search for these listings does not ask this connection — its provider, by what it
+        declares, sells none of them — or None (D317)."""
+        provider = self.providers.get(name)
+        if provider is None:
+            return None
+        return not_searched_why(listings_sold(getattr(provider, "capabilities", None)), bids, fixed, kinds,
+                                self.rented.mode)
+
+    def kinds_rented_for(self, workload: Optional[str], burst: bool = False) -> Optional[str]:
+        """The listings a demand's rental asks for: a workload's burst's kind where its serving
+        plan names one, else the kind its steady rents now; None for the shared lease's, which
+        the pool's `rented.mode` decides (D55, D115)."""
+        if workload is None:
+            return None
+        return (self.burst_kind_of(workload) if burst else None) or {
+            "on_demand": "on_demand", "interruptible": "interruptible"}.get(self.kind_in_force(workload), "both")
 
     def query_for(self, policy: Optional[OfferPolicy], bids: bool, fixed: bool) -> OfferQuery:
         """The provider's query for a search: the listings asked for, and — with a policy — every
@@ -7029,6 +7162,14 @@ class Fleet:
         Each connection has its own back-off, quota and errors (D129): one that refuses or fails
         leaves the others' offers standing, and says why in `searching`."""
         asked = [n for n in (connections if connections is not None else self.searchable()) if n in self.providers]
+        # The pool's mode decides what it rents *by itself*. One request — a preview, or an
+        # operator preparing a particular host — may name its own (D55).
+        bids, fixed = self._KINDS[kinds or self.rented.mode]
+        # A provider that sells none of the listings asked for is not asked (D317): it could only
+        # answer nothing, and an empty answer reads as no stock. Why is said in its place.
+        not_asked = {name: why for name in asked if (why := self.not_searched(name, bids, fixed, kinds)) is not None}
+        none_asked = bool(not_asked) and len(not_asked) == len(asked)
+        asked = [n for n in asked if n not in not_asked]
         names = []
         for name in asked:
             blocked = self.unreachable(name)
@@ -7039,11 +7180,9 @@ class Fleet:
             # error is, and nothing it answered before is handed out once a key is set.
             state = self.searching.setdefault(name, SearchState())
             state.error, state.kept = blocked, None
-        # The pool's mode decides what it rents *by itself*. One request — a preview, or an
-        # operator preparing a particular host — may name its own (D55).
-        bids, fixed = self._KINDS[kinds or self.rented.mode]
         query = self.query_for(policy, bids, fixed)
-        self.last_query_filters = describe_query(query)
+        filters = describe_query(query)
+        self.last_query_filters = filters
         searched: list[str] = []
         found = await asyncio.gather(*(self._search_one(name, query, fresh, searched) for name in names))
         failed = [n for n in asked if self.searching[n].error]
@@ -7060,7 +7199,9 @@ class Fleet:
         disk_gb = (policy or self.rented.policy_in_force).min_disk_gb
         # Judged by the download speed measured, not the one advertised (D208).
         return Found((self.with_measured_download(dataclasses.replace(offer.priced_for(disk_gb), connection=name))
-                      for name, offers in zip(names, found, strict=True) for offer in offers), asked=bool(searched))
+                      for name, offers in zip(names, found, strict=True) for offer in offers), asked=bool(searched),
+                     not_asked=not_asked, none_asked=none_asked, failed=failed, error=self.last_offer_error,
+                     filters=filters)
 
     async def _search_one(self, name: str, query: OfferQuery, fresh: bool = False,
                           asked: Optional[list[str]] = None) -> list[Offer]:
