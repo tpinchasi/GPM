@@ -6,13 +6,20 @@ nothing here needs a GPU or vLLM.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import secrets
+import threading
+import time
 
 import httpx
 import pytest
+from gpm_agent import proxy as proxy_module
 from gpm_agent.proxy import FORWARDED_PATHS, MAX_BODY_BYTES, Upstreams, create_app
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
 
 BIG, SMALL = "gemma4:26b", "gemma4:e4b"
 
@@ -759,3 +766,218 @@ async def test_a_caller_still_there_is_answered_whole_as_before(tmp_path):
         streamed = await proxy.post("/v1/chat/completions", json={"model": SMALL, "stream": True})
     assert answer.status_code == 200 and answer.json()["served_by"] == BIG
     assert streamed.status_code == 200 and b"[DONE]" in streamed.content
+
+
+# --- it waits for an answer as long as its caller does (D322) ---
+#
+# Over real sockets: a read limit is a socket's, and a mock transport applies none.
+
+
+async def _held(request, seconds: float) -> bool:
+    """Waits `seconds`, unless the caller closes its connection first: True when it went."""
+
+    async def gone():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    try:
+        await asyncio.wait_for(gone(), seconds)
+        return True
+    except TimeoutError:
+        return False
+
+
+class SlowEngine:
+    """An engine on its own port. A whole answer comes after `delay` s; a stream sends its first
+    frame after `delay` s and the next `frames - 1` every `every` s. `caller_went` is set when an
+    answer's caller — the proxy — closed its connection before the answer ended."""
+
+    def __init__(self, delay=0.0, frames=1, every=0.0, look_delay=0.0):
+        self.delay, self.frames, self.every, self.look_delay = delay, frames, every, look_delay
+        self.caller_went = threading.Event()
+
+    async def _stream(self):
+        ended = False
+        try:
+            await asyncio.sleep(self.delay)
+            for n in range(self.frames):
+                if n:
+                    await asyncio.sleep(self.every)
+                yield b'data: {"n": %d}\n\n' % n
+            yield b"data: [DONE]\n\n"
+            ended = True
+        finally:
+            if not ended:
+                self.caller_went.set()
+
+    def app(self) -> Starlette:
+        async def chat(request):
+            body = json.loads(await request.body())
+            if body.get("stream"):
+                return StreamingResponse(self._stream(), media_type="text/event-stream")
+            if await _held(request, self.delay):
+                self.caller_went.set()
+                return Response(status_code=499)
+            return JSONResponse({"answer": "whole", "after_s": self.delay})
+
+        async def look(request):
+            # Health, and Ollama's version: answered after `look_delay`, or never to a caller gone.
+            await _held(request, self.look_delay)
+            return JSONResponse({"version": "0.0.0"})
+
+        return Starlette(routes=[Route("/v1/chat/completions", chat, methods=["POST"]),
+                                 Route("/health", look), Route("/api/version", look)])
+
+
+@contextlib.contextmanager
+def over_sockets(tmp_path, engine: SlowEngine, *, front="vllm"):
+    """The engine and the proxy, each on its own port; the proxy with the client it builds itself.
+    Yields the proxy's URL."""
+    from fakes.harness import BackgroundLoop, ServerHandle
+
+    loop = BackgroundLoop()
+    upstream = ServerHandle(engine.app(), loop)
+    try:
+        if front == "ollama":
+            mapping = {"servers": [{"card": "0", "url": upstream.base_url}]}
+        else:
+            mapping = {BIG: upstream.base_url}
+        proxy = ServerHandle(create_app(upstream_file(tmp_path, mapping), engine=front), loop)
+        try:
+            yield proxy.base_url
+        finally:
+            proxy.stop()
+    finally:
+        upstream.stop()
+        loop.stop()
+
+
+@pytest.mark.parametrize("front", ["vllm", "ollama"])
+def test_an_answer_longer_than_the_hour_this_once_gave_is_not_cut_here(tmp_path, monkeypatch, front):
+    """The hour this process gave an answer is made half a second here — the limit kept for
+    connecting and sending, and the looks' limit, which is the client's own — and an answer takes
+    three times that: whole, or a stream silent that long before its first frame. Neither is cut."""
+    monkeypatch.setattr(proxy_module, "SEND_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(proxy_module, "HEALTH_TIMEOUT_S", 0.5)
+    with over_sockets(tmp_path, SlowEngine(delay=1.5, frames=2, every=0.1), front=front) as url, \
+            httpx.Client(base_url=url, timeout=30) as caller:
+        whole = caller.post("/v1/chat/completions", json={"model": BIG})
+        streamed = caller.post("/v1/chat/completions", json={"model": BIG, "stream": True})
+    assert whole.status_code == 200, whole.text
+    assert whole.json() == {"answer": "whole", "after_s": 1.5}
+    assert streamed.status_code == 200 and streamed.content.endswith(b"data: [DONE]\n\n"), "all of it"
+
+
+def test_a_caller_that_gives_up_on_a_whole_answer_ends_the_engines_request(tmp_path):
+    """The pool's router gives up at its own wait (D321) by closing its connection: with no limit
+    here, that is what ends the run on the machine (D312)."""
+    engine = SlowEngine(delay=30.0)
+    with over_sockets(tmp_path, engine) as url, httpx.Client(base_url=url, timeout=httpx.Timeout(10, read=0.5)) as caller:
+        with pytest.raises(httpx.ReadTimeout):
+            caller.post("/v1/chat/completions", json={"model": BIG})
+        assert engine.caller_went.wait(5), "the request to the engine was ended, its connection closed"
+
+
+@pytest.mark.parametrize("stream", [
+    {"frames": 2, "every": 30.0},          # silent after its first frame
+    {"frames": 100_000, "every": 0.005},   # still talking when the caller goes
+], ids=["silent", "talking"])
+def test_a_caller_that_drops_a_stream_midway_closes_the_engines_stream(tmp_path, stream):
+    engine = SlowEngine(**stream)
+    with over_sockets(tmp_path, engine) as url, httpx.Client(base_url=url, timeout=10) as caller:
+        with caller.stream("POST", "/v1/chat/completions", json={"model": BIG, "stream": True}) as answer:
+            assert answer.status_code == 200
+            assert next(answer.iter_raw()).startswith(b"data: ")
+        # Closed with its stream unread: the connection goes with it.
+        assert engine.caller_went.wait(5), "the engine's stream was closed, not left open"
+
+
+class _EngineStream(httpx.AsyncByteStream):
+    """An engine's streamed answer, its headers sent: `first` at once where given, then silence.
+    Notes whether the request to it was ended."""
+
+    def __init__(self, first: bytes = b""):
+        self.first, self.closed = first, False
+
+    async def __aiter__(self):
+        if self.first:
+            yield self.first
+        await asyncio.sleep(30)
+        yield b"data: late\n\n"
+
+    async def aclose(self):
+        self.closed = True
+
+
+async def relayed_by_hand(tmp_path, upstream: _EngineStream, *, spec: str, gone, send):
+    """One streamed request through the proxy, driven as a server would: the body, then the wait
+    for the engine's headers (it ends when they come), then `gone()` — returning once the caller
+    has gone — for each later look at the connection."""
+    app = create_app(upstream_file(tmp_path, {BIG: "http://127.0.0.1:8001"}),
+                     client=httpx.AsyncClient(transport=httpx.MockTransport(
+                         lambda request: httpx.Response(200, stream=upstream,
+                                                        headers={"content-type": "text/event-stream"}))))
+    data = json.dumps({"model": BIG, "stream": True}).encode()
+    calls = 0
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"type": "http.request", "body": data, "more_body": False}
+        if calls == 2:
+            await asyncio.Event().wait()  # the wait for the engine's headers: they come first
+        await gone()
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": spec}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/v1/chat/completions",
+             "raw_path": b"/v1/chat/completions", "query_string": b"", "root_path": "",
+             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(data)).encode())],
+             "client": ("127.0.0.1", 50000), "server": ("proxy", 80)}
+    await asyncio.wait_for(app(scope, receive, send), 5)
+
+
+async def test_a_caller_gone_at_a_write_still_ends_the_engines_request(tmp_path):
+    """The caller goes while the answer's start is being written — a write held back, as a slow
+    connection holds one: the relay is cancelled there, before it ever ran, so its own `finally`
+    never runs. The request to the engine is ended all the same, by the answer's end (D322)."""
+    upstream = _EngineStream()
+
+    async def gone():
+        return  # at once
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            await asyncio.sleep(0.05)  # where the relay's cancellation finds it
+
+    await relayed_by_hand(tmp_path, upstream, spec="2.3", gone=gone, send=send)
+    assert upstream.closed, "the request to the engine was ended"
+
+
+async def test_a_server_of_asgi_2_4_still_has_a_silent_engines_request_ended(tmp_path):
+    """From ASGI 2.4 Starlette stops listening for a caller's close and waits for a write to fail;
+    an engine gone silent gives it none. The relay listens all the same (D322)."""
+    upstream = _EngineStream(first=b'data: {"n": 0}\n\n')
+    first_sent = asyncio.Event()
+
+    async def send(message):
+        if message.get("body"):
+            first_sent.set()
+
+    await relayed_by_hand(tmp_path, upstream, spec="2.4", gone=first_sent.wait, send=send)
+    assert upstream.closed, "the request to the engine was ended, not left to its silence"
+
+
+@pytest.mark.parametrize("front", ["vllm", "ollama"])
+def test_a_look_at_the_engines_is_still_bounded(tmp_path, monkeypatch, front):
+    """Only an inference request waits as long as its caller: a health look at an engine that does
+    not answer is given up on at the look's own limit."""
+    monkeypatch.setattr(proxy_module, "HEALTH_TIMEOUT_S", 0.3)
+    with over_sockets(tmp_path, SlowEngine(look_delay=30.0), front=front) as url, \
+            httpx.Client(base_url=url, timeout=30) as caller:
+        started = time.monotonic()
+        answer = caller.get("/health")
+        took = time.monotonic() - started
+    assert answer.status_code == 503
+    assert took < 5, f"given up on at its limit, not after {took:.1f} s"

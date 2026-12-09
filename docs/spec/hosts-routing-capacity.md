@@ -1119,9 +1119,13 @@ Per request:
    failure, its detail naming the build, the host, the wait and where it came from. A stream keeps
    the host client's read time, `pool.upstream_read_timeout_s`: the longest it may stay silent,
    before its first byte and between its pieces — never a learned total. On a machine whose agent's
-   router stands in front of several engines (host-agent.md §2.2, D96), that router gives an engine
-   at most an hour for an answer (`502 upstream_unavailable`), whatever the pool waits: a wait past
-   an hour is cut there at an hour.
+   router stands in front of several engines (host-agent.md §2.2, D96), that router waits as long
+   as the pool's does: it sets no read limit of its own, and ends the engine's request when the
+   pool's router gives up and closes its connection (D322; an agent before gpm-agent 0.68.0 cut an
+   answer there at an hour, `502 upstream_unavailable`). An engine's own run limit still ends a run
+   on it whatever the router waits: the `pytorch` engine's deadline — 10 minutes for a picture, 300 s
+   for speech — unless the pool sends its run limit, which it does for a clip alone (D314;
+   host-agent.md, the `pytorch` server).
 
 Two consequences of routing to rented hosts last:
 

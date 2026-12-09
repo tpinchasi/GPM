@@ -33,7 +33,17 @@ half of them is not what was bought.
 **A caller that goes is let go upstream** (D312): until the engine's answer
 begins, the wait for it is raced against the caller's connection, and a caller that closes it
 cancels the request to the engine — its connection closed, which is how each engine here hears a
-caller went and stops the work. Once an answer streams, the stream's own end does the same.
+caller went and stops the work. Once an answer streams, the stream's own end does the same: a
+relayed answer's request to the engine is closed however the relay ends, and the caller's close is
+listened for whatever ASGI version the server speaks.
+
+**It waits for an answer as long as its caller does** (D322): no read limit of its own on an
+inference request, whole or streamed. Its callers are the pool's, and each bounds its own read —
+its router by the wait for a whole answer per model and host (D321), or a stream's silence — and,
+when it gives up, closes its connection; that ends the request here and so the engine's. A limit
+here would only cut a long answer the pool still waits for. Connecting to an engine and sending it
+a body keep their limits, and what this process asks an engine for itself — health, metrics, what
+is loaded — its own short one.
 
 Started by the machine's own start-up command, which also starts the engines and writes the map
 of model to upstream. The pool names a model; it never names a port, a path or a command.
@@ -72,8 +82,20 @@ log = logging.getLogger("gpm.proxy")
 #: is loading weights is not a broken one.
 HEALTH_TIMEOUT_S = 5.0
 
-#: Long enough for a whole generation at a large context; the upstream's own limits bound it.
-INFERENCE_TIMEOUT_S = 3600.0
+#: How long an engine here has to take an inference request's connection, and its body. Never how
+#: long its answer takes: that is the caller's to bound (D322).
+SEND_TIMEOUT_S = 3600.0
+
+
+def _inference_timeout() -> httpx.Timeout:
+    """An inference request's limits (D322): no read limit — the caller's own ends the run, by
+    closing its connection — and none on the wait for a free connection, which waits on the answers
+    before it; connecting and sending the body keep theirs."""
+    return httpx.Timeout(connect=SEND_TIMEOUT_S, read=None, write=SEND_TIMEOUT_S, pool=None)
+
+#: The ASGI version a relayed answer is served as, whatever the server's (D322): the last at which
+#: Starlette listens for the caller's close while it relays.
+LISTENED_SPEC = "2.3"
 
 #: The paths an engine is asked inference on — the only ones forwarded, each by its exact name
 #: (D142). Never a prefix: beside these, engines serve routes that load and unload models and
@@ -288,6 +310,33 @@ def _let_go(model: Optional[str]) -> Response:
     return Response(status_code=499)
 
 
+class _Relayed(StreamingResponse):
+    """An engine's answer relayed as it comes, whose request to the engine is ended however the
+    relay ends (D322): at the answer's own end, or when the caller goes, wherever the relay is then.
+
+    Its caller's close is listened for whatever ASGI version the server says it speaks: from 2.4
+    Starlette would notice a caller gone only at its next write, which an engine gone silent never
+    gives it — and with no read limit here, nothing else would end the request. A caller's going
+    cancels the relay at whatever it awaits: inside the relay, the relay's own `finally` ends the
+    request; at a write — the start of the answer, or a piece held back by a slow connection — the
+    relay is left unfinished, and only this ends it, at once rather than when it is collected."""
+
+    def __init__(self, content: AsyncIterator[bytes], end: Callable[[], Awaitable[None]], **kwargs: Any):
+        super().__init__(content, **kwargs)
+        self._end = end
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        # Starlette races the relay against the caller's close below ASGI 2.4. A server speaking
+        # 2.4 still says the close on `receive`, as every ASGI server does.
+        scope = {**scope, "asgi": {**scope.get("asgi", {}), "spec_version": LISTENED_SPEC}}
+        try:
+            await super().__call__(scope, receive, send)
+        except OSError:
+            pass  # a server of ASGI 2.4 may say a caller gone by failing a write: gone, as above
+        finally:
+            await self._end()
+
+
 async def _bounded_body(request: Request, limit: int) -> Optional[bytes]:
     """The whole body, or None when it is over `limit`: refused on its declared length before
     any of it is read, and counted as it is read, since a length need not be declared."""
@@ -315,7 +364,10 @@ def create_app(
     if engine not in ENGINES:
         raise ValueError(f"the router stands in front of {' or '.join(ENGINES)}, not {engine!r}")
     upstreams = Upstreams(upstream_map)
-    http = client or httpx.AsyncClient(timeout=INFERENCE_TIMEOUT_S, follow_redirects=False)
+    # Short by default: an inference request says its own limits (D322), and everything else this
+    # process asks an engine is a look that must not hang.
+    http = client or httpx.AsyncClient(timeout=HEALTH_TIMEOUT_S, follow_redirects=False)
+    inference = _inference_timeout()
     #: Requests this process has open to each copy — how the least busy one is chosen.
     in_flight: dict[str, int] = {}
 
@@ -439,7 +491,8 @@ def create_app(
             for url in candidates:
                 in_flight[url] = in_flight.get(url, 0) + 1
                 try:
-                    answer = await _unless_gone(request, http.post(f"{url}{path}", content=body, headers=headers))
+                    answer = await _unless_gone(request, http.post(f"{url}{path}", content=body, headers=headers,
+                                                                   timeout=inference))
                 except _CallerGone:
                     return _let_go(model)
                 except httpx.ConnectError as exc:
@@ -475,7 +528,8 @@ def create_app(
                 # Raced against the caller: an engine answering in one piece (an upload's
                 # transcript, a request that does not stream) begins its answer only at its end.
                 upstream = await _unless_gone(request, http.send(
-                    http.build_request("POST", f"{url}{path}", content=body, headers=headers), stream=True))
+                    http.build_request("POST", f"{url}{path}", content=body, headers=headers, timeout=inference),
+                    stream=True))
                 chosen = url
                 break
             except _CallerGone:
@@ -491,6 +545,15 @@ def create_app(
             in_flight[url] -= 1
         if upstream is None:
             return did_not_answer(model, refused)
+        ended = False
+
+        async def end() -> None:
+            # Once, whichever comes first: the relay's own end or the response's (D322).
+            nonlocal ended
+            if not ended:
+                ended = True
+                in_flight[chosen] -= 1
+                await upstream.aclose()
 
         async def relay():
             try:
@@ -502,11 +565,10 @@ def create_app(
                 log.warning("stream from %s for %.200r broke: %s", chosen, model, exc)
                 raise
             finally:
-                await upstream.aclose()
-                in_flight[chosen] -= 1
+                await end()
 
-        return StreamingResponse(relay(), status_code=upstream.status_code,
-                                 media_type=upstream.headers.get("content-type", "text/event-stream"))
+        return _Relayed(relay(), end, status_code=upstream.status_code,
+                        media_type=upstream.headers.get("content-type", "text/event-stream"))
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
