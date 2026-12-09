@@ -118,7 +118,7 @@
       }
     },
     "text-to-speech": {
-      "about": "Speech from text by a model package the locked set holds (S24; D265 to D269). A build is one repository: at its root a config.json naming, by `architecture`, one of `packages` — the package's own model class, the weights files it loads and its built-in voices — and beside it the `parts` the server runs around the model, each in its own folder, all safetensors, never code from the repository: the watermark every output carries (required) and the Hebrew step (optional: a build whose files leave it out speaks Hebrew as it is written). Served on the pool's speech path alone (`speech`): no predict shape, so no app names a voice sample; the router sets one from a registered voice. Each request runs to `deadline_s`.",
+      "about": "Speech from text by a model package the locked set holds (S24; D265 to D269). A build is one repository: at its root a config.json naming, by `architecture`, one of `packages` — the package's own model class, the weights files it loads and its built-in voices — and beside it the `parts` the server runs around the model, each in its own folder, all safetensors, never code from the repository: the watermark every output carries (required) and the Hebrew step (optional: a build whose files leave it out speaks Hebrew as it is written). Served on the pool's speech path alone (`speech`): no predict shape, so no app names a voice sample; the router sets one from a registered voice. Each request runs to `deadline_s` where the pool says no limit of its own; the pool's router says one on every request (`X-GPM-Run-Limit-S`, D324), so this is the fallback behind a pool that says none.",
       "library": "voxcpm",
       "roles": ["main"],
       "models": ["VoxCPM2Model"],

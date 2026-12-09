@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import time
 import uuid
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ from .. import (
     picture_links,
     plan_assistant,
     refusal_figures,
+    run_limits,
     translate,
     video_jobs,
     voices,
@@ -41,6 +43,7 @@ from ..db import Database, RequestRecord
 from ..directory import read_directory
 from ..engines import (
     IMAGE,
+    PREDICT,
     SPEECH,
     AmbiguousField,
     BadUpload,
@@ -144,6 +147,30 @@ _READ_OFF_LOOP_BYTES = 1_000_000
 #: How much past a whole answer's run limit its read waits (D321): the limit ends the run itself
 #: (D314), so the answer given is `run_limit_exceeded`, never the read's `generation_timeout` racing it.
 _PAST_THE_RUN_LIMIT_S = 5.0
+#: How much past the router's own end an engine the pool runs is told it may run (D324): the router
+#: gives up first, so its answer — naming its wait and where it came from — is the one given, and its
+#: close ends the engine's run (D312); the engine's own end is only for where that close never
+#: reaches it.
+_ENGINE_PAST_THE_ROUTER_S = 5.0
+
+
+def _engine_run_limit(run_limit: Optional[float], wait: whole_answer.Wait, stream: bool) -> str:
+    """How long a request may run on an engine the pool runs, as the pool tells it in
+    `X-GPM-Run-Limit-S` (D324) — in place of the engine's own deadline (the `pytorch` engine's 600 s
+    for a picture, 300 s for speech), which is only for a pool that says nothing. The router's own
+    end and a little more: a run limit set on the host or the model (D314, D321), on a stream too;
+    else, for a whole answer, its wait — learned on this host, learned elsewhere, or its first run;
+    else `none`, the engine's longest, for a stream, which the router bounds by its silence and
+    never by a total. Whole seconds, rounded up; `none` (an engine's 7 days) where that would be more."""
+    if run_limit is not None:
+        ends = run_limit
+    elif stream:
+        return "none"
+    else:
+        ends = wait.seconds
+    if not ends + _ENGINE_PAST_THE_ROUTER_S < run_limits.MOST_S:  # past an engine's most, or unbounded
+        return "none"
+    return str(math.ceil(ends + _ENGINE_PAST_THE_ROUTER_S))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2047,7 +2074,11 @@ def create_app(
         # a picture's, or speech carrying its voice's sample (D144, D319).
         asks_stream = (await asyncio.to_thread(engine.is_streaming, path, body)
                        if len(body) > _READ_OFF_LOOP_BYTES else engine.is_streaming(path, body))
-        whole_said[0] = not asks_stream
+        # What is learned from (D321) is an answer that came back whole — never a predict asking its
+        # steps as they come (`progress`, the job runner's field, D262), though the router reads it as a
+        # whole answer: its engine says it is there between steps, so its end may be the engine's — the
+        # deadline the pool told it — which, learned as a run, would raise the next wait (D324).
+        whole_said[0] = not asks_stream and not (facts.kind == PREDICT and facts.stream)
 
         # An answer kept for this session to this very request (D245): given again, and nothing asked
         # of any host. Kept and found only under the key the app sent and the session it named.
@@ -2521,13 +2552,18 @@ def create_app(
                 headers = add_headers(headers)
             if forwarded_type:
                 headers["content-type"] = forwarded_type
+            run_limit, wait = state.limits_on(who.workload, requested, assignment.host, assignment.variant.tag)
             if not hosted:
                 # The build chosen, named for the machine's router in front of several engine
                 # processes, so it routes an upload without reading it (D144). An app's own
                 # X-GPM-* headers never reach a host, so this one is always the pool's — and it
                 # never goes to a provider.
                 headers["x-gpm-model"] = assignment.variant.tag
-            run_limit, wait = state.limits_on(who.workload, requested, assignment.host, assignment.variant.tag)
+                # How long it may run there: the router's own end, by the rule its wait is read by,
+                # and a little more (D324). An engine with a deadline of its own takes this in its
+                # place, so a run the pool waits for as long as its model on this host needs is not
+                # ended sooner there. The pool's, as the one above — never a provider's.
+                headers[videos.RUN_LIMIT_HEADER] = _engine_run_limit(run_limit, wait, asks_stream)
             timeout: Any = httpx.USE_CLIENT_DEFAULT
             if not asks_stream:
                 # An answer that comes back whole sends nothing until it is done: the read waits as

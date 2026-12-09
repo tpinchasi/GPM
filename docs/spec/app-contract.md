@@ -572,6 +572,10 @@ contract states the budget.
    `GET /pool/status` publishes each model's wait as `limits.whole_answer_wait_s` (`{model: seconds}`)
    — the longest over the hosts that serve it, since an app cannot know which will answer — and a
    client without the SDK should listen at least that long plus `queue_timeout_s` for a whole answer.
+   An engine on the pool's own machines is told the same end, a little later (D324), so one that has a
+   deadline of its own and reads it — the pool's `pytorch` engine from gpm-agent 0.67.0 — no longer ends
+   a run sooner: past the time the answer is the pool's, `generation_timeout` or `run_limit_exceeded`,
+   saying which wait and whose. A hosted API is told nothing.
 
 For non-streaming requests "first byte" is the whole response, so the time-to-first-byte budget
 must cover the full generation: the SDK (gpm-client 0.21.0, D321) reads `limits.whole_answer_wait_s`

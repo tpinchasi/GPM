@@ -1122,10 +1122,19 @@ Per request:
    router stands in front of several engines (host-agent.md §2.2, D96), that router waits as long
    as the pool's does: it sets no read limit of its own, and ends the engine's request when the
    pool's router gives up and closes its connection (D322; an agent before gpm-agent 0.68.0 cut an
-   answer there at an hour, `502 upstream_unavailable`). An engine's own run limit still ends a run
-   on it whatever the router waits: the `pytorch` engine's deadline — 10 minutes for a picture, 300 s
-   for speech — unless the pool sends its run limit, which it does for a clip alone (D314;
-   host-agent.md, the `pytorch` server).
+   answer there at an hour, `502 upstream_unavailable`). **The engine is told the same end** (D324):
+   every request the router sends a host that is not a hosted API carries `X-GPM-Run-Limit-S`, beside
+   `X-GPM-Model` — the run limit of rule 6 where one is set, a stream's too, else a whole answer's
+   wait above, each and 5 s more, in whole seconds rounded up; `none`, the engine's longest (7 days),
+   where that would reach 604,800 s or the wait has no end, and for a stream with no limit set, which
+   the router bounds by its silence alone. The router so gives up first and answers as above, and its
+   close ends the engine's run (D312); an engine with a deadline of its own — the `pytorch` engine's 10
+   minutes for a picture, 300 s for speech — takes the header in its place and keeps its own only
+   behind a pool that sends none (host-agent.md, the `pytorch` server). The agent's router in front of
+   several engines passes it on. Never sent to a hosted API. A clip job carries the job runner's own
+   (§5.1). A `/v1/predict` asking its steps (`progress`, the job runner's field, outside the app's
+   contract) is answered by the `pytorch` engine line by line, a keep-alive every 15 s, so the read
+   never runs out and the engine's told end ends it; it is never learned as a whole answer.
 
 Two consequences of routing to rented hosts last:
 
@@ -1191,7 +1200,8 @@ console, for idle detection, for corrupt-output counters, and for the offline jo
 `504`, or the status a stream was sent with where one was cut. Its host's failures are not counted.
 
 **Whether a host was asked for its answer whole** (D321): `whole` is 1 where the app asked for no
-stream, 0 for a stream, on each row that names a host — NULL where none was asked, and on rows
+stream, 0 for a stream — and for a `/v1/predict` asking `progress`, whose end may be its engine's
+(D324) — on each row that names a host — NULL where none was asked, and on rows
 written before it. The supervisor learns the wait for a whole answer from the `ok` rows marked 1
 (§5 rule 7), through a partial index of them (`request_log_whole`). A whole answer cut at its wait
 is `failed`, reason `generation_timeout`, its `detail` the wait and where it came from in figures

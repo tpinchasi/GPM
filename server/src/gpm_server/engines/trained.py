@@ -51,7 +51,11 @@ def predict_facts(body: bytes) -> RequestFacts:
     found = openai_api.members(body, keep_written=True)
     if found is None:
         return RequestFacts(model=None, kind=PREDICT)
-    return RequestFacts(model=openai_api.model_of(found, _READ), kind=PREDICT)
+    # `progress`, the job runner's field (D262), outside the app's contract but passed on as it came: an
+    # engine that takes it answers line by line, a keep-alive between steps, so its answer is not
+    # one that comes back whole — and is never learned as one (D324).
+    steps = any(key == "progress" and value is True for key, value, _, _ in found)
+    return RequestFacts(model=openai_api.model_of(found, _READ), kind=PREDICT, stream=steps)
 
 
 class TrainedModelEngine:
