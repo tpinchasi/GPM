@@ -150,6 +150,7 @@ def test_the_operator_lists_voices_without_their_names_and_removes_one(pool):  #
         screen = page.js("document.getElementById('screen').textContent")
         assert "Narrator" not in screen, "a voice's name is sealed under its key"
         assert "Registering is on for the shared pool's app keys." in screen and "2 voice(s) kept" in screen
+        assert "Samples sent with speech requests are off (pool.voices.inline_samples)." in screen
         theirs_row = page.js(f"__row('{theirs}').textContent")
         assert "shop" in theirs_row and "attested" in theirs_row and "8.0 s" in theirs_row and "wav" in theirs_row
         assert "the configured app key" in page.js(f"__row('{mine}').textContent")
@@ -169,6 +170,25 @@ def test_the_operator_lists_voices_without_their_names_and_removes_one(pool):  #
     assert row["deleted_why"] == "operator"
     with httpx.Client(base_url=pool.url, headers={"Authorization": f"Bearer {shop}"}, timeout=30) as app:
         assert app.get("/v1/audio/voices").json()["data"] == [], "gone for its app too"
+
+
+@needs_a_browser
+@pytest.mark.timeout(240)
+def test_the_voices_screen_says_samples_sent_with_speech_are_on_and_counts_each_apps_today(pool):  # noqa: F811
+    import base64
+
+    from test_local_speech import printed_wav, speak
+
+    pool.config.pool.voices.inline_samples = True
+    voice = {"audio_sample": base64.b64encode(printed_wav()).decode(), "consent": True}
+    assert speak(pool, voice=voice).status_code == 200
+    assert speak(pool, key=named_key(pool, "shop"), voice=voice).status_code == 200
+    with open_page(f"{pool.control_url}/ui/#voices") as page:
+        signed_in(page, "voices")
+        page.until("document.getElementById('screen').textContent.includes('Today:')", what="today's counts")
+        screen = page.js("document.getElementById('screen').textContent")
+        assert "Samples sent with speech requests are on for the same keys, and kept nowhere" in screen
+        assert "at most 500 a day (UTC)" in screen and "Today: the configured app key 1, shop 1." in screen
 
 
 def test_the_voices_screen_reaches_only_the_control_api():

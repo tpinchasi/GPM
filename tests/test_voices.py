@@ -5,6 +5,7 @@ beyond loopback. What a voice is spoken by (stage 4) is not here: only the regis
 voice up in.
 """
 
+import base64
 import io
 import stat
 import struct
@@ -448,6 +449,85 @@ def test_registering_and_deleting_in_a_loop_is_bounded_per_day(pool):
             assert client.delete(f"/v1/audio/voices/{made}").status_code == 200
     refused = register(pool)
     assert refused.status_code == 429 and refused.json()["reason"] == "registrations_per_day"
+
+
+# --- a sample sent with a speech request instead: counted, never kept (D319) ---
+
+
+def test_samples_sent_with_speech_are_off_unless_turned_on_apart_from_registering():
+    from gpm_server.config import VoicesConfig
+
+    assert VoicesConfig().inline_samples is False and VoicesConfig().max_inline_per_day == 500
+    assert not VoicesConfig(enabled=True, shared=True).allows_inline(None), "registering on is not enough"
+    assert VoicesConfig(enabled=True, shared=True, inline_samples=True).allows_inline(None)
+    assert not VoicesConfig(enabled=False, shared=True, inline_samples=True).allows_inline(None)
+    assert not VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline(None)
+    assert not VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline("other")
+    assert VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline("narration")
+
+
+def test_a_sample_sent_with_speech_is_read_as_a_registration_is_and_named_by_no_id():
+    sample = wav()
+    opened = voices.read_inline({"audio_sample": base64.b64encode(sample).decode(), "consent": True,
+                                 "transcript": "  Hello.  "}, most_bytes=10_000_000)
+    assert opened.voice_id is None and opened.sample == sample and opened.transcript == "Hello."
+    assert (opened.format, opened.seconds, opened.rate, opened.channels) == ("wav", 8.0, 16_000, 1)
+    for kind, data in (("flac", flac()), ("mp3", mp3())):
+        assert voices.read_inline({"audio_sample": base64.b64encode(data).decode(), "consent": True},
+                                  most_bytes=10_000_000).format == kind
+    # Its size is known from its length, before anything is decoded.
+    with pytest.raises(voices.VoiceRefused) as refused:
+        voices.read_inline({"audio_sample": "A" * 4_000_000, "consent": True}, most_bytes=1_000_000)
+    assert refused.value.status == 413 and refused.value.reason == "sample_too_large"
+
+
+def test_samples_sent_with_speech_are_counted_by_app_and_day_never_both_past_the_cap(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gpm_server.db import Database
+
+    now = [time.time()]
+    # Four connections to one file, as the router's processes would hold: the cap holds across them.
+    databases = [Database(tmp_path / "pool.sqlite3") for _ in range(4)]
+    stores = [voices.VoiceStore(database, tmp_path / "voices", clock=lambda: now[0]) for database in databases]
+
+    def one(n):
+        try:
+            return stores[n % 4].count_inline(None, "shop", 3)
+        except voices.VoiceRefused as refused:
+            return refused.reason
+
+    def day(ago=0):
+        return time.strftime("%Y-%m-%d", time.gmtime(now[0] - ago * 86_400))
+
+    with ThreadPoolExecutor(8) as threads:
+        results = list(threads.map(one, range(8)))
+    assert results.count(day()) == 3 and results.count("inline_samples_per_day") == 5
+    store = stores[0]
+    store.count_inline("narration", None, 3)
+    store.count_inline(None, None, 3)
+    assert store.inline_today() == [{"workload": None, "app": None, "requests": 1},
+                                    {"workload": None, "app": "shop", "requests": 3},
+                                    {"workload": "narration", "app": None, "requests": 1}], "each app its own"
+    # A count given back — a request no engine was asked to speak — makes room for one more.
+    store.uncount_inline(None, "shop", day())
+    assert store.count_inline(None, "shop", 3) == day()
+    with pytest.raises(voices.VoiceRefused):
+        store.count_inline(None, "shop", 3)
+    # A new UTC day starts afresh; the last `INLINE_DAYS_KEPT` days are kept, today's among them.
+    now[0] += 86_400
+    assert store.count_inline(None, "shop", 3) == day()
+    now[0] += (voices.INLINE_DAYS_KEPT - 1) * 86_400
+    store.prune_inline()
+    assert {r["day"] for r in databases[0].query("SELECT day FROM inline_voice_days")} == {day(6)}
+    store.count_inline(None, "shop", 3)
+    assert {r["day"] for r in databases[0].query("SELECT day FROM inline_voice_days")} == {day(6), day()}
+    now[0] += 86_400
+    store.prune_inline()
+    assert {r["day"] for r in databases[0].query("SELECT day FROM inline_voice_days")} == {day(1)}
+    assert not store.own.exists(), "nothing written but counts"
+    for database in databases:
+        database.close()
 
 
 def test_the_store_directory_is_an_absolute_path():

@@ -1729,9 +1729,23 @@ def create_app(
 
         #: What the answer cache made of this request (D248): `hit`, `miss`, or None — said in the log.
         cache_said: list[Optional[str]] = [None]
+        #: The UTC day a voice's sample this request carried was counted on (D319), while the count
+        #: may still be given back: until a host is named in the log, the request has reached none.
+        counted_on: list[Optional[str]] = [None]
 
         async def record(outcome: str, **fields: object) -> None:
             fields.setdefault("cache", cache_said[0])
+            if counted_on[0] is not None and (fields.get("host_id") is not None
+                                              or outcome in ("rejected", "cancelled")):
+                day, counted_on[0] = counted_on[0], None
+                if fields.get("host_id") is None:
+                    # Turned away before any engine was asked to speak it — no host, its caller gone
+                    # while it waited: the count goes back, so a client that waits out a `503` and
+                    # asks again is counted once. Once a host has it, the count stays.
+                    try:
+                        await asyncio.to_thread(state.voices().uncount_inline, who.workload, who.app, day)
+                    except Exception:  # noqa: BLE001 - a count kept is the app's loss, never a request's failure
+                        log.exception("a count of a sample sent with speech could not be given back")
             await state.log.record(
                 RequestRecord(
                     request_id=request_id,
@@ -1799,16 +1813,37 @@ def create_app(
 
         # A registered voice (S24, D269): opened here with the key the request presents, in its
         # workload — never another key's, never another workload's — before any host is chosen,
-        # and only where the operator keeps voices for that workload.
+        # and only where the operator keeps voices for that workload. Or a voice the request
+        # carries itself (D319): held here to a registration's checks, only where the operator
+        # turned that on too (`pool.voices.inline_samples`), and kept nowhere.
         voice: Optional[voices.OpenedVoice] = None
+        carried = False
         if path == translate.SPEECH_PATH:
             try:
-                voice_id = (await asyncio.to_thread(translate.registered_voice, body)
-                            if len(body) > _READ_OFF_LOOP_BYTES else translate.registered_voice(body))
+                voice_id, carried_voice = (await asyncio.to_thread(translate.speech_voice, body)
+                                           if len(body) > _READ_OFF_LOOP_BYTES else translate.speech_voice(body))
             except ValueError as bad:
                 await record("rejected", status_code=400, reason="invalid_voice")
                 return _error(400, "bad_request", "invalid_voice", str(bad))
-            if voice_id is not None:
+            if carried_voice is not None:
+                voice_settings = state.config.pool.voices
+                if not voice_settings.allows_inline(who.workload):
+                    await record("rejected", status_code=403, reason="voices_off")
+                    return _error(403, "forbidden", "voices_off",
+                                  "this pool speaks in no voice sent with a request for this key's workload; its "
+                                  "operator turns it on with pool.voices.inline_samples, beside registering's own "
+                                  "switch (pool.voices)")
+                most = int(voice_settings.max_sample_mb * 1_000_000)
+                try:
+                    # Decoded from base64 and read from its header: off the loop where it is large.
+                    voice = (await asyncio.to_thread(voices.read_inline, carried_voice, most)
+                             if len(body) > _READ_OFF_LOOP_BYTES else voices.read_inline(carried_voice, most))
+                except voices.VoiceRefused as no:
+                    await record("rejected", status_code=no.status, reason=no.reason)
+                    return _error(no.status, no.error, no.reason, no.detail)
+                del carried_voice
+                carried = True
+            elif voice_id is not None:
                 if not state.config.pool.voices.allows(who.workload):
                     await record("rejected", status_code=403, reason="voices_off")
                     return _error(403, "forbidden", "voices_off",
@@ -1925,7 +1960,9 @@ def create_app(
                 )
         if voice is not None:
             # Spoken only by a build on the pool's own machines, which the router hands the sample
-            # to: never sent to a hosted API, which would be given the pool's id of it (D269).
+            # to: never sent to a hosted API, which would be given the pool's id of it (D269), or an
+            # app's recording (D319).
+            whose = "a voice sent with the request" if carried else "a registered voice"
             native = frozenset()
             translated = frozenset(name for name in translated
                                    if getattr(state.engines[name], "speaks_registered_voices", False))
@@ -1939,14 +1976,24 @@ def create_app(
                     await record("rejected", status_code=400, reason="unsupported_feature")
                     return _error(
                         400, "bad_request", "unsupported_feature",
-                        f"a registered voice is spoken only by {requested!r}'s build on the pool's own machines, "
+                        f"{whose} is spoken only by {requested!r}'s build on the pool's own machines, "
                         f"and the request carries what it cannot take: {'; '.join(fields)}. Remove it, or send "
                         "`X-GPM-Unsupported: drop` to have it dropped (the answer names what was)",
                     )
                 await record("rejected", status_code=400, reason="voice_local_only")
                 return _error(400, "bad_request", "voice_local_only",
-                              f"a registered voice is spoken only by a build on the pool's own machines, and "
+                              f"{whose} is spoken only by a build on the pool's own machines, and "
                               f"{requested!r} has none here")
+        if carried:
+            # Counted once accepted — past the voice's own checks, for a build here — and before a
+            # host is chosen (D319): its app's count for the day, never anything the request carried.
+            # Given back where no host ever takes it (`record`).
+            try:
+                counted_on[0] = await asyncio.to_thread(state.voices().count_inline, who.workload, who.app,
+                                                        state.config.pool.voices.max_inline_per_day)
+            except voices.VoiceRefused as no:
+                await record("rejected", status_code=no.status, reason=no.reason)
+                return _error(no.status, no.error, no.reason, no.detail)
 
         # A workload's serving plan (S19, D198) says when its stop-gap may be used and how soon a
         # hosted API may take the request. Without one, today's fields decide, as they always did.
@@ -1976,6 +2023,11 @@ def create_app(
             if hosted_after is None:
                 reserve = None
 
+        # Whether the app asked for a stream: read once, and off the loop where the body is large —
+        # a picture's, or speech carrying its voice's sample (D144, D319).
+        asks_stream = (await asyncio.to_thread(engine.is_streaming, path, body)
+                       if len(body) > _READ_OFF_LOOP_BYTES else engine.is_streaming(path, body))
+
         # An answer kept for this session to this very request (D245): given again, and nothing asked
         # of any host. Kept and found only under the key the app sent and the session it named.
         slot: Optional[answers.Slot] = None
@@ -1985,14 +2037,15 @@ def create_app(
         build = state.build_word(requested) if cache is not None else ""
         if (cache is not None and token and affinity.named(session_id) is not None and voice is None
                 and not facts.read_as and answers.might(facts.kind, asked_cache)):
-            # Never speech in a registered voice: deleted, its speech is kept nowhere (D269). Never
+            # Never speech in a registered voice: deleted, its speech is kept nowhere (D269). Nor in
+            # a voice the request carried: kept nowhere, nor is what is spoken in it (D319). Never
             # how a text is read (D280): an answer in JSON, kept nowhere beside the speech.
             cached = state.config.pool.answer_cache
 
             def read() -> tuple[Optional[answers.Slot], Optional[answers.Kept]]:
                 # Whether it is one to keep, what it is, and what was kept for it: read once, and
                 # off the loop where the body is large.
-                if not answers.wanted(facts.kind, asked_cache, engine.is_streaming(path, body),
+                if not answers.wanted(facts.kind, asked_cache, asks_stream,
                                       facts.kind == IMAGE and answers.seeded(content_type, body)):
                     return None, None
                 digest = answers.fingerprint(path, content_type, body, requested, build, request.headers)
@@ -2375,7 +2428,7 @@ def create_app(
                 # its answer on the way out (S12). Checked before the host was chosen.
                 own = getattr(host_engine, "translation", None)
                 translation = (own(path, assignment.variant.tag, lenient=lenient, default_max_tokens=default_max,
-                                   stream=engine.is_streaming(path, body))
+                                   stream=asks_stream)
                                if own is not None else translate.Translation(path, lenient=lenient,
                                                                              default_max_tokens=default_max))
                 if voice is not None:
@@ -2387,9 +2440,11 @@ def create_app(
                     # (D187): the engine's translation carries it (D232).
                     source = with_thinking("openai-api", path, body, "off")
                 try:
-                    # A request with pictures in it may be tens of megabytes: off the loop (D144).
+                    # A request with pictures in it may be tens of megabytes, and a voice's sample is
+                    # encoded with it: off the loop (D144).
                     send_body = (await asyncio.to_thread(translation.request, source)
-                                 if len(source) > _READ_OFF_LOOP_BYTES else translation.request(source))
+                                 if len(source) > _READ_OFF_LOOP_BYTES or voice is not None
+                                 else translation.request(source))
                 except (translate.Unsupported, ValueError, TypeError, AttributeError) as exc:
                     await free(assignment, cost=0.0)
                     await record("rejected", status_code=400, reason="unsupported_feature")
@@ -2400,7 +2455,8 @@ def create_app(
                 await free(assignment, cost=0.0)  # never reached: such a request goes to no native host
                 await record("rejected", status_code=400, reason="voice_local_only")
                 return _error(400, "bad_request", "voice_local_only",
-                              "a registered voice is spoken only by a build on the pool's own machines")
+                              "a registered voice, or one sent with the request, is spoken only by a build on the "
+                              "pool's own machines")
             elif facts.read_as:
                 await free(assignment, cost=0.0)  # never reached: such a request goes to no native host
                 await record("rejected", status_code=400, reason="unsupported_feature")
@@ -2560,7 +2616,7 @@ def create_app(
             if hosted:
                 # A whole answer is held, so its cost is said with it; a stream goes as it comes,
                 # its cost settled when it ends (D165).
-                delivery = "stream" if engine.is_streaming(path, body) else "buffered"
+                delivery = "stream" if asks_stream else "buffered"
             if delivery != "buffered" or upstream.status_code >= 400:
                 # Streamed as the engine generates it, which is also how an error answer goes
                 # back: there is nothing to gain by holding a 4xx the engine already decided.
@@ -2718,7 +2774,7 @@ def create_app(
         # A translated stream is rewritten frame by frame as it comes; a translated whole answer
         # (one that outgrew the buffer, or an error) is translated once it is whole (S12).
         rewriter = translation.stream() if (translation is not None and upstream.status_code < 400
-                                            and engine.is_streaming(path, body)) else None
+                                            and asks_stream) else None
         whole: Optional[bytearray] = bytearray() if (translation is not None and rewriter is None) else None
         # An engine's refusal, read for the request log's code and figures (D261): a few kilobytes.
         refusal_body: Optional[bytearray] = bytearray() if upstream.status_code >= 400 else None

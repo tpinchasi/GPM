@@ -89,7 +89,8 @@ length and rate from its header before decoding, under the same rules as S23's d
 **The registry cannot be gone around.** A `pytorch` build serves `/v1/predict`, where an app names a
 task's inputs itself; a voice sample as a predict input would let any app clone without registering.
 So a speech build **serves `speech` only** — `/v1/predict` is refused for it — and the sample is an
-input only the router's translation sets, from a registered voice.
+input only the router's translation sets, from a registered voice (or, since D319, from a sample the
+speech request carried, once the router has held it to a registration's checks).
 
 A container build stays available for an operator who prefers one on a rented machine; it is not
 the default.
@@ -101,6 +102,11 @@ answers it by translation, as a picture build answers `/v1/images/generations` (
 built-in voice's name, or a registered voice's id as OpenAI writes it: `{"id": "voice_…"}`.
 
 ### 3. A voice is registered once, with consent — never sent with every request
+
+*(Superseded in part by D319, 2026-12-09, the owner: "it should be kept in the chat itself". Where
+the operator also turns on `pool.voices.inline_samples`, an app may send the sample with each speech
+request instead — held to the same checks, spoken, kept nowhere, and counted per app and UTC day
+against `pool.voices.max_inline_per_day`. Registering stays as below.)*
 
 - **`POST /v1/audio/voices`** (an app key; never the admin key): `name`, `audio_sample` (5–60 s),
   optionally its transcript (which improves cloning), and **`consent: true`** — the registering

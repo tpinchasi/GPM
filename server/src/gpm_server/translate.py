@@ -858,6 +858,11 @@ OPENAI_VOICES = frozenset({"alloy", "ash", "ballad", "coral", "echo", "fable", "
                            "verse", "marin", "cedar"})
 #: A voice an app registered (D253): named as OpenAI names a custom voice, `{"id": "voice_..."}`.
 REGISTERED_VOICE = re.compile(r"^voice_[0-9a-f]{32}$")
+#: A voice the request carries itself (D319): its sample as base64, the app's statement that the
+#: speaker agreed and, optionally, what the sample says — a registration's fields less its name,
+#: which nothing keeps; no other key, never beside an `id`. A statement left out is refused as a
+#: registration's is (`consent_required`, by `voices.read_inline`), not as a shape.
+CARRIED_VOICE_FIELDS = frozenset({"audio_sample", "consent", "transcript"})
 #: Speech fields that need nothing carried when they say this.
 _SPEECH_DEFAULTS = {"stream_format": ("audio",), "instructions": ("",)}
 _SPEECH_HARMLESS = frozenset({"user"})
@@ -874,25 +879,48 @@ def _speech_max_characters() -> int:
     return int(rule["max_length"])
 
 
-def registered_voice(body: bytes) -> Optional[str]:
-    """The registered voice a speech request names (`"voice": {"id": "voice_..."}`), or None where
-    it names a built-in one or none. An object that is anything else is `ValueError`: a voice is a
-    name or one id, and nothing in it is passed on unread."""
-    asked = json.loads(body)
+class _Object(dict):
+    """A JSON object as decoded, remembering whether it named a key more than once."""
+
+    __slots__ = ("repeated",)
+
+
+def _object(pairs: list[tuple[str, Any]]) -> _Object:
+    found = _Object(pairs)
+    found.repeated = len(found) != len(pairs)
+    return found
+
+
+def speech_voice(body: bytes) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """The voice a speech request names beyond a built-in one: a registered voice's id
+    (`"voice": {"id": "voice_..."}`, D269), or the voice it carries itself (`"voice":
+    {"audio_sample": "<base64>", "consent": true, "transcript": "..."}`, D319) as that object,
+    its shape checked and nothing in it read further — `(id, None)`, `(None, carried)`, or
+    `(None, None)` where it names a built-in voice or none. An object that is anything else — a key
+    beside those, one named twice, an id and a sample together — is `ValueError`: a voice is a
+    name, one id or one sample, and nothing in it is passed on unread."""
+    asked = json.loads(body, object_pairs_hook=_object)
     voice = asked.get("voice") if isinstance(asked, dict) else None
     if not isinstance(voice, dict):
-        return None
-    if set(voice) != {"id"} or not isinstance(voice["id"], str) or not REGISTERED_VOICE.fullmatch(voice["id"]):
-        raise ValueError('a registered voice is named `{"id": "voice_<32 hex>"}` and nothing beside it')
-    return voice["id"]
+        return None, None
+    if not getattr(voice, "repeated", False):
+        if set(voice) == {"id"}:
+            if isinstance(voice["id"], str) and REGISTERED_VOICE.fullmatch(voice["id"]):
+                return voice["id"], None
+        elif "audio_sample" in voice and set(voice) <= CARRIED_VOICE_FIELDS and isinstance(voice["audio_sample"], str):
+            return None, dict(voice)
+    raise ValueError('a voice object is a registered voice, `{"id": "voice_<32 hex>"}`, or a sample sent with the '
+                     'request, `{"audio_sample": "<base64>", "consent": true}` with an optional `transcript` — '
+                     "each key once, nothing beside them, and never both")
 
 
 def speech_to_build_request(body: bytes, *, lenient: bool = False,
                             sample: Optional[dict[str, Any]] = None) -> tuple[bytes, list[str]]:
     """OpenAI's `{"model", "input", "voice", "response_format", "speed"}` as a speech build's
-    `{"model", "inputs"}` (D269). A built-in voice by its name; a registered voice by the sample the
-    router opened for it (`sample`: `voice_sample`, and `voice_sample_text` where its app gave a
-    transcript) — never a sample from the request, which has no field for one. A stream of events
+    `{"model", "inputs"}` (D269). A built-in voice by its name; a registered voice, or one the
+    request carries (D319), by the sample the router opened or checked for it (`sample`:
+    `voice_sample`, and `voice_sample_text` where its app gave a transcript) — never the request's
+    own field passed on unread: the engine is given the bytes the router read. A stream of events
     is refused whatever the app allows: the speech comes whole. One of OpenAI's own voices, AAC,
     `instructions` and any other field are refused by name, or dropped where the app allows."""
     asked = json.loads(body)
@@ -911,7 +939,8 @@ def speech_to_build_request(body: bytes, *, lenient: bool = False,
     voice = asked.get("voice")
     if isinstance(voice, dict):
         if sample is None:
-            raise ValueError("a registered voice is spoken in only once the pool has opened it")
+            raise ValueError("a voice object is spoken in only once the pool has opened it: a registered voice, or "
+                             "the sample the request carries, checked")
         inputs.update(sample)
     elif isinstance(voice, str):
         if voice.lower() in OPENAI_VOICES:
@@ -991,10 +1020,11 @@ def read_as_written(body: bytes) -> bytes:
 
 class SpeechTranslation:
     """One request on OpenAI's speech path carried to a speech build, and back (D269). The router
-    opens a registered voice before the host is chosen and gives it here (`speaks_in`); the type
-    of the answer is the format the build wrote. A request asked with `"read_as": true` (D280) is
-    carried with the same inputs less a registered voice's sample — the text alone is read — and
-    answered in JSON: how the build reads its text, not the speech."""
+    opens a registered voice — or checks the sample the request carries (D319) — before the host is
+    chosen and gives it here (`speaks_in`); the type of the answer is the format the build wrote. A
+    request asked with `"read_as": true` (D280) is carried with the same inputs less the voice's
+    sample — the text alone is read — and answered in JSON: how the build reads its text, not the
+    speech."""
 
     source_path = SPEECH_PATH
     target_path = BUILD_SPEECH_PATH
@@ -1004,17 +1034,23 @@ class SpeechTranslation:
         self.dropped: list[str] = []
         self.include_usage = False
         self.media_type: Optional[str] = None
-        self._sample: Optional[dict[str, Any]] = None
+        #: The voice's sample and its transcript, as the router handed them over (`speaks_in`).
+        self._voice: Optional[tuple[bytes, Optional[str]]] = None
         #: The request's own `model` and `input`, where it asks how its text is read (D280).
         self._read_as: Optional[tuple[Any, str]] = None
 
     def speaks_in(self, sample: bytes, transcript: Optional[str]) -> None:
-        """The registered voice's sample, as the router opened it with the request's key (D254)."""
-        self._sample = {"voice_sample": base64.b64encode(sample).decode("ascii"),
-                        **({"voice_sample_text": transcript} if transcript else {})}
+        """The voice's sample: a registered voice's, as the router opened it with the request's key
+        (D254), or the one the request carried, as the router decoded and checked it (D319). Kept
+        as bytes until `request`, which the router runs off its loop: up to 16 MB to encode."""
+        self._voice = (sample, transcript)
 
     def request(self, body: bytes) -> bytes:
-        out, self.dropped = speech_to_build_request(body, lenient=self.lenient, sample=self._sample)
+        sample = None
+        if self._voice is not None:
+            sample = {"voice_sample": base64.b64encode(self._voice[0]).decode("ascii"),
+                      **({"voice_sample_text": self._voice[1]} if self._voice[1] else {})}
+        out, self.dropped = speech_to_build_request(body, lenient=self.lenient, sample=sample)
         carried = json.loads(out)
         asked = json.loads(body)
         if asked.get("read_as") is True:

@@ -401,7 +401,10 @@ row stays, marked `key_revoked`; an event `voices_removed` lists them. The same 
 files in the voices' folder that no kept voice owns, and marks `not_kept` a row older than 10
 minutes whose file was never written. It runs whether registering is on or not.
 Revoking a named app key on the control API removes its voices at once, without waiting for it.
-The `voices` table is never pruned: its rows are who attested what.
+The `voices` table is never pruned: its rows are who attested what. A sample sent with a speech
+request instead (D319) is kept nowhere, so there is nothing of it to sweep; `inline_voice_days`,
+the count of such requests per app and UTC day, keeps the last seven days, today's among them —
+pruned by this sweep, and by the router as it counts.
 
 ## 5. Rented hosts — when to rent
 
@@ -1029,6 +1032,8 @@ router:
     max_mb: 1024                               # all of them; full is 507, nothing is ever evicted
     max_sample_mb: 16                          # one sample (5–60 s of WAV, FLAC or MP3); at most 16, a speech build's bound (D268)
     directory: null                            # an absolute path; unsaid: `voices/` beside the pool's database; sealed files in a folder of the store's own inside it
+    inline_samples: false                      # D319: a speech request may carry its sample, kept nowhere — for the keys above, and only where this is on too
+    max_inline_per_day: 500                    # per app and UTC day, speech requests carrying a sample: past it, 429
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

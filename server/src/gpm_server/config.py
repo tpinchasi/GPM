@@ -1278,7 +1278,8 @@ class VoicesConfig(BaseModel):
     """Voices apps register to be spoken in (S24, D253). Off unless the operator turns it on, and
     then for the workloads named: cloning a voice is the one speech feature a stolen key could
     abuse. What is kept is sealed under the key that registered it, in a store of the voices' own
-    that never evicts (D254): full, a registration is refused."""
+    that never evicts (D254): full, a registration is refused. A sample sent with each speech
+    request instead (D319) is a second switch, `inline_samples`, off even where registering is on."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1307,6 +1308,13 @@ class VoicesConfig(BaseModel):
     #: find the same files wherever each was started. Changing it leaves the voices kept before
     #: where they were: they can no longer be opened.
     directory: Optional[str] = None
+    #: Whether a speech request may carry its voice's sample itself, spoken and kept nowhere (D319) —
+    #: for the keys registering is on for (`allows`), and only where this says so too: an operator
+    #: who turned registering on did not thereby agree to a cloning request at every call.
+    inline_samples: bool = False
+    #: The most speech requests carrying a sample one app may make in a UTC day — the app as
+    #: registrations count it (D319). Past it, `429 inline_samples_per_day`.
+    max_inline_per_day: int = Field(default=500, ge=1, le=1_000_000)
 
     @field_validator("directory")
     @classmethod
@@ -1321,6 +1329,10 @@ class VoicesConfig(BaseModel):
         if not self.enabled:
             return False
         return self.shared if workload is None else workload in self.workloads
+
+    def allows_inline(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload may send a voice's sample with a speech request (D319)."""
+        return self.inline_samples and self.allows(workload)
 
 
 class VideoJobsConfig(BaseModel):
