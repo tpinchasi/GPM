@@ -661,9 +661,15 @@ pool's run limit** (D314, gpm-agent 0.67.0) takes the place of the task's or the
 where the request carries it, longer as well as shorter: `X-GPM-Run-Limit-S: <seconds>` (above 0, at
 most 7 days) or `none` (7 days, the most any request runs here); anything else is `400 bad_input`. The
 body's `deadline_s` still only shortens it. Only the pool sends the header — its router drops an
-application's `X-GPM-*` headers before a request reaches an engine — and only for a clip whose model
-has a limit of the shared workload's (`pool.max_run_s`); it is a header of the request, not a verb.
-An engine before 0.67.0 ignores it, and stops at its task's own or the body's `deadline_s`. Asked with `progress`, it is answered
+application's `X-GPM-*` headers before a request reaches an engine — for a clip whose model has a
+limit set (`pool.max_run_s`, or the host's entry), and on every other request its router sends here
+(D324, gpm-server 0.125.0): 5 s past the router's own end for the model on this machine — its limit
+where one is set, else a whole answer's wait, set or learned from its runs (D321) — so the router
+gives up first and its close ends the run (a request asked with `progress` says it is there between
+steps, so one that outlasts it ends here, its error the last line); `none` for a stream with no limit
+set, or where it would reach 7 days. So the task's and
+the server's own deadlines are the fallback behind a pool that says none. It is a header of the
+request, not a verb. An engine before 0.67.0 ignores it, and stops at its task's own or the body's `deadline_s`. Asked with `progress`, it is answered
 `application/x-ndjson`, chunked, one JSON object a line: `{"step": n, "steps": total}` before the first
 step and after each, `{}` every 15 seconds meanwhile, and last `{"model", "outputs"}` or
 `{"error": {"message", "type"}}`. The stream begins at its first line, so a request refused before
@@ -836,7 +842,7 @@ gives `image` (base64 PNG), `seed` (chosen when not given), `width`, `height`, `
 pipeline's own default where not given) and `seconds`. An input the build's pipeline does not take
 is refused. **A speech build (D268) is asked on `POST /v1/speech` alone** and refused on
 `/v1/predict` before it is loaded: its plan entry carries its task's speech shape, its `deadline_s`
-(300), the parts its files hold (`watermark` always, `hebrew` where fetched) and its built-in
+(300; the fallback behind a pool that says no run limit of its own, D324), the parts its files hold (`watermark` always, `hebrew` where fetched) and its built-in
 voices, and no predict shape. Its `voice_sample` (set only by the router) is read only as WAV, FLAC
 or MP3 — kind, length, rate and channels from its header, bounded before it is decoded, then decoded
 by libsndfile, refused unless it opened it as that kind, and no further than its header said (an
@@ -897,7 +903,9 @@ are checked once and refused at once, not made to wait in turn. A build with no 
 by its load's figure or the plan's (D220). **After a request** — answered, failed or cancelled — its peak
 is read, kept for its picture's size where it ran alone (D233), and the cache emptied, and emptied again once a failure's exception has been handled. Each
 request
-runs to a deadline of 10 minutes, or its task's own where the task names one (a clip's, above), never
+runs to the pool's run limit where its router says one (`X-GPM-Run-Limit-S`, above; on every request
+since D324), else a deadline of 10 minutes, or its task's own where the task names one (a clip's,
+above; speech's), the fallbacks behind a pool that says none — never
 past a `deadline_s` the request sends (a positive number of seconds, else `400`) — its wait for another
 build's load and for the worker included; a load once begun runs to its end — and is stopped
 between steps, in every stage of its call, when the deadline passes or its caller has closed the
@@ -934,7 +942,7 @@ archive is already on every host the pool creates.
 | Routes by | The `X-GPM-Model` header the pool's router sets to the build it chose (D144), so an upload is routed without its form being parsed; without it (an older router), the JSON body's `model` field. Against a file the machine's start-up wrote mapping model to its upstream, or to one per copy — re-read as it changes |
 | Forwards | `POST` on these paths only, each by its exact name: `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`, `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/rerank` (D142). Any other path is `404 path_not_served` and reaches no engine — including the engines' routes that load or unload models and adapters |
 | Between copies | The one with the fewest requests in flight from the router; a copy that refuses the connection is passed over for the next, since it never saw the request (D107) |
-| Translates | **Nothing.** The request leaves as it arrived, byte for byte, with only the upstream chosen; the pool's `X-GPM-*` headers end here |
+| Translates | **Nothing.** The request leaves as it arrived, byte for byte, with only the upstream chosen; the pool's `X-GPM-*` headers end here but `X-GPM-Run-Limit-S`, how long the request may run, which is the engine's to read and goes on to it (D324, gpm-agent 0.69.0); the engines here, vLLM and Ollama, do not read it |
 | Streams | A JSON request as its `stream` field says; an upload's answer always, with the engine's status and type, since whether it streams is a field of the form |
 | A caller that goes | Until the engine's answer begins — a whole answer awaited, or a stream whose engine sends its headers only at its end (an upload's transcript; Ollama's) — the wait is raced against the caller's connection, and a caller that closes it ends the request to the engine at once, its connection closed, so the engine sees its own caller go (D312); answered `499`, to no one. Once an answer streams, the stream's end on the caller's going closes it the same way — and a relayed answer ends its request to the engine however it ends, listening for its caller's close whatever ASGI version its server speaks (D322) |
 | Waits | For an inference answer, **as long as its caller does** (D322): no read limit of its own, whole or streamed, nor on the wait for a free connection to an engine. Its caller, the pool's router, bounds its own read — the wait for a whole answer per model and host (D321), `pool.upstream_read_timeout_s` for a stream's silence — and closes its connection when it gives up, which ends the engine's request (the row above). Connecting to an engine and sending it the body: an hour each. What it asks an engine for itself — `/health`, `/metrics`, `/v1/models`, and in front of Ollama `/api/version`, `/api/tags`, `/api/ps` — 5 s, `/api/show` 30 s |

@@ -14,8 +14,9 @@ it, byte for byte, with only the upstream chosen. The same rule the pool itself 
 same reason: translation is where tool-calling and structured-output fidelity get lost. The
 pool's router names the build it chose in the `X-GPM-Model` header, so an upload — a form
 carrying a recording — is routed without being parsed (D144); the pool's headers end here and
-never reach an engine. A request without that header, from an older router, is routed by its
-JSON body's `model` field.
+never reach an engine, but one: `X-GPM-Run-Limit-S`, how long the request may run, which is the
+pool's word to the engine itself and goes on to it (D324). A request without the model's header,
+from an older router, is routed by its JSON body's `model` field.
 
 **Only inference is forwarded.** A closed list of paths, each allowed by its exact name and never
 by prefix (D142): beside them, engines serve routes that load, unload or download models and
@@ -137,9 +138,26 @@ SHOW_BODY_BYTES = 65_536
 
 #: Where the pool's router names the build it chose (D144). Headers starting `X-GPM-` are the
 #: pool's own — the router drops an application's before forwarding — and none goes on to an
-#: engine.
+#: engine but `RUN_LIMIT_HEADER`.
 MODEL_HEADER = "x-gpm-model"
 POOL_HEADER_PREFIX = "x-gpm-"
+#: How long the request may run, the pool's word to the engine itself (D314, D324): an engine with a
+#: deadline of its own takes it in that deadline's place; one with none never reads it. Passed on, so
+#: an engine here is told what it would be told were the pool to dial it directly.
+RUN_LIMIT_HEADER = "x-gpm-run-limit-s"
+#: A connection's own headers, never the message's: forwarding them breaks the connection this
+#: process owns.
+_HOP_BY_HOP = ("host", "content-length", "connection", "transfer-encoding")
+
+
+def _for_the_engine(headers: Any) -> dict[str, str]:
+    """A request's headers as they go on to an engine: the connection's own dropped, and the pool's,
+    which end here — but the run limit, which is the engine's to read (D324)."""
+    return {
+        name: value for name, value in headers.items()
+        if name.lower() not in _HOP_BY_HOP
+        and (not name.lower().startswith(POOL_HEADER_PREFIX) or name.lower() == RUN_LIMIT_HEADER)
+    }
 
 #: The largest body forwarded. Above the most the pool's own request limit may be set to (64 MB;
 #: 24 MB by default, D144), so it does not refuse what the pool let through — with room for what
@@ -476,12 +494,9 @@ def create_app(
                             "the request names no model this machine serves; GET /v1/models lists those it does")
 
         # Hop-by-hop headers are the connection's, not the message's, and forwarding them
-        # breaks the connection this process owns. The pool's own headers end here.
-        headers = {
-            name: value for name, value in request.headers.items()
-            if name.lower() not in ("host", "content-length", "connection", "transfer-encoding")
-            and not name.lower().startswith(POOL_HEADER_PREFIX)
-        }
+        # breaks the connection this process owns. The pool's own headers end here, but the run
+        # limit, which is the engine's to read (D324).
+        headers = _for_the_engine(request.headers)
         # Least busy first; a copy that refuses the connection never saw the request, so the
         # next is tried. Anything after the connection is the copy's answer and is passed on.
         candidates = least_busy_first(urls)
@@ -702,11 +717,7 @@ def _ollama_routes(
         urls = [url for _, url in servers.servers()]
         if not urls:
             return _refusal(502, "upstream_unavailable", "the engine for this model did not answer")
-        headers = {
-            name: value for name, value in request.headers.items()
-            if name.lower() not in ("host", "content-length", "connection", "transfer-encoding")
-            and not name.lower().startswith(POOL_HEADER_PREFIX)
-        }
+        headers = _for_the_engine(request.headers)
         # Every server serves every model; the least busy first, stable among ties. Always
         # relayed as it comes: Ollama's own paths stream unless a request says not to, and an
         # answer in one piece is relayed whole all the same.

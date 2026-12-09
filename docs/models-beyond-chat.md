@@ -200,6 +200,9 @@ embeddings — not speech or ranking.
   `max_run_s` where one is set — on its host's `models` entry, or for its workload — else 3× its
   slowest recent transcription on that host (never under `pool.upstream_read_timeout_s`, 300 s),
   else `pool.first_run_wait_s` (an hour) for a model never run yet (D321).
+- The engine on the machine is told the same time and 5 s more, so an engine's own deadline — the
+  pool's own `pytorch` engine's 10 minutes for a picture, 300 s for speech — no longer ends a
+  request the pool still waits for; past it the answer is the pool's `504`, naming the wait (D324).
 - The SDK's `transcribe()` waits at least 900 s for an answer, and as long as the pool publishes
   for the model plus its queue limit where longer (gpm-client 0.21.0), so the app hears the
   pool's `504`.

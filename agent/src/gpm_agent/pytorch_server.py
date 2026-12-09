@@ -62,8 +62,9 @@ memory, or on a card the memory PyTorch has reserved, its cache included, before
 emptied), raises the build's figure where it is
 more, and the cache is emptied so the memory goes back to the machine.
 
-One worker per build. A request runs to a deadline — the server's, or its task's own (a clip's), or
-the pool's own run limit where its router says one (`X-GPM-Run-Limit-S`, D314), never past what the
+One worker per build. A request runs to a deadline — the pool's own run limit where its router says
+one (`X-GPM-Run-Limit-S`, D314; on every request since D324), else its task's own (a clip's,
+speech's), else the server's: the fallbacks behind a pool that says none — never past what the
 request says (D262) — and is cancelled between steps when its caller goes.
 
 **A clip** (`text-to-video`, D262–D264) is a run of minutes or hours: its steps are streamed as
@@ -148,7 +149,9 @@ ANSWER_PROMPT_TOKENS = 8192
 #: The grid a pipeline pads a reference picture to: what it is counted at.
 REFERENCE_GRID = 16
 #: How long one request may run, waiting for its build's worker and its load included — where its
-#: task names no deadline of its own (D262).
+#: task names no deadline of its own (D262) and the pool says none (`RUN_LIMIT_HEADER`). The
+#: fallback behind a pool that says nothing — one from before gpm-server 0.125.0, or a caller that
+#: is not a pool: the pool's router says one on every request it sends here (D324).
 DEADLINE_S = 600.0
 #: The longest deadline a task may name; a plan saying more is the build's failure. Also the
 #: longest a request may run here at all, whatever the pool says (D314).
@@ -157,7 +160,10 @@ MOST_DEADLINE_S = 7 * 86400.0
 #: `none` for the longest a request may run here (`MOST_DEADLINE_S`). It takes the place of the
 #: task's or the server's own deadline, longer as well as shorter; the request's `deadline_s` still
 #: only shortens it. Only the pool sets it — its router drops an application's `X-GPM-*` headers
-#: before a request reaches an engine — so no app lengthens its own run.
+#: before a request reaches an engine — so no app lengthens its own run. Said on a clip since
+#: D314, and on every request the pool's router sends since D324: a little past the router's own
+#: wait for the model on this machine — set, or learned from its runs here — so the router's answer
+#: comes first and its close ends the run; `none` for a stream, which the router bounds by silence.
 RUN_LIMIT_HEADER = "X-GPM-Run-Limit-S"
 #: How often a streamed answer says it is still there when it has nothing else to say (D262): well
 #: within the time the pool waits for a line before it takes the machine for lost.

@@ -413,7 +413,7 @@ pruned by this sweep, and by the router as it counts.
 Every 60 s (`whole_answer.LEARN_EVERY_S`), in a thread beside the passes and on a database
 connection of its own, the supervisor reads from the request log, for each build and host, its
 slowest recent whole answer: the `ok` rows the router marked `whole` (an answer the app asked for
-no stream), of the last 30 days and at most each pair's newest 200 (`RECENT_S`, `RECENT_RUNS`),
+no stream, but a predict asking `progress`, D324), of the last 30 days and at most each pair's newest 200 (`RECENT_S`, `RECENT_RUNS`),
 timed from when the router sent the request to the engine until its answer had come back — the
 engine's own time, never the queue's. It publishes them in `whole_answer_runs` (build tag, host,
 slowest in ms, how many runs, when learned), rewriting the table only when what it read changed.

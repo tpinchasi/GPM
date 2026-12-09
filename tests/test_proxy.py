@@ -504,6 +504,37 @@ async def test_the_pools_headers_never_reach_an_engine(tmp_path):
     assert engines.seen[-1][2] == body
 
 
+@pytest.mark.parametrize("stream", [False, True])
+async def test_the_pools_run_limit_goes_on_to_the_engine_and_no_other_pool_header(tmp_path, stream):
+    """D324: how long a request may run is the pool's word to the engine itself — an engine with a
+    deadline of its own takes it in its place — so it reaches an engine here as it would one the pool
+    dialled directly; the pool's other headers still end here."""
+    engines = Engines()
+    async with proxy_for(tmp_path, engines) as proxy:
+        answer = await proxy.post("/v1/chat/completions", json={"model": BIG, "messages": [], "stream": stream},
+                                  headers={"x-gpm-model": BIG, "X-GPM-Run-Limit-S": "905", "x-gpm-other": "no"})
+    assert answer.status_code == 200
+    sent = engines.headers[-1]
+    assert sent["x-gpm-run-limit-s"] == "905"
+    assert "x-gpm-model" not in sent and "x-gpm-other" not in sent
+
+
+async def test_the_pools_run_limit_goes_on_to_each_ollama_server_too(tmp_path):
+    seen: list[httpx.Headers] = []
+
+    def handler(request):
+        seen.append(request.headers)
+        return httpx.Response(200, content=_once(b'{"done": true}'), headers={"content-type": "application/json"})
+
+    listed = tmp_path / "copies.json"
+    listed.write_text(json.dumps({"servers": [{"card": "0", "url": "http://127.0.0.1:9001"}]}))
+    app = create_app(str(listed), engine="ollama", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://router") as router:
+        await router.post("/api/generate", json={"model": "small:1"},
+                          headers={"X-GPM-Model": "small:1", "X-GPM-Run-Limit-S": "none"})
+    assert seen and seen[-1]["x-gpm-run-limit-s"] == "none" and "x-gpm-model" not in seen[-1]
+
+
 async def test_a_large_json_body_is_still_routed_by_its_model(tmp_path):
     """Read on a worker thread above a megabyte — a picture inline — and routed the same."""
     engines = Engines()

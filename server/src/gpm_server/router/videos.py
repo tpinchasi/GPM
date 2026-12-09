@@ -70,7 +70,8 @@ _ROOM_TYPES = frozenset({"does_not_fit", "not_loaded"})
 RUN_MARGIN_S = 60.0
 #: Where the router says a run's limit to the engine as the pool's own word (D314): in place of its
 #: task's own deadline, longer or shorter — seconds, or `none` for the engine's longest. Only the
-#: pool sets it: an app's own `X-GPM-*` headers never reach an engine.
+#: pool sets it: an app's own `X-GPM-*` headers never reach an engine. A clip's here, by its own rule;
+#: every other request to an engine the pool runs carries it too, from the router's forward (D324).
 RUN_LIMIT_HEADER = "x-gpm-run-limit-s"
 #: The most jobs a list answers with: a key never has more than its limits allow.
 LIST_LIMIT = 100
