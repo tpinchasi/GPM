@@ -510,6 +510,23 @@ engine that cannot load a model on first use (whisper.cpp, ONNX, a container —
 on demand, as it takes no host on demand. Where every host holds the whole set (`all`) a host names no
 models, and its residency is its models'.
 
+**A model may say its longest run on the host (D321).** An entry may also say `max_run_s` — seconds
+above 0 and at most 604,800, or `unlimited` — `{name, residency, max_run_s}`, each but the name
+optional. On that host, for that model, it wins over the model's own run limit (its workload's
+`max_run_s`; `pool.max_run_s` for the shared one, D314): a run there past it is ended as D314 ends
+one, a stream's and a clip job's included, and the router waits that long for the model's whole
+answer there (§5 rule 7). The entry is the model that runs there — a substitute's own (D202). `unlimited` lifts the model's limit on that host and leaves the wait to what is learned. A
+model leaving the host's list takes its entry with it; the console's and the control API's edits of
+a machine's models keep what each entry says, and `gpm config plan` says a change of it:
+
+```yaml
+- id: mac-pytorch
+  models:
+    - name: wan-2.2-ti2v-5b
+      max_run_s: 3600           # one run of it here may take an hour, whatever the pool's file says
+    - flux-3-image-klein        # its own limit, or its wait learned here
+```
+
 **Room across the engines of one machine (D273).** Several hosts may share one machine — on a Mac,
 Ollama, whisper.cpp and the `pytorch` engine, each with its own agent — and each engine unloads only
 its own models. When one of them refuses a request `does_not_fit`, the supervisor unloads idle
@@ -1087,7 +1104,24 @@ Per request:
    limit. Past it, the router cancels the wait, which closes the engine's
    connection (D312), frees the worker, and answers `504 run_limit_exceeded` — or, a stream begun,
    closes the app's connection before the stream's end. Not run again, and not counted as the
-   host's failure. `X-GPM-Deadline` plays no part once a request is sent.
+   host's failure. `X-GPM-Deadline` plays no part once a request is sent. On a host whose entry for
+   the model it runs sets `max_run_s` (§3, D321), that is the limit there instead; read once the
+   host is chosen, for each attempt.
+7. **The wait for a whole answer, per model and host** (D321; app-contract.md §5 rule 7). A request
+   not asked as a stream is sent with a read timeout of its own, read once its host is chosen: the
+   run limit of rule 6 where one is set (and 5 s past it, so the limit's own answer is the one
+   given); else 3× the slowest recent whole answer of the build on that host; else, never run there,
+   3× its slowest on any host — each never under `pool.upstream_read_timeout_s`; else, never run
+   anywhere, `pool.first_run_wait_s` (3,600 s). *Recent* is the last 30 days, at most each pair's
+   newest 200 runs (`whole_answer.RECENT_S`, `RECENT_RUNS`). The router reads these from the
+   `whole_answer_runs` table the supervisor publishes (supervisor.md §4.3) with the host table —
+   a lookup, never the request log. Past it: `504 generation_timeout`, not run again, not the host's
+   failure, its detail naming the build, the host, the wait and where it came from. A stream keeps
+   the host client's read time, `pool.upstream_read_timeout_s`: the longest it may stay silent,
+   before its first byte and between its pieces — never a learned total. On a machine whose agent's
+   router stands in front of several engines (host-agent.md §2.2, D96), that router gives an engine
+   at most an hour for an answer (`502 upstream_unavailable`), whatever the pool waits: a wait past
+   an hour is cut there at an hour.
 
 Two consequences of routing to rented hosts last:
 
@@ -1116,7 +1150,8 @@ router's process, looks every `videos.poll_s`, and while it runs fewer than `vid
    §5.2).
 2. **Runs** it as one `predict` on that build's engine, its step events read as they come
    (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.
-   A run's limit is its model's in `pool.max_run_s` where the pool's file sets one (D314) — seconds,
+   A run's limit is its model's on the host's entry where that sets one (§3, D321), else its model's
+   in `pool.max_run_s` where the pool's file sets one (D314) — seconds,
    longer or shorter than the defaults, or `unlimited` — sent to the engine as `X-GPM-Run-Limit-S`
    (`none` for unlimited) and, where it is a number, as the body's `deadline_s` too; unset, the
    defaults as before: the shorter of `videos.max_run_s` and the task's own deadline, sent as
@@ -1150,6 +1185,13 @@ console, for idle detection, for corrupt-output counters, and for the offline jo
 
 **A run stopped at its model's limit** (D314) is `failed`, reason `run_limit_exceeded`: status
 `504`, or the status a stream was sent with where one was cut. Its host's failures are not counted.
+
+**Whether a host was asked for its answer whole** (D321): `whole` is 1 where the app asked for no
+stream, 0 for a stream, on each row that names a host — NULL where none was asked, and on rows
+written before it. The supervisor learns the wait for a whole answer from the `ok` rows marked 1
+(§5 rule 7), through a partial index of them (`request_log_whole`). A whole answer cut at its wait
+is `failed`, reason `generation_timeout`, its `detail` the wait and where it came from in figures
+(`waited 900 s: learned, 12 run(s), slowest 300.0 s`).
 
 **Why an engine refused** (D261): where an engine answers `4xx` or `5xx` with a JSON error, the
 router keeps its code as `reason` where it is one (lowercase letters and `_`, at most 40) and, where

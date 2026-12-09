@@ -287,6 +287,20 @@ def plan_changes(
                     f"host {host_id!r} holds {name!r} pinned: loaded and kept loaded, never unloaded for room, "
                     "and routable for it only while it is loaded — or, where its engine loads on first use, "
                     "while its agent loads it (D272, D283)")))
+        for name in sorted(set(old.model_max_run_s) | set(new.model_max_run_s)):
+            was, now = old.run_limit_of(name), new.run_limit_of(name)
+            if was == now or name not in (new.models or ()):
+                continue  # one leaving the host goes with it, said by `host_models` below
+            if now is None:
+                detail = (f"host {host_id!r} no longer sets how long one run of {name!r} may take there: its own "
+                          "limit holds, else the wait for its whole answer is learned again (D321)")
+            elif now == "unlimited":
+                detail = (f"one run of {name!r} on host {host_id!r} may take as long as it takes, whatever its own "
+                          "limit; the wait for its whole answer there is learned (D321)")
+            else:
+                detail = (f"one run of {name!r} on host {host_id!r} may take {now:g} s, over its own limit: the "
+                          "router waits that long for its whole answer there and ends any run of it there at it (D321)")
+            changes.append(Change("model_max_run_s", detail))
         if old.models != new.models:
             changes.append(Change("host_models", _host_models_words(host_id, current.models_held_by(old),
                                                                     candidate.models_held_by(new), new,
@@ -459,7 +473,8 @@ _EXPLAINED = (
     "rented.offer_policy.max_download_per_gb", "rented.offer_policy.min_disk_gb",
     "capacity_profiles",
 )
-_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models", "model_residency")
+_EXPLAINED_PER_HOST = ("transport", "workers", "disabled", "agent", "residency", "models", "model_residency",
+                       "model_max_run_s")
 
 
 def _leaves(value: Any, path: str = "") -> dict[str, Any]:

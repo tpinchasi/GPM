@@ -292,8 +292,9 @@ running them, `engine_refused`,
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
 24 hours from when the job finished; then the job and its clip are gone. **A job runs for as long as
-its model may** (D314; an addition — the contract version is unchanged): the pool's limit for the
-model, `pool.max_run_s`, where it sets one — longer or shorter than the defaults, or none — and
+its model may** (D314; an addition — the contract version is unchanged): the limit the machine it
+runs on sets for the model on its entry (D321), else the pool's limit for the model,
+`pool.max_run_s`, where either sets one — longer or shorter than the defaults, or none — and
 otherwise the shorter of the pool's `videos.max_run_s` and the model's own task deadline; past it the
 job is `failed` with `deadline` and not run again. **A clip has sound where its
 model makes it** (D297; an addition — the contract version is unchanged): a second stream in the same
@@ -367,7 +368,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `503` | `hosted_budget_spent` | Only a hosted API could take the request now, and the budget it is paid from — the pool's shared one, or the workload's — has no room left for its worst case (D166); a machine freeing serves it | wait and retry |
 | `503` | `no_allowed_source` | No source that the request's options (or the plan's defaults) and the plan's rules allow serves this model in this workload — a `batch` request for a model only hosted APIs serve, say. `detail` names the option or rule. Waiting cannot help (D201) | **fail fast** with `PoolUnavailable`; send other options or ask the operator |
 | `504` | `deadline_exceeded` | The request's `X-GPM-Deadline` had passed when the request arrived, or passed while it waited for a worker | **fail fast** — the app already said the answer would be useless |
-| `504` | `generation_timeout` | The whole request was sent, and the engine did not answer within the pool's read time (`pool.upstream_read_timeout_s`) — a long recording, say. Not a host failure: it is not re-run on another host | **fail fast** — sending it again would take as long again |
+| `504` | `generation_timeout` | The whole request was sent, and the engine did not answer in time: an answer that comes back whole, within its wait on the host that took it (§5 rule 7) — the detail names the build, the host, the wait and where it came from; a stream, within the longest an engine may stay silent before its first byte (`pool.upstream_read_timeout_s`). Not a host failure: it is not re-run on another host | **fail fast** — sending it again would take as long again |
 | `504` | `run_limit_exceeded` | The model ran past the longest one run of it may take — its workload's `max_run_s` for that model (workloads.md §1) — counted from when the pool sent the request to an engine. The pool stopped it and did not run it again. A stream already begun is not answered so: it is cut (§5 rule 6). An addition (D314): the contract version is unchanged | **fail fast** — sending it again would take as long again |
 
 ```json
@@ -472,7 +473,7 @@ Every field is overridable per call, per client, or by environment variable, in 
 |---|---|
 | `503` other than `no_lease` and `no_allowed_source` | Retry. Wait `Retry-After` if present, else exponential back-off 2 s → 60 s with jitter |
 | Transport error before any response byte, other than a read timeout | Retry, same back-off |
-| Read timeout: the request was sent and no answer came within the read time | **Not retried** — `PoolRequestError`, status 504, reason `read_timeout`. The pool may still be working on it; sending it again would run it twice (D144) |
+| Read timeout: the request was sent and no answer came within the read time — for a whole answer, the longer of the client's own and the model's published wait (§5 rule 7) | **Not retried** — `PoolRequestError`, status 504, reason `read_timeout`. The pool may still be working on it; sending it again would run it twice (D144) |
 | Failure **mid-stream**, after output was delivered | **Not retried** — `PoolStreamInterrupted`. The app has consumed partial output; only it can decide to redo the call |
 | `401` | Not retried — `PoolAuthError` |
 | Other `4xx` | Not retried — `PoolRequestError` |
@@ -530,11 +531,12 @@ contract states the budget.
    is held (§5.1) is not run again on another host once its deadline has passed (`503 host_lost`).
    The router does not judge whether a request could answer in time. Once a request is sent to an
    engine its deadline no longer ends it: it runs until its answer is whole, its caller goes (rule
-   1), the pool's read time runs out (`504 generation_timeout`), or its model's run limit passes
-   (rule 6).
+   1), the pool's wait for it runs out (`504 generation_timeout`, rule 7), or its model's run limit
+   passes (rule 6).
 6. **How long a model may run is its workload's word** (D314). A workload may give each of its models
    a run limit, `max_run_s` (workloads.md §1); the shared workload's — an app key's — are the pool's
-   (`pool.max_run_s`). Unset, there is none. A request naming one of the model's builds by its tag
+   (`pool.max_run_s`). The operator may set one for a model on one host, in the host's entry for it
+   (hosts-routing-capacity.md §3, D321), which wins on that host. Unset, there is none. A request naming one of the model's builds by its tag
    is held to the model's limit. A run is counted from when the pool sends the request to
    an engine until its answer has all come back to the pool; a request run again after its host was
    lost is counted from its own send. Past the limit, the pool ends its request to the engine — the
@@ -548,14 +550,36 @@ contract states the budget.
      the stream has reached it. Nothing in the stream says why: the request log does (`failed`,
      `run_limit_exceeded`).
 
-   A limit never lengthens the pool's read time: a whole answer its engine has not begun within
-   `pool.upstream_read_timeout_s` is `504 generation_timeout`, whatever its limit. A request served by
-   a substitute model is held to the limit of the model it asked for. A realtime session is not
-   limited. A clip job's limit is in §2.
+   A request served by a substitute model is held to the limit of the model it asked for — unless
+   the host it runs on sets one for the substitute on its entry, the host's word for what runs there
+   (D321). A realtime session is not limited. A clip job's limit is in §2; a host's entry sets it
+   there too.
+7. **How long the pool waits for an answer that comes back whole is per model and per host** (D321).
+   A whole answer — any request not asked as a stream: a picture, speech, a chat answer — sends
+   nothing until it is done, so the pool waits for it on the host it chose as long as:
+
+   1. the model's run limit on that host, where its entry sets one (rule 6);
+   2. else the model's own run limit, where its workload (or `pool.max_run_s`) sets one;
+   3. else 3× the slowest of its recent whole answers on that host — the last 30 days, at most its
+      newest 200 — never under `pool.upstream_read_timeout_s`;
+   4. else, never run there, 3× its slowest recent whole answer on any host, never under the same;
+   5. else, never run anywhere, `pool.first_run_wait_s` (an hour by default).
+
+   Past it the answer is `504 generation_timeout`, not run again, its detail naming the build, the
+   host, the wait and where it came from. A stream is never given a total from these: it may stay
+   silent at most `pool.upstream_read_timeout_s` (300 s by default) — before its first byte and between
+   its pieces — and runs as long as it keeps sending, up to its model's run limit where one is set.
+   `GET /pool/status` publishes each model's wait as `limits.whole_answer_wait_s` (`{model: seconds}`)
+   — the longest over the hosts that serve it, since an app cannot know which will answer — and a
+   client without the SDK should listen at least that long plus `queue_timeout_s` for a whole answer.
 
 For non-streaming requests "first byte" is the whole response, so the time-to-first-byte budget
-must cover the full generation; the SDK derives it from the request's output-length limit when
-one is given.
+must cover the full generation: the SDK (gpm-client 0.21.0, D321) reads `limits.whole_answer_wait_s`
+from `GET /pool/status` before a call when it has not in 10 minutes — one look, never waited out or
+retried, a failed look leaving the call as it was — and from any status it reads, and gives a call
+to a model the longer of its own read time and that model's wait plus `queue_timeout_s` plus 30 s, so
+the pool's own `504` arrives first. A model the pool names no wait for takes the longest it names. A
+pool that publishes none leaves the SDK's timeouts as they were.
 
 ### 5.1 Buffered delivery from hosts that can be interrupted (D62)
 

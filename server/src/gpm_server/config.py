@@ -884,6 +884,11 @@ class HostConfig(BaseModel):
     #: The models whose `models` entry says their residency, by name (D272) — filled from those
     #: entries; the file says it there. A model not here is held as `residency` says.
     model_residency: dict[str, Literal["pinned", "on_demand"]] = Field(default_factory=dict)
+    #: The models whose `models` entry says how long one run of it may take on this host (D321):
+    #: `{name, max_run_s}`, seconds or `unlimited` — over the model's own limit (its workload's,
+    #: `pool.max_run_s` for the shared one), on this host alone. Filled from those entries; the file
+    #: says it there. A number is also how long the router waits for a whole answer of it here.
+    model_max_run_s: dict[str, Union[float, str]] = Field(default_factory=dict)
     #: Optional. With an agent the pool learns what the machine is, rather than being told.
     agent: Optional[AgentConfig] = None
     #: The engine version this host's agent installs and runs, where the machine's owner let it
@@ -893,9 +898,10 @@ class HostConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _models_entries_say_their_residency(cls, raw: Any) -> Any:
-        """A `models` entry is a name or `{name, residency}` (D272): the names stay `models`, and
-        the residencies they say become `model_residency`. (`model_residency` itself is read only
-        beside plain names — the pool's own dump of a configuration read back, never two ways.)"""
+        """A `models` entry is a name or `{name, residency, max_run_s}` (D272, D321), each but the
+        name optional: the names stay `models`, the residencies they say become `model_residency`,
+        and the run limits `model_max_run_s`. (Those two are read themselves only beside plain names
+        — the pool's own dump of a configuration read back, never two ways.)"""
         if not isinstance(raw, dict):
             return raw
         entries = raw.get("models")
@@ -905,17 +911,22 @@ class HostConfig(BaseModel):
             raise ValueError(
                 f"host {raw.get('id')!r}: say a model's residency on its entry in `models` — "
                 "`{name: <model>, residency: on_demand}` — and not in `model_residency` too")
+        if raw.get("model_max_run_s"):
+            raise ValueError(
+                f"host {raw.get('id')!r}: say a model's longest run on its entry in `models` — "
+                "`{name: <model>, max_run_s: 900}` — and not in `model_max_run_s` too")
         names: list[Any] = []
         said: dict[str, Any] = {}
+        limits: dict[str, Any] = {}
         for entry in entries:
             if not isinstance(entry, dict):
                 names.append(entry)
                 continue
-            unknown = sorted(str(key) for key in set(entry) - {"name", "residency"})
+            unknown = sorted(str(key) for key in set(entry) - {"name", "residency", "max_run_s"})
             name = entry.get("name")
             if unknown or not isinstance(name, str) or not name:
                 raise ValueError(
-                    f"host {raw.get('id')!r}: a `models` entry is a model's name, or `{{name, residency}}`"
+                    f"host {raw.get('id')!r}: a `models` entry is a model's name, or `{{name, residency, max_run_s}}`"
                     + (f"; {', '.join(unknown)} is not one of those" if unknown else ""))
             names.append(name)
             if "residency" in entry:
@@ -925,18 +936,56 @@ class HostConfig(BaseModel):
                 if name in said:
                     raise ValueError(f"host {raw.get('id')!r}: {name!r} says its residency twice in `models`")
                 said[name] = entry["residency"]
-        return {**raw, "models": names, "model_residency": said}
+            if "max_run_s" in entry:
+                where = f"host {raw.get('id')!r}: {name!r}'s max_run_s"
+                setting = run_limits.parse(entry["max_run_s"], where)
+                if setting is None:
+                    raise ValueError(f"{where} is a number of seconds above 0, at most {run_limits.MOST_S:.0f}, or "
+                                     "'unlimited'; leave it out for the model's own limit")
+                if name in limits:
+                    raise ValueError(f"host {raw.get('id')!r}: {name!r} says its max_run_s twice in `models`")
+                limits[name] = setting
+        return {**raw, "models": names, "model_residency": said, "model_max_run_s": limits}
+
+    @field_validator("model_max_run_s", mode="before")
+    @classmethod
+    def _host_run_limits(cls, value: Any) -> Any:
+        """As read back from the pool's own dump: each a limit as `run_limits.parse` takes it."""
+        if not value:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("model_max_run_s maps each model to its longest run here: seconds, or unlimited")
+        kept: dict[str, Any] = {}
+        for name, limit in value.items():
+            setting = run_limits.parse(limit, f"{name!r}'s max_run_s")
+            if setting is None:
+                raise ValueError(f"{name!r}'s max_run_s is a number of seconds above 0, at most "
+                                 f"{run_limits.MOST_S:.0f}, or 'unlimited'")
+            kept[str(name)] = setting
+        return kept
 
     def residency_of(self, model: str) -> str:
         """How this host holds one of its models (D272): as the model's `models` entry says, else
         as the host's `residency` says."""
         return self.model_residency.get(model, self.residency)
 
+    def run_limit_of(self, model: str) -> Optional[Union[float, str]]:
+        """The longest one run of `model` may take on this host, where its entry in `models` says
+        (D321): seconds or `unlimited`; None where it says nothing."""
+        return self.model_max_run_s.get(model)
+
     def models_as_written(self, names: list[str]) -> list[Any]:
-        """`models` as the file writes it: each name, or `{name, residency}` for one whose entry
-        said its residency — so a rewrite of the list keeps what each model's entry said."""
-        return [{"name": name, "residency": self.model_residency[name]} if name in self.model_residency else name
-                for name in names]
+        """`models` as the file writes it: each name, or `{name, residency, max_run_s}` for one
+        whose entry said either — so a rewrite of the list keeps what each model's entry said."""
+        written: list[Any] = []
+        for name in names:
+            entry: dict[str, Any] = {"name": name}
+            if name in self.model_residency:
+                entry["residency"] = self.model_residency[name]
+            if name in self.model_max_run_s:
+                entry["max_run_s"] = self.model_max_run_s[name]
+            written.append(entry if len(entry) > 1 else name)
+        return written
 
     @field_validator("engine_version")
     @classmethod
@@ -1001,6 +1050,15 @@ class HostConfig(BaseModel):
         stray = sorted(set(self.model_residency) - set(self.models or ()))
         if stray:
             raise ValueError(f"host {self.id!r}: a residency is said of {', '.join(stray)}, which it does not name "
+                             "in `models`; say it on the model's entry there")
+        limited_twice = sorted({name for name in self.models or () if self.models.count(name) > 1}
+                               & set(self.model_max_run_s))
+        if limited_twice:
+            raise ValueError(f"host {self.id!r} names {', '.join(limited_twice)} twice in `models`, and says its "
+                             "max_run_s: name it once")
+        stray = sorted(set(self.model_max_run_s) - set(self.models or ()))
+        if stray:
+            raise ValueError(f"host {self.id!r}: a max_run_s is said of {', '.join(stray)}, which it does not name "
                              "in `models`; say it on the model's entry there")
         return self
 
@@ -1490,7 +1548,14 @@ class PoolSettings(BaseModel):
     #: How often the router re-reads the host table the supervisor publishes.
     host_table_poll_s: float = 2.0
     upstream_connect_timeout_s: float = 5.0
+    #: The longest an engine may stay silent: inside a stream already begun, and before a stream's
+    #: first byte (D321). For an answer that comes back whole it is the floor of the wait learned for
+    #: it — 3× its slowest recent run on its host — never the wait itself.
     upstream_read_timeout_s: float = 300.0
+    #: How long the router waits for a whole answer of a build that has answered whole on no host
+    #: yet, and has no limit set (D321): an hour, as a first run of a model nobody has timed may
+    #: take; never under `upstream_read_timeout_s`.
+    first_run_wait_s: float = Field(default=3600.0, gt=0, le=run_limits.MOST_S)
     #: What the SDK allows for time-to-first-byte. Only used to enforce the invariant below.
     client_time_to_first_byte_s: float = 300.0
     delivery: DeliveryConfig = Field(default_factory=DeliveryConfig)

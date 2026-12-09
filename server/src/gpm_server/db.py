@@ -507,6 +507,18 @@ CREATE TABLE IF NOT EXISTS video_jobs (
 CREATE INDEX IF NOT EXISTS video_jobs_status ON video_jobs (status, not_before, created_at);
 CREATE INDEX IF NOT EXISTS video_jobs_owner ON video_jobs (owner, status);
 
+-- Each build's slowest recent whole answer on each host, and how many it was learned from (D321):
+-- written by the supervisor from the request log, read by the router — which waits 3x it for a
+-- whole answer there. Replaced whole at each learning.
+CREATE TABLE IF NOT EXISTS whole_answer_runs (
+    tag         TEXT NOT NULL,
+    host_id     TEXT NOT NULL,
+    slowest_ms  REAL NOT NULL,
+    runs        INTEGER NOT NULL,
+    learned_at  REAL NOT NULL,
+    PRIMARY KEY (tag, host_id)
+);
+
 -- One row per pool. Exactly one supervisor runs at a time (supervisor.md §1).
 CREATE TABLE IF NOT EXISTS supervisor_lock (
     pool       TEXT PRIMARY KEY,
@@ -630,6 +642,10 @@ _ADDED_COLUMNS = {
         # The budget a hosted answer was paid from (S19, §14.2): a serving plan's source's id; NULL
         # the one budget of a workload without a plan, and every row from before.
         ("budget", "TEXT"),
+        # Whether a host was asked for its answer whole (1) — the app asked for no stream, so the
+        # engine sent nothing until it was done — or as a stream (0); NULL where no host was asked,
+        # and every row from before. The wait for a whole answer is learned from these (D321).
+        ("whole", "INTEGER"),
     ],
     "hosts": [
         ("available", "TEXT NOT NULL DEFAULT '[]'"),
@@ -735,6 +751,11 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # by enforcement and by the stats (D194, D195).
     conn.execute("CREATE INDEX IF NOT EXISTS spend_key ON spend (lease_id, host_id, source, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS stats_rented_hour ON stats_rented_hourly (hour)")
+    # Whole answers that ended well, by build and host, newest last: what the supervisor learns the
+    # wait for a whole answer from (D321) — each pair's newest read from its end, never the rest of
+    # the log.
+    conn.execute("CREATE INDEX IF NOT EXISTS request_log_whole ON request_log (model_served, host_id, ts) "
+                 "WHERE whole = 1 AND outcome = 'ok'")
 
 
 class Database:
@@ -822,6 +843,9 @@ class RequestRecord:
     cache: Optional[str] = None
     #: Why an engine refused, in figures only (D261): `reason` is its code (`does_not_fit`).
     detail: Optional[str] = None
+    #: A host was asked for the answer whole (True) or as a stream (False); None where none was
+    #: asked (D321).
+    whole: Optional[bool] = None
 
 
 class RequestLog:
@@ -835,8 +859,9 @@ class RequestLog:
                 ts, request_id, session_id, host_id, worker_id, model_requested,
                 model_served, runtime_class, queue_wait_ms, latency_ms, status_code,
                 outcome, reason, tokens_out, generate_ms, workload, borrowed, concurrency, model_concurrency,
-                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache, detail
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                kind, request_bytes, tokens_in, cost_usd, app, priority, keep_on, route, budget, cache, detail,
+                whole
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.ts,
@@ -869,6 +894,7 @@ class RequestLog:
                 record.budget,
                 record.cache,
                 record.detail,
+                None if record.whole is None else int(record.whole),
             ),
         )
 

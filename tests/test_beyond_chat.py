@@ -497,7 +497,7 @@ def left_mid_stream(pool, client):
 
 
 def timed_out_generating(pool, client):
-    pool.engines["a"].fake.chunk_delay_s = 3  # past the router's read time
+    pool.engines["a"].fake.chunk_delay_s = 3  # past the router's wait for its whole answer
     response = client.post("/v1/chat/completions", json=chat_body())
     assert response.status_code == 504 and response.json()["reason"] == "generation_timeout"
 
@@ -551,6 +551,8 @@ def test_every_answer_gives_back_its_request_bytes_exactly_once(serve, hosts):
     with pool_harness(
         [EngineSpec(id=name, resident={"chatter:7b"}, priority=rank) for rank, name in enumerate(hosts, 1)],
         model_set=[CHAT], catalog={CHAT: CATALOG[CHAT]}, queue_timeout_s=0.5, upstream_read_timeout_s=2.0,
+        # A whole answer's first run waits this long (D321): the one that times out generating does.
+        pool_settings={"first_run_wait_s": 2.0},
     ) as pool, pool.client() as client:
         ballast = send_partly(pool, padded_chat(BALLAST), sent=10)
         try:

@@ -171,10 +171,11 @@ def test_no_limit_anywhere_is_todays_pool():
         assert pool.state.run_limit_for(None, MODEL) is None
 
 
-def test_a_limit_never_lengthens_the_pools_read_time():
-    """`upstream_read_timeout_s` still ends a whole answer the engine has not begun within it."""
+def test_a_models_limit_is_how_long_its_whole_answer_is_waited_for():
+    """Amended by D321: a whole answer is waited for as long as its model's limit, never cut at
+    `upstream_read_timeout_s` — the longest a stream may stay silent — as D314 had it."""
     with one_engine(delay=1.5, limits={MODEL: 60}, upstream_read_timeout_s=0.5) as pool, pool.client() as client:
-        assert client.post("/api/chat", json=chat()).json()["reason"] == "generation_timeout"
+        assert client.post("/api/chat", json=chat()).status_code == 200
 
 
 # --- a workload's own, by model ---
@@ -273,13 +274,15 @@ def quick_clips(monkeypatch):
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
 
 
-def clips(limits=None, **video_settings):
+def clips(limits=None, on_host=None, **video_settings):
+    """`on_host`: the clip model's `max_run_s` on its machine's entry (D321)."""
+    entry = "clips" if on_host is None else {"name": "clips", "max_run_s": on_host}
     return pool_harness(
         [EngineSpec(id="mac", resident={"clipper"}, engine="pytorch")],
         model_set=["clips"], catalog={"clips": {"variants": [CLIPPER]}},
         pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, **video_settings},
                        **({"max_run_s": limits} if limits is not None else {})},
-        host_overrides={"mac": {"models": ["clips"],
+        host_overrides={"mac": {"models": [entry],
                                 "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}}},
     )
 
@@ -319,6 +322,27 @@ def test_a_clip_past_its_models_limit_fails_as_past_its_longest_run(quick_clips)
             fake(pool).video_gate.set()
         assert failed["error"]["code"] == "deadline" and "max_run_s in the pool's file" in failed["error"]["message"]
         assert fake(pool).video_asked == 1
+
+
+@pytest.mark.parametrize("on_host, said, sent", [(172800, "172800", 172800), ("unlimited", "none", None)])
+def test_a_clips_limit_on_its_machines_entry_wins_there(quick_clips, on_host, said, sent):
+    """D321: the machine's entry for the model over the pool's file, for a clip as for a request."""
+    with clips({"clips": 60}, on_host=on_host) as pool:
+        ready(pool, agent=ClipAgent())
+        body, headers = clip_asked(pool)
+        assert headers["x-gpm-run-limit-s"] == said and body.get("deadline_s") == sent
+
+
+def test_a_clip_past_its_machines_limit_says_whose_it_was(quick_clips):
+    with clips({"clips": 600}, on_host=0.5) as pool:
+        ready(pool, agent=ClipAgent())
+        fake(pool).video_gate.clear()  # alive, and never done
+        try:
+            failed = wait_for(pool, start(pool).json()["id"])
+        finally:
+            fake(pool).video_gate.set()
+        assert failed["error"]["code"] == "deadline", failed
+        assert "host 'mac'" in failed["error"]["message"] and "hosts[].models[].max_run_s" in failed["error"]["message"]
 
 
 def test_what_a_clip_runs_to():

@@ -364,14 +364,15 @@ with PoolClient() as pool:
 - **One upload is at most 24 MB** unless the operator set otherwise — about 12 minutes of 16 kHz
   WAV, or 20 or more of MP3 or M4A. Split longer recordings and send the parts. Over the limit
   is `413 request_too_large`, refused before the file is read.
-- **A very long recording can run past the pool's read time** — `pool.upstream_read_timeout_s`,
-  300 s unless the operator set otherwise. That is `504 generation_timeout`, and it is not
-  retried: re-sending it would take as long again.
-- **`transcribe()` waits 900 s for the text** once the recording is sent, or the client's own
-  read timeout where that is longer. Its clock also runs while the request queues in the pool,
-  so it is kept well above the pool's read time: a recording too long for the pool gets the
-  pool's `504`, rather than the SDK giving up first. For a pool whose operator raised its read
-  time, raise this with it: `transcribe(..., read_timeout_s=1800)`. If it does run out, that is
+- **A very long recording can run past the pool's wait for it** — per model and host, set by
+  the operator or learned from the model's recent runs (see [Timeouts](#timeouts)). That is
+  `504 generation_timeout`, and it is not retried: re-sending it would take as long again.
+- **`transcribe()` waits at least 900 s for the text** once the recording is sent, or the
+  client's own read timeout where that is longer, or what the pool says it waits for the model
+  plus its queue limit and 30 s, where it says (gpm-client 0.21.0 against a pool that publishes
+  it). Its clock also runs while the request queues in the pool, so a recording too long for the
+  pool gets the pool's `504`, rather than the SDK giving up first. `read_timeout_s=` per call
+  sets it outright: `transcribe(..., read_timeout_s=1800)`. If it does run out, that is
   `PoolRequestError` with reason `read_timeout`, and the recording is not sent again — the pool
   may still be working on it.
 
@@ -485,7 +486,7 @@ for the model, the refusal comes back as the provider said it and costs nothing.
 | `400 unsupported_feature` | The request had to be translated to the other API format, and carries something that format cannot (named in `detail`). Send `X-GPM-Unsupported: drop` to have it dropped instead |
 | `404 unknown_path` | The path is not one any engine this pool runs answers — a typing error, or an engine's own path the pool does not forward |
 | `413 request_too_large` | Over the pool's size limit |
-| `504 generation_timeout` | The work outlasted the pool's read time; not retried |
+| `504 generation_timeout` | The work outlasted the pool's wait for it — for a whole answer, its model's on that host; for a stream, the longest an engine may stay silent. `detail` says the wait and where it came from; not retried |
 | `504 read_timeout` | The SDK's own: no answer within its read timeout after the request was sent. Not sent again — the pool may still be working on it |
 
 Each is a `PoolRequestError` with `.reason` and `.detail`, raised at once. A `503` that only
@@ -894,11 +895,20 @@ real answer — a worker or a `503` — before your client would give up on it. 
 `PoolClient(timeout=httpx.Timeout(...))` if you must, but lowering the read timeout below the
 pool's queue timeout re-introduces exactly the abandoned-work problem the contract prevents.
 
-`transcribe()` reads for longer, **900 s** (or the client's own read timeout where that is
-longer; `read_timeout_s=` per call): a recording queues, then runs for up to the pool's read
-time, `pool.upstream_read_timeout_s` (300 s by default), and the SDK must still be listening when
-the pool answers `504 generation_timeout`. Keep it well above the pool's read time plus its
-queue timeout.
+**A whole answer waits as long as the pool does** (gpm-client 0.21.0, D321). The pool waits for
+each model's answer as long as its operator set for it on that host or model (`max_run_s`), else
+3× its slowest recent run there (never under 300 s), else an hour for a model it has never run.
+It publishes each model's longest wait in `GET /pool/status` (`limits.whole_answer_wait_s`); the
+SDK reads that — at the first call, then every ten minutes, in one short look that is never
+retried — and reads a call's answer for the longer of its own read timeout and that wait, plus
+the pool's queue limit and 30 s: the pool's own answer, its `504` included, arrives first. A
+stream is not widened: it is never silent for long. A pool that publishes no waits leaves every
+timeout as it was; a status look that fails leaves the call's timeouts as they were, and is
+tried again ten minutes later.
+
+`transcribe()` reads for at least **900 s** (or the client's own read timeout, or the model's
+wait, where longer; `read_timeout_s=` per call sets it outright): a recording queues, then runs,
+and the SDK must still be listening when the pool answers `504 generation_timeout`.
 
 ## What this package deliberately does not have
 

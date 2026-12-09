@@ -25,7 +25,16 @@ from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from .. import media, picture_links, plan_assistant, refusal_figures, translate, video_jobs, voices
+from .. import (
+    media,
+    picture_links,
+    plan_assistant,
+    refusal_figures,
+    translate,
+    video_jobs,
+    voices,
+    whole_answer,
+)
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -131,6 +140,10 @@ _RETRY_AFTER_S = {
 #: A body larger than this is read in a worker thread, never on the event loop every stream in
 #: flight shares (D144).
 _READ_OFF_LOOP_BYTES = 1_000_000
+
+#: How much past a whole answer's run limit its read waits (D321): the limit ends the run itself
+#: (D314), so the answer given is `run_limit_exceeded`, never the read's `generation_timeout` racing it.
+_PAST_THE_RUN_LIMIT_S = 5.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -940,6 +953,9 @@ def create_app(
                 "limits": {
                     "queue_timeout_s": state.config.pool.queue_timeout_s,
                     "client_time_to_first_byte_s": state.config.pool.client_time_to_first_byte_s,
+                    # How long the pool waits for each model's whole answer (D321): an SDK listens
+                    # at least as long, or it gives up on an answer the pool is still waiting for.
+                    "whole_answer_wait_s": state.whole_answer_waits(None, list(state.config.pool.model_set)),
                 },
                 # How a response reaches the app, per host kind (D62). An SDK sizes its
                 # time-to-first-byte from this: a held response arrives whole, so "first byte"
@@ -1310,6 +1326,7 @@ def create_app(
                 "limits": {
                     "queue_timeout_s": state.config.pool.queue_timeout_s,
                     "client_time_to_first_byte_s": state.config.pool.client_time_to_first_byte_s,
+                    "whole_answer_wait_s": state.whole_answer_waits(name, list(models)),
                 },
                 "delivery": _delivery(),
                 # Its hosted budget and what is left of it (D165).
@@ -1729,12 +1746,16 @@ def create_app(
 
         #: What the answer cache made of this request (D248): `hit`, `miss`, or None — said in the log.
         cache_said: list[Optional[str]] = [None]
+        #: Whether a host is asked for the answer whole — the app asked for no stream — said in the
+        #: log of each row that names a host: the wait for a whole answer is learned from these (D321).
+        whole_said: list[Optional[bool]] = [None]
         #: The UTC day a voice's sample this request carried was counted on (D319), while the count
         #: may still be given back: until a host is named in the log, the request has reached none.
         counted_on: list[Optional[str]] = [None]
 
         async def record(outcome: str, **fields: object) -> None:
             fields.setdefault("cache", cache_said[0])
+            fields.setdefault("whole", whole_said[0] if fields.get("host_id") is not None else None)
             if counted_on[0] is not None and (fields.get("host_id") is not None
                                               or outcome in ("rejected", "cancelled")):
                 day, counted_on[0] = counted_on[0], None
@@ -2026,6 +2047,7 @@ def create_app(
         # a picture's, or speech carrying its voice's sample (D144, D319).
         asks_stream = (await asyncio.to_thread(engine.is_streaming, path, body)
                        if len(body) > _READ_OFF_LOOP_BYTES else engine.is_streaming(path, body))
+        whole_said[0] = not asks_stream
 
         # An answer kept for this session to this very request (D245): given again, and nothing asked
         # of any host. Kept and found only under the key the app sent and the session it named.
@@ -2265,13 +2287,19 @@ def create_app(
         if request_deadline is not None:
             queue_deadline = min(queue_deadline, request_deadline)
         # How long the model may run (D314): its workload's limit for it — the pool's file for the
-        # shared one — from when an engine is sent the request until its answer has all come back.
-        # `X-GPM-Deadline` is not it: a deadline bounds the wait, never a run once sent.
-        run_limit = state.run_limit_for(who.workload, requested)
+        # shared one — or, on a host whose entry for the model says, the host's (D321); from when an
+        # engine is sent the request until its answer has all come back. And how long the router
+        # waits for an answer that comes back whole: that limit, or what is learned of the model on
+        # the host (D321). Both are the host's to say, so each attempt reads them once its host is
+        # chosen. `X-GPM-Deadline` is neither: a deadline bounds the wait, never a run once sent.
+        run_limit: Optional[float] = None
+        wait: Optional[whole_answer.Wait] = None
         run_until: Optional[float] = None
 
-        def past_its_limit() -> Response:
-            whose = (f"workload {who.workload!r} sets" if who.workload is not None
+        def past_its_limit(host_id: str) -> Response:
+            whose = (f"host {host_id!r} sets for it (hosts[].models[].max_run_s)"
+                     if wait is not None and wait.source == whole_answer.SET_ON_HOST
+                     else f"workload {who.workload!r} sets" if who.workload is not None
                      else "the pool sets for its shared workload (pool.max_run_s)")
             return _error(
                 504, "run_limit_exceeded", "run_limit_exceeded",
@@ -2499,7 +2527,19 @@ def create_app(
                 # X-GPM-* headers never reach a host, so this one is always the pool's — and it
                 # never goes to a provider.
                 headers["x-gpm-model"] = assignment.variant.tag
-            upstream_request = assignment.host.client.build_request("POST", upstream_path, content=forwarded, headers=headers)
+            run_limit, wait = state.limits_on(who.workload, requested, assignment.host, assignment.variant.tag)
+            timeout: Any = httpx.USE_CLIENT_DEFAULT
+            if not asks_stream:
+                # An answer that comes back whole sends nothing until it is done: the read waits as
+                # long as its wait on this host (D321). A limit set is the run's own end — a little
+                # past it here, so the limit's own answer is the one given (D314). A stream keeps the
+                # client's read time: the longest it may stay silent, never a total.
+                held_to = assignment.host.client.timeout
+                timeout = httpx.Timeout(
+                    connect=held_to.connect, write=held_to.write, pool=held_to.pool,
+                    read=run_limit + _PAST_THE_RUN_LIMIT_S if run_limit is not None else wait.seconds)
+            upstream_request = assignment.host.client.build_request("POST", upstream_path, content=forwarded,
+                                                                    headers=headers, timeout=timeout)
             # Latency runs from the moment the engine is asked. For a non-streaming call the
             # headers arrive only after the whole generation, so measuring from after `send`
             # would report a 46-second answer as under a millisecond (seen live).
@@ -2529,19 +2569,29 @@ def create_app(
                                  host_id=assignment.host.host_id, model_served=assignment.variant.tag,
                                  runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
                                  latency_ms=(time.monotonic() - dispatched_at) * 1000)
-                return past_its_limit()
+                return past_its_limit(assignment.host.host_id)
             except httpx.ReadTimeout:
                 # The whole request was sent and the engine was still working when the read time
                 # ran out — long work, not a dead host (D144). Running it again elsewhere would
                 # take as long again, so it is answered, not re-run, and not counted as a failure.
+                # Which wait ran out is said: a whole answer's, and where it came from (D321), or
+                # the silence a stream's first byte may take.
+                host_id = assignment.host.host_id
+                if asks_stream:
+                    said = (f"the engine sent nothing for {state.config.pool.upstream_read_timeout_s:g} s, the longest "
+                            "it may stay silent (pool.upstream_read_timeout_s)")
+                else:
+                    said = (f"{assignment.variant.tag!r} on {host_id!r} did not answer within {timeout.read:g} s, "
+                            f"the wait for its whole answer there — {wait.words(requested, host_id, who.workload)}")
                 with anyio.CancelScope(shield=True):
                     await free(assignment, cost=None)
-                    await record("failed", status_code=504, reason="generation_timeout", host_id=assignment.host.host_id,
-                                 queue_wait_ms=wait_s * 1000, latency_ms=(time.monotonic() - dispatched_at) * 1000)
+                    await record("failed", status_code=504, reason="generation_timeout", host_id=host_id,
+                                 model_served=assignment.variant.tag, queue_wait_ms=wait_s * 1000,
+                                 latency_ms=(time.monotonic() - dispatched_at) * 1000,
+                                 detail=None if asks_stream else wait.short())
                 return _error(
                     504, "generation_timeout", "generation_timeout",
-                    f"the engine did not answer within {state.config.pool.upstream_read_timeout_s:g} s; it was not "
-                    "run again — split long work into shorter requests",
+                    f"{said}; it was not run again — split long work into shorter requests",
                 )
             except httpx.HTTPError as exc:
                 # Failed before the first response byte: retry once, on the next eligible host
@@ -2664,7 +2714,7 @@ def create_app(
                                  host_id=assignment.host.host_id, model_served=assignment.variant.tag,
                                  runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
                                  latency_ms=(time.monotonic() - dispatched_at) * 1000)
-                return past_its_limit()
+                return past_its_limit(assignment.host.host_id)
             except Exception as exc:  # noqa: BLE001 — every upstream failure means the same here
                 host_id = assignment.host.host_id
                 assignment.host.failures += 1
