@@ -110,7 +110,8 @@ async def test_never_the_last_ready_host(db):
 
 async def test_never_without_a_lease_that_covers_the_replacements_download(db):
     fleet, _, first, second = await two_ready(db)
-    fleet.lease_spend = lambda lease: (lease.max_spend - 0.01, 0.0)  # all but a cent spent
+    # All but a cent spent, on its one connection (per connection since D318).
+    fleet.lease_spend_by_connection = lambda lease: {fleet.connection: (lease.max_spend - 0.01, 0.0)}
     second.download_cost = 0.50
     assert "less than" in fleet.may_replace(second)
 

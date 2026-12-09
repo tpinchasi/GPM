@@ -64,6 +64,7 @@ def test_a_lease_can_be_opened_and_closed_from_the_command_line(control, capsys)
     assert code == 0
     lease_id = json.loads(out)["lease_id"]
     assert json.loads(out)["worst_case"]["dollars"] == 1.5
+    assert json.loads(out)["stop_line"].startswith("Of its $1.50 cap, the lease stops at $1.12 on fake"), "D318"
 
     code, out, _ = run(capsys, "lease", "close", lease_id)
     assert code == 0

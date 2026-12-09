@@ -463,7 +463,8 @@ pool.workload(
     burst host with it — else said once (`workload_burst_bound`) and not searched for again until
     the day, its burst hosts, its policy or its lease change. What burst hosts cost (the ledger's
     running totals, released hosts too) reaching the day's or the month's limit less the safety
-    margin a lease's cap is enforced with drains them all (`workload_burst_ended`); the base is
+    margins a lease's cap is enforced with — each provider's on what was spent there (D318) —
+    drains them all (`workload_burst_ended`); the base is
     untouched. A policy that no longer has a rented burst drains them at once. The workload's
     view shows `rented_burst`: spent today and this month, and burst hosts held.
 - **A budget spent** stops that kind of burst for the rest of its period — UTC days and months —

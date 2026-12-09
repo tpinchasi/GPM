@@ -137,6 +137,11 @@ def test_a_typed_budget_needs_no_confirmation_and_names_are_never_reused(pool):
     with admin(pool) as control:
         made = control.post("/pool/workloads", json={**REQUEST, "max_spend": 3.0})
         assert made.status_code == 201, made.text
+        # Where its lease stops, and why (D318).
+        lease = made.json()["workload"]["lease"]
+        (name,) = lease["stops_at"]
+        assert lease["stops_at"][name] == pytest.approx(3.0 * (1 - pool.supervisor.fleet.margin(name)))
+        assert lease["stop_line"].startswith(f"Of its $3.00 cap, the lease stops at ${lease['stops_at'][name]:.2f} on {name}")
         again = control.post("/pool/workloads", json={**REQUEST, "max_spend": 3.0})
         assert again.status_code == 400 and "already exists" in again.json()["detail"]
 

@@ -126,6 +126,8 @@ rented:
     vast: { type: vast }       # its credential: typed into the console, or VAST_API_KEY — never here
     # runpod: { type: runpod }   # RUNPOD_API_KEY, or typed in
     # verda:  { type: verda }    # VERDA_CREDENTIAL=CLIENT_ID:CLIENT_SECRET, or typed in
+    # Each may hold back its own share of a lease's cap (D318), else `spend`'s below:
+    # vast: { type: vast, cap_safety_margin: 0.05, margin_without_reported_charges: 0.20 }
   engine: ollama               # rented hosts run vLLM unless this says otherwise (D147); this example rents Ollama
   # image: left out, new hosts start from the engine's newest stable release, checked every six
   # hours and dropped by itself if hosts from it never answer (D177). Name one to pin it:
@@ -156,7 +158,9 @@ rented:
     on_demand_crossover: 0.8
 
   spend:
-    cap_safety_margin: 0.10    # a lease stops before its cap, not at it
+    cap_safety_margin: 0.10    # a lease stops before its cap, not at it: held back for what is
+                               # spent on a provider that has reported a charge (D318)
+    margin_without_reported_charges: 0.25   # and on one that has not, or reports none
     drift_alert: 0.15
 
   teardown:

@@ -429,6 +429,14 @@ screens.overview = (status) => {
   ];
 };
 
+// Where a lease stops, per provider (D318): one figure where they agree, else each provider's,
+// highest first. The sentence saying why is the line's title.
+const stopsText = (stops) => {
+  const entries = Object.entries(stops).sort((a, b) => b[1] - a[1]);
+  return new Set(entries.map(([, v]) => money(v))).size === 1 ? money(entries[0][1])
+    : entries.map(([name, v]) => `${money(v)} on ${name}`).join(", ");
+};
+
 const leaseTable = (leases) => leases.length
   ? el("table", {},
       el("thead", {}, el("tr", {},
@@ -442,8 +450,8 @@ const leaseTable = (leases) => leases.length
           el("td", { class: "num" }, (lease.hours_left ?? 0).toFixed(2)),
           el("td", { class: "num" }, money(lease.spent_enforced_on), lease.estimated_spend !== undefined
             ? el("div", { class: "muted" }, `est ${money(lease.estimated_spend)}`) : null),
-          el("td", { class: "num" }, money(lease.max_spend), lease.stops_at !== undefined
-            ? el("div", { class: "muted" }, `stops at ${money(lease.stops_at)}`) : null),
+          el("td", { class: "num" }, money(lease.max_spend), lease.stops_at && Object.keys(lease.stops_at).length
+            ? el("div", { class: "muted", title: lease.stop_line }, `stops at ${stopsText(lease.stops_at)}`) : null),
           el("td", {}, el("div", { class: `burn ${fraction > 0.8 ? "bad" : fraction > 0.5 ? "warn" : ""}` },
             el("div", { style: `width:${(fraction * 100).toFixed(1)}%` }))),
           el("td", {}, leaseActions(lease)));
@@ -1035,10 +1043,20 @@ function providerPanel(status, view) {
         el("td", { class: "num" }, c.account?.credit != null ? money(c.account.credit) : "—"),
         el("td", { class: "num" }, String((c.rented || 0) + (c.parked ? ` +${c.parked} parked` : ""))),
         el("td", { class: "num" }, c.hourly ? rate(c.hourly) : "—"))))) : el("p", { class: "muted" }, "No provider account yet."),
-    status.provider ? el("p", { class: "muted small-text" }, `Cap margin ${(status.provider.cap_safety_margin * 100).toFixed(0)}%`,
-      status.provider.capabilities.reports_charges ? " — narrows once a charge is reported." : " — wider: this provider reports no charges.") : null,
+    // Each provider's own cap margin (D318): what a lease holds back of what is spent there.
+    (status.providers || []).length ? el("p", { class: "muted small-text" }, "Cap margin: ", status.providers.map((p) =>
+      `${p.connection} ${Number((p.cap_margin * 100).toFixed(1))}%${MARGIN_WHY[p.margin_reason] ? ` (${MARGIN_WHY[p.margin_reason]})` : ""}`).join(", "),
+      ".") : null,
     el("p", { class: "muted" }, el("a", { href: "#providers" }, "Provider accounts →")));
 }
+
+// Why a provider's cap margin is its wide one (D318), as `margin_reason` names it.
+const MARGIN_WHY = {
+  reports_none: "reports no charges",
+  not_reported: "narrows once it reports a charge",
+  paused: "paused",
+  unconfigured: "no longer configured",
+};
 
 // --- Provider accounts (D130, D134-D136; providers.md §7.1) ---
 //
@@ -4800,7 +4818,7 @@ function preparePanel() {
     el("p", { class: "muted" }, "Or pick one machine: every offer on the ", el("a", { href: "#rented/finding" }, "Finding machines"), " tab has its own Rent button."),
     el("div", { class: "row" }, el("button", { class: "primary", onclick: async (e) => {
       const worst = el("div", {}, el("p", {}, `This spends money. Worst case: ${money(Number(spend.value))} over ${hours.value}h, one host.`),
-        el("p", { class: "muted" }, "The pool bids on the best offer its policy allows, and stops at the cap less the safety margin."));
+        el("p", { class: "muted" }, "The pool bids on the best offer its policy allows, and stops at the cap less that provider's safety margin."));
       if (!(await confirmAction({ title: "Prepare a host?", body: worst }))) return;
       run(e.target, () => api.prepare({
         max_spend: Number(spend.value), max_hours: Number(hours.value), when_ready: when.value,
@@ -5280,11 +5298,19 @@ screens.leases = async () => {
             const worst = el("div", {}, el("p", {}, `This authorises spending. Worst case: ${money(body.max_spend)} over ${body.max_hours}h.`));
             if (!(await confirmAction({ title: "Open a lease that can rent?", body: worst }))) return;
           }
-          run(e.target, () => api.openLease(body));
-        } }, "Open lease"))),
+          run(e.target, async () => {
+            const opened = await api.openLease(body);
+            leaseOpened.said = `${opened.lease_id} opened.${opened.stop_line ? ` ${opened.stop_line}` : ""}`;
+          });
+        } }, "Open lease")),
+      leaseOpened.said ? el("p", { role: "status" }, leaseOpened.said) : null),
     ...leaseTables(leases),
   ];
 };
+
+// What the last lease opened here was told (D318): where it stops and why the margin held back
+// is what it is. Kept in the view, not the page: the screen is drawn again after the open.
+const leaseOpened = { said: null };
 
 // Open leases first and always; the closed ones behind a filter (D86). A pool that has run for
 // a day has dozens of closed leases, and the one that matters — the one spending money now —

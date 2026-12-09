@@ -267,6 +267,28 @@ class SpendLedger:
             (time.time(), lease_id, host_id, source, amount, connection),
         )
 
+    def reported_at_by_connection(self, since: float) -> dict[Optional[str], float]:
+        """When a provider-reported figure was last recorded for each connection, of those at or
+        after `since` (a Unix time) — None for rows from before connections (D318)."""
+        rows = self.db.query("SELECT connection, MAX(ts) AS at FROM spend WHERE source = 'reported' AND ts >= ? "
+                             "GROUP BY connection", (since,))
+        return {row["connection"]: float(row["at"]) for row in rows}
+
+    def latest_by_host(self, lease_id: str) -> list[dict[str, Any]]:
+        """Each host's (and volume's) newest figure per source on a lease, with the connection it
+        was written under — `host_id`, `source`, `amount`, `connection` (D318)."""
+        rows = self.db.query(
+            """
+            SELECT host_id, source, amount, connection FROM spend s
+            WHERE lease_id = ? AND id = (
+                SELECT MAX(id) FROM spend
+                WHERE lease_id = s.lease_id AND host_id IS s.host_id AND source = s.source
+            )
+            """,
+            (lease_id,),
+        )
+        return [dict(row) for row in rows]
+
     def latest_for_lease(self, lease_id: str) -> dict[str, float]:
         """The most recent figure per host per source, summed — costs accumulate per host, so
         adding every sample would count the same dollars many times over."""
