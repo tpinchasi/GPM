@@ -9,6 +9,7 @@ released, the owner said "yes".
 """
 
 import logging
+import random
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from gpm_server.providers.fake import default_offer
 from gpm_server.providers.runpod import RunPodProvider
 from gpm_server.providers.vast import VastProvider
 from gpm_server.stats import DAY_S, Stats
-from gpm_server.supervisor.renting import CHARGES_AFTER_RELEASE_S, Fleet
+from gpm_server.supervisor.renting import CHARGES_AFTER_RELEASE_S, Fleet, _burst_spend_by_host
 
 REPORTS = ProviderCapabilities(interruptible=True, self_terminate=True, reports_charges=True)
 REPORTS_NONE = ProviderCapabilities(interruptible=True, self_terminate=True, reports_charges=False)
@@ -310,6 +311,78 @@ async def test_a_late_charge_read_twice_as_it_grows_counts_each_rise_in_its_hour
     assert by_day(db, start) == [pytest.approx(1.5), pytest.approx(1.5), 0.0]
 
 
+def whole_ledger_burst_spend(db, lease_id, since):
+    """A burst's spend since a moment as gpm-server 0.124.0 was first reviewed reading it: a window
+    over every row the lease's burst hosts ever had. The reader now reads only the period's rows,
+    and must say the same."""
+    ids = [r["host_id"] for r in db.query(
+        "SELECT host_id FROM events WHERE kind = 'rented' AND lease_id = ? AND json_extract(numbers, '$.burst') = 1",
+        (lease_id,))]
+    marks = ",".join("?" * len(ids))
+    per_host = {}
+    for row in db.query(
+            "SELECT host_id, source, SUM(CASE WHEN ts >= ? THEN MAX(0, amount - COALESCE(before, 0)) ELSE 0 END) "
+            "AS spent, MAX(connection) AS connection FROM (SELECT host_id, source, ts, amount, connection, "
+            "LAG(amount) OVER (PARTITION BY host_id, source ORDER BY id) AS before "
+            f"FROM spend WHERE lease_id = ? AND host_id IN ({marks})) GROUP BY host_id, source",
+            (since, lease_id, *ids)):
+        was, named = per_host.get(row["host_id"], (0.0, None))
+        per_host[row["host_id"]] = (max(was, max(0.0, float(row["spent"] or 0.0))), named or row["connection"])
+    return per_host
+
+
+def test_a_bursts_spend_read_from_its_periods_rows_alone_says_what_the_whole_ledger_says(db):
+    """Random ledgers — rows written in time order, figures read after a release dated back over
+    earlier hours, totals re-based lower, rows before connections naming none, the two sources'
+    writes interleaved — read since many moments: the same figures, to the last bit (D323's review:
+    a window over every row ran to 3.3 s a pass on a month of four hosts' rows)."""
+    rng = random.Random(323)
+    events = EventLog(db)
+    rows = []
+    for n in range(150):
+        lease_id = f"lease-{n}"
+        for h in range(rng.randint(1, 3)):
+            host_id = f"rented-{n}-{h}"
+            events.record("rented", "a burst host", host_id=host_id, lease_id=lease_id, numbers={"burst": 1})
+            for source in ("estimate", "reported"):
+                value, t, written = 0.0, 1_000_000.0, []
+                for _ in range(rng.randint(0, 40)):
+                    kind = rng.random()
+                    if kind < 0.7 or not written:
+                        t += rng.uniform(60, 3 * 3600)
+                        value += rng.uniform(0, 0.4)
+                        written.append((t, value))
+                    elif kind < 0.85:  # read after a release: rising, dated back over earlier hours
+                        for when in sorted(rng.uniform(written[0][0], t) for _ in range(rng.randint(1, 6))):
+                            value += rng.uniform(0, 0.3)
+                            written.append((when, value))
+                    else:  # re-based lower
+                        value = max(0.0, value - rng.uniform(0, 1.0))
+                        written.append((t, value))
+                named = rng.random() < 0.8
+                rows += [(rng.random(), i, ts, lease_id, host_id, source, amount,
+                          "runpod" if named or i > 3 else None) for i, (ts, amount) in enumerate(written)]
+    # Interleaved at random across hosts and sources; each host's and source's rows keep their order.
+    order: dict = {}
+    for row in sorted(rows):
+        order.setdefault((row[4], row[5]), []).append(row)
+    queues = [sorted(q, key=lambda r: r[1]) for q in order.values()]
+    with db.transaction() as conn:
+        while queues:
+            queue = rng.choice(queues)
+            _, _, ts, lease_id, host_id, source, amount, connection = queue.pop(0)
+            conn.execute("INSERT INTO spend (ts, lease_id, host_id, source, amount, connection) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", (ts, lease_id, host_id, source, amount, connection))
+            if not queue:
+                queues.remove(queue)
+    compared = 0
+    for n in range(150):
+        for since in (0.0, *(1_000_000.0 + rng.uniform(0, 40 * 3 * 3600) for _ in range(6)), 1e12):
+            assert _burst_spend_by_host(db, f"lease-{n}", since) == whole_ledger_burst_spend(db, f"lease-{n}", since)
+            compared += 1
+    assert compared == 150 * 8
+
+
 async def test_a_late_charge_below_a_figure_read_live_is_the_leases_and_takes_back_no_days_spend(db):
     """The provider's newest word is the machine's reported charge on its lease, as live. A day's
     spend, as the stats and a burst's budget read it, takes nothing back from a figure that fell:
@@ -426,6 +499,56 @@ async def test_an_adopted_machine_read_live_keeps_the_lease_befores_share_off_it
     await restarted.record_spend_all()
     assert restarted.spend.newest_of(b.lease_id, host.host_id)["reported"] == pytest.approx(hour, rel=1e-3), \
         "b's hour, not a's two as well"
+
+
+async def test_a_figure_partly_posted_at_a_move_counts_its_lag_on_both_leases(db):
+    """A documented limit (D323 (7)), on the safe side. Two hours on lease a, its figure read at an
+    hour and a half's worth; an hour on b, and the figure catches up. One read cannot tell a machine
+    billed below its bid from a figure partly posted, so the share is the figure read: a keeps its
+    two hours' estimate, and b is charged the half hour that lagged as well as its own — at $0.12
+    an hour, $0.18 for its $0.12 hour. Counted twice, never lost."""
+    provider = FakeProvider(capabilities=REPORTS)
+    fleet = make_fleet(db, {"runpod": provider})
+    a, b = (fleet.leases.open(workers=2, max_hours=4, max_spend=5.0, allow_rent=True) for _ in range(2))
+    host = await fleet.rent_one(a, ["for the test"])
+    instance = provider.instances[host.instance.instance_id]
+    host.created_at -= 7200
+    instance.created_at = host.created_at
+    provider.set_reported_charges(host.instance.instance_id, 0.75)  # an hour and a half posted of two
+    await fleet.record_spend_all()
+    host.move_to_lease(b.lease_id)
+    hour = host.bid_hourly
+
+    host.accrued_at -= 3600  # an hour on b, and every hour posted by then
+    instance.created_at -= 3600
+    provider.set_reported_charges(host.instance.instance_id, 1.0)
+    await fleet.record_spend_all()
+    assert fleet.lease_spend(a)[0] == pytest.approx(2 * hour, rel=1e-3), "a keeps its estimate"
+    assert fleet.lease_spend(b)[0] == pytest.approx(1.5 * hour, rel=1e-3), "b: its hour and the half that lagged"
+
+
+async def test_a_record_from_before_these_fields_adopts_with_its_estimate_from_the_rental(db):
+    """A host published by gpm-server 0.123.0 or before has none of what 0.124.0 added to its
+    record: it is adopted as it was, nothing taken from another lease and its estimate from its
+    rental — the reading before."""
+    provider = lagging()
+    fleet = make_fleet(db, {"runpod": provider})
+    lease = fleet.leases.open(workers=2, max_hours=4, max_spend=5.0, allow_rent=True)
+    host = await fleet.rent_one(lease, ["for the test"])
+    host.created_at -= 7200
+    provider.instances[host.instance.instance_id].created_at = host.created_at
+    row = adopted_row(fleet, host)
+    added = ("charges_base", "label", "accrued", "accrued_at", "reported_spend_total", "charges_read_estimate")
+    assert set(added) <= set(row.provider_ref)
+    for field in added:
+        del row.provider_ref[field]
+
+    restarted = make_fleet(db, {"runpod": provider})
+    assert await restarted.adopt([row]) == [host.host_id]
+    adopted = restarted.hosts[host.host_id]
+    assert (adopted.charges_base, adopted.accrued, adopted.accrued_at, adopted.reported_spend_total,
+            adopted.charges_read_estimate) == (0.0, 0.0, None, 0.0, None)
+    assert adopted.estimate() == pytest.approx(2 * host.bid_hourly, rel=1e-3)
 
 
 # --- across a restart ---

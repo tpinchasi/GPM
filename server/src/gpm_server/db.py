@@ -772,6 +772,9 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # The spend ledger read per host and source — the latest figure, the newest before a moment —
     # by enforcement and by the stats (D194, D195).
     conn.execute("CREATE INDEX IF NOT EXISTS spend_key ON spend (lease_id, host_id, source, id)")
+    # A burst's spend today and this month (D165, D323): where each host's rows dated in the period
+    # begin, so only those are read, never the whole lease's ledger on every pass.
+    conn.execute("CREATE INDEX IF NOT EXISTS spend_period ON spend (lease_id, host_id, source, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS stats_rented_hour ON stats_rented_hourly (hour)")
     # Whole answers that ended well, by build and host, newest last: what the supervisor learns the
     # wait for a whole answer from (D321) — each pair's newest read from its end, never the rest of

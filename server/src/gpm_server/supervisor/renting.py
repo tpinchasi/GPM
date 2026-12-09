@@ -826,24 +826,36 @@ def _burst_spend_by_host(db: Any, lease_id: str, since: float) -> dict[str, tupl
     connection its records name (D165, D318). A provider's figure read after the machine's release
     is written dated over the hours it ran (D323): its rise counts in the day and month it was
     spent, never the day it was read. A total that went down was re-based, as the fold reads it:
-    nothing is taken back, and the next rise counts from there."""
+    nothing is taken back, and the next rise counts from there.
+
+    Read every pass, on the supervisor's connection: only the rows from the first dated in the
+    period on (`spend_period`), and the one before it, are read — a row written after it but dated
+    before the period is among them, and counts as the row before the next, nothing more — never a
+    month of 15-second rows for each host."""
     ids = [r["host_id"] for r in db.query(
         "SELECT host_id FROM events WHERE kind = 'rented' AND lease_id = ? AND host_id IS NOT NULL "
         "AND json_extract(numbers, '$.burst') = 1", (lease_id,))]
-    if not ids:
-        return {}
-    marks = ",".join("?" * len(ids))
     per_host: dict[str, tuple[float, Optional[str]]] = {}
-    for row in db.query(
-        "SELECT host_id, source, SUM(CASE WHEN ts >= ? THEN MAX(0, amount - COALESCE(before, 0)) ELSE 0 END) AS spent, "
-        "MAX(connection) AS connection FROM (SELECT host_id, source, ts, amount, connection, "
-        "LAG(amount) OVER (PARTITION BY host_id, source ORDER BY id) AS before "
-        f"FROM spend WHERE lease_id = ? AND host_id IN ({marks})) GROUP BY host_id, source",
-        (since, lease_id, *ids),
-    ):
-        spent = max(0.0, float(row["spent"] or 0.0))
-        was, named = per_host.get(row["host_id"], (0.0, None))
-        per_host[row["host_id"]] = (max(was, spent), named or row["connection"])
+    for host_id in dict.fromkeys(ids):
+        for source in ("estimate", "reported"):
+            key = (lease_id, host_id, source)
+            where = "lease_id = ? AND host_id = ? AND source = ?"
+            if db.query(f"SELECT MAX(id) AS id FROM spend WHERE {where}", key)[0]["id"] is None:
+                continue
+            # Every row of a host carries the connection it was rented under (D133).
+            named = db.query(f"SELECT connection FROM spend WHERE {where} AND connection IS NOT NULL "
+                             "ORDER BY id DESC LIMIT 1", key)
+            spent = 0.0
+            first = db.query(f"SELECT MIN(id) AS id FROM spend WHERE {where} AND ts >= ?", (*key, since))[0]["id"]
+            if first is not None:
+                before = db.query(f"SELECT MAX(id) AS id FROM spend WHERE {where} AND id < ?", (*key, first))[0]["id"]
+                spent = float(db.query(
+                    "SELECT SUM(CASE WHEN ts >= ? THEN MAX(0, amount - COALESCE(before, 0)) ELSE 0 END) AS spent "
+                    "FROM (SELECT ts, amount, LAG(amount) OVER (ORDER BY id) AS before "
+                    f"FROM spend WHERE {where} AND id >= ?)",
+                    (since, *key, first if before is None else before))[0]["spent"] or 0.0)
+            was, was_named = per_host.get(host_id, (0.0, None))
+            per_host[host_id] = (max(was, spent), was_named or (named[0]["connection"] if named else None))
     return per_host
 
 
