@@ -150,7 +150,8 @@ use counted before is carried into the per-connection counter once, under that n
   fails in its own way shows as a failed step or an unreachable account, never as a broken page.
 - **Adding, turning on or off, removing and renaming connections, and changing their settings or
   credential source, take effect at once** (D135, D174, §1).
-- **Spend** is reconciled per connection, against each one's reported charges where it has them.
+- **Spend** is reconciled per connection, against each one's reported charges where it has them —
+  for 48 hours after a machine's release too, where a provider's billing lags its use (D323).
   A lease's caps hold on the sum, each connection's spend grossed up by its own margin (D318,
   [supervisor.md](supervisor.md) §4).
 

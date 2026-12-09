@@ -215,6 +215,37 @@ def test_leases_report_spend_against_their_cap(control):
     assert lease["state"] == "open"
     assert lease["dollars_left"] <= 3.0 * 0.9  # the cap, less the safety margin
     assert "estimated_spend" in lease
+    assert lease["reported_after_release"] == 0 and lease["charges_awaited"] == 0
+
+
+def test_a_lease_says_what_its_providers_charged_after_its_machines_were_released(control):
+    """A closed lease's spent figure can move once a provider posts what a released machine cost:
+    the lease says how much of it came that way, and how many machines are still asked for (D323)."""
+    supervisor, url, loop = control
+    fleet = supervisor.fleet
+    fleet.charges_after_release_every_s = 0
+    fleet.provider.charges_posted_after_s = 3600.0  # posted an hour after the machine ends
+    with client(url) as http:
+        lease_id = http.post("/pool/leases", json={"workers": 1, "max_spend": 3.0, "allow_rent": True}).json()["lease_id"]
+        host = loop.run(fleet.rent_one(supervisor.leases.get(lease_id), ["for the test"]))
+        host.created_at -= 3600
+        fleet.provider.instances[host.instance.instance_id].created_at = host.created_at
+        loop.run(fleet.record_spend_all())
+        loop.run(fleet.destroy(host, "for the test"))
+        http.delete(f"/pool/leases/{lease_id}")
+
+        def lease():
+            return next(entry for entry in http.get("/pool/leases").json()["leases"] if entry["lease_id"] == lease_id)
+
+        assert (lease()["charges_awaited"], lease()["reported_after_release"]) == (1, 0)
+        fleet.provider.charges_posted_after_s = 0.0
+        loop.run(fleet.read_charges_after_release())
+        after = lease()
+
+    assert after["state"] == "closed"
+    assert after["reported_after_release"] == pytest.approx(host.bid_hourly, rel=1e-2)
+    assert after["spent_enforced_on"] >= after["reported_after_release"]
+    assert after["charges_awaited"] == 1, "not said to be whole: asked for until its window ends"
 
 
 # --- plan spends nothing ---

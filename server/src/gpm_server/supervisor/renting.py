@@ -343,9 +343,13 @@ class RentedHost:
         """From now on it bills `lease_id`, which owes nothing it cost before: neither the pool's
         estimate nor what the provider had already reported for it."""
         now = now if now is not None else time.time()
+        # Of the provider's figure for it, the lease before's share: what it had reported — or,
+        # where its figure lags the machine's use (RunPod's, D323), what the pool estimated on top
+        # of the share before, whichever is higher. A lagging figure, read whole later, would
+        # otherwise be charged to the new lease for time the old one already counted.
+        self.charges_base = max(self.reported_spend_total, self.charges_base + self.estimate(now))
         self.lease_id = lease_id
         self.accrued, self.accrued_at = 0.0, now
-        self.charges_base = self.reported_spend_total
 
 
 #: Each word of a reason holding a digit — a figure, a size, a version, an id, a path with a port in
@@ -774,6 +778,22 @@ VOLUME_COPY_MB_PER_S = 300.0
 #: than never.
 CHARGES_REMEMBERED_S = 30 * 86400
 
+#: How long after a rented machine is released its provider is still asked what it charged for
+#: it (D323), where its plug-in cannot say a figure is whole. RunPod's billing records lag a pod's
+#: use: a pod released at about 06:44 UTC had no record at 06:49, while every pod of the UTC day
+#: before had its record by then (D318's Verified facts) — so a record comes within about a day.
+#: Two days cover a whole UTC day's records being posted, a day's margin past that, and a
+#: supervisor stopped for some hours in between; a figure later than that is not waited for.
+CHARGES_AFTER_RELEASE_S = 48 * 3600
+
+#: How often the released machines' charges are read (D323). Records arrive hours after a
+#: machine's use, so a figure reaches the ledger within ten minutes of the provider posting it —
+#: soon enough for a margin or a lease's figure — and a connection is asked six times an hour,
+#: however many machines it awaits: RunPod's and Vast's plug-ins read every instance's charges in
+#: one request (and keep it ten seconds, so a pass that read live hosts' charges just before
+#: usually costs nothing more).
+CHARGES_AFTER_RELEASE_EVERY_S = 600.0
+
 
 def _burst_spend_by_host(db: Any, lease_id: str, since: float) -> dict[str, tuple[float, Optional[str]]]:
     """Per burst host of a lease, what it cost since a moment — its latest running total less its
@@ -904,6 +924,14 @@ class Fleet:
         #: and again only once a pass has read them all without one, or the words change (D318).
         self._said_charges: dict[str, str] = {}
         self._charges_read: dict[str, bool] = {}
+        #: Released machines' charges (D323): read every so often (substituted in tests), when
+        #: they were last, and the last failure said per connection — kept apart from the live
+        #: reads', so a plug-in that cannot read a released instance is not said again each time a
+        #: live read works in between.
+        self.charges_after_release_every_s = CHARGES_AFTER_RELEASE_EVERY_S
+        self._charges_after_release_at = 0.0
+        self._charges_after_release_turn = -1
+        self._said_late_charges: dict[str, str] = {}
         #: How a command is run on a rented host. Substituted in tests; ssh otherwise.
         self.run_on_host = self._ssh_run
         self.push_to_host = self._ssh_push
@@ -1338,7 +1366,7 @@ class Fleet:
             except ProviderError as exc:
                 # Still no figure — the pool's estimate, and no margin earned: the safe side —
                 # but said (D318). RunPod's read was refused on every pass for weeks unseen.
-                self._charges_unreadable(connection, host, exc)
+                self._charges_unreadable(connection, str(exc), host.host_id, host.lease_id)
                 self._charges_read[connection] = False
                 charges = None
             else:
@@ -1365,10 +1393,9 @@ class Fleet:
                         lease_id=lease.lease_id,
                     )
 
-    def _charges_unreadable(self, name: str, host: RentedHost, exc: ProviderError) -> None:
+    def _charges_unreadable(self, name: str, words: str, host_id: str, lease_id: Optional[str]) -> None:
         """A provider's charges could not be read: said once per connection and words, never
         every pass, and said again once a pass has read them all in between (D318)."""
-        words = str(exc)
         if self._said_charges.get(name) == words:
             return
         self._said_charges[name] = words
@@ -1377,9 +1404,149 @@ class Fleet:
             f"{name}'s charges could not be read: {words}. Until they can be, its machines are counted "
             "at the pool's own estimate, or the last figure read where higher",
             numbers={"connection": name, "error": words},
-            host_id=host.host_id,
-            lease_id=host.lease_id,
+            host_id=host_id,
+            lease_id=lease_id,
         )
+
+    # --- a machine's charge, read after its release (D323) ---
+
+    def await_charges(self, connection: Optional[str], instance: Instance, host_id: str,
+                      lease_id: Optional[str], charges_base: float = 0.0) -> None:
+        """A rented machine is gone: its provider is still asked what it charged for it, for a while
+        (D323) — a provider's billing can lag a machine's use, and a short rental released before
+        its record appeared kept the pool's estimate, and its provider the wide margin, for ever.
+        Only where its plug-in reports charges, and for a machine on a lease: a plug-in that
+        reports none is never asked. Kept in the database, so a restart reads it on."""
+        named = connection or self.legacy_connection
+        name = self.resolve(named)
+        provider = self.providers.get(name) if name is not None else None
+        if provider is None or not lease_id or not getattr(provider.capabilities, "reports_charges", False):
+            return
+        self.spend.await_charges(connection=named, instance_id=instance.instance_id, label=instance.label,
+                                 machine_id=instance.machine_id, host_id=host_id, lease_id=lease_id,
+                                 released_at=time.time(), charges_base=charges_base)
+
+    async def read_charges_after_release(self) -> None:
+        """Each released machine's charge, asked of its provider every
+        `charges_after_release_every_s` until one it says is whole has been read, or until
+        CHARGES_AFTER_RELEASE_S after its release (D323). A connection's machines are asked in a
+        row, and its first failure ends its turn — said once in its words, asked again next time:
+        a plug-in that bills every instance in one list (RunPod's, Vast's) is called once per
+        connection, however many machines it awaits. A figure is the machine's reported charge on
+        its lease, as one read live is; it never reopens a lease and never rents."""
+        now = time.time()
+        if now - self._charges_after_release_at < self.charges_after_release_every_s:
+            return
+        self._charges_after_release_at = now
+        by_connection: dict[Optional[str], list[dict[str, Any]]] = {}
+        for row in self.spend.awaited():
+            by_connection.setdefault(self.resolve(row["connection"]), []).append(row)
+        self._charges_after_release_turn += 1
+        for name, rows in by_connection.items():
+            provider = self.providers.get(name) if name is not None else None
+            # A connection no longer configured, or a plug-in that no longer reports charges, is not
+            # asked: each of its machines waits out its window, and goes.
+            asking = provider is not None and getattr(provider.capabilities, "reports_charges", False)
+            # Each turn starts at the next machine: one whose read always fails (a plug-in that reads
+            # per instance) holds back the others on its connection for one turn, never all of them.
+            first = self._charges_after_release_turn % len(rows)
+            rows = rows[first:] + rows[:first]
+            failed = False
+            for row in rows:
+                if asking and not failed:
+                    instance = Instance(instance_id=row["instance_id"], label=row["label"], machine_id=row["machine_id"])
+                    try:
+                        charges = await provider.reported_charges(instance)
+                    except Exception as exc:  # noqa: BLE001 — a plug-in's own failure stays its own (D129)
+                        failed = True
+                        self._late_charges_unreadable(name, row, exc)
+                    else:
+                        total = getattr(charges, "total", None)
+                        if (charges is not None and isinstance(total, (int, float)) and not isinstance(total, bool)
+                                and math.isfinite(total)):
+                            self._late_charge(name, row, float(total), now)
+                            if getattr(charges, "final", False) is True:
+                                self.spend.stop_awaiting(row["connection"], row["instance_id"])
+                                continue
+                if now - float(row["released_at"]) >= CHARGES_AFTER_RELEASE_S:
+                    self._stop_awaiting(row, now)
+            if asking and not failed:
+                self._said_late_charges.pop(name, None)
+
+    def _late_charge(self, name: str, row: Mapping[str, Any], total: float, now: float) -> None:
+        """A released machine's charge, read: its connection has reported a charge (D318), and the
+        figure, where it changed, is written as the machine's reported charge on its lease — spread
+        over the hours it ran (`SpendLedger.record_after_release`), so an hour's or a day's spend
+        counts it when it was spent, with when it was read beside it. The lease's spend counts each
+        machine at the higher of its two figures, as ever, and a lease still open is held to its cap
+        by the pass as for any figure. A figure above what was counted for the machine is said, in
+        figures (`spend_drift`)."""
+        self.charges_reported_at[name] = now
+        amount = max(0.0, total - float(row["charges_base"] or 0.0))
+        before = self.spend.newest_of(row["lease_id"], row["host_id"])
+        reported = before.get("reported")
+        if reported is not None and abs(amount - reported) < 1e-6:
+            return  # the figure last read: nothing new
+        released_at = float(row["released_at"])
+        self.spend.record_after_release(lease_id=row["lease_id"], host_id=row["host_id"], connection=row["connection"],
+                                        amount=amount, since=reported or 0.0, released_at=released_at, read_at=now)
+        estimate = before.get("estimate", 0.0)
+        counted = max(estimate, reported or 0.0)
+        if amount > counted + 1e-6:
+            self.events.record(
+                "spend_drift",
+                f"{name} reports ${amount:.4f} for {row['host_id']}, read {(now - released_at) / 3600:.1f} h after "
+                f"its release, against ${counted:.4f} counted for it (the pool's estimate ${estimate:.4f}): its "
+                f"lease counts ${amount - counted:.4f} more",
+                numbers={"reported": amount, "estimate": estimate, "counted": counted, "after_release": True,
+                         "connection": name, "instance": row["instance_id"]},
+                host_id=row["host_id"],
+                lease_id=row["lease_id"],
+            )
+
+    def _stop_awaiting(self, row: Mapping[str, Any], now: float) -> None:
+        """A released machine's window is over: its charge is asked for no more — and where none
+        was ever read for it, said, with the estimate its lease keeps."""
+        self.spend.stop_awaiting(row["connection"], row["instance_id"])
+        figures = self.spend.newest_of(row["lease_id"], row["host_id"])
+        if "reported" in figures:
+            return
+        self.events.record(
+            "charges_not_reported",
+            f"no charge was read from {row['connection']} for {row['host_id']} ({row['instance_id']}) in the "
+            f"{(now - float(row['released_at'])) / 3600:.0f} h after its release: its lease keeps the pool's "
+            f"estimate for it, ${figures.get('estimate', 0.0):.4f}",
+            numbers={"connection": row["connection"], "instance": row["instance_id"],
+                     "estimate": figures.get("estimate", 0.0)},
+            host_id=row["host_id"],
+            lease_id=row["lease_id"],
+        )
+
+    def _late_charges_unreadable(self, name: str, row: Mapping[str, Any], exc: Exception) -> None:
+        """Released machines' charges could not be read: said once per connection and words (as
+        D318's), again once a turn has read all of that connection's in between. A plug-in's
+        failure that is not a provider error is said by its kind alone: its words are not the
+        plug-in's own, and could carry anything."""
+        words = str(exc) if isinstance(exc, ProviderError) else f"the plug-in failed ({type(exc).__name__})"
+        if self._said_late_charges.get(name) == words:
+            return
+        self._said_late_charges[name] = words
+        self.events.record(
+            "charges_unreadable",
+            f"{name}'s charges for machines it has released could not be read: {words}. They are asked again "
+            f"every {self.charges_after_release_every_s / 60:g} minutes until "
+            f"{CHARGES_AFTER_RELEASE_S / 3600:g} h after each release; until then each is counted at the pool's "
+            "own estimate, or the last figure read where higher",
+            numbers={"connection": name, "error": words, "after_release": True},
+            host_id=row["host_id"],
+            lease_id=row["lease_id"],
+        )
+
+    def charges_after_release(self, lease: Lease) -> float:
+        """Of a lease's machines, what their providers reported after each was released (D323):
+        each one's newest reported figure, where it was read after its release."""
+        return sum(float(row["amount"] or 0.0) for row in self.spend.latest_by_host(lease.lease_id)
+                   if row["source"] == "reported" and row.get("read_at") is not None)
 
     # --- the pass ---
 
@@ -1414,6 +1581,8 @@ class Fleet:
         await self.expire_parked()
 
         await self.record_spend_all()
+        # Before the limits, so a lease still open is held to a figure read after a release (D323).
+        await self.read_charges_after_release()
         for lease in self.leases.open_leases():
             await self.enforce_lease_limits(lease)
         # Read again: a lease the limits just closed must not rent anything below.
@@ -4554,6 +4723,11 @@ class Fleet:
             "volume_id": host.volume_id,
             "models_source": host.models_source,
             "volume_reported": host.volume_reported,
+            # Of the provider's figure for it, what was a lease before's (`move_to_lease`): lost, a
+            # restarted pool would charge its current lease for all of it (D323). Its label, for
+            # its charge to be asked by after it is gone.
+            "charges_base": host.charges_base,
+            "label": host.instance.label,
         }
 
     async def adopt(self, rows: list) -> Optional[list[str]]:
@@ -4631,6 +4805,12 @@ class Fleet:
                     host_id=row.host_id,
                     lease_id=row.lease_id,
                 )
+                # Ended while no supervisor ran — its timer fired, or its provider took it: what
+                # it cost may still be posted (D323).
+                self.await_charges(ref.get("connection") or (ref.get("offer") or {}).get("connection"),
+                                   Instance(instance_id=str(instance_id), label=ref.get("label"),
+                                            machine_id=(ref.get("offer") or {}).get("machine_id")),
+                                   row.host_id, row.lease_id, _count(ref.get("charges_base"), whole=False))
                 continue
 
             host = RentedHost(
@@ -4670,6 +4850,7 @@ class Fleet:
                 engine=str(ref.get("engine") or ""),
                 engine_port=int(ref.get("engine_port") or 0),
                 platform=str(ref.get("platform") or ""),
+                charges_base=_count(ref.get("charges_base"), whole=False),
             )
             if host.idle_since is not None:
                 # Paused for idleness: load, not the lease, brings it back.
@@ -4899,6 +5080,8 @@ class Fleet:
                 )
                 host.released = True
                 self.hosts.pop(host.host_id, None)
+                self.await_charges(host.connection_name, host.instance, host.host_id, host.lease_id,
+                                   host.charges_base)
                 self._end_prepare_lease(host, "no longer exists at the provider")
                 continue
 
@@ -5581,8 +5764,9 @@ class Fleet:
         # The margin it earned is its provider's, under whichever name (D318).
         if was in self.charges_reported_at:
             self.charges_reported_at[name] = max(self.charges_reported_at.pop(was), self.charges_reported_at.get(name, 0.0))
-        if was in self._said_charges:
-            self._said_charges[name] = self._said_charges.pop(was)
+        for said in (self._said_charges, self._said_late_charges):
+            if was in said:
+                said[name] = said.pop(was)
         self.connection_types[name] = type_name
         db = self.leases.db
         db.execute("INSERT OR REPLACE INTO pool_meta (key, value) VALUES (?, ?)", (f"connection_type:{name}", type_name))
@@ -7198,6 +7382,8 @@ class Fleet:
             host.released = True
             host.state = "released"
             self.hosts.pop(host.host_id, None)
+            # What it cost may be posted after it is gone (D323).
+            self.await_charges(host.connection_name, host.instance, host.host_id, host.lease_id, host.charges_base)
             await self.close_tunnel(host.host_id)
             self.events.record(
                 "released",

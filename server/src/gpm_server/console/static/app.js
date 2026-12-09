@@ -5374,11 +5374,20 @@ const leaseRows = (leases) => el("table", {},
     el("td", { class: "mono" }, lease.lease_id),
     el("td", {}, pill(lease.state, lease.state === "open" ? "ok" : ""), lease.closed_reason ? el("div", { class: "muted" }, lease.closed_reason) : null),
     el("td", { class: "num" }, lease.workers),
-    el("td", { class: "num" }, money(lease.spent_enforced_on)),
+    el("td", { class: "num" }, money(lease.spent_enforced_on), lateCharges(lease)),
     el("td", { class: "num" }, money(lease.estimated_spend)),
     el("td", { class: "num" }, money(lease.max_spend)),
     el("td", { class: "num" }, money(lease.dollars_left)),
     el("td", {}, leaseActions(lease))))));
+
+// What providers charged for a lease's machines after each was released, and those still asked
+// for (D323): a lease's spent figure can move after it closed, and this says why.
+const lateCharges = (lease) => {
+  const said = [];
+  if (lease.reported_after_release > 0) said.push(`${money(lease.reported_after_release)} reported after release`);
+  if (lease.charges_awaited > 0) said.push(`${lease.charges_awaited} charge${lease.charges_awaited === 1 ? "" : "s"} still awaited`);
+  return said.length ? el("div", { class: "muted", title: "providers' charges read after a machine was released (D323)" }, said.join(" · ")) : null;
+};
 
 // --- workloads (D115, docs/spec/workloads.md) ---
 

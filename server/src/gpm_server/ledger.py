@@ -268,18 +268,20 @@ class SpendLedger:
         )
 
     def reported_at_by_connection(self, since: float) -> dict[Optional[str], float]:
-        """When a provider-reported figure was last recorded for each connection, of those at or
-        after `since` (a Unix time) — None for rows from before connections (D318)."""
-        rows = self.db.query("SELECT connection, MAX(ts) AS at FROM spend WHERE source = 'reported' AND ts >= ? "
-                             "GROUP BY connection", (since,))
+        """When a provider-reported figure was last read for each connection, of those at or after
+        `since` (a Unix time) — None for rows from before connections (D318). A figure read after
+        its machine's release counts from when it was read (D323)."""
+        rows = self.db.query("SELECT connection, MAX(COALESCE(read_at, ts)) AS at FROM spend "
+                             "WHERE source = 'reported' AND COALESCE(read_at, ts) >= ? GROUP BY connection", (since,))
         return {row["connection"]: float(row["at"]) for row in rows}
 
     def latest_by_host(self, lease_id: str) -> list[dict[str, Any]]:
         """Each host's (and volume's) newest figure per source on a lease, with the connection it
-        was written under — `host_id`, `source`, `amount`, `connection` (D318)."""
+        was written under — `host_id`, `source`, `amount`, `connection` (D318) — and `read_at`,
+        set where a provider's figure was read after its machine was released (D323)."""
         rows = self.db.query(
             """
-            SELECT host_id, source, amount, connection FROM spend s
+            SELECT host_id, source, amount, connection, read_at FROM spend s
             WHERE lease_id = ? AND id = (
                 SELECT MAX(id) FROM spend
                 WHERE lease_id = s.lease_id AND host_id IS s.host_id AND source = s.source
@@ -288,6 +290,67 @@ class SpendLedger:
             (lease_id,),
         )
         return [dict(row) for row in rows]
+
+    def newest_of(self, lease_id: str, host_id: str) -> dict[str, float]:
+        """One host's newest figure per source on a lease: `{source: amount}`."""
+        rows = self.db.query(
+            "SELECT source, amount FROM spend s WHERE lease_id = ? AND host_id = ? AND id = ("
+            "SELECT MAX(id) FROM spend WHERE lease_id = s.lease_id AND host_id = s.host_id AND source = s.source)",
+            (lease_id, host_id))
+        return {row["source"]: float(row["amount"] or 0.0) for row in rows}
+
+    def record_after_release(self, *, lease_id: str, host_id: str, connection: Optional[str], amount: float,
+                             since: float, released_at: float, read_at: float) -> None:
+        """A provider's figure for a machine, read after its release (D323), written as the running
+        total it would have been read as while the machine ran: what it adds to the last figure read
+        (`since`) is spread over the hours the pool's estimate rose in, in proportion — each hour's
+        row at that hour's last estimate, the last row the figure itself. So an hour's or a day's
+        spend, a burst's today among them, counts it when the machine ran, and the newest row is the
+        figure. With no estimate to spread it by, or nothing added, one row at the release."""
+        hours = [] if amount <= since else self.db.query(
+            "SELECT MAX(ts) AS ts, MAX(amount) AS estimate FROM spend WHERE lease_id = ? AND host_id = ? "
+            "AND source = 'estimate' GROUP BY CAST(ts / 3600 AS INTEGER) ORDER BY 1", (lease_id, host_id))
+        whole = max((float(h["estimate"] or 0.0) for h in hours), default=0.0)
+        rows: list[tuple[float, float]] = []
+        if whole > 0:
+            for hour in hours:
+                share = since + (amount - since) * min(1.0, float(hour["estimate"] or 0.0) / whole)
+                if not rows or share > rows[-1][1]:
+                    rows.append((float(hour["ts"]), share))
+        if rows and abs(rows[-1][1] - amount) < 1e-9:
+            rows[-1] = (rows[-1][0], amount)  # the figure itself, not its float sum
+        else:
+            rows.append((rows[-1][0] if rows else released_at, amount))
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO spend (ts, lease_id, host_id, source, amount, connection, read_at) "
+                "VALUES (?, ?, ?, 'reported', ?, ?, ?)",
+                [(ts, lease_id, host_id, share, connection, read_at) for ts, share in rows])
+
+    # --- charges still read after a machine's release (D323) ---
+
+    def await_charges(self, *, connection: str, instance_id: str, label: Optional[str], machine_id: Optional[str],
+                      host_id: str, lease_id: str, released_at: float, charges_base: float = 0.0) -> None:
+        """A released machine whose provider's charge for it is still to be read. Once: a machine
+        released twice — its release verified, then found gone again at a restart before its record
+        was dropped — keeps when it was first released, and its base."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO charges_awaited (connection, instance_id, label, machine_id, host_id, lease_id, "
+            "released_at, charges_base) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (connection, instance_id, label, machine_id, host_id, lease_id, released_at, charges_base))
+
+    def awaited(self) -> list[dict[str, Any]]:
+        """Every released machine whose charge is still read, oldest release first."""
+        return [dict(row) for row in self.db.query("SELECT * FROM charges_awaited ORDER BY released_at, instance_id")]
+
+    def awaited_by_lease(self) -> dict[str, int]:
+        """How many of each lease's released machines are still awaited."""
+        return {row["lease_id"]: int(row["n"]) for row in self.db.query(
+            "SELECT lease_id, COUNT(*) AS n FROM charges_awaited GROUP BY lease_id")}
+
+    def stop_awaiting(self, connection: str, instance_id: str) -> None:
+        self.db.execute("DELETE FROM charges_awaited WHERE connection = ? AND instance_id = ?",
+                        (connection, instance_id))
 
     def latest_for_lease(self, lease_id: str) -> dict[str, float]:
         """The most recent figure per host per source, summed — costs accumulate per host, so

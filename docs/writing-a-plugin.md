@@ -54,7 +54,10 @@ since the pool rents nothing new on an account whose balance would not cover an 
 Declaring a capability you do not really have is the one way to hurt an operator: GPM narrows
 your provider's cap margin only once a charge has *actually* been reported, precisely because a
 provider declared this and never delivered. A `reported_charges` that raises is said once in the
-decision log (`charges_unreadable`) and read as no figure.
+decision log (`charges_unreadable`) and read as no figure. It is also asked for 48 hours after an
+instance was released, since billing can lag a machine's use (D323): answer from your provider's
+billing for an instance you no longer list, `None` where there is no figure yet, and set
+`Charges(final=True)` only where your API says the figure is the whole charge.
 
 ### The guarantees that matter most
 
