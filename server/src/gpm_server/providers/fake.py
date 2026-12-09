@@ -153,6 +153,15 @@ class FakeProvider:
         self.copy_delay_s = 0.0
         #: Scripted: what a finished copy does — a test puts the files where the host looks.
         self.on_copy: Optional[Any] = None
+        #: Scripted: charges posted late, as RunPod's billing records are (D318, D323). None — as
+        #: every test before — reports a running instance's charge at once and nothing once it is
+        #: gone. Seconds: nothing for an instance, running or not, until that long after it ended;
+        #: then what it cost over its whole life.
+        self.charges_posted_after_s: Optional[float] = None
+        #: Scripted: a charge posted after an instance ended says it is whole (`Charges.final`).
+        self.posted_charges_final = False
+        #: What each ended instance cost over its life, and when it ended, by instance id.
+        self.ended: dict[str, tuple[float, float]] = {}
 
     # --- scripting helpers ---
 
@@ -204,6 +213,18 @@ class FakeProvider:
     def set_reported_charges(self, instance_id: str, multiplier: float) -> None:
         """Make the provider's figure run ahead of the pool's estimate."""
         self.instances[instance_id].charge_multiplier = multiplier
+
+    def end(self, instance_id: str) -> None:
+        """The instance ends without the pool asking — its dead-man timer fired, or the provider
+        took it: gone from the listing, its cost kept for `charges_posted_after_s`."""
+        found = self.instances.pop(instance_id, None)
+        if found is not None:
+            self.ended[instance_id] = (self._charged(found), time.time())
+
+    @staticmethod
+    def _charged(found: FakeInstance) -> float:
+        hours = (time.time() - found.created_at) / 3600
+        return hours * found.bid_hourly * found.charge_multiplier
 
     # --- the interface ---
 
@@ -408,7 +429,7 @@ class FakeProvider:
         if self.destroy_failures > 0:
             self.destroy_failures -= 1
             raise ProviderUnavailable("destroy failed; the pool must verify and retry")
-        self.instances.pop(instance.instance_id, None)
+        self.end(instance.instance_id)
 
     async def status(self, instance: Instance) -> InstanceStatus:
         self._guard("status")
@@ -446,11 +467,15 @@ class FakeProvider:
         self._guard("reported_charges")
         if not self.capabilities.reports_charges:
             return None
+        if self.charges_posted_after_s is not None:
+            ended = self.ended.get(instance.instance_id)
+            if ended is None or time.time() - ended[1] < self.charges_posted_after_s:
+                return None  # not posted yet
+            return Charges(total=ended[0], as_of=time.time(), final=self.posted_charges_final)
         found = self.instances.get(instance.instance_id)
         if found is None:
             return None
-        hours = (time.time() - found.created_at) / 3600
-        return Charges(total=hours * found.bid_hourly * found.charge_multiplier, as_of=time.time())
+        return Charges(total=self._charged(found), as_of=time.time())
 
     async def account(self) -> AccountStatus:
         self._guard("account")

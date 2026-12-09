@@ -447,6 +447,10 @@ class Charges:
     total: float
     currency: str = "USD"
     as_of: Optional[float] = None
+    #: The provider says this is the instance's whole charge — nothing more will be added to it.
+    #: Set only where its API says so: the pool then stops asking for an instance it released
+    #: (D323). Left False, the pool keeps asking for CHARGES_AFTER_RELEASE_S after the release.
+    final: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -546,7 +550,15 @@ class Provider(Protocol):
 
     async def connection(self, instance: Instance) -> ConnectionInfo: ...
 
-    async def reported_charges(self, instance: Instance) -> Optional[Charges]: ...
+    async def reported_charges(self, instance: Instance) -> Optional[Charges]:
+        """What the provider says the instance has cost so far, or None where it has no figure.
+
+        Asked every pass while the instance is the pool's, and — where `capabilities.reports_charges`
+        is set — at a slow cadence for CHARGES_AFTER_RELEASE_S after it was released (D323), since
+        a provider's billing can lag a machine's use. An instance asked about after its release
+        carries `instance_id`, `label` and `machine_id` alone. Many instances may be asked in a row:
+        a provider that bills them in one list should fetch it once and answer each from it. No
+        figure is None, never zero; raise only when the read itself failed."""
 
     async def instance_logs(self, instance: Instance, tail: int = 60) -> Optional[str]:
         """The instance's own boot output, newest `tail` lines, or None where there is none.

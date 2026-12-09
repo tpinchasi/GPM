@@ -153,6 +153,23 @@ CREATE TABLE IF NOT EXISTS spend (
     amount   REAL NOT NULL
 );
 
+-- Rented machines released whose provider's charge for them is still asked for (D323): a
+-- provider's billing can lag a machine's use, so the supervisor keeps reading it after the
+-- release. A row goes once a figure the provider says is whole has been read, or once
+-- CHARGES_AFTER_RELEASE_S has passed since the release. Written and read by the supervisor alone.
+CREATE TABLE IF NOT EXISTS charges_awaited (
+    connection   TEXT NOT NULL,   -- the connection it was rented through, as its host named it
+    instance_id  TEXT NOT NULL,   -- the provider's id for it
+    label        TEXT,
+    machine_id   TEXT,
+    host_id      TEXT NOT NULL,
+    lease_id     TEXT NOT NULL,
+    released_at  REAL NOT NULL,
+    -- Of the provider's figure for it, what was another lease's: the host moved leases (D115).
+    charges_base REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (connection, instance_id)
+);
+
 -- The model directory (D101): what the pool could serve, cached by the supervisor from where
 -- models are published, and read by both processes. `source` is 'ollama' or 'hub'.
 CREATE TABLE IF NOT EXISTS model_directory (
@@ -724,6 +741,11 @@ _ADDED_COLUMNS = {
     "spend": [
         # The provider connection the money went to (D129); NULL before: the legacy connection.
         ("connection", "TEXT"),
+        # When a provider's figure was read, where that was after its machine was released
+        # (D323): the figure is then written spread over the hours the machine ran, each row's
+        # `ts` one of them. NULL: read when written — every row before, and every figure read
+        # while its machine ran.
+        ("read_at", "REAL"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared
@@ -750,6 +772,9 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     # The spend ledger read per host and source — the latest figure, the newest before a moment —
     # by enforcement and by the stats (D194, D195).
     conn.execute("CREATE INDEX IF NOT EXISTS spend_key ON spend (lease_id, host_id, source, id)")
+    # A burst's spend today and this month (D165, D323): where each host's rows dated in the period
+    # begin, so only those are read, never the whole lease's ledger on every pass.
+    conn.execute("CREATE INDEX IF NOT EXISTS spend_period ON spend (lease_id, host_id, source, ts)")
     conn.execute("CREATE INDEX IF NOT EXISTS stats_rented_hour ON stats_rented_hourly (hour)")
     # Whole answers that ended well, by build and host, newest last: what the supervisor learns the
     # wait for a whole answer from (D321) — each pair's newest read from its end, never the rest of

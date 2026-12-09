@@ -1284,6 +1284,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     @app.get("/pool/leases")
     async def leases() -> JSONResponse:
         fleet = supervisor.fleet
+        awaited = fleet.spend.awaited_by_lease() if fleet is not None else {}
         out = []
         for lease in supervisor.leases.all():
             entry = {
@@ -1303,6 +1304,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "spent_enforced_on": round(spent, 4),
                     "estimated_spend": round(estimate, 4),
                     "dollars_left": round(fleet.budget_left(lease), 4),
+                    # What its providers reported for its machines after each was released, and
+                    # how many released ones are still asked for (D323).
+                    "reported_after_release": round(fleet.charges_after_release(lease), 4),
+                    "charges_awaited": awaited.get(lease.lease_id, 0),
                 }
             out.append(entry)
         return JSONResponse({"leases": out})

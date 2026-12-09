@@ -332,6 +332,37 @@ def test_pruning_never_changes_what_lease_and_burst_enforcement_read(db):
         max(before[0]["estimate"], before[0]["reported"]), rel=1e-6), "the hourly table still has every dollar"
 
 
+def test_pruning_never_changes_a_bursts_month_where_figures_were_dated_back_or_re_based(db):
+    """A figure read after a machine's release is dated back over the hours it ran (D323), and a
+    running total may be re-based lower: a burst's month sums each total's rises dated in it, in
+    the order written, and reads the same after pruning."""
+    month = period_starts(NOW - 40 * DAY_S)[1]  # a month start whose first days can be pruned
+    stats = Stats(db, lambda: config(keep_requests_days=7, keep_rollups_days=400))
+    events = EventLog(db)
+    for host in ("burst-1", "burst-2"):
+        events.record("rented", "a burst host", host_id=host, lease_id="lease-a", numbers={"burst": 1})
+    # $0.50 an hour from 22:00 before the month began to 02:00 after, read live at 1.5 times that...
+    for n in range(1, 9):
+        ts = month - 7200 + n * 1800 - 1
+        spend(db, ts, 0.25 * n, host="burst-1")
+        if n < 8:
+            spend(db, ts, 0.375 * n, host="burst-1", source="reported")
+    # ...then read twice after its release, each figure's rise dated back over the hours it ran.
+    for since, figure in ((2.625, 3.0), (3.0, 3.4)):
+        for k in range(1, 5):
+            spend(db, month - 7200 + k * 3600 - 1, since + (figure - since) * k / 4, host="burst-1",
+                  source="reported")
+    # And a total re-based lower within the month.
+    for k, amount in enumerate((1.0, 2.0, 3.0, 1.0, 2.0, 2.5)):
+        spend(db, month + DAY_S + k * 3600, amount, host="burst-2")
+    fleet = SimpleNamespace(events=SimpleNamespace(db=db))
+    before = Fleet.burst_spend(fleet, "lease-a", month)
+    assert before == pytest.approx(1.125 + 0.1875 + 0.2 + 4.5)
+    stats.roll_up()
+    assert stats.prune(month + 20 * DAY_S, batches=1000)["spend"] > 0
+    assert Fleet.burst_spend(fleet, "lease-a", month) == before
+
+
 def test_retention_is_validated_with_defaults():
     assert StatsConfig().keep_requests_days == 30 and StatsConfig().keep_rollups_days == 400
     with pytest.raises(ValueError, match="keep_rollups_days is shorter"):
