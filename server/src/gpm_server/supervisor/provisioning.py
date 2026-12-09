@@ -324,7 +324,9 @@ class Provisioning:
         yet ended counts its whole budget, not what has been recorded yet — a program could open
         several before any spend showed (D117); one made 23 hours ago and still running still
         counts, or a day could see the cap plus every workload still spending from the day
-        before. One ended — its last host gone — counts what it spent, which is final (D125)."""
+        before. One ended — its last host gone — counts what it spent (D125), which can still change
+        for two days after its last machine's release: a provider's charge for each is read until
+        then (D323)."""
         total = 0.0
         fleet = self.supervisor.fleet
         for workload in self.supervisor.workloads.store.all():

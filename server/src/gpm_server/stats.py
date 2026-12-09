@@ -23,8 +23,9 @@ not yet folded; a request row that carries a hosted cost and is younger than any
 (32 days: a UTC month, a provisioner's rolling 30); the newest rows sizing (D156) and the machine
 record (D69) read; the machine record's events, those renting restores from, and any of a lease
 still open; and, per lease, host and source of the spend ledger, the newest figure, the newest
-before the start of today and of this month (UTC), and the newest already folded — every figure
-lease and budget enforcement reads. What stays is worked out once per prune by one grouped read per
+before the start of today and of this month (UTC), the newest already folded, and each row whose
+next is dated across one of those starts or is lower, or that is lower than the one before — every
+figure lease and budget enforcement reads. What stays is worked out once per prune by one grouped read per
 table; candidates are then read a batch at a time behind an id cursor and deleted by id.
 """
 
@@ -408,6 +409,18 @@ class Stats:
                         "MAX(CASE WHEN ts < ? THEN id END) AS before_month, MAX(CASE WHEN id <= ? THEN id END) AS folded"
                         f"{extra} FROM spend GROUP BY lease_id, host_id, source", (day, month, spend_folded, *moments)):
                     kept.update(int(v) for v in tuple(row) if v is not None)
+                # A burst's day and month sum each running total's rises dated in them, in the order
+                # written (D323) — and a figure read after its machine's release is dated back over
+                # the hours it ran, and a total may be re-based lower. So a row also stays where the
+                # next is dated across one of those moments or is lower, and where it is lower than
+                # the one before: without it, a rise would be read in another period, or lost.
+                bounds = (day, month, *moments)
+                across = " OR ".join("(ts < ?) != (after_ts < ?)" for _ in bounds)
+                kept.update(int(r["id"]) for r in self.db.query(
+                    "SELECT id FROM (SELECT id, ts, amount, LAG(amount) OVER w AS before, LEAD(amount) OVER w AS after, "
+                    "LEAD(ts) OVER w AS after_ts FROM spend WINDOW w AS (PARTITION BY lease_id, host_id, source ORDER BY id)) "
+                    f"WHERE after < amount OR amount < before OR (after_ts IS NOT NULL AND ({across}))",
+                    tuple(b for b in bounds for _ in range(2))))
                 removed["spend"] = self._delete_behind_cursor(
                     "spend", "SELECT id FROM spend WHERE id > ? AND id <= ? AND ts < ? ORDER BY id LIMIT ?",
                     (spend_folded, cutoff), kept, batch, batches)
