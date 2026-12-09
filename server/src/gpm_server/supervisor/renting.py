@@ -768,6 +768,51 @@ def _count(value: Any, whole: bool = True) -> float:
 #: benchmark (decisions.md, Verified facts). The lower figure, so the saving is never overstated.
 VOLUME_COPY_MB_PER_S = 300.0
 
+#: How long a connection's last reported charge — read since the supervisor started, or from
+#: the spend ledger at a start — still counts as its provider reporting (D318): a provider whose
+#: reporting stopped falls back to its wide cap margin that long after its last figure, rather
+#: than never.
+CHARGES_REMEMBERED_S = 30 * 86400
+
+
+def _burst_spend_by_host(db: Any, lease_id: str, since: float) -> dict[str, tuple[float, Optional[str]]]:
+    """Per burst host of a lease, what it cost since a moment — its latest running total less its
+    last before then, the higher of the pool's estimate and the provider's figure (spec §4) — and
+    the connection its records name (D165, D318)."""
+    ids = [r["host_id"] for r in db.query(
+        "SELECT host_id FROM events WHERE kind = 'rented' AND lease_id = ? AND host_id IS NOT NULL "
+        "AND json_extract(numbers, '$.burst') = 1", (lease_id,))]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    per_host: dict[str, tuple[float, Optional[str]]] = {}
+    for row in db.query(
+        f"SELECT host_id, source, MAX(amount) AS total, MAX(CASE WHEN ts < ? THEN amount END) AS before, "
+        f"MAX(connection) AS connection FROM spend WHERE lease_id = ? AND host_id IN ({marks}) GROUP BY host_id, source",
+        (since, lease_id, *ids),
+    ):
+        spent = max(0.0, float(row["total"] or 0.0) - float(row["before"] or 0.0))
+        was, named = per_host.get(row["host_id"], (0.0, None))
+        per_host[row["host_id"]] = (max(was, spent), named or row["connection"])
+    return per_host
+
+
+def _reached(grossed: float, limit: float) -> bool:
+    """A cap or budget reached by spend grossed up by its margins (D318) — at it to within a
+    billionth of a dollar, so spend exactly at the cap less one margin is the cap reached, as it
+    was before the division."""
+    return grossed >= limit - 1e-9
+
+
+def _percent(share: float) -> str:
+    """0.25 as "25%", 0.125 as "12.5%"."""
+    return f"{share * 100:.4g}%"
+
+
+def _and(words: Sequence[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
 
 
 def _scrub_exception(exc: BaseException, login: Any) -> None:
@@ -850,11 +895,15 @@ class Fleet:
         self._said_kind: dict[tuple, tuple] = {}
         #: The last "no offer holds this group's split" said, per group (D118).
         self._said_unfit: dict[tuple, int] = {}
-        #: Whether the provider has ever returned a charge figure. The narrow cap margin is
-        #: only earned once it has.
-        #: The connections whose provider has actually reported a charge (spec §4): one that only
-        #: *says* it can keeps the wide margin, whatever another connection does.
-        self.charges_seen: set[str] = set()
+        #: When each connection's provider last actually reported a charge (spec §4, D318): one
+        #: that only *says* it can keeps its wide margin. Read from the spend ledger at a start —
+        #: so a restart keeps a margin earned — and moved on by every figure since; a connection
+        #: counts as reporting while its last figure is within CHARGES_REMEMBERED_S.
+        self.charges_reported_at: dict[str, float] = {}
+        #: The last failure to read each connection's charges, as said: said once, not every pass,
+        #: and again only once a pass has read them all without one, or the words change (D318).
+        self._said_charges: dict[str, str] = {}
+        self._charges_read: dict[str, bool] = {}
         #: How a command is run on a rented host. Substituted in tests; ssh otherwise.
         self.run_on_host = self._ssh_run
         self.push_to_host = self._ssh_push
@@ -951,6 +1000,7 @@ class Fleet:
         #: not written down again every pass (D82's rule); and the hosts already said to be kept.
         self._said_for_model: dict[str, str] = {}
         self._said_kept_alone: set[str] = set()
+        self.remember_reported_charges()
 
     # --- connections (D129) ---
 
@@ -1087,40 +1137,176 @@ class Fleet:
 
     # --- money ---
 
-    def margin(self) -> float:
-        """A provider that cannot report charges gets a wider margin (spec §4) — and so does
-        one that *says* it can but has never actually done so. Found live: the declaration
-        was true of the API in general and false of every instance payload, which would have
-        left the cap on estimate-only with the narrow margin, silently."""
-        counted = set(self.searchable()) | {h.connection_name for h in self.hosts.values() if not h.released}
-        if counted and all(name in self.providers and self.providers[name].capabilities.reports_charges
-                           and name in self.charges_seen for name in counted):
-            return self.rented.spend.cap_safety_margin
-        return self.rented.spend.margin_without_reported_charges
+    def margins_of(self, name: Optional[str]) -> tuple[float, float]:
+        """A connection's two margins (D318): its own where its entry sets them, else
+        `rented.spend`'s — (the narrow one, earned by a reported charge; the wide one)."""
+        spend = self.rented.spend
+        conn = self.rented.providers.get(name) if name is not None else None
+        narrow = conn.cap_safety_margin if conn is not None and conn.cap_safety_margin is not None else None
+        wide = (conn.margin_without_reported_charges
+                if conn is not None and conn.margin_without_reported_charges is not None else None)
+        return (spend.cap_safety_margin if narrow is None else narrow,
+                spend.margin_without_reported_charges if wide is None else wide)
+
+    def margin_reason(self, connection: str) -> Optional[str]:
+        """Why a connection's spend is held back at its wide margin (spec §4, D318), or None
+        where its narrow one is earned: `unconfigured` (a record's connection no longer
+        configured), `paused` (a change to it could not be applied, D174), `reports_none` (its
+        plug-in declares no charges) or `not_reported` (no figure within CHARGES_REMEMBERED_S —
+        this supervisor's, or the ledger's from before it started).
+
+        A provider that *says* it can report but never has keeps the wide margin. Found live:
+        the declaration was true of the API in general and false of every instance payload,
+        which would have left the cap on estimate-only with the narrow margin, silently."""
+        name = self.resolve(connection)
+        if name is None:
+            return "unconfigured"
+        if name in self.paused:
+            return "paused"
+        if not self.providers[name].capabilities.reports_charges:
+            return "reports_none"
+        if time.time() - self.charges_reported_at.get(name, float("-inf")) > CHARGES_REMEMBERED_S:
+            return "not_reported"
+        return None
+
+    def margin(self, connection: Optional[str] = None) -> float:
+        """The share of what is spent on a connection that a lease's cap holds back (spec §4,
+        D318): its narrow margin once its plug-in reports charges and it has reported one, else
+        its wide one. With no connection named — a figure before any is chosen — the widest
+        over the connections a search asks (else over every configured one): the most
+        conservative, never a narrower one than the money may end up at."""
+        if connection is not None:
+            narrow, wide = self.margins_of(self.resolve(connection))
+            return wide if self.margin_reason(connection) is not None else narrow
+        among = self.searchable() or list(self.providers)
+        return max((self.margin(name) for name in among), default=self.rented.spend.margin_without_reported_charges)
+
+    def grossed(self, by_connection: Mapping[str, float]) -> float:
+        """Dollars spent, each grossed up by its own connection's margin (D318): what a cap or
+        budget is held against — reached once this is at it. With every margin alike it is
+        the spend over (1 - margin), the rule before."""
+        return sum(spent / (1 - self.margin(name)) for name, spent in by_connection.items())
+
+    def blended_margin(self, by_connection: Mapping[str, float]) -> float:
+        """The one margin these dollars amount to across their connections — or, with nothing
+        spent, the most conservative (`margin()`)."""
+        spent, grossed = sum(by_connection.values()), self.grossed(by_connection)
+        return 1 - spent / grossed if grossed > 0 else self.margin()
+
+    def stops_at(self, lease: Lease) -> dict[str, float]:
+        """Per connection — every one a search asks, and every configured one the lease's spend
+        is recorded under — the dollars the lease is ended at if the rest of its budget is spent
+        there (D318): what it has spent, and the room left on that connection (`budget_left`).
+        On a lease that has spent nothing, the cap less that connection's margin. Spend on a
+        connection no longer configured counts in what was spent, but nothing more goes there."""
+        counted = {name: c for name, (c, _) in self.lease_spend_by_connection(lease).items()}
+        spent, room = sum(counted.values()), lease.max_spend - self.grossed(counted)
+        where = set(self.searchable()) | {name for name in counted if self.resolve(name) is not None}
+        return {name: spent + room * (1 - self.margin(name)) for name in sorted(where)}
+
+    def stop_line(self, lease: Lease) -> Optional[str]:
+        """Where a lease stops, provider by provider, and why each holds back what it does, in
+        one sentence for the operator (D318). None for a lease with no dollars to stop at."""
+        if lease.max_spend <= 0:
+            return None
+        stops = self.stops_at(lease)
+        cap = f"Of its ${lease.max_spend:.2f} cap, the lease stops at"
+        if not stops:
+            return (f"{cap} ${lease.max_spend * (1 - self.margin()):.2f} ({_percent(self.margin())} held back): "
+                    "no provider connection can be rented from now.")
+        days = round(CHARGES_REMEMBERED_S / 86400)
+        groups: dict[tuple, list[str]] = {}
+        for name, stop in stops.items():
+            groups.setdefault((round(stop, 2), self.margin(name), self.margin_reason(name)), []).append(name)
+        parts = []
+        for (stop, margin, why), names in sorted(groups.items(), key=lambda g: (-g[0][0], g[1])):
+            one = len(names) == 1
+            words = {
+                None: "held back",
+                "reports_none": "it reports no charges" if one else "they report no charges",
+                "not_reported": (f"it has not reported a charge in the last {days} days" if one
+                                 else f"they have not reported a charge in the last {days} days"),
+                "paused": "it is paused, a change to it not applied" if one else "they are paused, a change to them not applied",
+            }[why]
+            narrow = min(self.margins_of(self.resolve(n))[0] for n in names)
+            if why == "not_reported" and narrow < margin:
+                words += f"; {_percent(narrow)} once {'it has' if one else 'they have'}"
+            parts.append(f"${stop:.2f} on {_and(names)} ({_percent(margin)}{' ' if why is None else ': '}{words})")
+        if len(parts) == 1:
+            return f"{cap} {parts[0]}."
+        return (f"{cap} {parts[0]}, at " + ", at ".join(parts[1:])
+                + "; spent on several, each provider's share is held back at its own rate.")
+
+    def remember_reported_charges(self) -> None:
+        """When each connection last reported a charge, from the spend ledger (D318), so a
+        restart keeps the narrow margin a provider earned. A row from before connections is the
+        legacy connection's; one written under a name since renamed, the connection its provider
+        is now (D133). Read when the fleet is made, and again once `claim_records` has settled
+        which connection is the legacy one — every figure since is in the ledger too."""
+        at: dict[str, float] = {}
+        for named, ts in self.spend.reported_at_by_connection(time.time() - CHARGES_REMEMBERED_S).items():
+            name = self.record_connection(named)
+            at[name] = max(at.get(name, ts), ts)
+        self.charges_reported_at = at
 
     @property
     def charges_ever_reported(self) -> bool:
-        return bool(self.charges_seen)
+        return bool(self.charges_reported_at)
+
+    def record_connection(self, named: Optional[str]) -> str:
+        """The connection a ledger or host record is now: a record from before connections is
+        the legacy connection's, one renamed since its provider's (D129, D133)."""
+        named = named or self.legacy_connection
+        return self.resolve(named) or named
+
+    def lease_spend_by_connection(self, lease: Lease) -> dict[str, tuple[float, float]]:
+        """Per connection, (the figure the cap is held against, the raw estimate): each host's
+        and volume's newest figures, the higher of the pool's estimate and the provider's report
+        for each (spec §4), summed under the connection it is on (D318)."""
+        hosts: dict[str, dict[str, Any]] = {}
+        for row in self.spend.latest_by_host(lease.lease_id):
+            host = hosts.setdefault(row["host_id"], {"estimate": 0.0, "reported": 0.0, "connection": None})
+            host[row["source"]] = float(row["amount"] or 0.0)
+            host["connection"] = host["connection"] or row["connection"]
+        out: dict[str, tuple[float, float]] = {}
+        for host in hosts.values():
+            name = self.record_connection(host["connection"])
+            counted, estimate = out.get(name, (0.0, 0.0))
+            out[name] = (counted + max(host["estimate"], host["reported"]), estimate + host["estimate"])
+        return out
 
     def lease_spend(self, lease: Lease) -> tuple[float, float]:
-        """(the figure caps are enforced on, the raw estimate). Caps use whichever of the
-        pool's estimate and the provider's report is higher."""
-        totals = self.spend.latest_for_lease(lease.lease_id)
-        estimate = totals.get("estimate", 0.0)
-        reported = totals.get("reported", 0.0)
-        return max(estimate, reported), estimate
+        """(the figure caps are enforced on, the raw estimate), over every connection: each
+        host's higher of the pool's estimate and the provider's report."""
+        by = self.lease_spend_by_connection(lease).values()
+        return sum(c for c, _ in by), sum(e for _, e in by)
 
-    def budget_left(self, lease: Lease) -> float:
-        spent, _ = self.lease_spend(lease)
-        return lease.max_spend * (1 - self.margin()) - spent
+    def lease_grossed(self, lease: Lease) -> float:
+        """A lease's spend, each connection's grossed up by its margin (D318): the lease has
+        reached its cap once this is at `max_spend`."""
+        return self.grossed({name: counted for name, (counted, _) in self.lease_spend_by_connection(lease).items()})
+
+    def budget_left(self, lease: Lease, connection: Optional[str] = None) -> float:
+        """What the lease may still spend on a connection, in that provider's dollars (D318):
+        the cap less every connection's spend grossed up by its own margin, less this one's
+        margin again. Its sign is the same on every connection — whether anything may be spent
+        at all is one answer; how much depends on where. With none named, the most conservative
+        (`margin()`): the least it could be wherever a search finds the machine."""
+        return (lease.max_spend - self.lease_grossed(lease)) * (1 - self.margin(connection))
 
     async def record_spend_all(self) -> None:
         """Every live host's spend, under its own lease — open or not. A host draining after its
         lease closed still bills, and the ledger must say so (D115, the review's finding 2)."""
+        self._charges_read = {}
         for lease_id in sorted({h.lease_id for h in self.hosts.values() if not h.released and h.lease_id}):
             lease = self.leases.get(lease_id)
             if lease is not None:
                 await self.record_spend(lease)
+        # A connection whose every read this pass worked may be said again when one next fails;
+        # one with a host read and another refused (a plug-in that reads per host) is not (D318).
+        for name, every_one in self._charges_read.items():
+            if every_one:
+                self._said_charges.pop(name, None)
         # A workload's volume bills its storage whether or not a host has it attached (D116): its
         # cost goes on the workload's lease, under the volume's own name.
         now = time.time()
@@ -1144,12 +1330,21 @@ class Fleet:
                 amount=host.estimated_spend,
                 connection=host.connection_name,
             )
+            # Under the connection the host's provider is now: a host keeps the name it was rented
+            # under through a rename (D133).
+            connection = self.record_connection(host.connection_name)
             try:
                 charges = await self.provider_for(host).reported_charges(host.instance)
-            except ProviderError:
+            except ProviderError as exc:
+                # Still no figure — the pool's estimate, and no margin earned: the safe side —
+                # but said (D318). RunPod's read was refused on every pass for weeks unseen.
+                self._charges_unreadable(connection, host, exc)
+                self._charges_read[connection] = False
                 charges = None
+            else:
+                self._charges_read.setdefault(connection, True)
             if charges is not None:
-                self.charges_seen.add(host.connection_name)
+                self.charges_reported_at[connection] = time.time()
                 host.reported_spend_total = charges.total
                 host.reported_spend = max(0.0, charges.total - host.charges_base)
                 self.spend.record(
@@ -1169,6 +1364,22 @@ class Fleet:
                         host_id=host.host_id,
                         lease_id=lease.lease_id,
                     )
+
+    def _charges_unreadable(self, name: str, host: RentedHost, exc: ProviderError) -> None:
+        """A provider's charges could not be read: said once per connection and words, never
+        every pass, and said again once a pass has read them all in between (D318)."""
+        words = str(exc)
+        if self._said_charges.get(name) == words:
+            return
+        self._said_charges[name] = words
+        self.events.record(
+            "charges_unreadable",
+            f"{name}'s charges could not be read: {words}. Until they can be, its machines are counted "
+            "at the pool's own estimate, or the last figure read where higher",
+            numbers={"connection": name, "error": words},
+            host_id=host.host_id,
+            lease_id=host.lease_id,
+        )
 
     # --- the pass ---
 
@@ -1262,25 +1473,37 @@ class Fleet:
     async def enforce_lease_limits(self, lease: Lease) -> bool:
         """Time or dollars reached → release everything the lease holds. Returns True when
         the lease was closed."""
-        spent, estimate = self.lease_spend(lease)
-        limit = lease.max_spend * (1 - self.margin())
+        by_connection = self.lease_spend_by_connection(lease)
+        spent, estimate = sum(c for c, _ in by_connection.values()), sum(e for _, e in by_connection.values())
+        counted = {name: c for name, (c, _) in by_connection.items()}
+        # Each provider's spend held back at its own margin (D318): the cap is reached once the
+        # spend, grossed up connection by connection, is at it — with one margin, spend at the cap
+        # less that margin, as before. `limit` is that point for the spend as it is split now.
+        margin = self.blended_margin(counted)
+        limit = lease.max_spend * (1 - margin)
         # A lease that cannot rent and has no cap — a workload served by hosted APIs alone (D165)
         # or on the operator's reserved workers (D199) — holds hours, not dollars: nothing is
         # billed to it (its hosted budgets are enforced on their own), so $0 spent is not "the cap
         # reached". Found live: such a workload ended on the pass after it was created.
         no_dollars = not lease.allow_rent and lease.max_spend <= 0
 
-        if not no_dollars and spent >= limit:
+        if not no_dollars and _reached(self.grossed(counted), lease.max_spend):
+            margins = {name: self.margin(name) for name in counted}
             self.events.record(
                 "lease_capped",
                 f"spend ${spent:.4f} reached ${limit:.4f} — the cap of ${lease.max_spend:.2f} "
-                f"less a {self.margin() * 100:.0f}% margin — so the lease stops before its limit",
+                f"less a {_percent(margin)} margin"
+                + (f" ({', '.join(f'{name} {_percent(m)}' for name, m in sorted(margins.items()))}, each on what was "
+                   "spent there)" if len(set(margins.values())) > 1 else "")
+                + " — so the lease stops before its limit",
                 numbers={
                     "spent": spent,
                     "estimate": estimate,
                     "cap": lease.max_spend,
                     "enforced_at": limit,
-                    "margin": self.margin(),
+                    "margin": margin,
+                    "margins": margins,
+                    "by_connection": counted,
                 },
                 lease_id=lease.lease_id,
             )
@@ -1344,6 +1567,8 @@ class Fleet:
         if lease.hours_left() <= ready_h:
             return f"its lease has {lease.hours_left() * 60:.0f} minutes left, too few for a replacement to get ready"
         needed = host.download_cost + host.bid_hourly * ready_h
+        # The replacement is rented as any host is, wherever a search finds it: what is left
+        # there is at least this, the most conservative margin's (D318).
         left = self.budget_left(lease)
         if left < needed:
             return f"its lease has ${left:.2f} left, less than the ${needed:.2f} a replacement costs to get ready"
@@ -3005,16 +3230,20 @@ class Fleet:
 
         for lease in open_leases:
             spent, estimate = self.lease_spend(lease)
-            limit = lease.max_spend * (1 - self.margin())
             steps.append(
                 {
                     "step": "lease",
                     "lease_id": lease.lease_id,
                     "spent_enforced_on": round(spent, 4),
                     "estimate": round(estimate, 4),
-                    "stops_at": round(limit, 4),
+                    # Per connection, and why, as the lease's views give them (D318).
+                    "stops_at": ({name: round(stop, 4) for name, stop in self.stops_at(lease).items()}
+                                 if lease.max_spend > 0 else None),
+                    "stop_line": self.stop_line(lease),
                     "hours_left": round(lease.hours_left(), 3),
-                    "detail": "would be closed and released" if spent >= limit else "within its caps",
+                    "detail": ("would be closed and released"
+                               if lease.max_spend > 0 and _reached(self.lease_grossed(lease), lease.max_spend)
+                               else "within its caps"),
                 }
             )
 
@@ -5322,6 +5551,8 @@ class Fleet:
             "INSERT OR IGNORE INTO provider_search_usage (connection, day, rows, quota, exhausted_at, resets_at, "
             "updated_at) SELECT ?, day, rows, quota, exhausted_at, resets_at, updated_at FROM search_usage",
             (self.legacy_connection,))
+        # A reported charge from before connections is the legacy connection's, now settled (D318).
+        self.remember_reported_charges()
 
     def add_connection(self, name: str, type_name: str, provider: Provider) -> None:
         """A connection added or rebuilt while the supervisor runs (D135): searched from the next
@@ -5347,6 +5578,11 @@ class Fleet:
                 f"provider connection {name!r} names {was_named!r}'s records; give {type_name!r} another name (D133)")
         self.providers[name] = self.providers.pop(was)
         self.searching[name] = self.searching.pop(was, None) or SearchState()
+        # The margin it earned is its provider's, under whichever name (D318).
+        if was in self.charges_reported_at:
+            self.charges_reported_at[name] = max(self.charges_reported_at.pop(was), self.charges_reported_at.get(name, 0.0))
+        if was in self._said_charges:
+            self._said_charges[name] = self._said_charges.pop(was)
         self.connection_types[name] = type_name
         db = self.leases.db
         db.execute("INSERT OR REPLACE INTO pool_meta (key, value) VALUES (?, ?)", (f"connection_type:{name}", type_name))
@@ -5422,7 +5658,8 @@ class Fleet:
         return (hosts, lease.max_spend, lease.max_hours)
 
     def _refuse_for_caps_quietly(self, lease: Lease) -> Optional[str]:
-        """The dollar check alone: a parked host is already counted among the pool's hosts."""
+        """The dollar check alone: a parked host is already counted among the pool's hosts.
+        Whether anything is left is one answer on every connection (D318)."""
         left = self.budget_left(lease)
         return None if left > 0 else f"the lease has ${left:.4f} left"
 
@@ -5486,6 +5723,8 @@ class Fleet:
         total = self.config.limits.max_hourly_burn
         if total is not None and burn >= total:
             return f"hourly burn ${burn:.3f} is at the ${total:.2f} cap"
+        # Before a search no connection is chosen: whether anything is left is the same answer on
+        # every one, and the figure said is the most conservative margin's (D318).
         left = self.budget_left(lease)
         if left <= 0:
             return f"the lease has ${left:.4f} left once the safety margin is taken off"
@@ -5627,22 +5866,7 @@ class Fleet:
         """What a workload's burst hosts have cost since a moment — those still running and those
         given up — from the ledger's running totals: each host's latest, less its last before
         then, the higher of the pool's estimate and the provider's figure (spec §4)."""
-        db = self.events.db
-        ids = [r["host_id"] for r in db.query(
-            "SELECT host_id FROM events WHERE kind = 'rented' AND lease_id = ? AND host_id IS NOT NULL "
-            "AND json_extract(numbers, '$.burst') = 1", (lease_id,))]
-        if not ids:
-            return 0.0
-        marks = ",".join("?" * len(ids))
-        per_host: dict[str, float] = {}
-        for row in db.query(
-            f"SELECT host_id, source, MAX(amount) AS total, MAX(CASE WHEN ts < ? THEN amount END) AS before "
-            f"FROM spend WHERE lease_id = ? AND host_id IN ({marks}) GROUP BY host_id, source",
-            (since, lease_id, *ids),
-        ):
-            spent = max(0.0, float(row["total"] or 0.0) - float(row["before"] or 0.0))
-            per_host[row["host_id"]] = max(per_host.get(row["host_id"], 0.0), spent)
-        return sum(per_host.values())
+        return sum(spent for spent, _ in _burst_spend_by_host(self.events.db, lease_id, since).values())
 
     def burst_spent(self, lease_id: str) -> dict[str, float]:
         """What a workload's burst hosts cost today and this month (UTC)."""
@@ -5650,6 +5874,20 @@ class Fleet:
 
         day, month = period_starts()
         return {"today": self.burst_spend(lease_id, day), "this_month": self.burst_spend(lease_id, month)}
+
+    def burst_spent_by_connection(self, lease_id: str) -> dict[str, dict[str, float]]:
+        """The same, per period and per connection the hosts were on — each held back at its
+        own margin (D318)."""
+        from ..router.budgets import period_starts
+
+        out: dict[str, dict[str, float]] = {}
+        for period, since in zip(("today", "this_month"), period_starts(), strict=True):
+            by: dict[str, float] = {}
+            for spent, named in _burst_spend_by_host(self.events.db, lease_id, since).values():
+                name = self.record_connection(named)
+                by[name] = by.get(name, 0.0) + spent
+            out[period] = by
+        return out
 
     def burst_left(self, lease: Lease, burst: Any) -> float:
         """What the rented burst's budget has left — the less of the day's and the month's."""
@@ -5676,12 +5914,13 @@ class Fleet:
                 why = ("a rule of its serving plan in force keeps its rented burst out" if name in self.bursts_held_back
                        else "its policy no longer has a rented burst")
             else:
-                spent = self.burst_spent(lease.lease_id)
+                spent = self.burst_spent_by_connection(lease.lease_id)
                 for limit, period, words in ((burst.budget.per_day, "today", "a day"),
                                              (burst.budget.per_month, "this_month", "a month")):
-                    if limit is not None and spent[period] >= limit * (1 - self.margin()):
-                        why = (f"its rented burst has spent ${spent[period]:.4f} of its ${limit:.2f} {words}, "
-                               f"less a {self.margin() * 100:.0f}% margin")
+                    # Each provider's share held back at its own margin, as the lease's cap (D318).
+                    if limit is not None and _reached(self.grossed(spent[period]), limit):
+                        why = (f"its rented burst has spent ${sum(spent[period].values()):.4f} of its ${limit:.2f} "
+                               f"{words}, less a {_percent(self.blended_margin(spent[period]))} margin")
                         break
             if why is None:
                 continue
@@ -5742,8 +5981,9 @@ class Fleet:
     def _refuse_rebid(self, host: "RentedHost", bid: float, lease: Lease) -> Optional[str]:
         """A new bid on a host the pool already holds — won back after an eviction, or restarted
         from parked — is spending like any other: the pool's burn with this host at its new
-        price, and the lease's budget, are checked as they are for a new rental."""
-        left = self.budget_left(lease)
+        price, and the lease's budget, are checked as they are for a new rental — on the host's
+        own connection, at its margin (D318)."""
+        left = self.budget_left(lease, host.connection_name)
         if left <= 0:
             return f"the lease has ${left:.4f} left"
         cap = self.config.limits.max_hourly_burn
@@ -7261,6 +7501,7 @@ class Fleet:
             lease_id=lease.lease_id,
             allow_rent=lease.allow_rent,
             hours_left=lease.hours_left(),
+            # The strategies read whether any is left, the same on every connection (D318).
             dollars_left=self.budget_left(lease),
             max_all_in_hourly=lease.max_all_in_hourly,
         )

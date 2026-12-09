@@ -213,7 +213,8 @@ class RunPodProvider:
         #: deleted its own pod through v2 (`DELETE /v2/pods/$RUNPOD_POD_ID`, 204), and was refused
         #: listing the account's pods, its volumes and creating a pod (403).
         self_terminate=True,
-        #: `GET /v2/billing/pods`: per-pod amounts in time buckets.
+        #: `GET /v2/billing/pods`: per-pod amounts in time buckets, over a window given both its
+        #: ends — RunPod refuses a start alone (found live 2026-12-09, D318).
         reports_charges=True,
         #: GraphQL's `myself { clientBalance }` — the only balance RunPod's APIs answer (D138, D188).
         reports_balance=True,
@@ -1181,11 +1182,16 @@ class RunPodProvider:
         cached = self._charges
         if cached is not None and time.monotonic() - cached[0] < self.instance_cache_s:
             return cached[1]
-        start = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-        start -= datetime.timedelta(days=self.charges_window_days)
+        today = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        start = today - datetime.timedelta(days=self.charges_window_days)
+        # The window's end with its start, always: RunPod refuses a start without an end (`400
+        # startTime and endTime must be provided together`, found live 2026-12-09, D318). The
+        # start of tomorrow, so today's records are in it.
+        end = today + datetime.timedelta(days=1)
         payload = await self._call(
             "GET", "/billing/pods",
-            params={"bucketSize": "day", "startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ")},
+            params={"bucketSize": "day", "startTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "endTime": end.strftime("%Y-%m-%dT%H:%M:%SZ")},
         )
         records = payload.get("records") if isinstance(payload, dict) else None
         if not isinstance(records, list):
@@ -1202,7 +1208,8 @@ class RunPodProvider:
         """What the provider has billed this pod so far, over its daily records.
 
         One request serves every pod in a pass. No record at all is None, not zero, so the cap
-        margin does not narrow on a figure that has not arrived.
+        margin does not narrow on a figure that has not arrived — and records lag: a pod held for
+        eleven minutes had none five minutes after its release (found live 2026-12-09, D318).
         """
         totals = await self._charges_by_pod()
         if instance.instance_id not in totals:

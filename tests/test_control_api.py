@@ -151,6 +151,21 @@ def test_opening_a_lease_states_the_worst_case(control):
     assert worst["worst_case_hourly"] == pytest.approx(
         worst["max_rented_hosts"] * 0.60  # this fixture's per-host bid ceiling
     )
+    # And where it stops on each provider, and why (D318): nothing has reported a charge yet, so
+    # 25% is held back.
+    assert response.json()["stops_at"] == {"fake": pytest.approx(2.25)}
+    assert response.json()["stop_line"] == (
+        "Of its $3.00 cap, the lease stops at $2.25 on fake (25%: it has not reported a charge in the last "
+        "30 days; 10% once it has).")
+
+
+def test_a_lease_with_no_dollars_has_no_stop_line(control):
+    _, url, _ = control
+    with client(url) as http:
+        answer = http.post("/pool/leases", json={"workers": 1, "allow_rent": False}).json()
+        (shown,) = http.get("/pool/status").json()["open_leases"]
+    assert answer["stops_at"] is None and answer["stop_line"] is None
+    assert shown["stops_at"] is None and shown["stop_line"] is None, "the open-leases view says the same"
 
 
 def test_a_lease_that_can_rent_is_refused_without_a_dollar_cap(control):

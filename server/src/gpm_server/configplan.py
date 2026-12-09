@@ -345,6 +345,19 @@ def plan_changes(
         if stops:
             said.append(f"{', '.join(stops)} will stop keeping models: no new model volume, and each one there is "
                         "deleted once no host has it")
+        # A provider's own cap margins (D318), as they will be held: the pool's where it sets none.
+        spend = candidate.rented.spend if candidate.rented else None
+        for name, conn in sorted(become.items()):
+            was = were.get(name)
+            own = (conn.cap_safety_margin, conn.margin_without_reported_charges)
+            if spend is None or (was is None and own == (None, None)) or (
+                    was is not None and (was.cap_safety_margin, was.margin_without_reported_charges) == own):
+                continue
+            narrow = spend.cap_safety_margin if conn.cap_safety_margin is None else conn.cap_safety_margin
+            wide = (spend.margin_without_reported_charges if conn.margin_without_reported_charges is None
+                    else conn.margin_without_reported_charges)
+            said.append(f"a lease holds back {narrow * 100:g}% of its cap for what is spent on {name} once it has "
+                        f"reported a charge, {wide * 100:g}% until then (always, where its plug-in reports no charges)")
         # A provider in both, under another name, is a rename — neither an addition nor a removal.
         types_were = {conn.type for conn in were.values()}
         types_become = {conn.type for conn in become.values()}

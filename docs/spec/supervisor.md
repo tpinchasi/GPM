@@ -343,7 +343,8 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 |---|---|
 | Idle release | A rented host with nothing routed for `idle_minutes` (default **2**, D58) is drained, then parked if a lease is still open, else destroyed |
 | Lease expiry | Time or dollar limit reached → drain → destroy. The budget is a hard stop |
-| **Spend is reconciled, not just estimated** | The pool's own figure (bid × time) misses storage while stopped, per-gigabyte download charges and provider rounding. Each pass the supervisor also reads **provider-reported charges** and records both. Caps are enforced against **whichever is higher**, less `cap_safety_margin` (default 10 %), so a lease stops *before* its limit. A gap above a threshold is logged and shown in the console. A provider that cannot report charges must declare so; the margin is then widened |
+| **Spend is reconciled, not just estimated** | The pool's own figure (bid × time) misses storage while stopped, per-gigabyte download charges and provider rounding. Each pass the supervisor also reads **provider-reported charges** and records both. Each host (and volume) counts at **whichever of its two figures is higher**, and a cap holds back a margin of it, so a lease stops *before* its limit (next row). A gap above a threshold is logged and shown in the console. A provider that cannot report charges must declare so. A read that fails is taken as no figure and said once per connection and words — again only after a pass has read every one of that connection's hosts — as a `charges_unreadable` event in the provider's words (D318) |
+| **Each provider's own margin** (D318) | What is spent on a connection is held back at **its** margin: `cap_safety_margin` (default 10 %) once its plug-in declares `reports_charges` and it has actually reported a charge, else `margin_without_reported_charges` (default 25 %) — also while it is paused (D174), or for a record whose connection is no longer configured. Each may be set on the connection's entry (`rented.providers.<name>`, each at least 0 and below 1); unset, `rented.spend`'s. A connection has *reported* while its last figure is under 30 days old — one read since the supervisor started, or the spend ledger's newest `reported` row for it (a row naming no connection is the legacy one's): a restart keeps a margin earned, a rename while running keeps it too, and a provider whose reports stopped falls back to its wide margin 30 days after its last figure, whether or not the supervisor restarted. **A lease's cap** is reached once Σ over its connections of spend ÷ (1 − that connection's margin) is at `max_spend` — with one margin everywhere, spend at the cap less that margin. What it may still spend on a connection, in that provider's dollars, is (`max_spend` − that sum) × (1 − its margin): whether anything is left is the same answer everywhere; how much depends on where. A figure needed before a connection is chosen takes the widest margin among the connections searched. A burst's budget (D165) is held the same way. Opening a lease answers where it stops on each provider and why, in a sentence (`stops_at`, `stop_line`, [console-and-control-api.md](console-and-control-api.md) §4) |
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
@@ -502,7 +503,7 @@ A machine is rented for such a model when all of these hold:
 | A lease that may rent is open, with the useful hours a new host needs | §2: nothing rents without a lease |
 | No machine holding the model is `scheduling` or `preparing` | **One at a time, per model** — the machine on its way is what was asked for |
 | The shared workload's rented machines, ready or on their way, bring fewer than the lease's `workers` | The lease bounds these machines; the operator's own workers are not counted, since they are why the overflow was zero |
-| Caps allow it | hosts, hourly burn, lease dollars after the margin (§4), re-checked after the strategy; the offer search's own ceilings, sizing (D301), platform (D303) and stop (D313) after that |
+| Caps allow it | hosts, hourly burn, lease dollars after each provider's margin (§4), re-checked after the strategy; the offer search's own ceilings, sizing (D301), platform (D303) and stop (D313) after that |
 
 There is **no persistence window**: the overflow's 120 s exists so that a burst the pool's
 machines will absorb buys no download, and none will. A parked machine holding the model is
@@ -1052,6 +1053,7 @@ rented:
   marketplace:
     kind: rented-interruptible
     providers: { <connection name>: { type: <provider plug-in name> } }   # D129
+    # each may set its own cap_safety_margin and margin_without_reported_charges (D318)
     transport: { type: tunnel }
     image: <pinned engine image>               # never a floating tag
     # Until both min_disk_gb and max_all_in_hourly are named, renting is not set up and nothing
@@ -1062,7 +1064,7 @@ rented:
     scale:    { scale_up_after_s: 120, scale_down_after_s: 600, min_useful_hours: 1, one_at_a_time: true }
     bidding:  { strategy: floor_plus_premium, premium: 0.02,
                 on_demand_crossover: 0.8, attempts: 3, retry_market_every_min: 10 }
-    spend:    { cap_safety_margin: 0.10, drift_alert: 0.15 }
+    spend:    { cap_safety_margin: 0.10, margin_without_reported_charges: 0.25, drift_alert: 0.15 }  # a connection's own where set
     prepare:  { max_park_hours: 72, default_when_ready: join }
     teardown: { idle_minutes: 2, destroy_idle_minutes: 5, drain_timeout_s: 300, deadman_minutes: 20, deadman_action: destroy }
 

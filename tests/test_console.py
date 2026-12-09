@@ -264,7 +264,11 @@ def test_status_carries_what_the_overview_draws(console):
     host = status["hosts"][0]
     assert {"host_id", "kind", "transport", "priority", "state", "workers", "busy"} <= set(host)
     lease = status["open_leases"][0]
-    assert {"lease_id", "max_spend", "spent_enforced_on", "dollars_left", "stops_at"} <= set(lease)
+    assert {"lease_id", "max_spend", "spent_enforced_on", "dollars_left", "stops_at", "stop_line"} <= set(lease)
+    assert lease["stop_line"].startswith(f"Of its $2.00 cap, the lease stops at ${lease['stops_at']['fake']:.2f} on fake")
+    # Each provider's own cap margin, and why it is the wide one (D318).
+    (provider,) = status["providers"]
+    assert (provider["cap_margin"], provider["margin_reason"]) == (status["provider"]["cap_safety_margin"], "not_reported")
     rented = status["rented"][0]
     assert {"bid_hourly", "storage_hourly", "estimated_spend", "hours_held", "hardware"} <= set(rented)
 

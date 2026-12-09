@@ -1850,11 +1850,14 @@ class SpendConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     #: Caps are enforced on the higher of estimated and reported spend, less this margin, so a
-    #: lease stops *before* its limit.
-    cap_safety_margin: float = 0.10
+    #: lease stops *before* its limit. Held back for what is spent on a provider once its plug-in
+    #: reports charges and it has reported one; a connection may set its own (D318). Below 1: a
+    #: lease's spend is grossed up by it.
+    cap_safety_margin: float = Field(default=0.10, ge=0, lt=1)
     drift_alert: float = 0.15
-    #: Widened automatically when a provider cannot report charges.
-    margin_without_reported_charges: float = 0.25
+    #: Held back instead for what is spent on a provider that reports no charges, or has not
+    #: reported one (D318).
+    margin_without_reported_charges: float = Field(default=0.25, ge=0, lt=1)
 
 
 class TeardownConfig(BaseModel):
@@ -2150,6 +2153,11 @@ class ProviderConnection(BaseModel):
     #: plug-in's volumes reach a data center; on any other provider it is refused when saved, and
     #: does nothing if set in the file.
     keep_models: bool = False
+    #: This provider's own cap margins (D318): the share of a lease's cap held back for what is
+    #: spent here — the first once its plug-in reports charges and it has reported one, the second
+    #: until then or where it reports none. Unset: `rented.spend`'s.
+    cap_safety_margin: Optional[float] = Field(default=None, ge=0, lt=1)
+    margin_without_reported_charges: Optional[float] = Field(default=None, ge=0, lt=1)
 
 
 class RentedConfig(BaseModel):

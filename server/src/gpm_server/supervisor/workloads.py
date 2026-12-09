@@ -1829,6 +1829,12 @@ class Workloads:
                 "max_spend": lease.max_spend if lease else None,
                 "spent": round(spent, 4),
                 "hours_left": round(lease.hours_left(), 3) if lease and lease.is_open else 0.0,
+                # While it is open: per connection, where it is ended — its cap less that
+                # provider's margin — and why, in a sentence (D318). None with no dollars.
+                **({"stops_at": {name: round(stop, 4) for name, stop in self.fleet.stops_at(lease).items()},
+                    "stop_line": self.fleet.stop_line(lease)}
+                   if self.fleet is not None and lease is not None and lease.is_open and lease.max_spend > 0
+                   else {"stops_at": None, "stop_line": None}),
             },
             "answers": {
                 "count": len(latencies),

@@ -6,6 +6,7 @@ document.
 """
 
 import dataclasses
+import datetime
 import json
 import logging
 import math
@@ -1060,30 +1061,64 @@ async def test_set_bid_is_refused():
 
 # --- money ---
 
+# The records as RunPod's `GET /v2/billing/pods` gives them (read live 2026-12-09, D318).
 BILLING = {"records": [
-    {"startTime": "2026-06-01T00:00:00Z", "endTime": "2026-06-02T00:00:00Z", "podId": "pod1",
-     "totalAmount": 1.25, "gpuAmount": 1.0, "cpuAmount": 0, "diskAmount": 0.25},
-    {"startTime": "2026-06-02T00:00:00Z", "endTime": "2026-06-03T00:00:00Z", "podId": "pod1",
-     "totalAmount": 0.5, "gpuAmount": 0.4, "cpuAmount": 0, "diskAmount": 0.1},
-    {"startTime": "2026-06-02T00:00:00Z", "endTime": "2026-06-03T00:00:00Z", "podId": "pod2",
-     "totalAmount": 9.0, "gpuAmount": 9.0, "cpuAmount": 0, "diskAmount": 0},
-], "metadata": {}}
+    {"podId": "pod1", "startTime": "2026-06-01T00:00:00Z", "endTime": "2026-06-02T00:00:00Z",
+     "gpuAmount": 1.0, "diskAmount": 0.25, "cpuAmount": 0, "diskSpaceBilledGb": 40, "timeBilledMs": 3600000,
+     "totalAmount": 1.25},
+    {"podId": "pod1", "startTime": "2026-06-02T00:00:00Z", "endTime": "2026-06-03T00:00:00Z",
+     "gpuAmount": 0.4, "diskAmount": 0.1, "cpuAmount": 0, "diskSpaceBilledGb": 40, "timeBilledMs": 1440000,
+     "totalAmount": 0.5},
+    {"podId": "pod2", "startTime": "2026-06-02T00:00:00Z", "endTime": "2026-06-03T00:00:00Z",
+     "gpuAmount": 9.0, "diskAmount": 0, "cpuAmount": 0, "diskSpaceBilledGb": 0, "timeBilledMs": 7200000,
+     "totalAmount": 9.0},
+]}
+
+
+def billing_api(seen):
+    """`GET /v2/billing/pods` as RunPod answers it: a window's start without its end — or an end
+    without its start — is refused, in its own words (found live 2026-12-09, D318); with both,
+    or with neither, the records."""
+    def handler(request):
+        seen.append(request)
+        assert request.url.path == "/v2/billing/pods"
+        if ("startTime" in request.url.params) != ("endTime" in request.url.params):
+            return httpx.Response(400, headers={"content-type": "application/problem+json"}, json={
+                "detail": "startTime and endTime must be provided together", "status": 400, "title": "Bad Request"})
+        return httpx.Response(200, json=BILLING)
+    return handler
 
 
 async def test_charges_are_the_pods_billing_records_summed_and_fetched_once_per_pass():
     seen = []
-
-    def handler(request):
-        seen.append(request)
-        return httpx.Response(200, json=BILLING)
-
-    api = provider(handler)
+    api = provider(billing_api(seen))
     charges = await api.reported_charges(Instance("pod1"))
     assert charges.total == pytest.approx(1.75) and charges.currency == "USD"
     assert (await api.reported_charges(Instance("pod2"))).total == 9.0
     assert await api.reported_charges(Instance("pod3")) is None, "no record is None, not zero"
     assert len(seen) == 1 and seen[0].url.path == "/v2/billing/pods"
     assert seen[0].url.params["bucketSize"] == "day" and seen[0].url.params["startTime"].endswith("T00:00:00Z")
+
+
+async def test_the_billing_window_is_asked_with_its_end_the_start_of_tomorrow():
+    """Found live (D318): the window was asked with its start alone, which RunPod refuses —
+    so no RunPod charge was ever read, and the owner's ledger held 258 estimates and no report."""
+    seen = []
+    await provider(billing_api(seen)).reported_charges(Instance("pod1"))
+    params = seen[0].url.params
+    today = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    assert params["endTime"] == (today + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert params["startTime"] == (today - datetime.timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def test_a_refused_billing_read_is_an_error_in_runpods_words_never_no_figure():
+    """What the supervisor says when the read fails (D318) is this error's text."""
+    def refused(request):
+        return httpx.Response(400, headers={"content-type": "application/problem+json"}, json={
+            "detail": "startTime and endTime must be provided together", "status": 400, "title": "Bad Request"})
+
+    with pytest.raises(ProviderError, match="startTime and endTime must be provided together"):
+        await provider(refused).reported_charges(Instance("pod1"))
 
 
 async def test_billing_without_its_records_is_refused():

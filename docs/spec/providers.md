@@ -63,6 +63,12 @@ rented:
   already made is deleted once no host has it attached — the plan says which.
 - **Limits are the pool's** (D129). Leases, the most rented hosts and the hourly burn cap hold
   across every connection together. A connection has no limits of its own in this version.
+- **Cap margins are each connection's** (D318): `cap_safety_margin` and
+  `margin_without_reported_charges` on a connection's entry (each at least 0 and below 1) set
+  the share of a lease's cap held back for what is spent there — the first once its plug-in
+  reports charges and it has reported one, the second until then; unset, `rented.spend`'s. A
+  provider that reports no charges holds back its own spend's share at its wide margin, never
+  another's ([supervisor.md](supervisor.md) §4).
 
 ## 2. Interruptible: a bid, or the provider's spot price (D132)
 
@@ -144,7 +150,8 @@ use counted before is carried into the per-connection counter once, under that n
 - **Adding, turning on or off, removing and renaming connections, and changing their settings or
   credential source, take effect at once** (D135, D174, §1).
 - **Spend** is reconciled per connection, against each one's reported charges where it has them.
-  A lease's caps hold on the sum.
+  A lease's caps hold on the sum, each connection's spend grossed up by its own margin (D318,
+  [supervisor.md](supervisor.md) §4).
 
 ## 5. Credentials, typed in once (D130)
 

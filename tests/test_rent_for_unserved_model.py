@@ -331,7 +331,8 @@ async def test_a_lease_that_may_not_rent_rents_nothing(make_fleet):
 async def test_a_spent_lease_is_closed_and_rents_nothing(make_fleet):
     fleet = make_fleet(config())
     open_lease(fleet)
-    fleet.lease_spend = lambda lease: (lease.max_spend, lease.max_spend)
+    # Its whole cap spent on its one connection (per connection since D318).
+    fleet.lease_spend_by_connection = lambda lease: {fleet.connection: (lease.max_spend, lease.max_spend)}
     await run_pass(fleet, asked={CLIP: (3, 1)})
     assert live(fleet) == [] and fleet.leases.open_leases() == []
 
@@ -340,7 +341,7 @@ async def test_the_leases_dollars_are_re_checked_after_the_strategy(make_fleet):
     """The strategy does not weigh dollars; the caps re-checked after it do (CLAUDE.md)."""
     fleet = make_fleet(config())
     open_lease(fleet)
-    fleet.budget_left = lambda _lease: 0.0  # what is left once the margin is taken off
+    fleet.budget_left = lambda _lease, _connection=None: 0.0  # what is left once the margin is taken off
     await run_pass(fleet, asked={CLIP: (3, 1)})
     assert live(fleet) == []
     refused = [e for e in fleet.events.recent(limit=50) if e["kind"] == "rent_refused"]

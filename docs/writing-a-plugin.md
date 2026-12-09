@@ -46,13 +46,14 @@ strategy applies, and a search for bid and spot offers alone (`rented.mode: inte
 default) does not ask your provider at all — it says so instead (D317). Without `parkable`, tear-down is always destroy. Without `self_terminate`
 there is no dead-man timer, and the pool refuses leases longer than a short maximum on your
 provider — so declare that one honestly. Without `reports_charges`, spend is estimate-only and
-the cap safety margin widens by itself. Without `reports_balance`, the pool never acts on the credit
+the cap margin held back for what is spent on your provider widens by itself (D318). Without `reports_balance`, the pool never acts on the credit
 `account()` returns: declare it only where your API documents the account's balance in dollars,
 since the pool rents nothing new on an account whose balance would not cover an hour (D188).
 
 Declaring a capability you do not really have is the one way to hurt an operator: GPM narrows
-the cap margin only once a charge has *actually* been reported, precisely because a provider
-declared this and never delivered.
+your provider's cap margin only once a charge has *actually* been reported, precisely because a
+provider declared this and never delivered. A `reported_charges` that raises is said once in the
+decision log (`charges_unreadable`) and read as no figure.
 
 ### The guarantees that matter most
 

@@ -997,8 +997,13 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 entry |= {
                     "spent_enforced_on": round(spent, 4),
                     "estimated_spend": round(estimate, 4),
+                    # The least it may still spend, wherever a search finds the machine (D318).
                     "dollars_left": round(fleet.budget_left(lease), 4),
-                    "stops_at": round(lease.max_spend * (1 - fleet.margin()), 4),
+                    # Per connection, where it is ended if the rest is spent there; and why, in a
+                    # sentence: what each provider holds back, and why (D318).
+                    "stops_at": ({name: round(stop, 4) for name, stop in fleet.stops_at(lease).items()}
+                                 if lease.max_spend > 0 else None),
+                    "stop_line": fleet.stop_line(lease),
                     # What it rents nothing more for, the same preparation failure having come back
                     # on machine after machine, in the machine's own words (D313).
                     "renting_stopped": fleet.stops_of(lease.lease_id),
@@ -1079,7 +1084,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                         # The connection it is configured as (D129).
                         "connection": fleet.connection,
                         "capabilities": vars(fleet.provider.capabilities),
-                        "cap_safety_margin": fleet.margin(),
+                        # This connection's own (D318); each connection's is in `providers`.
+                        "cap_safety_margin": fleet.margin(fleet.connection),
                         # Today's use of its daily search quota, where it has one (D121).
                         "search_quota": fleet.search_quota(),
                     }
@@ -1097,6 +1103,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                             "capabilities": vars(p.capabilities),
                             "search_quota": fleet.search_quota(name),
                             "search_error": fleet.searching[name].error if name in fleet.searching else None,
+                            # The share of a lease's cap held back for what is spent here, and
+                            # why it is the wide one, where it is (D318).
+                            "cap_margin": fleet.margin(name),
+                            "margin_reason": fleet.margin_reason(name),
                             "rented": sum(1 for h in fleet.hosts.values() if not h.released and h.connection_name == name),
                             "hourly": round(sum(h.bid_hourly for h in fleet.hosts.values()
                                                 if not h.released and h.connection_name == name), 4),
@@ -2895,6 +2905,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                     "max_hourly_burn": config.limits.max_hourly_burn,
                     "worst_case_hourly": supervisor.fleet.worst_case_hourly() if supervisor.fleet else 0.0,
                 },
+                # Per connection, where it is ended — its cap less that provider's margin — and
+                # why each holds back what it does, in a sentence (D318). None with no dollars, or
+                # where the pool rents nothing.
+                "stops_at": ({name: round(stop, 4) for name, stop in fleet.stops_at(lease).items()}
+                             if fleet is not None and lease.max_spend > 0 else None),
+                "stop_line": fleet.stop_line(lease) if fleet is not None else None,
             },
             status_code=201,
         )
