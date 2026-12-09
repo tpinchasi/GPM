@@ -98,8 +98,9 @@ The rest follows from that:
 - **An interruption notice**, where a provider gives one (a capability), drains the host at once,
   so the answers in flight finish or are redispatched before it goes.
 - **`rented.mode` is unchanged**: `interruptible` takes bids and spot, `on_demand` takes fixed
-  prices, `cheaper` both. A connection that declares no `interruptible` capability sells fixed
-  prices alone, so `interruptible` never asks it — and says so (D317, supervisor §6.1).
+  prices, `cheaper` — the default (D320) — both. A connection that declares no `interruptible`
+  capability sells fixed prices alone, so `interruptible` never asks it — and says so (D317,
+  supervisor §6.1).
 
 ## 3. Every record names its connection
 

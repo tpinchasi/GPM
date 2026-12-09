@@ -22,6 +22,9 @@ MODEL = "m1"
 def make_config(**rented_overrides):
     rented = {
         "provider": "fake", "engine": "ollama",
+        # Bids and spot alone, named: these tests are about bidding, and `cheaper` is the
+        # default since D320.
+        "mode": "interruptible",
         "workers": 2,
         "bidding": {"premium": 0.02},
         "offer_policy": {"min_gpu_memory_gb": 24, "min_disk_gb": 10, "max_all_in_hourly": 0.60},

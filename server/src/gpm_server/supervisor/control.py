@@ -1628,10 +1628,10 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         try:
             # `allocation` sits directly under `rented`; the rest are its own blocks, and one a
             # pool never wrote is added whole rather than guessed at line by line.
-            # `mode` decides which listings are even searched, so a pool left on the default
-            # never sees an on-demand offer at all — live, an operator watching a fixed-price
-            # host sit there could not say why it was never rented, and the only way to change
-            # it was the raw configuration file (D80).
+            # `mode` decides which listings are even searched, so a pool on `interruptible` (the
+            # default until D320) never sees an on-demand offer at all — live, an operator
+            # watching a fixed-price host sit there could not say why it was never rented, and
+            # the only way to change it was the raw configuration file (D80).
             straight = {key: body[key] for key in ("allocation", "mode", "search_profile") if body.get(key) is not None}
             # Save the values on the screen under a name, and switch to it (D87).
             save_as = body.get("save_profile_as")

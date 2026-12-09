@@ -42,8 +42,9 @@ capabilities = ProviderCapabilities(
 ```
 
 The pool **adapts to what you lack** rather than assuming. Without `interruptible`, no bidding
-strategy applies, and a search for bid and spot offers alone (`rented.mode: interruptible`, the
-default) does not ask your provider at all — it says so instead (D317). Without `parkable`, tear-down is always destroy. Without `self_terminate`
+strategy applies, and a search for bid and spot offers alone (`rented.mode: interruptible`, where
+a pool names it; the default, `cheaper`, searches both — D320) does not ask your provider at all —
+it says so instead (D317). Without `parkable`, tear-down is always destroy. Without `self_terminate`
 there is no dead-man timer, and the pool refuses leases longer than a short maximum on your
 provider — so declare that one honestly. Without `reports_charges`, spend is estimate-only and
 the cap margin held back for what is spent on your provider widens by itself (D318). Without `reports_balance`, the pool never acts on the credit

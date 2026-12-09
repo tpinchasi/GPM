@@ -4234,10 +4234,11 @@ const allocation = { inputs: {}, mode: null, message: "" };
 // Which listings the pool searches by itself (D80). Not a filter — a pool on `interruptible`
 // never asks the on-demand listing, so a fixed-price host is not rejected, it is never seen.
 // That was invisible here: the rejection list only names offers that were looked at.
+// `cheaper` is what a file that names no mode rents by (D320).
 const MODES = [
   ["interruptible", "interruptible — a bid or a spot price; can be taken away"],
   ["on_demand", "on demand — fixed price; nothing can take it away"],
-  ["cheaper", "cheaper — search both listings, take whichever costs less"],
+  ["cheaper", "cheaper — search both listings, take whichever costs less (the default)"],
 ];
 
 // What the next machine is bought as, what that needs, and the minimums the search used because
@@ -4269,7 +4270,7 @@ function searchSection(market) {
   const saved = (market.saved || {});
   search.saved = saved;
   search.inputs = {};
-  search.mode = saved.mode || "interruptible";
+  search.mode = saved.mode || "cheaper";
   search.profile = saved.search_profile || "";
   search.saveAs = "";
   const profileSelect = el("select", { onchange: (e) => {

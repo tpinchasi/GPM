@@ -2425,10 +2425,11 @@ class RentedConfig(BaseModel):
     #: The provider connections, by name (D129). The single-provider shape — `provider` and
     #: `provider_settings` — still loads, as one connection named after its type.
     providers: dict[str, ProviderConnection] = Field(default_factory=dict)
-    #: How hosts are rented (D52). `interruptible`: bid, cheaper, can be outbid at any moment.
-    #: `on_demand`: pay the listed price, and nobody can take the host away. `cheaper`: look at
-    #: both and let ranking decide, which weighs the price against the download it would waste.
-    mode: Literal["interruptible", "on_demand", "cheaper"] = "interruptible"
+    #: How hosts are rented (D52). `interruptible`: bid or spot, can be taken away at any moment.
+    #: `on_demand`: pay the listed price, and nobody can take the host away. `cheaper`, the
+    #: default (D320): look at both and let ranking decide, which weighs the price against the
+    #: download it would waste — so a provider that sells on demand alone is searched too.
+    mode: Literal["interruptible", "on_demand", "cheaper"] = "cheaper"
     #: Pinned, never a floating tag (threat model T10). Unset, or `latest`: the newest stable
     #: release of the rented engine's official image, found and checked by the supervisor
     #: (D177, `engine_images.py`) — so changing engine never leaves the other engine's image

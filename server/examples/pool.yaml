@@ -128,6 +128,9 @@ rented:
     # verda:  { type: verda }    # VERDA_CREDENTIAL=CLIENT_ID:CLIENT_SECRET, or typed in
     # Each may hold back its own share of a lease's cap (D318), else `spend`'s below:
     # vast: { type: vast, cap_safety_margin: 0.05, margin_without_reported_charges: 0.20 }
+  # mode: left out, it is `cheaper` (D320): bid, spot and on-demand offers are searched together and
+  # the one expected to cost least is rented, within every cap below. `interruptible` takes bids and
+  # spot alone, `on_demand` fixed prices alone.
   engine: ollama               # rented hosts run vLLM unless this says otherwise (D147); this example rents Ollama
   # image: left out, new hosts start from the engine's newest stable release, checked every six
   # hours and dropped by itself if hosts from it never answer (D177). Name one to pin it:
