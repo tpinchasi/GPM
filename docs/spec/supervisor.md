@@ -558,6 +558,35 @@ changes, its figures aside — not for a machine already on its way, nor with no
    hosts or its lease change (D126).
    A search that fails is said as such, never as an empty market (D44); one the provider refuses
    as too frequent is not asked again for a minute — after every refusal, a minute (D119).
+   **A provider that sells none of the listings a search is for is not asked, and that is said
+   where the empty answer is** (D317). What it sells is read from what it declares — bid and spot
+   offers where its capabilities say `interruptible`, on demand always — never from its name; the
+   listings are `rented.mode`'s for what the pool rents by itself, or the search's own kinds (a
+   preview's, an operator's `kind`, a workload's `kind`). Which providers a search did not ask,
+   and why, travels with its answer, never in a field a search made meanwhile could overwrite.
+   The market view's line for it is
+   `asked: false`, its `why_not` *sells only on demand (fixed price); `rented.mode` is
+   `interruptible`, which searches bid and spot offers only — `on_demand` or `cheaper` would search
+   it* (for a search's own kinds: *…, and this search asks for bid and spot offers only
+   (`interruptible`)*), before a search as after one; its `filtered_by_provider` and
+   `provider_errors` are of the providers it asked only. The rental's refusal and the `no_offer`
+   event (`numbers.not_asked`) name it after what they say — *nothing was searched; X was not
+   asked: it sells only on demand …* where none was left to ask, else the usual words followed by
+   *; X was not asked: it …* (several for one reason: *X, Y were not asked: each …*); beside one
+   not asked, a provider that could not be asked is named in the refusal. So does every refusal
+   built on it (§5.2's `rent_refused`, an operator's `nothing_prepared`). The event is written
+   again, for each demand — its lease and what it rents for — only when what it says changes,
+   which providers were not asked and why included (D82); another demand searching other
+   listings is not news. The plan's acquire step carries `not_asked` and says it in
+   `refused_by_caps`; a workload's plan counts such providers without naming them, since
+   applications read it. `gpm config plan` and `gpm config validate` warn — never refuse — where
+   renting is set up, `limits.max_rented_hosts` is above 0 and no enabled provider, all of whose
+   capabilities are known, sells what `rented.mode` searches for: in `warnings`, of the file as it
+   would stand, and as a `rents_nothing` line among the plan's changes only where this change
+   causes it — *no enabled provider sells interruptible offers (X sells only on demand, at a
+   fixed price): with `rented.mode: interruptible` the shared lease rents nothing, nor does a
+   model asked for — set `on_demand` or `cheaper`; only a workload, or a host prepared, naming
+   its own kind rents there (D317)*.
 2. **Rank** by throughput proxy per run-dollar, **moved by what the machine has done for this
    pool** (D69): a machine whose rentals rarely ended up serving scores worse, one that served
    well scores better, and a machine nobody has tried is left alone — unknown and bad are
@@ -899,6 +928,10 @@ after it was parked.
 restarting a parked host that already holds the models: no download, minutes instead of tens of
 minutes. It must still win the auction on that machine within the lease's ceilings; if it
 cannot, the supervisor bids on a fresh offer and the parked host stays parked until its limit.
+It is restarted only where its demand rents its kind now, and looked for in its own listing
+alone (D317): a workload's host by the kind the workload's steady rents in force — its burst's
+where its serving plan names one — as its rental is; the shared lease's by `rented.mode`. A
+host of a kind its demand no longer rents is not searched for; it is given up as before.
 
 ## 9. Tearing down
 

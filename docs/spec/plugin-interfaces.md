@@ -90,7 +90,7 @@ A provider states what it can do; the pool adapts rather than assumes.
 
 | Capability | If absent |
 |---|---|
-| `interruptible` — instances can be taken away: outbid, or reclaimed at a spot price. Each offer's `bidding` says whether the pool sets its price (a bid) or the provider does (a spot price, which may move while the instance runs; `status` reports it as `bid_hourly`) (D132) | Every offer is on demand; `create` takes no price |
+| `interruptible` — instances can be taken away: outbid, or reclaimed at a spot price. Each offer's `bidding` says whether the pool sets its price (a bid) or the provider does (a spot price, which may move while the instance runs; `status` reports it as `bid_hourly`) (D132) | Every offer is on demand; `create` takes no price; a search for bid and spot offers alone (`rented.mode: interruptible`) does not ask the provider, and says why (D317) |
 | `interruption_notice` — the provider warns before taking an instance away, and `status` says `interrupting` | The pool learns of an interruption only when the instance stops |
 | `parkable` — an instance can be stopped with its disk kept | "Park" is unavailable; tear-down is always destroy |
 | `same_machine_rebid` — a stopped instance can be restarted by raising its bid | Eviction choice is "replace" only |

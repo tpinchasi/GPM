@@ -34,7 +34,10 @@
 can be outbid; `on_demand` pays the listed price and cannot be; `cheaper` looks at both and lets
 ranking decide. A fixed price is never bid down — above a ceiling it is refused, because
 offering a marketplace less than it asks does not rent the machine — and a non-interruptible
-host that stops was not outbid, so it is released rather than re-bid on.
+host that stops was not outbid, so it is released rather than re-bid on. A provider that sells
+none of the listings the mode searches for — one declaring no interruptible offers, under
+`interruptible` — is not asked, and the market view, the decision log and the plan say so; a
+file in which no enabled provider sells them is warned of (D317).
 
 **The mode is a default, not a fence** (D55). It governs what the pool rents by itself — overflow
 under a lease, recovery after an eviction. An operator preparing a host may name a `kind`, or
