@@ -1364,8 +1364,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
     async def validate_config(request: Request) -> JSONResponse:
         if store() is None:
             return _error(400, "no_config_file", "this pool was not started from a file")
-        errors = store().validate((await request.json()).get("text", ""))
-        return JSONResponse({"ok": not errors, "errors": errors})
+        text = (await request.json()).get("text", "")
+        errors = store().validate(text)
+        # What loads but will not work as meant is said beside it, never refused (D317).
+        warning = None if errors else supervisor.accounts.rents_nothing(store().parse(text))
+        return JSONResponse({"ok": not errors, "errors": errors, "warnings": [warning] if warning else []})
 
     @app.post("/pool/config/plan")
     async def plan_config(request: Request) -> JSONResponse:
@@ -1375,9 +1378,14 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         text = (await request.json()).get("text", "")
         errors = store().validate(text)
         if errors:
-            return JSONResponse({"errors": errors, "changes": []})
-        changes = planned(store().parse(text))
-        return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes]})
+            return JSONResponse({"errors": errors, "changes": [], "warnings": []})
+        candidate = store().parse(text)
+        changes = planned(candidate)
+        # What the file, as it stands, will not do as meant — whether or not this change made it
+        # so; never a refusal (D317).
+        warning = supervisor.accounts.rents_nothing(candidate)
+        return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes],
+                             "warnings": [warning] if warning else []})
 
     @app.put("/pool/config")
     async def put_config(request: Request) -> JSONResponse:
@@ -2678,6 +2686,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         refused = supervisor.accounts.refuse(candidate)
         if refused is not None and refused not in {c.refused for c in changes}:
             changes.append(Change("providers", refused, refused=refused))
+        # Said, never refused (D317): a change that leaves no enabled provider selling what the
+        # mode searches for — a line of what it causes only where the pool was not so already.
+        rents_nothing = supervisor.accounts.rents_nothing(candidate)
+        if rents_nothing is not None and supervisor.accounts.rents_nothing(supervisor.config) is None:
+            changes.append(Change("rents_nothing", rents_nothing))
         return changes
 
     def _plan_only(text: str, version: str) -> JSONResponse:

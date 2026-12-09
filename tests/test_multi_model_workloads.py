@@ -249,8 +249,8 @@ def test_auto_keeps_the_placement_the_caps_allow_when_the_cheaper_is_refused(poo
     workloads = pool.supervisor.workloads
     real = workloads._price
 
-    def priced(req, sketch, placement, offers, builds, cards):
-        option = real(req, sketch, placement, offers, builds, cards)
+    def priced(req, sketch, placement, offers, builds, cards, *searched):
+        option = real(req, sketch, placement, offers, builds, cards, *searched)
         if len(placement) == 1:   # together: one host, dearer per hour
             option.update(hosts=1, hourly=0.60, expected=2.40)
         else:                     # apart: cheaper, on more hosts than the pool has room for

@@ -26,6 +26,7 @@ from ..catalog import workload_build
 from ..ledger import LeaseRefused
 from ..strategies import rank_offers
 from ..workload_store import Group, ModelTarget, Workload, WorkloadStore, steady_of
+from .renting import Found, not_asked_of, not_asked_unnamed
 
 if TYPE_CHECKING:
     from .service import Supervisor
@@ -661,11 +662,15 @@ class Workloads:
         # rental would not ask one — and the plan says why.
         cannot = fleet.unsized_refusal(models, builds, cards) or (
             None if platforms else fleet.no_platform_refusal(models, dict(builds)))
-        offers = await fleet._offers(search, kinds) if cannot is None else []
+        found = await fleet._offers(search, kinds) if cannot is None else []
+        # What this search alone did (D317): read off its answer, never the fleet's last search,
+        # which a search run meanwhile replaces — and which may say where the pool rents.
+        searched = {"not_asked": not_asked_unnamed(not_asked_of(found)),
+                    "error": found.error if isinstance(found, Found) else fleet.last_offer_error}
         # Priced only on what it could rent: a provider with no dead-man timer serves no lease
         # longer than it may run, so its offers would quote a price the workload never pays (D129).
-        short = [o for o in offers if (fleet.lease_hours_on(o.connection) or float("inf")) < req.hours]
-        offers = [o for o in offers if o not in short]
+        short = [o for o in found if (fleet.lease_hours_on(o.connection) or float("inf")) < req.hours]
+        offers = [o for o in found if o not in short]
         plan: dict[str, Any] = {
             "name": req.name, "model": targets[0].model, "build": builds[targets[0].model], "cards_per_copy": cards,
             "latency_s": targets[0].latency_s, "parallel": req.total_parallel, "hours": req.hours, "kind": req.kind,
@@ -684,9 +689,9 @@ class Workloads:
             return plan
         options: dict[str, Any] = {}
         if len(targets) == 1 or req.placement in ("auto", "together"):
-            options["together"] = self._price(req, sketch, [models], offers, builds, cards)
+            options["together"] = self._price(req, sketch, [models], offers, builds, cards, searched)
         if len(targets) > 1 and req.placement in ("auto", "apart"):
-            options["apart"] = self._price(req, sketch, [(m,) for m in models], offers, builds, cards)
+            options["apart"] = self._price(req, sketch, [(m,) for m in models], offers, builds, cards, searched)
         # The pool's caps are judged per placement, before one is chosen: `auto` must not pick the
         # cheaper and then be refused, when the other would have passed (the review's finding).
         burst = self._rented_burst(req)
@@ -788,7 +793,7 @@ class Workloads:
         return plan
 
     def _price(self, req: WorkloadRequest, sketch: Workload, placement: list[tuple[str, ...]], offers: list,
-               builds: dict[str, str], cards: int) -> dict[str, Any]:
+               builds: dict[str, str], cards: int, searched: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         """One placement priced: each group's first host, its sizing and its hosts, and the whole
         placement's expected cost over the hours — or why it cannot be placed."""
         fleet = self.fleet
@@ -804,9 +809,14 @@ class Workloads:
             )
             named = ", ".join(models)
             if not ranked:
+                # A provider the search did not ask, selling none of the listings it is for, is
+                # counted — never named: an application reads this too (D317).
+                error = (searched or {}).get("error", fleet.last_offer_error)
+                not_asked = (searched or {}).get("not_asked")
                 return {
                     "refused": (f"no machine on the market passes the search for {named} ({len(offers)} seen"
-                                + (f"; {fleet.last_offer_error}" if fleet.last_offer_error else "") + ")"),
+                                + (f"; {error}" if error else "")
+                                + (f"; {not_asked}" if not_asked else "") + ")"),
                     "rejected_by_reason": _count_reasons(rejected), "offers_passed": 0,
                 }
             if len(models) > 1:

@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 import time
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 from ..config import PoolConfig, ProviderConnection
 from ..credentials import CredentialStore, endpoint_of
@@ -27,7 +27,14 @@ from ..providers import (
     presentation,
     takes_credential,
 )
-from .renting import ConnectionNameReused, pool_key_missing, pool_key_problem
+from .renting import (
+    SEARCH_KINDS,
+    ConnectionNameReused,
+    listings_sold,
+    not_searched_why,
+    pool_key_missing,
+    pool_key_problem,
+)
 
 if TYPE_CHECKING:
     from .service import Supervisor
@@ -184,12 +191,43 @@ class ProviderAccounts:
 
     def needs_pool_key(self, name: str, type_name: str) -> bool:
         """Whether this connection's provider puts none of the account's SSH keys on its machines (D210)."""
+        declared = self.declared(name, type_name)
+        if isinstance(declared, Mapping):
+            return bool(declared.get("needs_pool_ssh_key"))
+        return bool(getattr(declared, "needs_pool_ssh_key", False))
+
+    def declared(self, name: str, type_name: str) -> Any:
+        """What a connection's provider declares it can do: its running plug-in's capabilities, or
+        the mapping its class declares where the framework's own lists it — None where neither
+        says, as for another package's plug-in, not loaded before configuration names it (T14)."""
         fleet = self.supervisor.fleet
         built = self.built.get(name)
         if fleet is not None and name in fleet.providers and built is not None and built.type == type_name:
-            return bool(getattr(fleet.providers[name].capabilities, "needs_pool_ssh_key", False))
-        declared = (installed_plugins().get(type_name) or {}).get("capabilities") or {}
-        return bool(declared.get("needs_pool_ssh_key"))
+            return fleet.providers[name].capabilities
+        return (installed_plugins().get(type_name) or {}).get("capabilities") or None
+
+    def rents_nothing(self, config: PoolConfig) -> Optional[str]:
+        """Where a file may rent but no enabled provider sells the listings `rented.mode` searches
+        for (D317): the plan's and validation's warning, in words. None otherwise, and wherever a
+        provider's capabilities are not known. A warning, not a refusal: the file is valid, and a
+        lease or an operator's request may still name its own kind."""
+        rented = config.rented
+        if (rented is None or not rented.set_up or config.limits.max_rented_hosts <= 0
+                or not rented.enabled_connections):
+            return None
+        bids, fixed = SEARCH_KINDS[rented.mode]
+        for name in rented.enabled_connections:
+            declared = self.declared(name, rented.providers[name].type)
+            if declared is None or not_searched_why(listings_sold(declared), bids, fixed, None, rented.mode) is None:
+                return None
+        names = rented.enabled_connections
+        sells = f"{names[0]} sells" if len(names) == 1 else f"{', '.join(names)} sell"
+        # Every provider sells on demand (`listings_sold`), so this is a search for bid and spot alone.
+        # What the mode decides is what the pool rents by itself (D55): a workload, or a host
+        # prepared, naming its own kind still rents there, so the words do not say "nothing".
+        return (f"no enabled provider sells interruptible offers ({sells} only on demand, at a fixed price): with "
+                f"`rented.mode: {rented.mode}` the shared lease rents nothing, nor does a model asked for — set "
+                "`on_demand` or `cheaper`; only a workload, or a host prepared, naming its own kind rents there (D317)")
 
     def refuse_moves(self, candidate: PoolConfig) -> Optional[str]:
         """Why a file may not be applied, or None: it changes a running connection's address — fixed

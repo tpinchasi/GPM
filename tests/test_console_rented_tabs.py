@@ -250,6 +250,58 @@ def test_the_market_says_the_cards_platform_asked_for_and_why_nothing_is_searche
         database.close()
 
 
+@pytest.mark.timeout(240)
+def test_a_provider_the_search_does_not_ask_is_said_and_the_file_is_warned(tmp_path):
+    """D317: with one provider there is no table of providers, so a search for bid and spot offers
+    alone, of a provider that sells on demand only, says so above the offers — never a bare "0
+    offers seen". Validating a file whose mode no enabled provider sells says it as a warning."""
+    import dataclasses
+
+    from gpm_server.providers import default_offer
+
+    config_path = tmp_path / "pool.yaml"
+    config_path.write_text(POOL_YAML + f"\nrequest_log: {tmp_path / 'gpm.sqlite3'}\n")
+    loop = BackgroundLoop()
+    database = Database(tmp_path / "gpm.sqlite3")
+    supervisor = Supervisor(load_config(config_path), database, config_path=str(config_path))
+    provider = supervisor.fleet.provider
+    provider.capabilities = dataclasses.replace(provider.capabilities, interruptible=False)
+    provider.offers = [default_offer("od", "m-od", interruptible=False, all_in_hourly=0.40)]
+    server = ServerHandle(create_control_app(supervisor, supervisor.config), loop)
+    screen = "document.getElementById('screen').textContent"
+    try:
+        with open_page(f"{server.base_url}/ui/#rented/finding") as page:
+            page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+            page.js(HELPERS)
+            page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                    "document.getElementById('key-form').requestSubmit(); true")
+            page.until("__headings().includes('Live market — the real offer pipeline, read-only')", within=30, what="Finding")
+            # The next search asks for interruptible offers alone.
+            page.js("document.querySelector('.chips [data-chip=\"k:on_demand\"]').click(); true")
+            page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Search the market').click(); true")
+            page.until(f"{screen}.includes(' pass · ')", within=30, what="the search's answer")
+            assert ("Fake market was not asked — sells only on demand (fixed price), and this search asks for bid "
+                    "and spot offers only (`interruptible`)") in page.js(screen)
+            assert provider.queries == [], "and it was not asked"
+
+            page.js("location.hash = '#config'; true")
+            page.until("[...document.querySelectorAll('button')].some(b => b.textContent === 'Validate')",
+                       within=30, what="Configuration")
+            page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Validate').click(); true")
+            page.until(f"{screen}.includes('Valid.')", within=30, what="the file validated")
+            warned = ("no enabled provider sells interruptible offers (fake sells only on demand, at a fixed price): "
+                      "with `rented.mode: interruptible` the shared lease rents nothing, nor does a model asked for")
+            assert warned in page.js(screen)
+            # The plan of the same file: no change, and the warning still said — once.
+            page.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Plan').click(); true")
+            page.until(f"{screen}.includes('The file parses to the same configuration.')", within=30, what="the plan")
+            assert page.js(screen).count(warned) == 1
+    finally:
+        server.stop()
+        loop.stop()
+        database.close()
+
+
 @pytest.mark.timeout(180)
 def test_a_page_from_an_older_release_reloads_itself_unless_the_operator_is_busy(served, monkeypatch):
     """D122: a forgotten tab must not keep running an older release's code after a deploy."""
