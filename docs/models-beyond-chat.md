@@ -195,11 +195,14 @@ embeddings — not speech or ranking.
 
 - A transcription holds a worker for as long as it runs; there is no separate queue for short
   calls.
-- Long recordings should be split by the app. One that outlasts the pool's read time
-  (`pool.upstream_read_timeout_s`, 300 s) is `504 generation_timeout` and is not re-run.
-- The SDK's `transcribe()` waits 900 s for an answer, well above that read time plus the queue,
-  so the app hears the pool's `504`. If you raise the read time, tell app developers to raise
-  theirs with it (`read_timeout_s=`).
+- Long recordings should be split by the app. One that outlasts the pool's wait for its model's
+  whole answer is `504 generation_timeout` and is not re-run. That wait is the model's
+  `max_run_s` where one is set — on its host's `models` entry, or for its workload — else 3× its
+  slowest recent transcription on that host (never under `pool.upstream_read_timeout_s`, 300 s),
+  else `pool.first_run_wait_s` (an hour) for a model never run yet (D321).
+- The SDK's `transcribe()` waits at least 900 s for an answer, and as long as the pool publishes
+  for the model plus its queue limit where longer (gpm-client 0.21.0), so the app hears the
+  pool's `504`.
 - **Privacy:** pictures and recordings go wherever text goes. A pool that includes marketplace
   hosts must not carry media its owner would not show those hosts' operators
   ([threat model](threat-model.md) T7).

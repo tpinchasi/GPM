@@ -255,6 +255,9 @@ class Pool:
         self.asked: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/pool/status":
+            # The SDK's look at how long the pool waits for whole answers (D321): not an answer asked.
+            return httpx.Response(200, json={"limits": {}})
         self.asked.append(request)
         if request.url.path == "/v1/audio/transcriptions":
             return httpx.Response(200, json={"text": "hello there", "language": "en",

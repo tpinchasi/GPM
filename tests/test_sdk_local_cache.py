@@ -28,6 +28,9 @@ class Pool:
         self.asked, self.status = [], status
 
     def __call__(self, request):
+        if request.url.path == "/pool/status":
+            # The SDK's look at how long the pool waits for whole answers (D321): not an answer asked.
+            return httpx.Response(200, json={"limits": {}})
         self.asked.append(request)
         path = request.url.path
         facts = {"X-GPM-Host": "box-1", "X-GPM-Served-Model": "m:1", "X-GPM-Runtime-Class": "cls"}

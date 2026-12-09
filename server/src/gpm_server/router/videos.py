@@ -96,7 +96,8 @@ def store_for(state: Any) -> clip_store.ClipStore:
 
 def run_seconds(variant: Any, settings: Any, own: Optional[run_limits.Setting] = None) -> Optional[float]:
     """The longest one run of a job may take, or None for no limit. `own` is its model's limit as
-    the shared workload sets it in the pool's file (`pool.max_run_s`, D314): seconds or `unlimited`,
+    its host's entry sets it there (`hosts[].models[].max_run_s`, D321), else as the shared workload
+    sets it in the pool's file (`pool.max_run_s`, D314): seconds or `unlimited`,
     which take the place of both defaults — raised or lifted as well as lowered. Unset, the defaults
     (D262): `videos.max_run_s`, or the deadline the build's task names on its engine
     (`pytorch_tasks.json`) where that is shorter — the one the engine itself stops at."""
@@ -461,9 +462,11 @@ class VideoRunner:
         The clip and its media type; `_Lost` where the host was lost, `_Failed` where the job fails."""
         settings = self.settings
         tag = assignment.variant.tag
-        # Its model's own limit where the pool's file sets one for the shared workload, whose jobs
-        # these are (D314); else the defaults, as before.
-        own = self.state.shared_run_limit(model)
+        # The limit the host's entry for its model sets there (D321); else its model's own where the
+        # pool's file sets one for the shared workload, whose jobs these are (D314); else the defaults,
+        # as before.
+        on_host = self.state.host_run_limit(assignment.host, tag)
+        own = on_host if on_host is not None else self.state.shared_run_limit(model)
         run_s = run_seconds(assignment.variant, settings, own)
         asked: dict[str, Any] = {"model": tag, "inputs": inputs, "progress": True}
         if run_s is not None:
@@ -498,7 +501,9 @@ class VideoRunner:
         except TimeoutError as exc:
             if run_s is None:
                 raise  # not the run's limit: there is none
-            whose = ("its model's max_run_s in the pool's file" if own is not None
+            whose = (f"its model's max_run_s on host {assignment.host.host_id!r}'s entry (hosts[].models[].max_run_s)"
+                     if on_host is not None
+                     else "its model's max_run_s in the pool's file" if own is not None
                      else "videos.max_run_s, or its task's own deadline")
             raise _Failed("deadline", f"the clip was not made within {run_s:g} s ({whose}); it was not run "
                                       "again") from exc

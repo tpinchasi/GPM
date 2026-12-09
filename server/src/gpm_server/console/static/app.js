@@ -3888,6 +3888,21 @@ function fitCell(sizeGb, view) {
     el("div", { class: "muted" }, detail));
 }
 
+// How long the router waits for a model's whole answer on a host, and where that came from (D321).
+const WAIT_SOURCE = {
+  host: "set on this host",
+  workload: "set on the model by its workload",
+  pool: "set on the model (pool.max_run_s)",
+  learned: "learned",
+  learned_elsewhere: "learned on other hosts",
+  first_run: "its first run",
+};
+function waitWords(wait) {
+  if (!wait) return "";
+  const runs = wait.runs ? ` from ${wait.runs} run${wait.runs === 1 ? "" : "s"} (slowest ${wait.slowest_s} s)` : "";
+  return `waits ${wait.seconds} s for a whole answer · ${WAIT_SOURCE[wait.source] || wait.source}${runs}`;
+}
+
 const buildWords = (build) => (build
   ? [build.tag, build.engine, build.precision].filter(Boolean).join(" · ")
   : "no build it can serve");
@@ -3931,6 +3946,7 @@ function machineModelsPanel(view) {
     el("td", { class: "num" }, sizeWords(m.build && m.build.size_gb)),
     el("td", {}, pill(m.state, MODEL_STATE_PILL[m.state] || "warn"),
       el("div", { class: "muted" }, m.detail || ""),
+      m.whole_answer_wait ? el("div", { class: "muted", "data-whole-answer-wait": m.name }, waitWords(m.whole_answer_wait)) : null,
       m.state === "downloading" && m.total
         ? el("div", { class: "burn" }, el("div", { style: `width:${(Math.min(1, m.completed / m.total) * 100).toFixed(1)}%` }))
         : null),

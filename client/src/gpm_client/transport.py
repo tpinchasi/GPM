@@ -8,6 +8,7 @@ app already uses, with no call-site changes.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from typing import Any, Optional
 
@@ -20,6 +21,14 @@ from .retry import RetryPolicy
 #: 503 reasons that no wait will change: the workload has ended (app contract §3); the request's
 #: options leave it no source (D201).
 FINAL_503 = frozenset({"workload_ended", "no_allowed_source"})
+
+#: A request's extension that asks it be sent once, never waited for or retried: the SDK's own look
+#: at the pool's status before an answer (D321), which must never add a wait of its own to the call's.
+ONCE = "gpm_once"
+
+
+def _policy_for(policy: RetryPolicy, request: httpx.Request) -> RetryPolicy:
+    return dataclasses.replace(policy, max_wait_s=0.0) if request.extensions.get(ONCE) else policy
 
 
 def _parse_503(response: httpx.Response) -> tuple[Optional[str], Optional[float], Optional[str]]:
@@ -149,7 +158,7 @@ class PoolTransport(httpx.BaseTransport):
         self._inner = transport or httpx.HTTPTransport()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        policy = self._policy
+        policy = _policy_for(self._policy, request)
         request.read()  # cache the body as bytes so it can be resent on retry
         start = time.monotonic()
         attempt = 0
@@ -205,7 +214,7 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
         self._inner = transport or httpx.AsyncHTTPTransport()
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        policy = self._policy
+        policy = _policy_for(self._policy, request)
         await request.aread()
         start = time.monotonic()
         attempt = 0

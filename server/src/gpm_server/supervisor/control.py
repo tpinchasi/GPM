@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from .. import run_limits, whole_answer
 from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
 from ..config import (
@@ -827,6 +828,18 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             )
         return found
 
+    def _wait_on(host_config: Any, host_id: str, name: str, tags: Sequence[str]) -> dict[str, Any]:
+        """How long the router waits for a whole answer of a model on one of the operator's hosts,
+        and where that came from (D321): set on the host, set on the model, learned from N runs, or
+        its first run. A configured host serves the shared workload, so the model's limit is the
+        pool's file's."""
+        config = supervisor.config
+        return whole_answer.wait_for(
+            config.pool, supervisor.learned, host_id=host_id, tags=tags,
+            host_limit=host_config.run_limit_of(name) if host_config is not None else None,
+            model_limit=run_limits.seconds(config.pool.max_run_s.get(name)),
+            model_source=whole_answer.SET_IN_POOL_FILE).as_dict()
+
     def status_payload() -> dict[str, Any]:
         fleet = supervisor.fleet
         counters = supervisor.counters.all()
@@ -863,6 +876,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # Its models that cannot be served now, one by one — downloading, loading, failed —
                 # while a ready host serves the rest (D277).
                 "models_not_ready": _not_ready_view(supervisor, host),
+                # How long the router waits for each of its models' whole answers here, and where
+                # that came from (D321).
+                "whole_answer_waits": {
+                    name: _wait_on(host.config, host.host_id, name, [b.tag for b in builds])
+                    for name, builds in host.variants.items() if builds},
                 # Out of service, where its memory stands — given back, being given back once the
                 # requests on it end, or kept, and why (D306); in service, None — or `left_out` where
                 # its agent still keeps its models unloaded because it is not sent its set again.
@@ -2413,6 +2431,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                            # Whether its own entry says it, so a model that only matches the machine
                            # is not shown as following it (D278).
                            "residency_said": name in host.model_residency,
+                           # How long the router waits for its whole answer here, and why (D321).
+                           "whole_answer_wait": _wait_on(host, host_id, name, [variant.tag]),
                            **{k: v for k, v in state.items() if k != "tag"}})
         candidates = [{"name": name, "build": _build_view(variant, sizes.get(name))}
                       for name, variant in candidates_of.items() if variant is not None]
@@ -2537,14 +2557,22 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         """The host's `models` as written with `per_model`'s residencies (D278): a model said to be
         held as the machine holds its others is a plain name again, and follows the machine's
         residency when that changes; one held otherwise is `{name, residency}`. Models not named
-        keep what their entries said."""
+        keep what their entries said — a longest run there too (D321)."""
         said = dict(host.model_residency)
         for name, held in per_model.items():
             if held == default:
                 said.pop(name, None)
             else:
                 said[name] = held
-        return [{"name": name, "residency": said[name]} if name in said else name for name in dict.fromkeys(names)]
+        written: list[Any] = []
+        for name in dict.fromkeys(names):
+            entry: dict[str, Any] = {"name": name}
+            if name in said:
+                entry["residency"] = said[name]
+            if name in host.model_max_run_s:
+                entry["max_run_s"] = host.model_max_run_s[name]
+            written.append(entry if len(entry) > 1 else name)
+        return written
 
     def _builds_to_add(host: Any, adds: list[dict[str, Any]], wanted: list[str]
                        ) -> tuple[dict[str, list[dict[str, Any]]], Optional[JSONResponse]]:

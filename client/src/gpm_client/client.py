@@ -14,6 +14,7 @@ import hashlib
 import logging
 import mimetypes
 import os
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -27,6 +28,7 @@ from .localcache import LocalAnswers
 from .retry import RetryPolicy
 from .transport import (
     LOCAL,
+    ONCE,
     AsyncCachedTransport,
     CachedTransport,
     async_pool_transport,
@@ -412,11 +414,10 @@ def _transcription_upload(model: str, file: Source, **options: Any) -> dict[str,
     return {"data": fields, "files": {"file": (_upload_name(name) if name else "audio", data)}}
 
 
-#: How long, at least, `transcribe()` waits for a recording's text once it is sent (D144). The
-#: pool gives the engine `pool.upstream_read_timeout_s` — 300 s unless its operator set
-#: otherwise — and then answers `504 generation_timeout`. The SDK's clock also runs while the
-#: request queues in the pool, so it has to be well above the pool's, or the SDK gives up first
-#: and never hears the pool's answer.
+#: How long, at least, `transcribe()` waits for a recording's text once it is sent (D144), where the
+#: pool says nothing of how long it waits for the model's whole answer (a pool before D321). The
+#: SDK's clock also runs while the request queues in the pool, so it has to be well above the
+#: pool's, or the SDK gives up first and never hears the pool's answer.
 _TRANSCRIBE_READ_TIMEOUT_S = 900.0
 
 
@@ -672,6 +673,54 @@ def _budget_from_status(data: dict, current: httpx.Timeout) -> Optional[httpx.Ti
     )
 
 
+#: Added to a model's wait as the pool publishes it (D321), besides the pool's queue limit — this
+#: client's clock runs while a request queues — so the pool's own answer, `504` included, arrives
+#: before this client gives up.
+_WAIT_MARGIN_S = 30.0
+#: How long what the pool said of its waits is used before it is read again: it learns them as
+#: models answer, and an app's client may live for days.
+_WAITS_FRESH_S = 600.0
+#: The look at the pool's status before an answer: short, and never waited out or retried (`ONCE`).
+_STATUS_LOOK = httpx.Timeout(10.0)
+
+
+def _whole_answer_waits(data: Any) -> Optional[dict[str, float]]:
+    """What the pool says it waits for each model's whole answer (D321), as this client's read time
+    for it: the pool's wait, its queue limit and `_WAIT_MARGIN_S`. None from a pool that says
+    nothing of it — one before D321 — whose calls keep the client's own timeouts."""
+    limits = data.get("limits") if isinstance(data, dict) else None
+    waits = limits.get("whole_answer_wait_s") if isinstance(limits, dict) else None
+    if not isinstance(waits, dict):
+        return None
+
+    def seconds(value: Any) -> Optional[float]:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+    queue = seconds(limits.get("queue_timeout_s")) or 0.0
+    return {model: wait + queue + _WAIT_MARGIN_S for model, wait in
+            ((model, seconds(value)) for model, value in waits.items()) if isinstance(model, str) and wait}
+
+
+def _wider_for(current: httpx.Timeout, waits: Optional[dict[str, float]], model: str) -> Optional[httpx.Timeout]:
+    """The client's timeouts for one whole answer of `model`: the longer of its read time — the
+    first-byte wait it has — and what the pool waits for that model (D321); never shorter. A model
+    the pool names no wait for takes the longest it names: it may be one of their builds, named by
+    its tag. None where nothing changes — a pool that says nothing, a client that waits for ever."""
+    if not waits or current.read is None:
+        return None
+    wait = waits.get(model, max(waits.values()))
+    if current.read >= wait:
+        return None
+    return httpx.Timeout(connect=current.connect, read=wait, write=current.write, pool=current.pool)
+
+
+def _status_of(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
 #: A request's options and their values (S19, D201; app contract §2): what a call may send.
 OPTIONS = {"priority": ("interactive", "batch"), "keep_on": ("no_hosted", "owned", "any")}
 _OPTION_HEADERS = {"priority": "X-GPM-Priority", "keep_on": "X-GPM-Keep-On", "substitute": "X-GPM-Substitute"}
@@ -765,6 +814,12 @@ class PoolClient:
         self._api = api
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         self._substitution = _SubstitutionNotice()
+        #: What the pool waits for each model's whole answer, as this client's read time for it, and
+        #: when that was read (D321); None until read, or from a pool that says nothing of it.
+        self._waits: Optional[dict[str, float]] = None
+        self._waits_read_at: Optional[float] = None
+        #: Calls that find the waits stale while one look is out wait for it rather than go unwidened.
+        self._waits_lock = threading.Lock()
         self._client = httpx.Client(
             base_url=self.base_url,
             headers=headers,
@@ -796,14 +851,14 @@ class PoolClient:
             body["tools"] = tools
         body.update(kwargs)
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
-        response = self._client.post(self._paths["chat"], json=body, headers=headers)
+        response = self._client.post(self._paths["chat"], json=body, headers=headers, timeout=self._whole(model))
         return _reply_from_response(response)
 
     def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
                     priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
-        response = self._client.post(self._paths["embed"], json=body, headers=headers)
+        response = self._client.post(self._paths["embed"], json=body, headers=headers, timeout=self._whole(model))
         return _embeddings_of(response.json())
 
     def transcribe(
@@ -834,6 +889,8 @@ class PoolClient:
         )
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
+        if read_timeout_s is None:
+            timeout = self._whole(model, timeout)
         response = self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
 
@@ -889,7 +946,7 @@ class PoolClient:
         """`documents` ranked against `query`, best first, with the facts of the call."""
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
         body = _rerank_body(model, query, documents, top_n)
-        response = self._client.post(_RERANK_PATH, json=body, headers=headers)
+        response = self._client.post(_RERANK_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _ranking_from_response(response)
 
     def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
@@ -897,7 +954,8 @@ class PoolClient:
         """A trained model's answer to `inputs` — named as its build declares them; a picture as
         bytes (D178). `prediction["label"]` reads one output."""
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
-        response = self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
+        response = self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers,
+                                     timeout=self._whole(model))
         return _prediction_from_response(response)
 
     def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
@@ -914,7 +972,8 @@ class PoolClient:
         refuse one or pass it over."""
         extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
-        response = self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra), headers=headers)
+        response = self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra), headers=headers,
+                                     timeout=self._whole(model))
         return _pictures_from_response(response)
 
     def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
@@ -926,7 +985,7 @@ class PoolClient:
         extra, images = _repeatable(extra, prompt, images, repeatable, variation)
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
-        response = self._client.post(_EDIT_PATH, json=body, headers=headers)
+        response = self._client.post(_EDIT_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _pictures_from_response(response)
 
     def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3", speed: Optional[float] = None,
@@ -935,7 +994,7 @@ class PoolClient:
         """`text` spoken (S21): the audio bytes in `format`."""
         headers = self._headers(session_id, priority, keep_on, substitute, cache)
         response = self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
-                                     headers=headers)
+                                     headers=headers, timeout=self._whole(model))
         return _speech_from_response(response)
 
     def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
@@ -947,7 +1006,8 @@ class PoolClient:
         cache. `voice` and `extra` are held to the rules speech is; a model only a hosted API
         speaks is answered with `text` unchanged."""
         headers = self._headers(session_id, priority, keep_on, substitute)
-        response = self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra), headers=headers)
+        response = self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra), headers=headers,
+                                     timeout=self._whole(model))
         return _read_as_from_response(response)
 
     def realtime(self, model: str) -> tuple[str, dict[str, str]]:
@@ -966,7 +1026,9 @@ class PoolClient:
         if options:
             honoured = self._honoured
             if honoured is None:
-                honoured = _honoured_by(self._client.get("/pool/status"))
+                status = self._client.get("/pool/status")
+                self._adopt(_status_of(status))
+                honoured = _honoured_by(status)
                 # Kept only once the pool lists options: one upgraded later is asked again.
                 self._honoured = honoured or None
             headers.update(_option_headers(options, honoured))
@@ -976,6 +1038,7 @@ class PoolClient:
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             data = self._client.get("/pool/status").json()
+            self._adopt(data)
             wider = _budget_from_status(data, self._client.timeout)
             if wider is not None:
                 self._client.timeout = wider
@@ -984,6 +1047,32 @@ class PoolClient:
             if deadline is not None and time.monotonic() >= deadline:
                 raise PoolUnavailable(reason="no_ready_host", detail="no host became ready before the timeout")
             time.sleep(1.0)
+
+    def _adopt(self, data: Any) -> None:
+        """What a look at the pool's status says of its waits for whole answers (D321)."""
+        self._waits, self._waits_read_at = _whole_answer_waits(data), time.monotonic()
+
+    def _waits_stale(self) -> bool:
+        return self._waits_read_at is None or time.monotonic() - self._waits_read_at >= _WAITS_FRESH_S
+
+    def _whole(self, model: str, timeout: Optional[httpx.Timeout] = None) -> Any:
+        """The timeout for one call to `model`, whose answer comes back whole (D321): `timeout` — the
+        client's own where none is given — its read time widened to what the pool waits for the
+        model. What the pool waits is read from its status first where this client has not read it
+        in `_WAITS_FRESH_S`: one look, never waited out or retried, which calls made meanwhile wait
+        for; a look that fails leaves the call as it was, and is tried again `_WAITS_FRESH_S` later."""
+        if self._waits_stale():
+            with self._waits_lock:
+                if self._waits_stale():
+                    try:
+                        self._adopt(self._client.get("/pool/status", timeout=_STATUS_LOOK,
+                                                     extensions={ONCE: True}).json())
+                    except Exception:  # noqa: BLE001 - the call goes on with the timeouts it had
+                        pass
+                    finally:
+                        self._waits_read_at = time.monotonic()
+        wider = _wider_for(timeout or self._client.timeout, self._waits, model)
+        return wider or timeout or httpx.USE_CLIENT_DEFAULT
 
     def directory(self, query: Optional[str] = None) -> dict[str, Any]:
         """What this pool could serve, beyond its model set: the directory its operator keeps
@@ -1030,6 +1119,11 @@ class AsyncPoolClient:
         self._api = api
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         self._substitution = _SubstitutionNotice()
+        #: As `PoolClient`'s (D321).
+        self._waits: Optional[dict[str, float]] = None
+        self._waits_read_at: Optional[float] = None
+        #: Calls that find the waits stale while one look is out wait for it rather than go unwidened.
+        self._waits_lock = asyncio.Lock()
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
@@ -1059,14 +1153,16 @@ class AsyncPoolClient:
             body["tools"] = tools
         body.update(kwargs)
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
-        response = await self._client.post(self._paths["chat"], json=body, headers=headers)
+        response = await self._client.post(self._paths["chat"], json=body, headers=headers,
+                                           timeout=await self._whole(model))
         return _reply_from_response(response)
 
     async def embed(self, model: str, texts: list[str], *, session_id: Optional[str] = None,
                     priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> list[list[float]]:
         body = {"model": model, "input": texts}
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
-        response = await self._client.post(self._paths["embed"], json=body, headers=headers)
+        response = await self._client.post(self._paths["embed"], json=body, headers=headers,
+                                           timeout=await self._whole(model))
         return _embeddings_of(response.json())
 
     async def transcribe(
@@ -1091,6 +1187,8 @@ class AsyncPoolClient:
         )
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         timeout = _transcribe_timeout(self._client.timeout, read_timeout_s)
+        if read_timeout_s is None:
+            timeout = await self._whole(model, timeout)
         response = await self._client.post(_TRANSCRIBE_PATH, headers=headers, timeout=timeout, **upload)
         return _transcript_from_response(response, response_format)
 
@@ -1134,14 +1232,15 @@ class AsyncPoolClient:
         """See `PoolClient.rerank`."""
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         body = _rerank_body(model, query, documents, top_n)
-        response = await self._client.post(_RERANK_PATH, json=body, headers=headers)
+        response = await self._client.post(_RERANK_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _ranking_from_response(response)
 
     async def predict(self, model: str, inputs: dict, *, session_id: Optional[str] = None,
                       priority: Optional[str] = None, keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None) -> Prediction:
         """See `PoolClient.predict`."""
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
-        response = await self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers)
+        response = await self._client.post(_PREDICT_PATH, json=_predict_body(model, inputs), headers=headers,
+                                           timeout=await self._whole(model))
         return _prediction_from_response(response)
 
     async def images(self, model: str, prompt: str, *, n: int = 1, size: Optional[str] = None,
@@ -1152,7 +1251,7 @@ class AsyncPoolClient:
         extra, _ = _repeatable(extra, prompt, (), repeatable, variation)
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(_IMAGES_PATH, json=_images_body(model, prompt, n, size, extra),
-                                           headers=headers)
+                                           headers=headers, timeout=await self._whole(model))
         return _pictures_from_response(response)
 
     async def edit_image(self, model: str, prompt: str, images: Iterable[Any], *, mask: Any = None, n: int = 1,
@@ -1163,7 +1262,7 @@ class AsyncPoolClient:
         extra, images = _repeatable(extra, prompt, images, repeatable, variation)
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         body = _edit_body(model, prompt, images, mask, n, size, extra)
-        response = await self._client.post(_EDIT_PATH, json=body, headers=headers)
+        response = await self._client.post(_EDIT_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _pictures_from_response(response)
 
     async def speech(self, model: str, text: str, *, voice: str = "alloy", format: str = "mp3",
@@ -1172,7 +1271,7 @@ class AsyncPoolClient:
         """See `PoolClient.speech`."""
         headers = await self._headers(session_id, priority, keep_on, substitute, cache)
         response = await self._client.post(_SPEECH_PATH, json=_speech_body(model, text, voice, format, speed, extra),
-                                           headers=headers)
+                                           headers=headers, timeout=await self._whole(model))
         return _speech_from_response(response)
 
     async def read_as(self, model: str, text: str, *, voice: Optional[str] = None, session_id: Optional[str] = None,
@@ -1181,7 +1280,7 @@ class AsyncPoolClient:
         """See `PoolClient.read_as`."""
         headers = await self._headers(session_id, priority, keep_on, substitute)
         response = await self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra),
-                                           headers=headers)
+                                           headers=headers, timeout=await self._whole(model))
         return _read_as_from_response(response)
 
     def realtime(self, model: str) -> tuple[str, dict[str, str]]:
@@ -1198,7 +1297,9 @@ class AsyncPoolClient:
         if options:
             honoured = self._honoured
             if honoured is None:
-                honoured = _honoured_by(await self._client.get("/pool/status"))
+                status = await self._client.get("/pool/status")
+                self._adopt(_status_of(status))
+                honoured = _honoured_by(status)
                 # Kept only once the pool lists options: one upgraded later is asked again.
                 self._honoured = honoured or None
             headers.update(_option_headers(options, honoured))
@@ -1209,6 +1310,7 @@ class AsyncPoolClient:
         while True:
             resp = await self._client.get("/pool/status")
             data = resp.json()
+            self._adopt(data)
             wider = _budget_from_status(data, self._client.timeout)
             if wider is not None:
                 self._client.timeout = wider
@@ -1217,6 +1319,28 @@ class AsyncPoolClient:
             if deadline is not None and time.monotonic() >= deadline:
                 raise PoolUnavailable(reason="no_ready_host", detail="no host became ready before the timeout")
             await asyncio.sleep(1.0)
+
+    def _adopt(self, data: Any) -> None:
+        """See `PoolClient._adopt`."""
+        self._waits, self._waits_read_at = _whole_answer_waits(data), time.monotonic()
+
+    def _waits_stale(self) -> bool:
+        return self._waits_read_at is None or time.monotonic() - self._waits_read_at >= _WAITS_FRESH_S
+
+    async def _whole(self, model: str, timeout: Optional[httpx.Timeout] = None) -> Any:
+        """See `PoolClient._whole`."""
+        if self._waits_stale():
+            async with self._waits_lock:
+                if self._waits_stale():
+                    try:
+                        status = await self._client.get("/pool/status", timeout=_STATUS_LOOK, extensions={ONCE: True})
+                        self._adopt(status.json())
+                    except Exception:  # noqa: BLE001 - the call goes on with the timeouts it had
+                        pass
+                    finally:
+                        self._waits_read_at = time.monotonic()
+        wider = _wider_for(timeout or self._client.timeout, self._waits, model)
+        return wider or timeout or httpx.USE_CLIENT_DEFAULT
 
     async def directory(self, query: Optional[str] = None) -> dict[str, Any]:
         """See `PoolClient.directory`."""

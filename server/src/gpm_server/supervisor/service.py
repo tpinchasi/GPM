@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, strategies, voices
+from .. import hosted_credentials, strategies, voices, whole_answer
 from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_host
 from ..config import (
     AUTO_ENGINE,
@@ -343,6 +343,13 @@ class Supervisor:
         self._voices_task: Optional[asyncio.Task] = None
         #: The voices' sweep reads and writes on a connection of its own, as the stats do (S24).
         self._voices_db = Database(database.path)
+        #: The wait for a whole answer, learned from the request log every `whole_answer.LEARN_EVERY_S`
+        #: and published for the router (D321): on a connection of its own, as the stats are. What was
+        #: learned last, for the control API to say; None until the first learning is published.
+        self._waits_db = Database(database.path)
+        self._waits_task: Optional[asyncio.Task] = None
+        self.learned: whole_answer.Learned = whole_answer.Learned()
+        self._published: Optional[whole_answer.Learned] = None
         #: Room made on a machine several hosts share, after an engine there refused a request
         #: `does_not_fit` (D273): read from the request log every `pool.make_room.look_every_s`.
         self.room = RoomMaker(
@@ -511,6 +518,29 @@ class Supervisor:
             self._voices_task = asyncio.create_task(self._keep_voices(), name="gpm:voices")
         if self._room_task is None:
             self._room_task = asyncio.create_task(self._make_room(), name="gpm:make-room")
+        if self._waits_task is None:
+            self._waits_task = asyncio.create_task(self._learn_waits(), name="gpm:whole-answer-waits")
+
+    def learn_whole_answer_waits(self) -> whole_answer.Learned:
+        """Read the request log for each build's slowest recent whole answer on each host, and
+        publish it for the router where it changed (D321). The router never reads the log for it:
+        it reads the number published here, with the host table."""
+        learned = whole_answer.Learned(whole_answer.learn(self._waits_db))
+        if learned != self._published:
+            whole_answer.publish(self._waits_db, learned.pairs)
+            self._published = learned
+        self.learned = learned
+        return learned
+
+    async def _learn_waits(self) -> None:
+        """`learn_whole_answer_waits` every `whole_answer.LEARN_EVERY_S`, in a thread, beside the
+        passes and never inside one."""
+        while not self._stopping:
+            try:
+                await asyncio.to_thread(self.learn_whole_answer_waits)
+            except Exception:  # noqa: BLE001 - never worth stopping the supervisor for; learned next time
+                log.exception("learning the wait for whole answers failed; tried again next time")
+            await asyncio.sleep(whole_answer.LEARN_EVERY_S)
 
     async def _make_room(self) -> None:
         """Look for new `does_not_fit` refusals every `look_every_s`, and make room for them on
@@ -720,7 +750,12 @@ class Supervisor:
             self._voices_task.cancel()
             with contextlib.suppress(BaseException):
                 await self._voices_task
+        if self._waits_task is not None:
+            self._waits_task.cancel()
+            with contextlib.suppress(BaseException):
+                await self._waits_task
         self._voices_db.close()
+        self._waits_db.close()
         self.stats.db.close()
         await self.directory.aclose()
         await self.balances.aclose()

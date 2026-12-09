@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials
+from .. import hosted_credentials, whole_answer
 from ..app_keys import AppKeyStore
 from ..catalog import ResolvedVariant
 from ..config import PoolConfig
@@ -106,6 +106,11 @@ class HostRegistry:
         #: When the read behind `open_leases` began: a slower read begun earlier — the poll's, while
         #: a request looks again — never overwrites a newer one.
         self._leases_read_at = float("-inf")
+        #: Each build's slowest recent whole answer on each host, as the supervisor last published it
+        #: (D321): what the wait for a whole answer is learned from. Read with the host table, never
+        #: on a request — and never from the request log, which only the supervisor reads for it.
+        self.learned = whole_answer.Learned()
+        self._learned_revision: Optional[float] = None
 
     def apply_config(self, config: PoolConfig) -> None:
         """A configuration applied while the router runs. The table still says which hosts
@@ -223,6 +228,7 @@ class HostRegistry:
     async def refresh(self) -> bool:
         await self.refresh_workloads()
         await self.follow_hosted_keys()
+        await self.refresh_learned()
         revision = await asyncio.to_thread(self.table.revision)
         if revision == self.last_revision:
             return False
@@ -231,6 +237,13 @@ class HostRegistry:
         self.last_revision = revision
         self.last_seen_at = asyncio.get_running_loop().time()
         return True
+
+    async def refresh_learned(self) -> None:
+        """What the supervisor learned of whole answers (D321), when it published something new."""
+        revision = await asyncio.to_thread(whole_answer.revision, self.table.db)
+        if revision != self._learned_revision:
+            self.learned = await asyncio.to_thread(whole_answer.read, self.table.db)
+            self._learned_revision = revision
 
     def _apply(self, rows: list[HostRow]) -> None:
         seen = set()

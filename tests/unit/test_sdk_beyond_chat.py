@@ -58,6 +58,10 @@ class Recorder:
         self.requests: list[httpx.Request] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/pool/status":
+            # The SDK's look at how long the pool waits for whole answers (D321): this pool says
+            # nothing of it, as one before it, and the look is not one of the calls scripted.
+            return httpx.Response(200, json={"limits": {}})
         self.requests.append(request)
         answer = self.responses.pop(0)
         if isinstance(answer, Exception):
@@ -501,6 +505,8 @@ def run_example(name: str, argv: list[str], monkeypatch) -> list[httpx.Request]:
     received: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/pool/status":
+            return httpx.Response(200, json={"limits": {}})  # says no waits (D321); not a call it made
         received.append(request)
         if request.url.path == "/v1/audio/transcriptions":
             segments = [{"start": 0.0, "end": 1.25, "text": " shalom"}]

@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 import httpx
 
-from . import picture_links, run_limits, voices
+from . import picture_links, run_limits, voices, whole_answer
 from .catalog import for_engine, select_variant
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
@@ -166,6 +166,54 @@ class RouterState:
             named = next((m for m, tag in spec.builds.items() if tag == model), None)
             target = spec.target(named) if named is not None else None
         return target.max_run_s if target is not None else None
+
+    def limits_on(self, workload: Optional[str], model: str, host: Host,
+                  tag: str) -> tuple[Optional[float], whole_answer.Wait]:
+        """For a request for `model` sent to `host` as its build `tag` (D321): how long its run may
+        take — None for no limit — and how long the router waits for it whole. The host's entry for
+        the model it runs there wins over the model's own limit (`run_limit_for`); unset on both, the
+        wait is learned (`whole_answer`). Read from what the router already holds: its configuration,
+        the workloads and what the supervisor last published — never the request log."""
+        host_limit = self.host_run_limit(host, tag)
+        model_limit = self.run_limit_for(workload, model)
+        wait = whole_answer.wait_for(
+            self.config.pool, self.registry.learned, host_id=host.host_id, tags=(tag,), host_limit=host_limit,
+            model_limit=model_limit,
+            model_source=whole_answer.SET_ON_WORKLOAD if workload is not None else whole_answer.SET_IN_POOL_FILE)
+        run_limit = run_limits.seconds(host_limit) if host_limit is not None else model_limit
+        return run_limit, wait
+
+    def host_run_limit(self, host: Host, tag: str) -> Optional[run_limits.Setting]:
+        """The longest one run of build `tag` may take on `host`, where the host's `models` entry for
+        the model it is a build of says (D321): seconds or `unlimited`; None where it says nothing, and
+        on a host the pool's file does not name. The entry is the model that runs there — a
+        substitute's own (D202), as how long it takes is the host's and that model's."""
+        host_config = self.registry.host_config(host.host_id)
+        if host_config is None:
+            return None
+        name = whole_answer.model_on(host.variants, tag)
+        return host_config.run_limit_of(name) if name is not None else None
+
+    def whole_answer_waits(self, workload: Optional[str], models: list[str]) -> dict[str, float]:
+        """Each model's wait for a whole answer as an app is told it (D321): the longest over the
+        hosts that serve it to this workload — an app cannot know which will answer — or, where none
+        does yet, the wait it would have on a host it has never answered on."""
+        waits: dict[str, float] = {}
+        spec = self.registry.workloads.get(workload) if workload is not None else None
+        source = whole_answer.SET_ON_WORKLOAD if workload is not None else whole_answer.SET_IN_POOL_FILE
+        for model in models:
+            found = [self.limits_on(workload, model, host, variant.tag)[1].seconds
+                     for host in self.hosts if host.workload in (None, workload)
+                     for variant in host.variants.get(model, ())]
+            if not found:
+                entry = self.config.catalog.get(model)
+                tags = ([spec.builds[model]] if spec is not None and model in spec.builds
+                        else [v.tag for v in entry.variants] if entry is not None else [model])
+                found = [whole_answer.wait_for(
+                    self.config.pool, self.registry.learned, host_id=None, tags=tags, host_limit=None,
+                    model_limit=self.run_limit_for(workload, model), model_source=source).seconds]
+            waits[model] = round(max(found), 1)
+        return waits
 
     def shared_run_limit(self, model: str) -> Optional[run_limits.Setting]:
         """The shared workload's limit for `model` as the pool's file says it (`pool.max_run_s`):

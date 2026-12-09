@@ -406,6 +406,22 @@ request instead (D319) is kept nowhere, so there is nothing of it to sweep; `inl
 the count of such requests per app and UTC day, keeps the last seven days, today's among them —
 pruned by this sweep, and by the router as it counts.
 
+### 4.3 How long a whole answer is waited for, learned (D321)
+
+Every 60 s (`whole_answer.LEARN_EVERY_S`), in a thread beside the passes and on a database
+connection of its own, the supervisor reads from the request log, for each build and host, its
+slowest recent whole answer: the `ok` rows the router marked `whole` (an answer the app asked for
+no stream), of the last 30 days and at most each pair's newest 200 (`RECENT_S`, `RECENT_RUNS`),
+timed from when the router sent the request to the engine until its answer had come back — the
+engine's own time, never the queue's. It publishes them in `whole_answer_runs` (build tag, host,
+slowest in ms, how many runs, when learned), rewriting the table only when what it read changed.
+The router reads that table when its revision moves, with the host table, and turns it into each
+request's read timeout (hosts-routing-capacity.md §5 rule 7): 3× the slowest, never under
+`pool.upstream_read_timeout_s`. The router never reads the request log for it, and the
+supervisor never tells the router anything but through the table. A pool whose request log keeps
+fewer days (`stats.keep_requests_days`, §4.1) learns from what it keeps. A failed read is
+logged and leaves the table as it was.
+
 ## 5. Rented hosts — when to rent
 
 Everything in §5–§9 applies only to rented hosts, inside a lease that allows renting. Each
@@ -1001,6 +1017,9 @@ pool:
   name: default
   models: [my-model:7b, my-embedder]          # every host holds all of these, loaded
   context_length: 32768
+  max_run_s: { my-model:7b: 900 }              # D314: the longest one run of a shared model may take; unset, none
+  upstream_read_timeout_s: 300                 # D321: the longest an engine may stay silent; the floor of a learned whole-answer wait
+  first_run_wait_s: 3600                       # D321: the wait for a whole answer of a build that never answered whole anywhere
   app_keys_file:   ~/.config/gpm/default.app-keys      # hashed
   admin_keys_file: ~/.config/gpm/default.admin-keys   # owner-only; on Windows, under the profile (D163)
   make_room:                                   # §3.3, D273: room made on a machine several hosts share
@@ -1045,6 +1064,9 @@ hosts:
     url: http://127.0.0.1:11434
     capabilities: [apple-silicon]              # declared; omit and it is inspected
     workers: auto                              # a number here can only lower the profile's ceiling
+    # models: [{ name: my-model:7b, residency: pinned, max_run_s: 1800 }]
+    #   where pool.models_per_host is `declared`: this host's models; an entry may say how it is held
+    #   (D272) and the longest one run of it may take here, over the model's own (D321)
   lab-box:
     kind: fixed-remote
     transport: { type: tunnel, ssh: user@lab-box.internal }
