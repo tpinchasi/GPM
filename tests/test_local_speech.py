@@ -453,18 +453,28 @@ def test_a_sample_sent_with_the_request_is_held_to_a_registrations_checks(pool):
 def test_samples_sent_with_speech_are_off_even_where_registering_is_on(pool):
     refused = speak(pool, voice=carried())
     assert refused.status_code == 403 and refused.json()["reason"] == "voices_off"
-    assert "pool.voices.inline_samples" in refused.json()["detail"]
+    assert "pool.voices.inline_samples is off" in refused.json()["detail"]
     assert speak(pool, voice={"id": register(pool)}).status_code == 200, "a registered voice is spoken as before"
 
 
 @pytest.mark.parametrize("pool", [{"voices": {"enabled": False, "shared": True, "inline_samples": True}}],
                          indirect=True)
-def test_samples_sent_with_speech_need_voices_on_for_the_keys_workload(pool):
-    refused = speak(pool, voice=carried())
-    assert refused.status_code == 403 and refused.json()["reason"] == "voices_off"
+def test_samples_sent_with_speech_need_no_registering_and_the_pool_keeps_no_voices(pool):
+    """The owner's case: the app keeps its users' recordings, and the pool keeps none."""
+    answered = speak(pool, voice=carried(), response_format="wav")
+    assert answered.status_code == 200, answered.text
+    assert pool.machine.speaking.model.calls[-1]["sample"][:4] == b"RIFF"
+    with pool.client() as client:
+        registering = client.post("/v1/audio/voices", data={"name": "Narrator", "consent": "true"},
+                                  files={"audio_sample": ("sample.wav", wav(), "audio/wav")})
+    assert registering.status_code == 403 and registering.json()["reason"] == "voices_off"
+    assert "pool.voices.enabled is off" in registering.json()["detail"]
+    registered = speak(pool, voice={"id": "voice_" + "a" * 32})
+    assert registered.status_code == 403 and "pool.voices.enabled is off" in registered.json()["detail"]
+    assert not pool.database.query("SELECT 1 FROM voices") and not pool.state.voices().own.exists()
 
 
-@pytest.mark.parametrize("pool", [{"voices": {"enabled": True, "shared": False, "workloads": ["narration"],
+@pytest.mark.parametrize("pool", [{"voices": {"enabled": False, "shared": False, "workloads": ["narration"],
                                               "inline_samples": True}}], indirect=True)
 def test_samples_sent_with_speech_are_turned_on_per_workload(pool):
     store = WorkloadStore(pool.database)
@@ -482,6 +492,7 @@ def test_samples_sent_with_speech_are_turned_on_per_workload(pool):
         == [("narration", "", 0)]
     refused = speak(pool, voice=carried())
     assert refused.status_code == 403 and refused.json()["reason"] == "voices_off", "the shared app keys are not on"
+    assert "pool.voices.inline_samples is on, but pool.voices.shared does not name" in refused.json()["detail"]
 
 
 @pytest.mark.parametrize("pool", [{"voices": {**CARRIED, "max_inline_per_day": 2}}], indirect=True)

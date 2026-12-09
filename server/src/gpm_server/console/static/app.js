@@ -7378,13 +7378,14 @@ function voicesSettings(settings, usage) {
     el("p", { class: "muted small-text" }, voicesSentWithSpeech(settings, usage)));
 }
 
-// Samples apps send with each speech request instead (D319): a switch of their own, beside
-// registering's, kept nowhere — only how many each app sent today is counted.
+// Samples apps send with each speech request instead (D319): a switch of their own, apart from
+// registering's, for the same keys; kept nowhere — only how many each app sent today is counted.
 function voicesSentWithSpeech(settings, usage) {
   if (!settings.inline_samples) return "Samples sent with speech requests are off (pool.voices.inline_samples).";
-  if (!settings.enabled) return "Samples sent with speech requests are off: pool.voices.inline_samples is on, but they are allowed only for keys registering is on for.";
+  const who = [settings.shared ? "the shared pool's app keys" : null, ...(settings.workloads || []).map((w) => `workload ${w}`)].filter(Boolean);
+  if (!who.length) return "Samples sent with speech requests are on, but for no key yet: name the shared pool or a workload (pool.voices).";
   const today = (usage.inline_today || []).map((row) => `${row.app || (row.workload ? `workload ${row.workload}` : "the configured app key")} ${row.requests}`);
-  return `Samples sent with speech requests are on for the same keys, and kept nowhere; each app sends at most ${settings.max_inline_per_day} a day (UTC). `
+  return `Samples sent with speech requests are on for ${who.join(", ")}, and kept nowhere; each app sends at most ${settings.max_inline_per_day} a day (UTC). `
     + (today.length ? `Today: ${today.join(", ")}.` : "None sent today.");
 }
 

@@ -1455,7 +1455,7 @@ def create_app(
         settings = state.config.pool.voices
         if not settings.allows(who.workload):
             return _error(403, "forbidden", "voices_off",
-                          "this pool keeps no voices for this key's workload; its operator turns it on (pool.voices)")
+                          f"this pool keeps no voices for this key's workload: {settings.why_off(who.workload)}")
         if len(request.headers.getlist("content-type")) > 1:
             return _error(400, "bad_request", "bad_upload", "the request carries more than one Content-Type header")
         store = state.voices()
@@ -1830,9 +1830,8 @@ def create_app(
                 if not voice_settings.allows_inline(who.workload):
                     await record("rejected", status_code=403, reason="voices_off")
                     return _error(403, "forbidden", "voices_off",
-                                  "this pool speaks in no voice sent with a request for this key's workload; its "
-                                  "operator turns it on with pool.voices.inline_samples, beside registering's own "
-                                  "switch (pool.voices)")
+                                  "this pool speaks in no voice sent with a request for this key's workload: "
+                                  + voice_settings.why_off(who.workload, inline=True))
                 most = int(voice_settings.max_sample_mb * 1_000_000)
                 try:
                     # Decoded from base64 and read from its header: off the loop where it is large.
@@ -1847,8 +1846,8 @@ def create_app(
                 if not state.config.pool.voices.allows(who.workload):
                     await record("rejected", status_code=403, reason="voices_off")
                     return _error(403, "forbidden", "voices_off",
-                                  "this pool speaks in no registered voice for this key's workload; its operator "
-                                  "turns it on (pool.voices)")
+                                  "this pool speaks in no registered voice for this key's workload: "
+                                  + state.config.pool.voices.why_off(who.workload))
                 voice = await asyncio.to_thread(state.voices().open, _token(request), who.workload, voice_id)
                 if voice is None:
                     await record("rejected", status_code=404, reason="no_such_voice")

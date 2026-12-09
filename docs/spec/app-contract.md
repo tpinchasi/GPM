@@ -146,9 +146,10 @@ default), an app registers a voice once, from a short recording of a person who 
 
 **Or a voice sent with each speech request, kept nowhere** (D319; an addition — the contract
 version is unchanged). An app that keeps its users' recordings itself may send the sample with
-every speech request instead of registering it, where the operator has turned that on too
-(`pool.voices.inline_samples`, off by default even where registering is on; then for the same keys
-registering is on for):
+every speech request instead of registering it, where the operator has turned that on
+(`pool.voices.inline_samples`, off by default; a switch of its own, so a pool may take samples
+while registering — and keeping any voice — is off; for the keys `pool.voices.shared` and
+`pool.voices.workloads` name, as registering is):
 
 - `"voice": {"audio_sample": "<base64>", "consent": true, "transcript": "…"}` — the file's bytes
   (WAV, FLAC or MP3, as a registration takes) in standard base64 with no spaces, line breaks or
@@ -340,7 +341,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `unknown_option` | `X-GPM-Priority`, `X-GPM-Keep-On` or `X-GPM-Substitute` names a value not on its list — refused rather than treated as none, so a misspelt option never passes (D201) | raise `PoolRequestError` |
 | `413` | `request_too_large` | The body is over `pool.max_request_mb`; refused before it is read | raise `PoolRequestError` |
 | `400` | `consent_required`, `unknown_field`, `invalid_field`, `sample_missing`, `bad_audio`, `sample_length` | A voice's registration (D253), or a voice sent with a speech request (D319): no `consent: true`; a field other than `name`, `audio_sample`, `consent`, `transcript`; a name or transcript out of bounds; no sample file; a sample that is not WAV, FLAC or MP3 read plainly from its header — or, sent with speech, not strictly standard base64 — or outside 8–48 kHz, mono or stereo; one under 5 or over 60 seconds | raise `PoolRequestError` |
-| `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices`) — on the voices paths, or a speech request naming a registered voice; or takes no sample with a speech request for it (`pool.voices.inline_samples`, D319) | raise `PoolRequestError` |
+| `403` | `voices_off` | The operator keeps no voices for this key's workload (`pool.voices.enabled`, or its scope) — on the voices paths, or a speech request naming a registered voice; or takes no sample with a speech request for it (`pool.voices.inline_samples`, or its scope, D319). `detail` names the setting that keeps it off | raise `PoolRequestError` |
 | `404` | `no_such_voice` | This key registered no voice by that id — another key's voice included, and a rotated or revoked key's | raise `PoolRequestError` |
 | `400` | `invalid_voice`, `voice_local_only` | A speech request's `voice` is an object other than `{"id": "voice_…"}` or a sample sent with it, `{"audio_sample", "consent", "transcript"}` — each key once, never the two mixed; or it names a registered voice, or sends one, for a model with no build on the pool's own machines (D269, D319) | raise `PoolRequestError` |
 | `413` | `sample_too_large` | A voice's sample is over `pool.voices.max_sample_mb` | raise `PoolRequestError` |

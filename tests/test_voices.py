@@ -460,10 +460,18 @@ def test_samples_sent_with_speech_are_off_unless_turned_on_apart_from_registerin
     assert VoicesConfig().inline_samples is False and VoicesConfig().max_inline_per_day == 500
     assert not VoicesConfig(enabled=True, shared=True).allows_inline(None), "registering on is not enough"
     assert VoicesConfig(enabled=True, shared=True, inline_samples=True).allows_inline(None)
-    assert not VoicesConfig(enabled=False, shared=True, inline_samples=True).allows_inline(None)
-    assert not VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline(None)
-    assert not VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline("other")
-    assert VoicesConfig(enabled=True, workloads=["narration"], inline_samples=True).allows_inline("narration")
+    # Its own switch: no registering needed, and none allowed by it.
+    alone = VoicesConfig(enabled=False, shared=True, inline_samples=True)
+    assert alone.allows_inline(None) and not alone.allows(None)
+    # Scoped as registering is, by `shared` and `workloads`.
+    scoped = VoicesConfig(workloads=["narration"], inline_samples=True)
+    assert scoped.allows_inline("narration") and not scoped.allows_inline("other") and not scoped.allows_inline(None)
+    # A refusal names the setting that keeps it off.
+    assert VoicesConfig(enabled=True, shared=True).why_off(None, inline=True) == "pool.voices.inline_samples is off"
+    assert alone.why_off(None) == "pool.voices.enabled is off"
+    assert scoped.why_off(None, inline=True) == \
+        "pool.voices.inline_samples is on, but pool.voices.shared does not name this key's workload"
+    assert scoped.why_off("other", inline=True).endswith("pool.voices.workloads does not name this key's workload")
 
 
 def test_a_sample_sent_with_speech_is_read_as_a_registration_is_and_named_by_no_id():

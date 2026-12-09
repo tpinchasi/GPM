@@ -1023,8 +1023,8 @@ router:
     max_entry_mb: 16                           # the largest one answer kept
     directory: null                            # unsaid: `answer-cache/` beside the pool's database; entries go in a folder of the cache's own inside it
   voices:                                      # S24, D253–D255; off unless enabled: voices apps register, with consent
-    enabled: false
-    shared: false                              # the shared workload's app keys may register: named on its own
+    enabled: false                             # registering, and speaking in a registered voice
+    shared: false                              # the shared workload's app keys may register / send samples: named on its own
     workloads: []                              # and these workloads' keys
     max_per_app: 10                            # voices one app keeps at once
     max_mb_per_app: 64                         # what one app's voices take together
@@ -1032,7 +1032,7 @@ router:
     max_mb: 1024                               # all of them; full is 507, nothing is ever evicted
     max_sample_mb: 16                          # one sample (5–60 s of WAV, FLAC or MP3); at most 16, a speech build's bound (D268)
     directory: null                            # an absolute path; unsaid: `voices/` beside the pool's database; sealed files in a folder of the store's own inside it
-    inline_samples: false                      # D319: a speech request may carry its sample, kept nowhere — for the keys above, and only where this is on too
+    inline_samples: false                      # D319: a speech request may carry its sample, kept nowhere — for the keys shared/workloads name; enabled aside
     max_inline_per_day: 500                    # per app and UTC day, speech requests carrying a sample: past it, 429
   session_build_consistency: off               # post-v1
 

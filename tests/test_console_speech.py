@@ -187,7 +187,7 @@ def test_the_voices_screen_says_samples_sent_with_speech_are_on_and_counts_each_
         signed_in(page, "voices")
         page.until("document.getElementById('screen').textContent.includes('Today:')", what="today's counts")
         screen = page.js("document.getElementById('screen').textContent")
-        assert "Samples sent with speech requests are on for the same keys, and kept nowhere" in screen
+        assert "Samples sent with speech requests are on for the shared pool's app keys, and kept nowhere" in screen
         assert "at most 500 a day (UTC)" in screen and "Today: the configured app key 1, shop 1." in screen
 
 

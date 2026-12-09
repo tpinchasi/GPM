@@ -104,7 +104,7 @@ built-in voice's name, or a registered voice's id as OpenAI writes it: `{"id": "
 ### 3. A voice is registered once, with consent — never sent with every request
 
 *(Superseded in part by D319, 2026-12-09, the owner: "it should be kept in the chat itself". Where
-the operator also turns on `pool.voices.inline_samples`, an app may send the sample with each speech
+the operator turns on `pool.voices.inline_samples` — registering on or off — an app may send the sample with each speech
 request instead — held to the same checks, spoken, kept nowhere, and counted per app and UTC day
 against `pool.voices.max_inline_per_day`. Registering stays as below.)*
 

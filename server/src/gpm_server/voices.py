@@ -2,11 +2,12 @@
 with each speech request, kept nowhere (D319).
 
 An app sends a short recording of a person who agreed to it, and says so; the pool keeps it and
-answers with the voice's id, which later speech requests name. Where the operator also turns on
+answers with the voice's id, which later speech requests name. Where the operator turns on
 `pool.voices.inline_samples`, an app that keeps its users' recordings itself may instead send the
 sample with each speech request (`read_inline`): held to the same checks as a registration, spoken,
 and kept nowhere — only how many such requests each app made each UTC day is counted, never what
-they carried. That is off unless turned on apart from registering: each such request clones a voice.
+they carried. That is off unless turned on, by a switch of its own — registering may be off, and
+the pool keep no voice at all: each such request clones a voice.
 
 **Sealed under the key that registered it, by construction.** The sample — with the transcript
 the app gave — is encrypted (AES-256-GCM) under a key derived (HKDF-SHA256) from the app key the
