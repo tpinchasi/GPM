@@ -72,7 +72,8 @@ def test_a_json_request_is_read_into_the_tasks_inputs():
     assert asked.model == "clips" and asked.seconds == 2 and asked.size == "480x832"
     assert asked.inputs == {"prompt": "a red kite", "width": 480, "height": 832, "frames": 48, "fps": 24,
                             "seed": 5, "steps": 20, "guidance": 5.0}
-    assert asked.carries == frozenset()
+    # A guidance over 1 is carried (D326): only a build that draws with guidance takes it.
+    assert asked.carries == frozenset({"guidance"})
 
 
 def test_what_a_request_names_neither_of_is_the_pools_default():
