@@ -227,7 +227,8 @@ def test_the_screen_sends_the_app_key_to_the_router_and_keeps_it_nowhere():
     # The admin key is named once: to refuse it, should it be typed where the app key goes.
     assert screen.count("ADMIN_KEY") == 1 and "tryDraft.key.trim() === ADMIN_KEY) throw" in screen
     assert len(re.findall(r"\bfetch\(", screen)) == 1 and "fetch(where + path" in screen
-    assert "Authorization: `Bearer ${tryDraft.key.trim()}`" in screen
+    # With the key typed, checked when it was read; a video job's looks keep the key that started it.
+    assert "Authorization: `Bearer ${as}`" in screen and "as = typedKey()" in screen
     assert 'credentials: "omit"' in screen
     # Held in the page's memory only.
     assert "localStorage" not in screen and "sessionStorage" not in screen and "document.cookie" not in screen

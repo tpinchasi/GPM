@@ -344,6 +344,55 @@ with PoolClient() as pool:
   `video_question(frames, question, transcript=...)` give the parts.
 - The extra installs PyAV, whose wheels carry FFmpeg built with GPL parts.
 
+### Making a video
+
+A clip takes minutes on a rented card and can take hours on a Mac, so it is a **job**: started,
+followed, then fetched — on OpenAI's video paths. Nothing extra to install.
+
+```python
+from gpm_client import PoolClient, VideoFailed
+
+with PoolClient() as pool:
+    job = pool.create_video("my-video-model", "a red kite over the sea at dusk",
+                            seconds=4, size="832x480", steps=20)          # returns at once, queued
+    try:
+        job = pool.wait_for_video(job, on_progress=lambda j: print(j.status, j.progress))
+    except VideoFailed as failed:
+        print("no clip:", failed.code, failed.message)
+    else:
+        clip = pool.video_content(job)
+        clip.save("kite.mp4")       # or clip.content, the bytes; clip.host, clip.served_model
+        pool.delete_video(job)      # or leave it: the pool keeps it 24 hours from when it finished
+```
+
+- **What you can send:** `seconds` and `size` (left out: the pool's defaults), `steps`,
+  `guidance`, `negative_prompt` and `seed` (left out: the model's own), `input_reference=` — one
+  picture to bring to life — and `reference_images=` — up to three pictures of the people, objects or
+  places to draw into the scene. A picture is a path, bytes, an open binary file or a `data:`
+  address, PNG, JPEG or WebP, and goes inside the request; a model none of whose builds takes it
+  is refused `400 input_not_accepted`.
+- **A start is never sent twice:** a pool that cannot be reached, or answers `503`, is waited for as
+  on every call, but a connection that fails after the request may have reached the pool is
+  `PoolRequestError` 502 `connection_lost`, not sent again — `list_videos()` shows whether the job
+  started.
+- **Waiting politely:** `wait_for_video()` looks again 2 s after the job changed, half as long again
+  each time it has not, up to 30 s (`poll_s=`, `max_poll_s=`), and never sooner than the pool asks
+  with `Retry-After`. `on_progress(job)` is called whenever its state or progress changes.
+  `timeout_s=` stops waiting with `VideoWaitTimedOut` — the job goes on; wait again, or remove it.
+  It bounds each look too: a pool that cannot be reached is not waited for past it.
+- **The clip opens only with the key that started the job**: the pool keeps it sealed to that key,
+  and nobody else — its operator included — can open it. `video_content()` before the job is
+  completed is `PoolRequestError` 409 `video_not_ready`.
+- **Your own jobs only:** `list_videos()` lists this key's; another key's job is `404`, as one that
+  never was. `delete_video()` removes one whatever its state: a running one is stopped.
+- **Limits:** a key has at most a few jobs queued or running and a few clips kept (`429
+  video_limit`; which one in the error's `.body["limit"]`), and the pool's store may be full
+  (`507 store_full`).
+- **`keep_on` does not apply to jobs:** the pool's job runner reads no request option, so a client
+  made with `keep_on=` refuses `create_video()` with `PoolOptionNotHonoured` rather than start a job
+  that might run where you said not to.
+- `AsyncPoolClient` has the same calls; its `on_progress` may be a coroutine function.
+
 ### Speech to text
 
 A recording is not a chat message. It is uploaded to OpenAI's transcription path, and
@@ -577,9 +626,11 @@ wait is silent, which is the wrong default for anything running unattended.
 from gpm_client import (
     PoolError,               # base class: catch this to catch everything
     PoolAuthError,           # 401 — wrong or missing app key
-    PoolRequestError,        # other 4xx, a 504, or a read timeout; carries .status_code, .reason, .detail
+    PoolRequestError,        # other 4xx, a 504, or a read timeout; carries .status_code, .reason, .detail, .body
     PoolUnavailable,         # no capacity within the time you allowed; carries .reason
     PoolStreamInterrupted,   # died after partial output
+    VideoFailed,             # a video job ended without its clip; carries .job, .code, .message
+    VideoWaitTimedOut,       # wait_for_video() ran out of time; the job goes on; carries .video_id, .job
 )
 ```
 

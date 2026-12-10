@@ -151,6 +151,9 @@ const api = {
   // Voices apps registered (S24, D254): listed without a name or a sample, removed by id.
   voices: (includeDeleted) => call("GET", `/pool/voices?include_deleted=${includeDeleted ? "true" : "false"}`),
   removeVoice: (id) => call("DELETE", `/pool/voices/${encodeURIComponent(id)}`),
+  // Video jobs and the clips kept for them (S25, D259): never a prompt, a picture or a clip.
+  videos: () => call("GET", "/pool/videos"),
+  removeVideo: (id) => call("DELETE", `/pool/videos/${encodeURIComponent(id)}`),
   // Renting, set up once an account is in (S14, D172).
   renting: () => call("GET", "/pool/renting"),
   setUpRenting: (body) => call("POST", "/pool/renting/setup", body),
@@ -7457,6 +7460,106 @@ screens.voices = async () => {
   ];
 };
 
+// --- video jobs and the clips kept for them (S25, D259, D325) ---
+//
+// What the operator may know of a job: whose it is, the length and size it asked for, where it ran
+// and how far it got, how often it was tried, why it failed, and what its clip takes in the store
+// and until when — never its prompt, its pictures or its clip, which is sealed to the key that
+// started it, nor an engine's own words on a failure (they may repeat the prompt). The operator may
+// remove any: one running is stopped at its runner's next look.
+
+const VIDEO_STATES = { queued: ["queued", "warn"], in_progress: ["in progress", "warn"], completed: ["completed", "ok"], failed: ["failed", "bad"] };
+
+// Whose a job is, in words: a named app key's app, or the configured app key — jobs are started
+// with app keys alone in this release.
+const videoOwner = (job) => job.app || "the configured app key";
+
+// Bytes in words, nothing as nothing.
+const videoBytes = (bytes) => (!bytes ? "0 MB" : bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB`
+  : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`);
+
+// A span of seconds in words: "40 s", "12 min", "3.5 h".
+function videoSpan(seconds) {
+  if (!(seconds >= 0)) return "—";
+  if (seconds < 90) return `${Math.round(seconds)} s`;
+  if (seconds < 5400) return `${Math.round(seconds / 60)} min`;
+  return `${Number((seconds / 3600).toFixed(1))} h`;
+}
+
+function videoStore(store, settings, jobs) {
+  const used = store.max_bytes ? Math.min(1, store.bytes / store.max_bytes) : 0;
+  const counts = {};
+  for (const job of jobs) counts[job.status] = (counts[job.status] || 0) + 1;
+  const said = Object.keys(VIDEO_STATES).filter((state) => counts[state]).map((state) => `${counts[state]} ${VIDEO_STATES[state][0]}`);
+  return el("div", { class: "panel", "data-video-store": "" },
+    el("p", {}, `The store holds ${videoBytes(store.bytes)} of clips, of ${videoBytes(store.max_bytes)} (${(used * 100).toFixed(1)}%). `
+      + (said.length ? `Jobs: ${said.join(", ")}.` : "No job is kept.")),
+    el("div", { class: `burn${used >= 0.9 ? " bad" : used >= 0.7 ? " warn" : ""}` }, el("div", { style: `width:${(used * 100).toFixed(1)}%` })),
+    el("p", { class: "muted small-text" },
+      `A finished job and its clip are kept ${videoSpan(settings.keep_s)} from when it finished, fetched or not; a job lost with its machine `
+      + `is run again, up to ${settings.max_attempts} times in all, and waits at most ${videoSpan(settings.max_queued_s)} for a machine. `
+      + `Each key has at most ${settings.max_jobs_per_key} jobs queued or running and ${settings.max_clips_per_key} clips kept; a clip is at most `
+      + `${settings.max_clip_mb} MB, and a router runs at most ${settings.max_running} jobs at once. Once the store is full, new jobs are refused: `
+      + "nothing kept is removed to make room. Settings are in the configuration (pool.videos)."));
+}
+
+// Where a job is, in words, by its state: how long it has waited, run, or took.
+function videoWhere(job, now) {
+  if (job.status === "queued") return job.claimed ? `waiting for a worker, ${videoSpan(now - job.created_at)}` : `in the queue, ${videoSpan(now - job.created_at)}`;
+  if (job.status === "in_progress") return `running ${videoSpan(now - (job.started_at || job.created_at))}`;
+  return job.started_at && job.finished_at ? `ran ${videoSpan(job.finished_at - job.started_at)}` : "never ran";
+}
+
+screens.videos = async () => {
+  const listed = await api.videos();
+  const jobs = listed.jobs || [];
+  const settings = listed.settings || {};
+  const now = Date.now() / 1000;
+  const remove = (job) => async (event) => {
+    const active = job.status === "queued" || job.status === "in_progress";
+    const ok = await confirmAction({
+      title: `Remove video job ${job.id}?`,
+      body: active ? `It is ${VIDEO_STATES[job.status][0]}: it is stopped — its machine stops between steps — and never run again. `
+          + `For ${videoOwner(job)} it is gone, as if it never was.`
+        : job.status === "completed" ? `Its clip is deleted now, for ${videoOwner(job)} too: it can no longer be fetched.`
+        : `Its record goes now: ${videoOwner(job)} can no longer read why it failed.`,
+      okLabel: "Remove",
+    });
+    if (ok) run(event.target, () => api.removeVideo(job.id));
+  };
+  return [
+    el("h1", {}, "Videos"),
+    el("p", { class: "muted" },
+      "Video jobs apps started on /v1/videos, and the clips kept for them. A clip is sealed to the key that started its job, so "
+      + "neither it nor what was asked can be read here — only whose job it is, the length and size it asked for, where it ran, "
+      + "how far it got and what it takes in the store."),
+    videoStore(listed.store || { bytes: 0, max_bytes: 0 }, settings, jobs),
+    jobs.length ? el("table", { "data-videos": "" },
+      el("thead", {}, el("tr", {}, ["Job", "App", "Model", "State", "Asked", "Host", "When", "Attempts", "Clip", "Kept until", ""]
+        .map((h) => el("th", {}, h)))),
+      el("tbody", {}, jobs.map((job) => {
+        const [words, kind] = VIDEO_STATES[job.status] || [job.status, "warn"];
+        const error = job.error_code ? `${job.error_code}${job.error_message ? `: ${job.error_message}` : ""}` : null;
+        return el("tr", { "data-video": job.id },
+          el("td", { class: "mono" }, job.id),
+          el("td", {}, videoOwner(job)),
+          el("td", {}, job.model, job.served_model && job.served_model !== job.model ? el("div", { class: "muted small-text mono" }, job.served_model) : null),
+          el("td", {}, pill(words, kind),
+            job.status === "in_progress" ? el("div", { class: "numbers" }, `${job.progress || 0}%`,
+              el("div", { class: "burn" }, el("div", { style: `width:${Math.min(100, job.progress || 0)}%` }))) : null,
+            error ? el("div", { class: "error small-text" }, error) : null),
+          el("td", { class: "numbers" }, `${job.seconds} s · ${job.size}`),
+          el("td", {}, job.host_id ? hostLink(job.host_id) : el("span", { class: "muted" }, "—")),
+          el("td", { class: "muted" }, `asked ${shortWhen(job.created_at)}`, el("div", { class: "small-text" }, videoWhere(job, now))),
+          el("td", { class: "numbers" }, `${job.attempts} of ${settings.max_attempts ?? "—"}`),
+          el("td", { class: "numbers" }, job.clip_bytes ? videoBytes(job.clip_bytes) : "—"),
+          el("td", { class: "muted" }, job.expires_at ? shortWhen(job.expires_at) : "—"),
+          el("td", {}, el("button", { class: "small danger", onclick: remove(job) }, "Remove")));
+      })))
+      : el("p", { class: "muted" }, "No video job is kept on this pool."),
+  ];
+};
+
 // --- try a model (D241) ---
 //
 // An app's request, sent from this page straight to the router with an app key typed here: what
@@ -7471,6 +7574,7 @@ const tryDraft = { key: "", node: null, drawnFor: null, model: null, kind: null,
 const TRY_KINDS = {
   chat: { label: "Chat", path: "/v1/chat/completions" },
   image: { label: "Make a picture", path: "/v1/images/generations" },
+  video: { label: "Make a video", path: "/v1/videos" },
   transcribe: { label: "Transcribe a recording", path: "/v1/audio/transcriptions" },
   speech: { label: "Speak text", path: "/v1/audio/speech" },
   predict: { label: "Predict (a trained model's own inputs)", path: "/v1/predict" },
@@ -7506,6 +7610,18 @@ function tryBlobUrl(base64, type) {
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   tryDraft.urls.push(url);
   return url;
+}
+
+// A wait between two looks at a video job, cut short — as an `AbortError` — when its watching is
+// stopped.
+function tryPause(ms, signal) {
+  return new Promise((done, failed) => {
+    const stopped = () => failed(new DOMException("Stopped", "AbortError"));
+    if (signal.aborted) { stopped(); return; }
+    const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); done(); }, ms);
+    const onAbort = () => { clearTimeout(timer); stopped(); };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 // Every picture and sound a JSON answer carries, wherever it carries it: base64 that starts as a
@@ -7559,7 +7675,7 @@ function tryRefusal(status, payload) {
 // What a file answered is saved as: the name the request chose (speech in its format), or one
 // from its type.
 const TRY_SUFFIXES = { "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "audio/flac": "flac", "audio/pcm": "pcm",
-  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4" };
+  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm" };
 function tryFileName(type, chosen) {
   return chosen || `answer.${TRY_SUFFIXES[type] || (type.split("/")[1] || "bin").replace(/[^a-z0-9]/g, "")}`;
 }
@@ -7635,11 +7751,12 @@ function tryForm(status) {
     if (tryDraft.key.trim() === ADMIN_KEY) throw new Error("That is the admin key. Type an app key: the router takes no other, and the admin key is never sent to it.");
     return tryDraft.key.trim();
   };
-  const toRouter = (path, { method = "POST", json, form, signal } = {}) => {
-    typedKey();
+  // `as`: the key typed when a video job was started, so that every look at it is made with the
+  // key it is sealed to, whatever is typed meanwhile — a key checked here when it was typed.
+  const toRouter = (path, { method = "POST", json, form, signal, as = typedKey() } = {}) => {
     return fetch(where + path, {
       method,
-      headers: { Authorization: `Bearer ${tryDraft.key.trim()}`, ...(json ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: `Bearer ${as}`, ...(json ? { "Content-Type": "application/json" } : {}) },
       body: json ? JSON.stringify(json) : form,
       signal,
       credentials: "omit",
@@ -7705,6 +7822,27 @@ function tryForm(status) {
         text("speed", "Speed", { type: "number", min: "0.25", max: "4", step: "0.05", value: "1" }))];
   };
 
+  // A clip's inputs (S25): what to show, its length and size — the pool's own defaults filled in —
+  // its steps (the build's own where left empty) and a picture to start from, which only a build
+  // that takes one is given (D282: `input_not_accepted` where none does).
+  const videoInputs = () => {
+    const pool = status.videos || {};
+    return [text("prompt", "What to show", { rows: 4 }),
+      el("div", { class: "form-grid" },
+        text("seconds", "Seconds", { type: "number", min: "1", max: pool.max_seconds, step: "1", value: pool.default_seconds }),
+        text("size", "Size", { value: pool.default_size, placeholder: "WIDTHxHEIGHT", spellcheck: "false" }),
+        text("steps", "Steps (optional)", { type: "number", min: "1", max: "100", step: "1", placeholder: "the build's own" }),
+        text("picture", "A picture to start from (optional)", { type: "file", accept: "image/png,image/jpeg,image/webp" })),
+      el("p", { class: "muted small-text" },
+        "A clip takes minutes on a rented card and can take hours on a Mac: it is started as a job, followed here, and played once made. "
+        + "A picture to start from is resized to the clip's size, so ask a size of its shape."),
+      // What a job started here is, said before it is started: the typed key's own, as any app's.
+      el("p", { class: "muted small-text", "data-video-terms": "" },
+        "A job started here is the typed key's, as one its app started: it counts against that key's limits on jobs at once and clips kept, "
+        + `and it and its clip are kept ${pool.keep_s ? videoSpan(pool.keep_s) : "a while"} from when it finished. Stop only stops watching it — `
+        + "the job goes on; remove it on the Videos screen.")];
+  };
+
   const drawInputs = () => {
     for (const name of Object.keys(fields)) delete fields[name];
     const kind = tryDraft.kind;
@@ -7713,6 +7851,7 @@ function tryForm(status) {
       : kind === "image" ? [text("prompt", "What to draw", { rows: 4 }),
           el("div", { class: "form-grid" }, text("size", "Size", { value: "1024x1024" }),
             text("pictures", "Pictures to draw from (optional)", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true }))]
+      : kind === "video" ? videoInputs()
       : kind === "transcribe" ? el("div", { class: "form-grid" },
           text("file", "A recording", { type: "file", accept: "audio/*,video/*" }),
           text("language", "Its language (optional)", { placeholder: "en" }))
@@ -7761,6 +7900,19 @@ function tryForm(status) {
         for (const file of chosen) images.push({ image_url: await asDataUrl(file) });
         return { json: { ...json, images }, path: "/v1/images/edits" };
       }
+      case "video": {
+        const json = { model, prompt: value("prompt") };
+        for (const [name, words] of [["seconds", "Seconds"], ["steps", "Steps"]]) {
+          if (!value(name)) continue;
+          const number = Number(value(name));
+          if (!Number.isInteger(number) || number < 1) throw new Error(`${words} is a whole number, 1 or more.`);
+          json[name] = number;
+        }
+        if (value("size")) json.size = value("size");
+        const picture = fields.picture?.files?.[0];
+        if (picture) json.input_reference = await asDataUrl(picture);
+        return { json, job: true };
+      }
       case "speech": {
         const format = value("format") || "mp3";
         const json = { model, input: value("prompt"), response_format: format };
@@ -7791,12 +7943,63 @@ function tryForm(status) {
     }
   };
 
+  // A clip is a job (S25): the router answers its start at once, `202`; the job is then looked at
+  // until it ends — its state and progress drawn as they go — and its clip fetched and played once
+  // made. Each look is the app's request, with the key that started the job: the only key its clip
+  // opens with (D258). Looked at 2 s after a change, half as long again after each look that finds
+  // none, up to 15 s. What to draw once it has ended is returned.
+  const followJob = async (job, as, signal, waited) => {
+    const line = el("p", { class: "numbers" });
+    const bar = el("div", {});
+    const draw = () => {
+      const words = job.status === "queued" ? "queued: waiting for a machine"
+        : job.status === "in_progress" ? `in progress: ${job.progress || 0}%` : job.status;
+      refill(line, `${job.id} · ${words} · ${waited().toFixed(0)} s`);
+      bar.style.width = `${Math.min(100, Math.max(0, job.progress || 0))}%`;
+    };
+    draw();
+    refill(answer, el("h2", {}, "Making the clip"), line, el("div", { class: "burn" }, bar),
+      el("p", { class: "muted small-text" }, "The job runs on the pool's machines; this page looks at it now and then with the key that "
+        + "started it. Stop watching leaves it running."));
+    const ticking = setInterval(draw, 1000);
+    try {
+      let wait = 2000;
+      let seen = `${job.status}/${job.progress}`;
+      while (job.status === "queued" || job.status === "in_progress") {
+        await tryPause(wait, signal);
+        const looked = await toRouter(`/v1/videos/${encodeURIComponent(job.id)}`, { method: "GET", signal, as });
+        const payload = await looked.json().catch(() => null);
+        if (!looked.ok || typeof payload?.status !== "string") {
+          return [el("h2", {}, "Refused"), el("p", { class: "error" }, tryRefusal(looked.status, payload))];
+        }
+        const now = `${payload.status}/${payload.progress}`;
+        wait = now === seen ? Math.min(wait * 1.5, 15000) : 2000;
+        seen = now;
+        job = payload;
+        draw();
+      }
+    } finally {
+      clearInterval(ticking);
+    }
+    if (job.status !== "completed") {
+      const error = job.error || {};
+      return [el("h2", {}, "Failed"), el("p", { class: "error" }, `${error.code || job.status}${error.message ? `: ${error.message}` : ""}`),
+        el("p", { class: "numbers" }, `${job.id} · ${waited().toFixed(0)} s`)];
+    }
+    const made = `${job.id} · ${job.seconds} s at ${job.size} · made in ${waited().toFixed(0)} s`;
+    const clip = await toRouter(`/v1/videos/${encodeURIComponent(job.id)}/content`, { method: "GET", signal, as });
+    const type = (clip.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const [heading, ...shown] = await tryShow(clip, waited(), `video.${TRY_SUFFIXES[type] || "mp4"}`);
+    return [heading, el("p", { class: "numbers" }, made), ...shown];
+  };
+
   send.onclick = async () => {
     for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);  // the answer before this one
     let asked;
+    let as;
     send.disabled = true;  // before anything is awaited: a chosen picture is read first
     try {
-      typedKey();
+      as = typedKey();
       asked = await request();
     } catch (error) {
       refill(answer, el("p", { class: "error" }, error.message));
@@ -7813,11 +8016,24 @@ function tryForm(status) {
     const waited = () => (performance.now() - started) / 1000;
     const ticking = setInterval(() => refill(answer, el("p", { class: "muted" }, `Asked ${tryDraft.model} on ${path} — ${waited().toFixed(0)} s…`)), 1000);
     refill(answer, el("p", { class: "muted" }, `Asking ${tryDraft.model} on ${path}…`));
+    // A video job being followed: it goes on whatever happens to this page's watching of it, and is
+    // removed on the Videos screen — this page asks the router nothing but GET and POST (D241).
+    let following = null;
+    const goesOn = () => (following ? [" Job ", el("span", { class: "mono" }, following), " goes on: remove it on ",
+      el("a", { href: "#videos" }, "the Videos screen"), ", or let it end by itself."] : []);
     try {
       // To the router, with the app key alone: the admin key is never sent there.
-      const response = await toRouter(path, { json: asked.json, form: asked.form, signal: leaving.signal });
+      const response = await toRouter(path, { json: asked.json, form: asked.form, signal: leaving.signal, as });
       const took = waited();
       clearInterval(ticking);
+      if (asked.job && response.status === 202) {
+        const job = await response.json();
+        following = job.id;
+        stop.textContent = "Stop watching";
+        refill(answer, ...await followJob(job, as, leaving.signal, waited));
+        following = null;
+        return;
+      }
       try {
         refill(answer, ...await tryShow(response, took, asked.download));
       } catch (error) {
@@ -7827,13 +8043,15 @@ function tryForm(status) {
       }
     } catch (error) {
       clearInterval(ticking);
-      refill(answer, el("p", { class: "error" }, error.name === "AbortError" ? `Stopped after ${waited().toFixed(0)} s.`
-        : `The browser could not get an answer from the router at ${where} (${error.message}). Is it running there, and is this page's address among console.try_models.console_origins?`));
+      refill(answer, el("p", { class: "error" }, error.name === "AbortError"
+        ? [following ? `Stopped watching after ${waited().toFixed(0)} s.` : `Stopped after ${waited().toFixed(0)} s.`, ...goesOn()]
+        : [`The browser could not get an answer from the router at ${where} (${error.message}). Is it running there, and is this page's address among console.try_models.console_origins?`, ...goesOn()]));
     } finally {
       clearInterval(ticking);
       tryDraft.asking = null;
       send.disabled = false;
       stop.hidden = true;
+      stop.textContent = "Stop";
     }
   };
 
@@ -7868,7 +8086,7 @@ screens.try = (status) => {
   // Drawn once and kept: the screen is drawn again whenever the console refreshes or the operator
   // comes back to it, and a typed prompt, a chosen file and an answer being listened to must stay
   // as they are. Made again — the answer before it let go — only when what it offers changes.
-  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog, status.voices]);
+  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog, status.voices, status.videos]);
   if (!tryDraft.node || tryDraft.drawnFor !== drawnFor) {
     if (tryDraft.asking) return [...about, tryDraft.node];  // never under a request in flight
     for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);
@@ -8022,7 +8240,8 @@ function handleFrame(chunk) {
     state.status = payload;
     checkRelease(payload);
     document.getElementById("pool-name").textContent = payload.pool;
-    if (["overview", "hosts"].includes(state.screen)) render();
+    // The Videos screen too: a job's state and progress move while it is watched.
+    if (["overview", "hosts", "videos"].includes(state.screen)) render();
     // A form being typed into is not drawn again under the operator: the field would lose its focus.
     else if (state.screen === "models" && !typingOnScreen()) render();
     else if (state.screen === "providers" && !operatorIsBusy()) render();

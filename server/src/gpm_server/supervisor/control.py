@@ -1057,6 +1057,14 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "voices": {"enabled": supervisor.config.pool.voices.enabled,
                            "shared": supervisor.config.pool.voices.shared,
                            "workloads": list(supervisor.config.pool.voices.workloads)},
+                # What a video job not naming its length or size is asked at, the most it may ask
+                # (D256), and how long a finished one is kept: what "Try a model" fills in and says
+                # for a clip (D325).
+                "videos": {"default_seconds": supervisor.config.pool.videos.default_seconds,
+                           "default_size": supervisor.config.pool.videos.default_size,
+                           "max_seconds": supervisor.config.pool.videos.max_seconds,
+                           "max_side": supervisor.config.pool.videos.max_side,
+                           "keep_s": supervisor.config.pool.videos.keep_s},
                 "catalog": {
                     name: [
                         {
@@ -3147,9 +3155,17 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
 
         jobs = VideoJobs(supervisor.db)
         rows, stored = await asyncio.to_thread(lambda: (jobs.all(), jobs.stored_bytes()))
+        settings = supervisor.config.pool.videos
         return JSONResponse({"jobs": [{**row, "claimed": bool(row["claimed"])} for row in rows],
-                             "store": {"bytes": stored,
-                                       "max_bytes": int(supervisor.config.pool.videos.store_max_mb * 1_000_000)}})
+                             "store": {"bytes": stored, "max_bytes": int(settings.store_max_mb * 1_000_000)},
+                             # The limits a job is held to, for the console to say beside the jobs
+                             # (D325): how long a clip is kept, how often a job is
+                             # tried, what one key may hold, what one router runs at once.
+                             "settings": {"keep_s": settings.keep_s, "max_attempts": settings.max_attempts,
+                                          "max_jobs_per_key": settings.max_jobs_per_key,
+                                          "max_clips_per_key": settings.max_clips_per_key,
+                                          "max_running": settings.max_running, "max_queued_s": settings.max_queued_s,
+                                          "max_clip_mb": settings.max_clip_mb}})
 
     @app.delete("/pool/videos/{job_id}")
     async def remove_video_job(job_id: str) -> JSONResponse:
