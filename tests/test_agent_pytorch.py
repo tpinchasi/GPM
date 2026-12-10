@@ -1936,6 +1936,13 @@ async def test_a_clips_build_whose_model_takes_a_picture_is_planned_to_take_one_
     assert "inputs" not in (await described([{"id": TAG, "loaded": True}]))[0], \
         "a server before gpm-agent 0.47.0 says nothing, and nothing is said"
     assert "inputs" not in (await described([{"id": TAG, "loaded": True, "inputs": "image"}]))[0]
+    # That it draws without guidance, as the same server says beside its inputs (D-UNGUIDED).
+    distilled = (await described([{"id": TAG, "loaded": True, "inputs": [], "unguided": True}]))[0]
+    assert distilled["inputs"] == [] and distilled["unguided"] is True
+    assert "unguided" not in (await described([{"id": TAG, "loaded": True, "inputs": ["image"]}]))[0]
+    assert "unguided" not in (await described([{"id": TAG, "loaded": True, "unguided": True}]))[0], \
+        "said only beside what it takes, of the same plan"
+    assert "unguided" not in (await described([{"id": TAG, "loaded": True, "inputs": [], "unguided": "yes"}]))[0]
 
 
 def test_a_clips_build_that_draws_from_reference_pictures_is_planned_in_turns_to_take_them(tmp_path, monkeypatch):

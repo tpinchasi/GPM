@@ -485,6 +485,16 @@ class Variant(BaseModel):
     #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
     #: pool's `videos.fps`, as before.
     fps: Optional[int] = Field(default=None, ge=1, le=120)
+    #: A `pytorch` text-to-image or text-to-video build: the steps a picture or clip it draws is
+    #: asked at where the request or job names none (D-STEPS-DEFAULT) — a distilled build's own, say,
+    #: where its pipeline's default is a guided one's. Per build, not per model: a model's builds may
+    #: differ. A request's own `steps` wins. Unset: the pipeline's own default, as before.
+    steps: Optional[int] = Field(default=None, ge=1, le=100)
+    #: A `pytorch` text-to-image or text-to-video build that draws without guidance (D-UNGUIDED): the
+    #: operator's word, beside the one its agent gives where its engine knows. A request carrying
+    #: guidance — a `guidance` over 1, or a `negative_prompt` — is never sent to it. Only `true`;
+    #: unset: what its agent says, else that it takes guidance.
+    unguided: Optional[bool] = None
     #: Whether a chat request to this build thinks before it answers, when the app does not say
     #: (D187). Unset: the engine's own default, as before. `off` is accepted by Ollama whatever the
     #: build; a hosted model that takes no `reasoning_effort` refuses it, and `on` is refused by a
@@ -509,6 +519,26 @@ class Variant(BaseModel):
             raise ValueError("fps is a whole number of frames a second, written as a number")
         return value
 
+    @field_validator("steps", mode="before")
+    @classmethod
+    def _a_whole_number_of_steps(cls, value: Any) -> Any:
+        # As `fps` (D-STEPS-DEFAULT): `true`, `10.5` or a quoted `"10"` is a mistake, not the steps a
+        # picture is drawn at.
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError("steps is a whole number of steps, written as a number")
+        return value
+
+    @field_validator("unguided", mode="before")
+    @classmethod
+    def _unguided_only_as_true(cls, value: Any) -> Any:
+        # Said only as JSON's `true` (D-UNGUIDED): `false` would not make a build its engine refuses
+        # guidance on take it — an engine's word only narrows the catalog's (D143) — and a quoted
+        # `"true"` is a mistake.
+        if value is not None and value is not True:
+            raise ValueError("unguided is said only as true, of a build that draws without guidance; leave it "
+                             "out otherwise")
+        return value
+
     @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
         if self.thinking is not None and "chat" not in self.kinds():
@@ -526,7 +556,7 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "quantized", "memory_in_turns_gb", "fps")
+                                 "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -546,7 +576,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps")
+        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
                  if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
@@ -610,6 +640,12 @@ class Variant(BaseModel):
         if self.fps is not None and self.task != TEXT_TO_VIDEO:
             raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D296), and a {self.task} "
                              "build makes no clip")
+        if self.steps is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
+            raise ValueError(f"{self.tag!r}: `steps` is the steps a picture or clip is drawn at where a request names "
+                             f"none (D-STEPS-DEFAULT), and a {self.task} build draws neither")
+        if self.unguided is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
+            raise ValueError(f"{self.tag!r}: `unguided` says a picture's or clip's build draws without guidance "
+                             f"(D-UNGUIDED), and a {self.task} build draws neither")
         repositories = self.repositories()
         if not repositories:
             raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
@@ -3632,11 +3668,12 @@ class PoolConfig(BaseModel):
         except EngineNotFound:
             return _CHAT_AND_EMBEDDINGS
 
-    def build_traits(self) -> dict[str, tuple[frozenset[str], Optional[frozenset[str]]]]:
-        """Every catalogued build's tag, with what it serves and what it accepts — what the
-        router reads requests against, from its own configuration (D143)."""
+    def build_traits(self) -> dict[str, tuple[frozenset[str], Optional[frozenset[str]], bool]]:
+        """Every catalogued build's tag, with what it serves, what it accepts, and whether its entry
+        says it draws without guidance — what the router reads requests against, from its own
+        configuration (D143, D-UNGUIDED)."""
         return {
-            variant.tag: (variant.kinds(), variant.accepts())
+            variant.tag: (variant.kinds(), variant.accepts(), variant.unguided is True)
             for entry in self.catalog.values()
             for variant in entry.variants
         }
@@ -4185,7 +4222,7 @@ class PoolConfig(BaseModel):
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
                         variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb,
-                        variant.fps)
+                        variant.fps, variant.steps, variant.unguided)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "

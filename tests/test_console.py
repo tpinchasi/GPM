@@ -312,6 +312,9 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         # And a clip's build that draws from reference pictures says so too (D284).
         supervisor.hosts["local-1"].observed = {f"{MODEL}-mlx": frozenset({"reference_images"})}
         references = http.get("/pool/status").json()["hosts"][0]["served"][MODEL]["inputs"]
+        # And one its agent says draws without guidance (D-UNGUIDED): a word beside what it takes.
+        supervisor.hosts["local-1"].observed = {f"{MODEL}-mlx": frozenset({"image", "unguided"})}
+        distilled = http.get("/pool/status").json()["hosts"][0]["served"][MODEL]
 
     served = host["served"][MODEL]
     assert served == {
@@ -321,6 +324,7 @@ def test_the_models_screen_is_told_which_build_is_served_and_whether_that_tag_is
         "served_while_loading": False,  # loaded already (D283)
     }
     assert said == ["image"] and references == ["reference_images"]
+    assert (distilled["inputs"], distilled["unguided"]) == (["image"], True)
     assert host["residency"] == "pinned"
     assert MODEL not in host["resident"]  # what the old screen was checking, and would still call missing
 

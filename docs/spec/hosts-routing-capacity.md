@@ -718,6 +718,19 @@ carries, on one build — where no machine the pool could rent would take them, 
 input_not_accepted` when it is asked for rather than queued; a job no machine takes for now waits in
 the queue as any job does, and is dispatched only to a build that takes what it carries.
 
+**Guidance is carried as a picture is** (D-UNGUIDED). A build distilled to draw without guidance
+(D297) takes neither a `guidance` over 1 nor a `negative_prompt`. A video job naming either carries
+guidance, and so does a picture request (`/v1/images/generations`, `/v1/images/edits`) naming a
+`negative_prompt` — the picture paths send a build no `guidance` (D228). A build refuses guidance
+where its catalog entry says `unguided: true` (below), or where its engine says so: the `pytorch`
+engine's agent says it of a text-to-video build whose plan draws without guidance (`unguided: true`
+beside the build's `inputs`). A build of which neither says it is read as taking guidance — so is one
+whose agent reports `inputs` and nothing of guidance, an agent older than the release that says it,
+whose engine then refuses a guided job as before. A request or job carrying guidance goes to a build
+that takes it — on a host holding a distilled and a guided build of one model, to the guided one — and
+where no build would, it is refused `400 input_not_accepted` as a picture is, its detail naming the
+guidance. `/v1/predict` reads no inputs, so guidance there is the build's own server's to refuse.
+
 ```yaml
 catalog:
   my-speech-model:
@@ -902,6 +915,33 @@ catalog:
     dtype: bfloat16
     fps: 24                           # a 24 fps model, in a pool whose videos.fps is another's
     weights: { hub: owner/video-model, revision: <the commit, 40 hex digits> }
+  ```
+- **`steps`** is optional (D-STEPS-DEFAULT): the steps a picture or clip the build draws is asked at
+  where the request or job names none — a distilled build's few, where its pipeline's own default is a
+  guided one's — a whole number from 1 to 100 written as one (`true`, `10.5` or `"10"` is refused).
+  Only on a `pytorch` build of `text-to-image` or `text-to-video`; elsewhere it is refused, and two
+  entries naming one build must state the same. It is the build's, not the model's: it is added when
+  the build is chosen — to a video job's inputs as it is sent, to a picture request (`/v1/images/…`)
+  as it is translated — so builds of one model may state different steps, each drawing at its own. A
+  request's or job's own `steps` always win; `/v1/predict` is passed as sent. It is not sent to the
+  agent; a build that states none draws at its pipeline's default.
+- **`unguided`** is optional (D-UNGUIDED): `true` says the build is distilled to draw without
+  guidance, so the pool sends it no request or job carrying guidance (above) — it steers one to a build
+  of the model that takes it, or refuses it `400 input_not_accepted`. Said only as `true` (leave it
+  out otherwise: an engine's word only narrows the catalog's), only on a `pytorch` build of
+  `text-to-image` or `text-to-video`, and two entries naming one build must say the same. The agent
+  says the same of a text-to-video build from its plan, so the entry is needed for a picture's build,
+  or to have the pool know it before the build's host reports. It changes nothing the build draws: it
+  is not sent to the agent, and the pool adds no `guidance` to a request.
+
+  ```yaml
+  - tag: clips-distilled
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    steps: 10                         # drawn at 10 steps where a job names none
+    unguided: true                    # a job asking for guidance goes to another build, or is refused
+    weights: { hub: owner/video-model-distilled, revision: <the commit, 40 hex digits> }
   ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In

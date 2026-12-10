@@ -235,6 +235,13 @@ def _inputs_served(said: Optional[dict[str, Any]]) -> dict[str, list[str]]:
     return found
 
 
+def _unguided_served(said: Optional[dict[str, Any]]) -> set[str]:
+    """The builds the running server says draw without guidance (`unguided: true` beside its
+    `inputs`, D297, D-UNGUIDED) — from the plan it applied, as `inputs` are."""
+    return {row["id"] for row in (said or {}).get("data") or []
+            if row.get("unguided") is True and isinstance(row.get("inputs"), list)}
+
+
 def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     """One build's declarations, checked as data — a task and precision from closed lists, a
     repository id, a commit, patterns that only narrow the task's files, a number — never a path,
@@ -789,7 +796,7 @@ class PytorchFacts:
         elif record is not None and not alive and not record.get("stopped"):
             failed = {tag: self._why_stopped(record) for tag in record.get("tags", [])}
         on_disk = self._on_disk()  # the machine's check of each build first: its refusals are said below
-        takes = _inputs_served(said)
+        takes, unguided = _inputs_served(said), _unguided_served(said)
         for row in on_disk:
             if row["tag"] in takes:
                 # What the build takes besides text, as the running server says from the plan it
@@ -797,6 +804,9 @@ class PytorchFacts:
                 # while its file changed (D281) still serves its older plan, and one before
                 # gpm-agent 0.47.0 says nothing, so nothing is said.
                 row["inputs"] = takes[row["tag"]]
+                if row["tag"] in unguided:
+                    # And that it draws without guidance, as the same server says (D-UNGUIDED).
+                    row["unguided"] = True
         failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
         described: dict[str, Any] = {
             "name": self.name, "answers": alive and await self._answers(client), "version": version,

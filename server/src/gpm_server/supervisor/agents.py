@@ -17,7 +17,7 @@ import httpx
 #: configured host's agent and a rented host's offer, D303). Anything else in a host's list (a
 #: precision a card supports, say) is the operator's statement, and the agent has no opinion on it.
 from ..config import PLATFORM_CAPABILITIES, AgentConfig
-from ..engines import INPUTS
+from ..engines import INPUTS, UNGUIDED
 from .upgrades import SWITCH_MARGIN_S, SWITCH_TIMEOUT_CAP_S, switch_bound, well_formed
 
 PROTOCOL = "1"
@@ -576,14 +576,17 @@ def residency_unheard(models: Optional[dict[str, Any]], residency_of: dict[str, 
 def inputs_said(models: Optional[dict[str, Any]], tags: Iterable[str]) -> dict[str, frozenset[str]]:
     """What each of `tags` takes besides text, where the agent says from the build's own files
     (D143, D282) — only the inputs the pool knows; a build it says nothing of is left out, which
-    is not "nothing"."""
+    is not "nothing". Where it also says the build draws without guidance (`unguided: true`,
+    D-UNGUIDED), `UNGUIDED` is among them — read only beside its `inputs`, which its server says of
+    the same plan; a build it says nothing of guidance of takes it, as under an older agent."""
     wanted, found = set(tags), {}
     for model in (models or {}).get("models") or []:
         if not isinstance(model, dict):
             continue
         said = model.get("inputs")
         if model.get("tag") in wanted and isinstance(said, list) and all(isinstance(i, str) for i in said):
-            found[model["tag"]] = frozenset(said) & INPUTS
+            found[model["tag"]] = (frozenset(said) & INPUTS) | (
+                {UNGUIDED} if model.get("unguided") is True else frozenset())
     return found
 
 

@@ -616,11 +616,14 @@ def _reference_pictures(value: Any) -> list[str]:
     return pictures
 
 
-def images_to_predict_request(body: bytes, *, lenient: bool = False, edit: bool = False) -> tuple[bytes, list[str]]:
+def images_to_predict_request(body: bytes, *, lenient: bool = False, edit: bool = False,
+                              steps: Optional[int] = None) -> tuple[bytes, list[str]]:
     """`{"model", "prompt", "size", ...}` as a text-to-image build's `{"model", "inputs"}` — with
     `edit`, the pictures sent in as its `images` (D242). A request asking for a stream is refused
     even when the app allows drops: a picture drawn here comes whole, and a client reading events
-    would wait for ever. So are an edit sent as a form, and one whose pictures are not inside it."""
+    would wait for ever. So are an edit sent as a form, and one whose pictures are not inside it.
+    `steps` is what the build's catalog entry draws at, asked where the request carries none of its
+    own (D-STEPS-DEFAULT)."""
     try:
         asked = json.loads(body)
     except ValueError:
@@ -666,6 +669,8 @@ def images_to_predict_request(body: bytes, *, lenient: bool = False, edit: bool 
         else:
             missing.add(key)
     dropped = missing.done()
+    if steps is not None and "steps" not in inputs:
+        inputs["steps"] = steps
     return _dumps({"model": asked.get("model"), "inputs": inputs}), dropped
 
 
@@ -1144,11 +1149,15 @@ class Translation:
         self.default_max_tokens = default_max_tokens
         self.dropped: list[str] = []
         self.include_usage = False
+        #: A picture's: the steps its build's catalog entry draws at, set by the router for the build
+        #: chosen (D-STEPS-DEFAULT) — asked where the request names none.
+        self.default_steps: Optional[int] = None
 
     def request(self, body: bytes) -> bytes:
         if self.source_path in PICTURE_PATHS:
             out, self.dropped = images_to_predict_request(body, lenient=self.lenient,
-                                                          edit=self.source_path == EDIT_PATH)
+                                                          edit=self.source_path == EDIT_PATH,
+                                                          steps=self.default_steps)
             return out
         if self.source_path == CHAT_PATH:
             asked = json.loads(body)

@@ -4872,11 +4872,12 @@ screens.models = (status) => {
   };
   const schema = (value) => value === true ? "enforces" : value === false ? "ignores" : "unknown";
   // What the host's engine or agent says the build takes besides text (D143) — for a clip's build,
-  // whether it takes a picture to start from (D282) and reference pictures to draw from (D284);
-  // unknown where it says nothing.
+  // whether it takes a picture to start from (D282) and reference pictures to draw from (D284), and
+  // whether it draws without guidance (D-UNGUIDED); unknown where it says nothing.
   const inputWords = { reference_images: "reference pictures" };
-  const takes = (inputs) => !Array.isArray(inputs) ? "unknown"
-    : inputs.length ? inputs.map((name) => inputWords[name] || name).join(", ") : "nothing";
+  const takes = (served) => !Array.isArray(served.inputs) ? "unknown"
+    : (served.inputs.length ? served.inputs.map((name) => inputWords[name] || name).join(", ") : "nothing")
+      + (served.unguided ? " · draws without guidance" : "");
   // "mlx variant" for gemma4:e4b served as gemma4:e4b-mlx; nothing when the tag is the name.
   const variant = (model, tag) => {
     if (!tag || tag === model) return "";
@@ -4898,7 +4899,7 @@ screens.models = (status) => {
         el("td", { class: "mono" }, row.served ? row.served.tag : el("span", { class: "muted" }, "no usable variant")),
         el("td", { class: "muted" }, row.served ? row.served.runtime_class : "—"),
         el("td", { class: "muted" }, row.served ? schema(row.served.enforces_schema) : "—"),
-        el("td", { class: "muted" }, row.served ? takes(row.served.inputs) : "—"),
+        el("td", { class: "muted" }, row.served ? takes(row.served) : "—"),
         el("td", {}, row.served ? residentPill(row) : pill("not served", "bad")))))),
     el("p", { class: "muted" }, "The models each of your own machines holds are chosen on ",
       el("a", { href: "#hosts" }, "Hosts"), ", under Models on that machine — from this catalog, the model hub or Ollama's library. What each rented machine holds is chosen under ",

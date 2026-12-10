@@ -74,6 +74,7 @@ from ..directory import (
 from ..engines import (
     DECLARED_INPUTS,
     KINDS,
+    UNGUIDED,
     EngineNotFound,
     available_engines,
     get_engine,
@@ -781,6 +782,15 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         """Per logical model, the variant the pool resolved for this host — and whether *that
         tag* is loaded, on disk, and pinned and served while its agent loads it (D283). The logical
         name itself is never what the engine holds."""
+        def said(tag: str) -> dict[str, Any]:
+            # What it takes besides text, as this host's engine or agent says (D143, D282) — None
+            # where it says nothing; and that it draws without guidance, where its agent says so
+            # (D-UNGUIDED): a word beside what it takes, never one of its inputs.
+            seen = observed.get(tag) if observed else None
+            if seen is None:
+                return {"inputs": None}
+            return {"inputs": sorted(seen - {UNGUIDED}), **({"unguided": True} if UNGUIDED in seen else {})}
+
         return {
             name: {
                 "tag": group[0].tag,
@@ -788,9 +798,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "enforces_schema": group[0].enforces_schema,
                 "resident": group[0].tag in resident,
                 "available": group[0].tag in available,
-                # What it takes besides text, as this host's engine or agent says (D143, D282) —
-                # None where it says nothing.
-                "inputs": sorted(observed[group[0].tag]) if observed and group[0].tag in observed else None,
+                **said(group[0].tag),
                 "served_while_loading": group[0].tag in loading,
             }
             for name, group in variants.items()

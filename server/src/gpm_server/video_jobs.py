@@ -23,7 +23,7 @@ import secrets
 import time
 from typing import Any, Callable, Optional
 
-from .engines import multipart, openai_api
+from .engines import GUIDANCE, multipart, openai_api
 
 #: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
 PATH = "/v1/videos"
@@ -94,18 +94,24 @@ class VideoRequest:
     @property
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
-        from (D284), or nothing."""
+        from (D284), guidance (D-UNGUIDED), or nothing."""
         return carried(self.inputs)
 
 
 def carried(inputs: dict[str, Any]) -> frozenset[str]:
     """What a job's inputs, as its engine is sent them, carry besides text (D143): `image`, a picture
-    to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284)."""
+    to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284);
+    `guidance`, a `guidance` over 1 or a negative prompt — what a build distilled to draw without
+    guidance refuses (D297), so the job goes to a build that takes it (D-UNGUIDED)."""
     found = set()
     if inputs.get("image") is not None:
         found.add("image")
     if inputs.get("images"):
         found.add("reference_images")
+    guidance = inputs.get("guidance")
+    if inputs.get("negative_prompt") is not None or (
+            isinstance(guidance, (int, float)) and not isinstance(guidance, bool) and guidance > 1):
+        found.add(GUIDANCE)
     return frozenset(found)
 
 
