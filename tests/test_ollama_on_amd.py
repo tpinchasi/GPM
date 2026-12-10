@@ -4,7 +4,8 @@ Ollama runs on either maker's cards, from one release built twice: `ollama/ollam
 NVIDIA's, `ollama/ollama:<version>-rocm` for AMD's. A machine of AMD's is searched for only where
 the operator's list leaves `rocm` alone; it starts from the same version NVIDIA's machines start
 from; its driver is held to AMD's own floor, never NVIDIA's numbers; it is one server, never one
-per card; and it is published as `rocm-ollama`. Every other engine is still refused on AMD's cards.
+per card; and it is published as `rocm-ollama`. vLLM runs there too, from its own repository's image
+(tests/test_vllm_on_amd.py, D-AMD-VLLM); every other engine is still refused on AMD's cards.
 
 The fake provider and fake engines only; nothing here spends money or needs a card.
 """
@@ -19,6 +20,8 @@ from gpm_server.config import (
     PoolConfig,
     engine_accelerators,
     engine_platform_image,
+    platform_image_apart,
+    platform_image_repository,
     platform_image_suffix,
 )
 from gpm_server.db import Database
@@ -62,15 +65,20 @@ def test_ollama_names_its_rocm_image_as_the_same_release_with_rocm_added():
     assert engine_platform_image(ollama, "ollama/ollama:0.40.15", "cuda") == "ollama/ollama:0.40.15"
     assert engine_platform_image(ollama, "ollama/ollama@sha256:" + "a" * 64, "rocm") is None, \
         "an image named by its digest has no tag to add to"
-    assert engine_platform_image(get_engine("vllm"), "vllm/vllm-openai:v0.29.0", "rocm") is None, \
+    assert engine_platform_image(get_engine("onnx"), "example/onnx:1", "rocm") is None, \
         "an engine that does not run on a platform has no image for it"
 
 
 @pytest.mark.parametrize("engine", sorted(available_engines()))
-def test_only_ollama_of_the_shipped_engines_names_an_image_apart_for_another_platform(engine):
+def test_only_ollama_and_vllm_of_the_shipped_engines_name_an_image_apart_for_another_platform(engine):
+    """Ollama by a suffix to the same release's tag (D309); vLLM by a repository of its own, under
+    the same release's tag (D-AMD-VLLM)."""
     found = get_engine(engine)
-    said = {p: platform_image_suffix(found, p) for p in engine_accelerators(found)[1:]}
-    assert said == ({"rocm": "-rocm"} if engine == "ollama" else {})
+    said = {p: (platform_image_suffix(found, p), platform_image_repository(found, p))
+            for p in engine_accelerators(found)[1:]}
+    assert said == {"ollama": {"rocm": ("-rocm", None)},
+                    "vllm": {"rocm": ("", "vllm/vllm-openai-rocm")}}.get(engine, {})
+    assert all(platform_image_apart(found, p) for p in said)
 
 
 async def test_an_engine_of_two_platforms_naming_no_image_apart_runs_its_images_on_both(monkeypatch, make_fleet):
@@ -78,10 +86,12 @@ async def test_an_engine_of_two_platforms_naming_no_image_apart_runs_its_images_
     images, a pinned one included, start on either, and its release is followed as before."""
     from gpm_server.engines.vllm import VllmEngine
 
-    monkeypatch.setattr(VllmEngine, "accelerators", ("cuda", "rocm"))
+    monkeypatch.setattr(VllmEngine, "image_repository", {})
+    monkeypatch.setattr(VllmEngine, "single_card_platforms", ())
     pinned = "vastai/vllm:v0.29.0-cuda-12.9"
     cfg = config("vllm", capabilities=["rocm"], image=pinned)
     assert cfg.rented_accelerators("vllm") == ("rocm",) and cfg.rented_image_suffixes("vllm") == ()
+    assert cfg.rented_platforms_apart("vllm") == ()
     fleet = make_fleet(cfg, mixed())
     assert fleet.image_for(card("amd", "rocm"), ["org/Chat-7B"]) == (pinned, "the pool's only image")
 
@@ -189,7 +199,7 @@ async def test_amds_cards_are_rented_only_where_the_list_leaves_them_alone(make_
     assert fleet.provider.queries[-1].accelerators == (searched,)
 
 
-@pytest.mark.parametrize("engine", ["vllm", "onnx", "container", "pytorch"])
+@pytest.mark.parametrize("engine", ["onnx", "container", "pytorch"])
 def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidias(engine):
     with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} engine "
                                          r"runs only on \['cuda'\]"):
@@ -198,10 +208,11 @@ def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidia
         config(engine, capabilities=["rocm"])
 
 
-def test_a_pool_wide_list_of_amds_cards_is_refused_beside_a_profile_built_for_nvidias():
-    """A pool-wide list that rents Ollama's machines on AMD's cards would leave a vLLM profile's
-    none, and is refused naming it; a profile's own list is the way to put one profile on AMD's
-    cards beside the other (D328, tested in test_amd_per_profile_platform)."""
+def test_a_pool_wide_list_of_amds_cards_puts_ollama_and_vllm_profiles_on_them_together():
+    """A pool-wide list that rents Ollama's machines on AMD's cards rents a vLLM profile's there too,
+    now that vLLM runs on them (D-AMD-VLLM) — where until then it was refused naming vLLM, and a
+    profile's own list (D328) was the only way to put one profile on AMD's cards beside the other.
+    A profile's own list still puts one on each maker's cards (test_amd_per_profile_platform)."""
     big, small = "big", "small"
     profiles = {"chat": {big: "big:26b"}, "chat-vllm": {small: "org/Small-1B"}}
     file = {
@@ -214,13 +225,10 @@ def test_a_pool_wide_list_of_amds_cards_is_refused_beside_a_profile_built_for_nv
                    "rent_profiles": ["chat", "chat-vllm"],
                    "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, **ON_AMD}},
     }
-    with pytest.raises(ValueError, match=r"accelerators is \['rocm'\], and the vllm engine runs only on \['cuda'\]"):
-        PoolConfig.model_validate(file)
-    file["rented"]["rent_profiles"] = ["chat"]
-    file["rented"]["model_profiles"] = {"chat": profiles["chat"]}
-    file["pool"]["model_set"] = [big]
-    file["catalog"].pop(small)
-    assert PoolConfig.model_validate(file).rented_accelerators() == ("rocm",)
+    loaded = PoolConfig.model_validate(file)
+    assert (loaded.rented_accelerators("ollama"), loaded.rented_accelerators("vllm")) == (("rocm",), ("rocm",))
+    assert (loaded.rented_image_suffixes("ollama"), loaded.rented_platforms_apart("vllm")) == (("-rocm",), ("rocm",))
+    assert (loaded.profile_platforms("chat"), loaded.profile_platforms("chat-vllm")) == (("rocm",), ("rocm",))
 
 
 def test_a_build_that_requires_amds_cards_is_rented_for_where_the_search_is_for_them():
@@ -281,7 +289,7 @@ async def test_the_supervisor_asks_the_registry_with_what_its_file_searches_for(
         supervisor = Supervisor(config("ollama", policy=policy), database)
         asked = []
 
-        async def refresh(engines, also=None):
+        async def refresh(engines, also=None, platforms=None):
             asked.append((engines, also))
 
         supervisor.fleet.image_tracker.refresh = refresh

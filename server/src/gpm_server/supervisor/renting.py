@@ -36,6 +36,7 @@ from ..config import (
     TransportConfig,
     builds_accelerators,
     engine_platform_image,
+    platform_image_apart,
     platform_image_suffix,
     platforms_left,
     rented_capabilities_of,
@@ -2452,8 +2453,8 @@ class Fleet:
         return rented_capabilities_of(self.rented.capabilities, host.platform)
 
     def platforms_searched(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                           base: Optional[OfferPolicy] = None,
-                           profile: Optional[str] = None) -> tuple[list[str], dict[str, str]]:
+                           base: Optional[OfferPolicy] = None, profile: Optional[str] = None,
+                           cards_per_copy: Optional[int] = None) -> tuple[list[str], dict[str, str]]:
         """Every platform a machine holding these builds is searched for on, in the order searched,
         and each other the lists leave that is not searched, with why (D303, D309, D328).
 
@@ -2469,9 +2470,13 @@ class Fleet:
 
         A platform is not searched where the builds a machine of it would hold do not fit it — one
         requires another platform, or a model has no build for it — or where the engine starts
-        another image there (`image_tag_suffix`) and the operator pinned one, which is taken for
-        the engine's first (D309). Each platform's builds are resolved as on a machine of it, so
-        builds, disk, card and image move with the platform searched."""
+        another image there (`image_tag_suffix`, `image_repository`) and the operator pinned one,
+        which is taken for the engine's first (D309), or a build needs something of the image that
+        only a pinned one can say it carries (D146) — or where the engine's machine of that platform
+        runs one copy on one card (`single_card_platforms`) and the machine's copies are split
+        across cards (`cards_per_copy`, else its profile's), or the search asks for whole groups of
+        cards (D-AMD-VLLM). Each platform's builds are resolved as on a machine of it, so builds,
+        disk, card and image move with the platform searched."""
         base = base or self.rented.policy_in_force
         engine_name = self.engine_name_for(builds)
         engine = self._engine_named(engine_name)
@@ -2484,6 +2489,8 @@ class Fleet:
             left = [p for p in left if p in base.accelerators]
         container = self.container_build_for(builds)
         pinned = container is None and not self.config.rented_setup(engine_name).tracks_latest
+        cards = cards_per_copy if cards_per_copy is not None else self.rented.cards_per_copy(profile)
+        single = set(getattr(engine, "single_card_platforms", ()) or ()) if container is None else set()
         platforms: list[str] = []
         skipped: dict[str, str] = {}
         for i, platform in enumerate(left):
@@ -2495,10 +2502,20 @@ class Fleet:
                 skipped[platform] = f"a build of {', '.join(models)} requires {', '.join(required)}"
             elif missing:
                 skipped[platform] = f"the catalog has no build of {', '.join(missing)} a {platform} machine can run"
-            elif pinned and platform_image_suffix(engine, platform):
+            elif container is None and platform_image_apart(engine, platform) and (needs := self.config.image_needs(
+                    self.builds_of(models, builds, platform=platform).values(), engine_name)):
+                # Before a pinned image: one pinned to carry it is what such builds are served from.
+                skipped[platform] = (f"a build of {', '.join(models)} needs {', '.join(sorted(needs))} of its image "
+                                     f"(D146), and {engine_name}'s own {platform} image is not known to carry it")
+            elif pinned and platform_image_apart(engine, platform):
                 skipped[platform] = (f"the image pinned for {engine_name} says no platform and is taken for the "
                                      f"engine's first; a {platform} machine starts the engine's own {platform} image, "
                                      "only where none is pinned")
+            elif platform in single and (cards > 1 or base.gpus_multiple_of > 1):
+                skipped[platform] = (f"a {platform} machine for {engine_name} runs one copy of each model on one card "
+                                     "(D-AMD-VLLM), and "
+                                     + (f"each copy is split across {cards} cards" if cards > 1
+                                        else f"the search asks for cards in groups of {base.gpus_multiple_of}"))
             else:
                 platforms.append(platform)
         return platforms, skipped
@@ -2819,6 +2836,14 @@ class Fleet:
         # to it, never widened, and never left unset.
         if base.accelerators is None or searched != list(base.accelerators):
             raised["accelerators"] = searched
+        # On a platform where the engine's start runs one copy on one card (vLLM on AMD's cards,
+        # D-AMD-VLLM), a second card would be paid for and never used: held to one, whatever the
+        # operator allowed. A split across cards there is refused when the file loads, or the
+        # platform not searched for it (`platforms_searched`).
+        engine = self._engine_named(self.engine_name_for(builds))
+        if searched and searched[0] in (getattr(engine, "single_card_platforms", ()) or ()):
+            if base.max_gpus is None or base.max_gpus > 1:
+                raised["max_gpus"] = 1
         return base.model_copy(update=raised) if raised else base
 
     @property
@@ -3118,9 +3143,9 @@ class Fleet:
         # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
         setup = self.config.rented_setup(engine)
         needs = self.config.image_needs(tags, engine)
-        if searched and platform_image_suffix(self._engine_named(engine), searched[0]) != "":
+        if searched and platform_image_apart(self._engine_named(engine), searched[0]):
             # A machine of another of the engine's platforms, whose image the engine names apart
-            # (D309): the engine's own image for it, never one the operator pinned, which
+            # (D309, D-AMD-VLLM): the engine's own image for it, never one the operator pinned, which
             # is taken for its first.
             return self._platform_image_for(offer, engine, searched[0], setup.tracks_latest, needs)
         if setup.tracks_latest and not needs:
@@ -3460,7 +3485,7 @@ class Fleet:
         "failed to start",
         "error response from daemon",
         "cuda",
-        "rocm",     # Ollama's ROCm runner, on a machine of AMD's cards (D309)
+        "rocm",     # Ollama's ROCm runner, vLLM's ROCm build, on a machine of AMD's cards (D309)
         "amdgpu",
     )
 
@@ -3487,20 +3512,21 @@ class Fleet:
     def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
                             needs: frozenset[str]) -> tuple[Optional[str], str]:
         """The engine's own image for a machine of a platform other than its first, which it names
-        apart (`image_tag_suffix`, D309): the release followed for this platform's machines
-        (D177, D316) — its own line, judged by its own machines — else the version the engine
-        ships, with the engine's suffix: `ollama/ollama:0.40.15-rocm`. No driver is matched here: a
-        line's driver floor is NVIDIA's numbering, and an AMD machine's driver is held to its own
-        maker's floor by the search (`min_rocm_driver_version`). An image the operator pinned is
-        refused when the file loads, and again here."""
+        apart (`image_tag_suffix`, D309; `image_repository`, D-AMD-VLLM): the release followed for
+        this platform's machines (D177, D316) — its own line, judged by its own machines — else the
+        version the engine ships, as the engine names it for the platform: `ollama/ollama:0.40.15-rocm`,
+        `vllm/vllm-openai-rocm:v0.33.0`. No driver is matched here: a line's driver floor is NVIDIA's
+        numbering, and an AMD machine's driver is held to its own maker's floor by the search
+        (`min_rocm_driver_version`). An image the operator pinned is refused when the file loads,
+        and again here."""
         if not tracks_latest:
             return None, (f"image: machines for {engine} are searched for on {platform}, and the image pinned "
                           "for it says no platform — it is taken for the engine's first; leave it unpinned")
         if needs:
             return None, (f"image: no {platform} image of the engine is known to carry {sorted(needs)}, which "
                           "this host's builds need")
-        suffix = platform_image_suffix(self._engine_named(engine), platform)
-        followed = self.image_tracker.platform_image(engine, suffix) if suffix else None
+        suffix = platform_image_suffix(self._engine_named(engine), platform) or ""
+        followed = self.image_tracker.platform_image(engine, suffix, platform)
         if followed is not None:
             return followed[0], f"the engine's newest release, its {platform} image — {followed[1]}"
         shipped = self.config.rented_image(engine)
@@ -6775,7 +6801,8 @@ class Fleet:
         # The platforms the machine is searched for on, in turn (D303, D328): the shared
         # lease's machine of a profile by the profile's own list too. A workload's machine is
         # searched for on the one its plan priced it on, as before.
-        platforms, skipped = self.platforms_searched(for_this_host, builds, profile=profile)
+        platforms, skipped = self.platforms_searched(for_this_host, builds, profile=profile,
+                                                     cards_per_copy=cards_per_copy)
         if spec is not None:
             platforms, skipped = platforms[:1], {}
         unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy, next(iter(platforms), None))

@@ -27,6 +27,7 @@ from gpm_server.config import (
 from gpm_server.db import Database, HostRow
 from gpm_server.engines import get_engine
 from gpm_server.engines.ollama import OllamaEngine
+from gpm_server.engines.vllm import VllmEngine
 from gpm_server.ledger import EventLog, LeaseStore, SpendLedger
 from gpm_server.providers import FakeProvider, OfferQuery, default_offer
 from gpm_server.state import RouterState
@@ -143,8 +144,9 @@ async def acquire_step(fleet):
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
-    """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309)."""
-    said = ("cuda", "rocm") if engine == "ollama" else ("cuda",)
+    """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309), and
+    vLLM's, from its own ROCm repository's (D-AMD-VLLM)."""
+    said = ("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",)
     assert get_engine(engine).accelerators == said
     assert engine_accelerators(get_engine(engine)) == said
 
@@ -552,9 +554,10 @@ def test_rented_capabilities_cannot_name_a_platform_no_offer_says():
 
 def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_runs_on_is_refused():
     with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['rocm'\], and machines "
-                                         "rented for vllm run on cuda: no machine could be rented for it"):
-        config("vllm", capabilities=["rocm"])
+                                         "rented for onnx run on cuda: no machine could be rented for it"):
+        config("onnx", capabilities=["rocm"])
     assert config("ollama", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "Ollama runs on it"
+    assert config("vllm", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "and vLLM (D-AMD-VLLM)"
     # Judged once renting is set up (D172): an account added first rents nothing.
     not_set_up = PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": [MODEL]}, "auth": {"app_keys": ["gpma_t"]}, "hosts": [],
@@ -592,9 +595,10 @@ def test_rented_capabilities_are_judged_for_every_engine_a_machine_may_be_rented
     """Not only the engines rented for the shared pool: `rented.engine`'s beside its rented
     profiles, and a profile only a workload rents as, rent under the same `rented.capabilities` —
     as they are searched under the same `offer_policy`. Ollama stands in for an engine built for
-    AMD's cards, the one profile rented; vLLM, on NVIDIA's, is `rented.engine` or the profile
-    left for workloads."""
+    AMD's cards, the one profile rented; vLLM, made to run on NVIDIA's alone here, is
+    `rented.engine` or the profile left for workloads."""
     monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
+    monkeypatch.setattr(VllmEngine, "accelerators", ("cuda",))
     images = {"vllm": "vastai/vllm:v0.29.0-cuda-12.9", "ollama": "ollama/ollama:0.40.15"}
     other = "ollama" if lease_engine == "vllm" else "vllm"
 
@@ -630,7 +634,8 @@ def test_a_platform_typed_in_rented_capabilities_narrows_the_search_and_makes_no
     both = config("ollama", capabilities=["rocm", "cuda", "fp8"])
     assert both.rented_accelerators() == ("cuda", "rocm"), "the engine's order, whatever the list's"
     assert both.rented_capabilities() == {"cuda", "fp8"}, "never rocm: the machine searched for is NVIDIA's"
-    assert config("vllm", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda",)
+    assert config("vllm", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda", "rocm")
+    assert config("onnx", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda",)
 
 
 @pytest.mark.parametrize("engine", ["ollama", "container"])
@@ -676,10 +681,10 @@ NO_PLATFORM_FOR_OLLAMA = (
 
 def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads(monkeypatch):
     """D301's check, for every engine now: each says a platform, and one that says none is `cuda`.
-    Ollama runs on AMD's cards too (D309): `[rocm]` loads for it alone."""
+    Ollama and vLLM run on AMD's cards too (D309, D-AMD-VLLM): `[rocm]` loads for them alone."""
     for engine in ENGINES:
         assert config(engine, policy={"accelerators": ["rocm", "cuda"]})
-        if engine == "ollama":
+        if engine in ("ollama", "vllm"):
             assert config(engine, policy={"accelerators": ["rocm"]}).rented_accelerators() == ("rocm",)
             continue
         with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} "
@@ -687,7 +692,7 @@ def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads
                                              "could pass"):
             config(engine, policy={"accelerators": ["rocm"]})
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
-        config("vllm", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,
+        config("onnx", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,
                                                 "accelerators": ["rocm"]}})
     monkeypatch.delattr(OllamaEngine, "accelerators")
     with pytest.raises(ValueError, match=r"and the ollama engine runs only on \['cuda'\]"):
@@ -701,7 +706,14 @@ def past_the_files_check(cfg):
     return cfg
 
 
-async def test_a_search_no_platform_is_left_for_rents_nothing_and_asks_no_market(make_fleet):
+@pytest.fixture
+def vllm_on_nvidias_alone(monkeypatch):
+    """vLLM made to run on NVIDIA's cards alone, as it did before D-AMD-VLLM: the engine these
+    tests stand an engine of one platform by."""
+    monkeypatch.setattr(VllmEngine, "accelerators", ("cuda",))
+
+
+async def test_a_search_no_platform_is_left_for_rents_nothing_and_asks_no_market(make_fleet, vllm_on_nvidias_alone):
     fleet = make_fleet(past_the_files_check(config("vllm")), mixed())
     assert fleet.next_host_policy().accelerators == [], "the operator's list narrows the engine's, never widens it"
     assert fleet.no_platform_refusal([MODEL]) == NO_PLATFORM
@@ -721,7 +733,7 @@ async def test_a_search_no_platform_is_left_for_rents_nothing_and_asks_no_market
     assert fleet.provider.queries == [] and fleet.provider.instances == {}, "no market asked, nothing rented"
 
 
-async def test_a_workloads_plan_says_it_too_and_asks_no_market(make_supervisor):
+async def test_a_workloads_plan_says_it_too_and_asks_no_market(make_supervisor, vllm_on_nvidias_alone):
     supervisor = make_supervisor(past_the_files_check(config("vllm")), mixed())
     plan = await supervisor.workloads.plan(WorkloadRequest.of("research", [ModelTarget(MODEL, 30, 1)], 1, max_spend=5.0))
     assert plan["refused"] == NO_PLATFORM and plan["offers_passed"] == 0

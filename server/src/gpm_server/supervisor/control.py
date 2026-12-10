@@ -1223,7 +1223,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return {"tracked": True, "engine": engine, "lines": [], "shipped": config.rented_image(engine)}
         shipped = config.rented_image(engine)
         return {"tracked": True, "engine": engine,
-                "lines": fleet.image_tracker.view(engine, config.rented_image_suffixes(engine), shipped),
+                "lines": fleet.image_tracker.view(engine, config.rented_image_suffixes(engine), shipped,
+                                                  platforms=config.rented_platforms_apart(engine)),
                 "shipped": shipped, "problem": fleet.image_tracker.problem}
 
     def _rentable_engines() -> list[str]:

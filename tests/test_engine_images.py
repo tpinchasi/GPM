@@ -19,7 +19,7 @@ from gpm_server.db import Database
 from gpm_server.engine_images import ImageTracker, Track, newest
 from gpm_server.ledger import EventLog
 
-OLLAMA, VLLM, VLLM_OLD = engine_images.TRACKS["ollama"][0], *engine_images.TRACKS["vllm"]
+OLLAMA, (VLLM, VLLM_OLD, VLLM_ROCM) = engine_images.TRACKS["ollama"][0], engine_images.TRACKS["vllm"]
 
 
 def tags(*names, arch="amd64"):
@@ -206,9 +206,10 @@ def test_a_release_failing_on_amds_machines_is_dropped_for_amds_alone(tmp_path):
         assert (line["platform"], line["image"], line["on_trial"], line["dropped"]) == (
             "cuda", "ollama/ollama:0.40.15", True, [])
         assert line["platforms"] == [{
-            "platform": "rocm", "suffix": "-rocm", "image": "ollama/ollama:0.40.14-rocm", "digest": "",
-            "previous": None, "on_trial": False, "dropped": ["0.40.15-rocm"],
-            "changed_at": line["platforms"][0]["changed_at"], "same_release": False}], "the Engine tab says they differ"
+            "platform": "rocm", "suffix": "-rocm", "repo": "ollama/ollama", "image": "ollama/ollama:0.40.14-rocm",
+            "digest": "", "previous": None, "on_trial": False, "dropped": ["0.40.15-rocm"],
+            "changed_at": line["platforms"][0]["changed_at"], "same_release": False,
+            "shipped": "ollama/ollama:0.40.13-rocm"}], "the Engine tab says they differ"
         assert line["platform_images"] == ["ollama/ollama:0.40.14-rocm"]
 
         asked_again(images, ROCM)

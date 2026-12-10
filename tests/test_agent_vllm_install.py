@@ -48,10 +48,12 @@ def locked(version="0.32.0", python=PYTHON, platform="x86_64", *, floor="580.65.
                      requirements=requirements, size_bytes=size, glibc=glibc)
 
 
-def source(*sets, target=LINUX_X86, python=PYTHON, cards=(AMPERE,), glibc="2.35", run=None, environ=None) -> VllmSource:
+def source(*sets, target=LINUX_X86, python=PYTHON, cards=(AMPERE,), glibc="2.35", run=None, environ=None,
+           amd=()) -> VllmSource:
     return VllmSource(
         target, python=python, sets=list(sets), cards=lambda: None if cards is None else [dict(c) for c in cards],
         glibc=lambda: glibc, run=run or never_run, environ=environ if environ is not None else {},
+        amd=lambda: [dict(c) for c in amd],
     )
 
 
@@ -156,6 +158,35 @@ async def test_a_machine_that_cannot_run_the_set_is_refused_before_anything_is_f
     assert says in str(refused.value) and str(refused.value).startswith("vLLM 0.32.0 is not installed here: ")
     assert "gpm-agent prerequisites" in str(refused.value)
     assert asked == []  # not even the room asked for
+
+
+MI300X = {"kind": "rocm", "name": "AMD Instinct MI300X", "memory_bytes": 192 * 2**30, "unified": False,
+          "pci_address": "0000:83:00.0"}
+
+
+async def test_a_machine_of_amds_cards_alone_is_refused_in_words_of_its_own(tmp_path):
+    """vLLM's ROCm build has no locked set the agent could install (D-AMD-VLLM): a machine whose
+    cards are AMD's is told so — and how else to serve it — rather than sent after NVIDIA's driver."""
+    vllm = source(locked(), cards=None, amd=(MI300X,))
+    with pytest.raises(InstallRefused) as refused:
+        await vllm.stage(None, installs.Release("0.32.0", "v0.32.0", ()), tmp_path / "0.32.0.partial", nothing,
+                         lambda needed, what: pytest.fail("no room is asked for"))
+    assert str(refused.value) == f"vLLM 0.32.0 is not installed here: {vllm_install.ROCM_NOT_INSTALLED}"
+    assert "nvidia-smi" not in str(refused.value) and "gpm-agent prerequisites" not in str(refused.value)
+    assert "vLLM's ROCm build" in vllm_install.ROCM_NOT_INSTALLED and "vLLM's own ROCm image" in \
+        vllm_install.ROCM_NOT_INSTALLED, "it says what serves AMD's cards instead"
+    # `engine: auto` reads the same from the facts, and chooses Ollama, saying why (D161).
+    said = vllm_install.machine_can_run([MI300X], os_name="Linux", arch="x86_64",
+                                        minimum=vllm_install.AUTO_MIN_CAPABILITY, nvidia=False)
+    assert said == ["no NVIDIA card (found: rocm)", vllm_install.ROCM_NOT_INSTALLED]
+    # A machine with NVIDIA's cards beside AMD's runs vLLM on NVIDIA's, as before; and one with
+    # something of NVIDIA's whose cards were not read is not told its cards are AMD's — the AMD
+    # card there is a processor's own graphics.
+    assert vllm_install.machine_can_run([AMPERE, MI300X], os_name="Linux", arch="x86_64") == []
+    assert vllm_install.machine_can_run([MI300X], os_name="Linux", arch="x86_64", nvidia=True) == [
+        "no NVIDIA card (found: rocm)"]
+    # AMD's cards are asked about only where `nvidia-smi` does not answer.
+    assert await source(locked(), amd=(MI300X,)).reasons_against(locked()) == []
 
 
 async def test_a_turing_card_runs_vllm_where_the_host_names_it(tmp_path):

@@ -281,7 +281,8 @@ searches checked said it, 192 of 192: decisions, Verified facts). A provider plu
 say no `accelerator` rents nothing for any engine until they do.
 
 **AMD's cards are rented for an engine or a container build whose image runs on them** (Ollama,
-D309; a container build that says `accelerators: [rocm]`), where the operator's lists leave `rocm`
+D309; vLLM, from its own ROCm repository's image, one card a machine, D-AMD-VLLM; a container
+build that says `accelerators: [rocm]`), where the operator's lists leave `rocm`
 alone — the pool's, or a profile's own — or name it after another, searched in a pass where the
 other found no offer that passes (supervisor §6.1). **A provider says the platforms it rents**
 (`ProviderCapabilities.accelerators`: Vast and RunPod `cuda` and `rocm`, Verda `cuda` alone; unsaid,
@@ -289,7 +290,9 @@ asked for any): a search for a machine of a platform it rents none of does not c
 row is spent (D121) — and says so as D317 says a provider not asked for its listings (*X was not
 asked: it rents no rocm machines — its plug-in rents cuda machines alone*); where none of those
 searched rents the next platform a machine may be searched for on, it is not searched at all.
-Nothing else is asked of the provider:
+Nothing else is asked of the provider, and nothing differs by engine: a ROCm container needs
+`/dev/kfd` and `/dev/dri`, which RunPod's AMD pods hand it with no flag of the pool's (seen with
+Ollama's ROCm image) and Vast's are taken to:
 RunPod's search is the same catalog asked for AMD's types (its MI300X and MI350X), and its pod is
 created by the same request, the GPU type from the offer, with no CUDA asked; Vast's is asked
 `gpu_arch: amd`, a value no row has been seen to carry yet. Verda's plug-in offers no AMD type: it

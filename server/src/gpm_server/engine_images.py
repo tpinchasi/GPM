@@ -11,7 +11,9 @@ An engine whose machines may be of another platform, whose image it publishes ap
 cards, `0.40.15-rocm`, D309), follows that image as a line of its own wherever a search may rent
 such a machine (D316): the newest release whose image for the platform is listed for x86-64. Each
 platform's line is judged by its own machines alone, so the two makers' machines may run
-different releases; neither line waits on, nor is moved by, the other.
+different releases; neither line waits on, nor is moved by, the other. An engine that publishes
+that image in a repository of its own (vLLM's `vllm/vllm-openai-rocm`, D-AMD-VLLM) has a line
+here for it, for that platform alone (`Track.platform`), followed, judged and dropped the same way.
 
 A new version must prove itself, on each platform apart. Until a host of the platform started from
 it has served, it is on trial there: a host from it whose engine never answers counts against it,
@@ -58,10 +60,16 @@ class Track:
     pattern: str
     min_driver: Optional[str] = None
     note: str = ""
+    #: The platform whose machines alone start from this line, where it is not the engine's first
+    #: (`accelerators`): an image the engine publishes in a repository of its own for it
+    #: (`image_repository`, D-AMD-VLLM). Followed only where a search may rent such a machine, never
+    #: matched to a driver — `min_driver` is NVIDIA's numbering — and judged by those machines alone.
+    platform: Optional[str] = None
 
 
-#: The official image lines of each engine. Newest driver line first: a machine gets the first
-#: whose driver floor it meets (D92).
+#: The official image lines of each engine. Newest driver line first: a machine of the engine's
+#: first platform gets the first whose driver floor it meets (D92); a line for another platform
+#: after them.
 TRACKS: dict[str, tuple[Track, ...]] = {
     "ollama": (
         Track("ollama", "ollama/ollama", r"^(\d+)\.(\d+)\.(\d+)$", note="Ollama's own image"),
@@ -71,12 +79,33 @@ TRACKS: dict[str, tuple[Track, ...]] = {
               note="vLLM's own image, CUDA 13"),
         Track("vllm-cu129", "vllm/vllm-openai", r"^v(\d+)\.(\d+)\.(\d+)-cu129$", min_driver="550",
               note="vLLM's own image, CUDA 12.9, for older drivers"),
+        # vLLM's ROCm build: its own repository, the same release tags; `vX.Y.Z` is its default ROCm
+        # (also tagged `vX.Y.Z-rocm<N>`), x86-64 alone (D-AMD-VLLM).
+        Track("vllm-rocm", "vllm/vllm-openai-rocm", r"^v(\d+)\.(\d+)\.(\d+)$",
+              note="vLLM's own ROCm image", platform="rocm"),
     ),
 }
 
 
 def tracked(engine: str) -> tuple[Track, ...]:
     return TRACKS.get(engine, ())
+
+
+def first_platform_tracks(engine: str) -> tuple[Track, ...]:
+    """The engine's lines for its first platform: those a machine is matched to by driver (D92)."""
+    return tuple(t for t in tracked(engine) if t.platform is None)
+
+
+def platform_track(engine: str, platform: str) -> Optional[Track]:
+    """The engine's line for another platform's own repository (D-AMD-VLLM), or None."""
+    return next((t for t in tracked(engine) if t.platform == platform), None)
+
+
+def _followed(engine: str, platforms: Optional[Mapping[str, Sequence[str]]]) -> tuple[Track, ...]:
+    """The engine's lines followed now: its first platform's, and another platform's own only where
+    a search may rent its machines on that platform (`platforms`, by engine)."""
+    wanted = set((platforms or {}).get(engine, ()))
+    return tuple(t for t in tracked(engine) if t.platform is None or t.platform in wanted)
 
 
 def _for_x86(tag: dict[str, Any]) -> bool:
@@ -198,23 +227,23 @@ class ImageTracker:
         """The platform whose machines an image with this suffix is for, as the engine says it
         (`image_tag_suffix`: `rocm`); its first (`accelerators`: `cuda`) for none."""
         from .config import engine_accelerators
-        from .engines.base import available_engines
 
-        if engine not in self._engines:
-            try:
-                self._engines[engine] = available_engines()[engine].load()
-            except Exception:  # noqa: BLE001 - an engine not installed is named by its suffix
-                self._engines[engine] = None
-        found = self._engines[engine]
+        found = self._engine_class(engine)
         if not suffix:
             return (engine_accelerators(found) if found is not None else ("cuda",))[0]
         said = getattr(found, "image_tag_suffix", None) or {}
         return next((p for p, s in said.items() if s == suffix), suffix.lstrip("-") or suffix)
 
+    def _platform_of(self, engine: str, track: Track, suffix: str) -> str:
+        """The platform whose machines this line's image (with `suffix`) is for: a line for another
+        platform's own repository says it (D-AMD-VLLM); else as the engine names the suffix."""
+        return track.platform or self._platform(engine, suffix)
+
     def _elsewhere(self, engine: str, track: Track, state: dict[str, Any], suffix: str) -> str:
         """What the engine's other platforms' machines start from, where it is another release
         than this platform's: the two makers' machines may run different versions (D316), and the
-        event says so."""
+        event says so — from a line of another platform's own repository, the first platform's
+        first line; from that line, each other platform's line followed (D-AMD-VLLM)."""
         tag = self._of(state, suffix)["tag"]
         said = []
         for other in ("", *sorted(state.get("asked_with") or [])):
@@ -222,69 +251,110 @@ class ImageTracker:
             if other != suffix and theirs != tag:
                 said.append(f"; {self._platform(engine, other)} hosts start from "
                             + (f"{track.repo}:{theirs}{other}" if theirs else "the shipped version's image"))
+        first = first_platform_tracks(engine)[:1]
+        if track.platform is not None:
+            others = first
+        elif first and track.key == first[0].key and not suffix:
+            others = tuple(t for t in tracked(engine) if t.platform is not None
+                           and (self.state.get(t.key) or {}).get("followed"))
+        else:
+            others = ()
+        for other_track in others:
+            theirs = (self.state.get(other_track.key) or {}).get("tag")
+            if theirs != tag:
+                said.append(f"; {self._platform_of(engine, other_track, '')} hosts start from "
+                            + (f"{other_track.repo}:{theirs}" if theirs else "the shipped version's image"))
         return "".join(said)
 
     # --- asking the registry ---
 
-    def due(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None) -> bool:
+    def due(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None,
+            platforms: Optional[Mapping[str, Sequence[str]]] = None) -> bool:
         """Whether the registry is to be asked: `REFRESH_S` after it last was — or at once where a
         line is now to be followed for another platform it was not asked about (`also`, by engine:
-        a search for AMD's cards put in the file, D309)."""
+        a search for AMD's cards put in the file, D309; `platforms`, by engine: the same for a line
+        of another platform's own repository, D-AMD-VLLM, never asked before)."""
         now = time.time()
         if now < self._next_try:
             return False
-        lines = [(e, self.line(t)) for e in engines for t in tracked(e)]
-        if any(set((also or {}).get(e, ())) - set(line.get("asked_with") or []) for e, line in lines):
+        lines = [(e, t, self.line(t)) for e in engines for t in _followed(e, platforms)]
+        if any(set((also or {}).get(e, ())) - set(line.get("asked_with") or [])
+               for e, t, line in lines if t.platform is None):
             return True
-        return any(now - (line.get("checked_at") or 0) >= REFRESH_S for _, line in lines)
+        if any(t.platform is not None and not line.get("followed") for _, t, line in lines):
+            return True
+        return any(now - (line.get("checked_at") or 0) >= REFRESH_S for _, _, line in lines)
 
-    async def refresh(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None) -> None:
+    async def refresh(self, engines: list[str], also: Optional[Mapping[str, Sequence[str]]] = None,
+                      platforms: Optional[Mapping[str, Sequence[str]]] = None) -> None:
         """Ask the registry for each line's newest release and take it where it is new. A failure
         keeps what each line has, and is asked again after `RETRY_S`. `also`, by engine: the
         suffixes of the images for the other platforms a search may rent its machines on
         (`PoolConfig.rented_image_suffixes`, D309) — each followed as a line of its own (D316), a
-        release taken for it only where its image for it is listed for x86-64. No platform's line
-        waits on another's."""
+        release taken for it only where its image for it is listed for x86-64. `platforms`, by
+        engine: those platforms (`PoolConfig.rented_platforms_apart`) — a line of a platform's own
+        repository (D-AMD-VLLM) is asked about only where its platform is among them, and one no
+        longer among them is kept, unasked and unshown, until it is again. No platform's line
+        waits on another's: each repository is asked on its own, and one that cannot be asked
+        leaves its own lines as they are, the others taking what theirs answered."""
         listings: dict[str, Any] = {}
-        try:
-            for engine in engines:
-                for track in tracked(engine):
-                    if track.repo not in listings:
-                        body = json.loads(await self.fetch(REGISTRY.format(repo=track.repo)))
-                        listings[track.repo] = body.get("results") if isinstance(body, dict) else None
-        except Exception as exc:  # noqa: BLE001 - the registry being away changes nothing
-            self.problem = f"the registry could not be asked ({type(exc).__name__}); the images in use are kept"
+        failed: dict[str, str] = {}
+        for engine in engines:
+            for track in _followed(engine, platforms):
+                if track.repo in listings or track.repo in failed:
+                    continue
+                try:
+                    body = json.loads(await self.fetch(REGISTRY.format(repo=track.repo)))
+                except Exception as exc:  # noqa: BLE001 - the registry being away changes nothing
+                    failed[track.repo] = type(exc).__name__
+                    continue
+                listings[track.repo] = body.get("results") if isinstance(body, dict) else None
+        if failed:
+            said = ", ".join(f"{repo} ({kind})" for repo, kind in sorted(failed.items()))
+            self.problem = f"the registry could not be asked about {said}; the images in use are kept"
             self._next_try = time.time() + RETRY_S
+        else:
+            self.problem = None
+        if not listings:
             return
-        self.problem = None
         now = time.time()
         for engine in engines:
             suffixes = tuple(sorted(set((also or {}).get(engine, ()))))
+            followed = _followed(engine, platforms)
             for track in tracked(engine):
+                if track.platform is not None and track not in followed and track.key in self.state:
+                    self.state[track.key]["followed"] = False  # kept for when a search rents it again
+            taken = []
+            for track in followed:
+                if track.repo not in listings:
+                    continue  # its repository could not be asked: kept as it is, asked again later
                 state = self.line(track)
                 state["checked_at"] = now
-                state["asked_with"] = list(suffixes)
-                taken = []
-                for suffix in ("", *suffixes):
+                # A line of another platform's own repository has no images apart of its own.
+                state["asked_with"] = [] if track.platform is not None else list(suffixes)
+                if track.platform is not None:
+                    state["followed"] = True
+                for suffix in ("", *state["asked_with"]):
                     line = self._of(state, suffix)
                     found = newest(listings.get(track.repo), track, set(line["dropped"]), suffix)
                     if found is None or found[0] == line["tag"]:
                         continue  # an answer that names no release of the line says nothing of it
-                    taken.append((suffix, line["tag"]))
+                    taken.append((track, suffix, line["tag"]))
                     line.update({"previous": line["tag"], "tag": found[0], "digest": found[1], "proven": False,
                                  "failures": 0, "changed_at": now})
-                for suffix, was in taken:  # said once every platform's line has moved
-                    line = self._of(state, suffix)
-                    platform = self._platform(engine, suffix)
-                    image = f"{track.repo}:{line['tag']}{suffix}"
-                    self.events.record(
-                        "engine_image_new",
-                        f"rented {platform} hosts of {engine} now start from {image}"
-                        + (f" (was {was}{suffix})" if was else "")
-                        + f"; on trial until a {platform} host started from it serves"
-                        + self._elsewhere(engine, track, state, suffix),
-                        numbers={"engine": engine, "line": track.key, "platform": platform, "image": image,
-                                 "digest": line["digest"], "previous": f"{was}{suffix}" if was else None})
+            for track, suffix, was in taken:  # said once every platform's line has moved
+                state = self.line(track)
+                line = self._of(state, suffix)
+                platform = self._platform_of(engine, track, suffix)
+                image = f"{track.repo}:{line['tag']}{suffix}"
+                self.events.record(
+                    "engine_image_new",
+                    f"rented {platform} hosts of {engine} now start from {image}"
+                    + (f" (was {was}{suffix})" if was else "")
+                    + f"; on trial until a {platform} host started from it serves"
+                    + self._elsewhere(engine, track, state, suffix),
+                    numbers={"engine": engine, "line": track.key, "platform": platform, "image": image,
+                             "digest": line["digest"], "previous": f"{was}{suffix}" if was else None})
         self._save()
 
     # --- what is rented from ---
@@ -294,18 +364,28 @@ class ImageTracker:
         engine's first platform; `fallback` — the engine's shipped images — for a pool whose
         registry has never answered."""
         out = []
-        for track in tracked(engine):
+        for track in first_platform_tracks(engine):
             state = self.line(track)
             if state["tag"]:
                 out.append((f"{track.repo}:{state['tag']}", track.min_driver,
                             track.note + ("" if state["proven"] else " — new, on trial")))
         return out or fallback
 
-    def platform_image(self, engine: str, suffix: str) -> Optional[tuple[str, str]]:
+    def platform_image(self, engine: str, suffix: str, platform: Optional[str] = None) -> Optional[tuple[str, str]]:
         """The image a machine of another of the engine's platforms starts from (D309, D316): that
-        platform's own followed release with the suffix added — `ollama/ollama:0.40.15-rocm` — with
-        its note; None where the platform's line holds none (the shipped version's is used)."""
-        for track in tracked(engine):
+        platform's own followed release with the suffix added — `ollama/ollama:0.40.15-rocm` — or,
+        where the engine publishes it in a repository of its own, that repository's line's release
+        (`vllm/vllm-openai-rocm:v0.35.0`, D-AMD-VLLM); with its note. None where the platform's line
+        holds none (the shipped version's is used)."""
+        own = platform_track(engine, platform) if platform is not None else None
+        if own is not None:
+            line = self.state.get(own.key)
+            if line and line["tag"]:
+                return (f"{own.repo}:{line['tag']}", own.note + ("" if line["proven"] else " — new, on trial"))
+            return None
+        if not suffix:
+            return None
+        for track in first_platform_tracks(engine):
             line = self.line(track)["platforms"].get(suffix)
             if line and line["tag"]:
                 return (f"{track.repo}:{line['tag']}{suffix}",
@@ -336,7 +416,7 @@ class ImageTracker:
 
     def _judge(self, engine: str, track: Track, state: dict[str, Any], suffix: str, served: bool) -> None:
         line = self._of(state, suffix)
-        platform = self._platform(engine, suffix)
+        platform = self._platform_of(engine, track, suffix)
         image = f"{track.repo}:{line['tag']}{suffix}"
         if served:
             line.update({"proven": True, "last_proven": line["tag"]})
@@ -367,32 +447,64 @@ class ImageTracker:
             numbers={"engine": engine, "platform": platform, "image": image,
                      "back_to": f"{back}{suffix}" if back else None})
 
-    def view(self, engine: str, also: Sequence[str] = (), shipped: Optional[str] = None) -> list[dict[str, Any]]:
+    def view(self, engine: str, also: Sequence[str] = (), shipped: Optional[str] = None,
+             platforms: Sequence[str] = ()) -> list[dict[str, Any]]:
         """What the console and the status show: each line's image for the engine's first platform
         (`platform`), the one before, and since when; and `platforms`, the same for each other
-        platform a search may rent its machines on (`also`: their images' suffixes, D316) — `image`
-        None where its machines start from the shipped version's (`shipped`), and `same_release`
-        false where they run another release than the first platform's. `platform_images`: those
-        platforms' images followed."""
+        platform a search may rent its machines on (`also`: their images' suffixes, D316; under the
+        engine's first line, a platform's own repository's line, for each of `platforms` that has
+        one, D-AMD-VLLM) — `image` None where its machines start from the shipped version's
+        (`shipped`; each platform's own `shipped`), and `same_release` false where they run another
+        release than the first platform's. `platform_images`: those platforms' images followed."""
         shipped_tag = shipped.rsplit(":", 1)[1] if shipped and ":" in shipped.rsplit("/", 1)[-1] else None
+        firsts = first_platform_tracks(engine)
+        own_lines = [o for o in tracked(engine) if o.platform is not None and o.platform in set(platforms)]
         out = []
-        for t in tracked(engine):
+        for t in firsts:
             s = self.line(t)
-            platforms = []
-            for x in sorted(set(also)):
-                p = s["platforms"].get(x) or _fresh()
-                platforms.append({
-                    "platform": self._platform(engine, x), "suffix": x,
-                    "image": f"{t.repo}:{p['tag']}{x}" if p["tag"] else None, "digest": p["digest"],
-                    "previous": f"{t.repo}:{p['previous']}{x}" if p["previous"] else None,
+            others: list[tuple[str, str, Optional[Track], dict[str, Any]]] = [
+                (self._platform(engine, x), x, None, s["platforms"].get(x) or _fresh()) for x in sorted(set(also))]
+            if t is firsts[0]:
+                others += [(o.platform or "", "", o, self.state.get(o.key) or _fresh()) for o in own_lines]
+            listed = []
+            for platform, x, own, p in others:
+                repo = own.repo if own is not None else t.repo
+                listed.append({
+                    "platform": platform, "suffix": x, "repo": repo,
+                    "image": f"{repo}:{p['tag']}{x}" if p["tag"] else None, "digest": p["digest"],
+                    "previous": f"{repo}:{p['previous']}{x}" if p["previous"] else None,
                     "on_trial": bool(p["tag"]) and not p["proven"], "dropped": [f"{d}{x}" for d in p["dropped"]],
                     "changed_at": p["changed_at"],
-                    "same_release": (p["tag"] or shipped_tag) == (s["tag"] or shipped_tag)})
+                    "same_release": (p["tag"] or shipped_tag) == (s["tag"] or shipped_tag),
+                    # What its machines start from while the line holds no release: the shipped
+                    # version's image for the platform.
+                    "shipped": self._shipped_for(engine, shipped, platform)})
             out.append({"line": t.key, "repo": t.repo, "platform": self._platform(engine, ""),
                         "image": f"{t.repo}:{s['tag']}" if s["tag"] else None,
                         "digest": s["digest"], "previous": f"{t.repo}:{s['previous']}" if s["previous"] else None,
                         "on_trial": bool(s["tag"]) and not s["proven"], "dropped": s["dropped"],
                         "changed_at": s["changed_at"], "checked_at": s["checked_at"], "min_driver": t.min_driver,
-                        "note": t.note, "platforms": platforms,
-                        "platform_images": [p["image"] for p in platforms if p["image"]]})
+                        "note": t.note, "platforms": listed,
+                        "platform_images": [p["image"] for p in listed if p["image"]]})
         return out
+
+    def _shipped_for(self, engine: str, shipped: Optional[str], platform: str) -> Optional[str]:
+        """The engine's shipped image for a machine of `platform` (`config.engine_platform_image`):
+        `ollama/ollama:0.40.15-rocm`, `vllm/vllm-openai-rocm:v0.33.0` — None where it cannot be said."""
+        from .config import engine_platform_image
+
+        found = self._engine_class(engine)
+        if not shipped or found is None:
+            return None
+        return engine_platform_image(found, shipped, platform)
+
+    def _engine_class(self, engine: str) -> Any:
+        """The engine's plug-in, or None where it is not installed — read once."""
+        from .engines.base import available_engines
+
+        if engine not in self._engines:
+            try:
+                self._engines[engine] = available_engines()[engine].load()
+            except Exception:  # noqa: BLE001 - an engine not installed is named by its suffix
+                self._engines[engine] = None
+        return self._engines[engine]
