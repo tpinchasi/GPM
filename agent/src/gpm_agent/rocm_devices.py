@@ -12,8 +12,9 @@ the runtime reads it from, by the rules of its own source (ROCm's `libhsakmt`, `
 - A node whose `gpu_id` is 0 is a processor's. A card's node is left out before anything is
   numbered where its render node, `/dev/dri/renderD<drm_render_minor>`, is not there — a container
   holds only the render nodes of the cards it was given — or where opening it is refused with
-  `EPERM`, as a container's device rules refuse a card it was not given; any other failure to open
-  it fails the runtime's whole list, and here makes the numbering unknown.
+  `EPERM`, as a container's device rules refuse a card it was not given — opened for reading and
+  writing, as the runtime opens it; any other failure to open it fails the runtime's whole list,
+  and here makes the numbering unknown.
 - A processor's node with compute units of its own — a processor's graphics the firmware lists
   with no driver bound — is one the runtime's rules are not read here as certain about: its
   presence makes the numbering unknown, rather than a guess that may move every number by one.
@@ -107,9 +108,9 @@ def _place(address: str) -> Optional[tuple[int, int]]:
 
 
 def _open_render_node(path: str) -> None:
-    """Open a card's render node, read-only, and close it at once: what the runtime does to take a
-    card, short of using it. Raises `OSError` where it cannot be opened."""
-    os.close(os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)))
+    """Open a card's render node for reading and writing, as the runtime opens it to take a card,
+    and close it at once. Raises `OSError` where it cannot be opened."""
+    os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
 
 
 def numbered(

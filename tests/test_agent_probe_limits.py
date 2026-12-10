@@ -144,15 +144,24 @@ class Answers:
         return 0
 
 
-def test_a_tool_that_cannot_be_killed_is_never_started_twice_and_is_held_back_after(monkeypatch):
+def stuck_tools(command=None):
+    """Runs of their own, with `command` — `nvidia-smi`'s list of cards — stopped before and still
+    alive, as after a card fell off the bus."""
+    tools = agent_facts.ToolRuns()
+    stuck = Unkillable([])
+    tools.started(stuck)
+    tools.ended(command or agent_facts.NVIDIA_CARDS, stuck, stopped=True)
+    return tools, stuck
+
+
+def test_a_tool_that_cannot_be_killed_is_never_started_twice_while_it_lives():
     Unkillable.made, Answers.made = [], []
-    clock = Clock()
-    tools = agent_facts.ToolRuns(clock=clock)
+    tools = agent_facts.ToolRuns()
     threads = {thread.ident for thread in threading.enumerate()}
 
-    def run(popen):
+    def run(popen, command=agent_facts.NVIDIA_CARDS):
         # "Windows": the stub is killed as a process, never as a group of real processes.
-        return agent_facts._run(agent_facts.NVIDIA_CARDS, system=lambda: "Windows", which=lambda name: name,
+        return agent_facts._run(command, system=lambda: "Windows", which=lambda name: name,
                                 popen=popen, timeout_s=0.3, tools=tools)
 
     assert run(Unkillable) is None
@@ -163,27 +172,64 @@ def test_a_tool_that_cannot_be_killed_is_never_started_twice_and_is_held_back_af
         assert run(Unkillable) is None
     assert len(Unkillable.made) == 1, "never a second copy while the first lives"
     assert withheld == ["nvidia-smi, stopped before, is still running"]
+    assert run(Answers, agent_facts.NVIDIA_DETAILS) == "NVIDIA L4, 23034\n", \
+        "the same program with other arguments is another run: only the very command is held"
     stuck.die()
-    with tools.noting() as withheld:
-        assert run(Answers) is None and Answers.made == []
-    assert withheld and "not run again for 60s" in withheld[0], "held back a while after it had to be stopped"
-    clock.now += 61
-    assert run(Answers) == "NVIDIA L4, 23034\n"
-    assert run(Answers) == "NVIDIA L4, 23034\n", "and run at once again after a run that ended by itself"
+    assert run(Answers) == "NVIDIA L4, 23034\n", "once it has died, asked again at once — nothing held back"
 
 
-def test_a_tool_stopped_again_and_again_is_held_back_twice_as_long_each_time_up_to_an_hour():
-    clock = Clock()
-    tools = agent_facts.ToolRuns(clock=clock)
-    waits = []
-    for _ in range(9):
-        process = Unkillable([])
-        process.die()
-        tools.started(process)
-        tools.ended("nvidia-smi", process, stopped=True)
-        waits.append(tools._held["nvidia-smi"][1])
-        clock.now += 4000
-    assert waits == [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]
+def test_a_run_stopped_at_its_time_that_died_is_asked_again_at_once():
+    """An `nvidia-smi` slow after boot, stopped at five seconds: the agent of `auto` asks again,
+    patiently, and is not refused for the run before (D-PROBE-LIMIT never holds a command back)."""
+    tools = agent_facts.ToolRuns()
+    assert ran("import time; time.sleep(120)", timeout_s=0.3, tools=tools)[0] is None
+    said, _, _ = ran("import time; time.sleep(120)", timeout_s=0.3, tools=tools)
+    assert said is None and len(tools._running) == 0 and tools._stuck == {}
+
+
+def test_the_patient_asking_waits_for_a_stuck_run_to_end_and_then_asks(monkeypatch):
+    command = [sys.executable, "-c", "print('NVIDIA L4, 23034')"]
+    tools, stuck = stuck_tools(command)
+    monkeypatch.setattr(agent_facts, "TOOLS", tools)
+    probes = agent_app._patient(agent_facts.Probes(run=agent_facts._run))
+    timer = threading.Timer(1.0, stuck.die)
+    timer.start()
+    began = time.monotonic()
+    try:
+        assert probes.run(command) == "NVIDIA L4, 23034\n"
+    finally:
+        timer.cancel()
+    assert 0.9 <= time.monotonic() - began < 10, "waited for it, within its patience — not refused at once"
+
+
+def test_the_patient_asking_gives_up_at_its_patience(monkeypatch):
+    command = [sys.executable, "-c", "print('never')"]
+    tools, _ = stuck_tools(command)
+    monkeypatch.setattr(agent_facts, "TOOLS", tools)
+    monkeypatch.setattr(agent_app, "PATIENT_PROBE_S", 1.5)
+    probes = agent_app._patient(agent_facts.Probes(run=agent_facts._run))
+    began = time.monotonic()
+    assert probes.run(command) is None
+    assert time.monotonic() - began < 5
+
+
+def test_a_withheld_nvidia_smi_is_an_unread_card_list_never_no_card():
+    """What PyTorch's and vLLM's lookups read (`facts.nvidia_cards`): None, not answered — which
+    neither keeps as the machine's cards — never an empty list."""
+    tools, _ = stuck_tools()
+    probes = agent_facts.Probes(system=lambda: "Linux", run=lambda command: agent_facts._run(
+        command, which=lambda name: name, popen=Answers, tools=tools))
+    assert agent_facts.nvidia_cards(probes) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in reads a POSIX pipe")
+def test_a_hung_tool_read_by_a_thread_is_killed_at_its_time_not_when_it_ends(monkeypatch):
+    """Where output is read by a thread of its own (Windows), the program is killed before its
+    output is closed: closing first would wait for the read the thread is blocked in."""
+    monkeypatch.setattr(agent_facts, "_READ_BY_THREAD", True)
+    said, process, took = ran("import time; time.sleep(30)", timeout_s=1.0)
+    assert said is None and took < 6, f"the time limit held: {took:.1f}s"
+    assert process.poll() is not None
 
 
 def test_a_program_that_is_not_there_is_not_run():
@@ -394,7 +440,7 @@ async def test_a_look_that_could_not_run_a_tool_answers_with_the_last_whole_look
 
     def withheld(command):
         if list(command) == agent_facts.NVIDIA_CARDS:
-            tools.note_withheld("nvidia-smi", "nvidia-smi, stopped before, is still running")
+            tools.note_withheld("nvidia-smi, stopped before, is still running")
             return None
         return plain(command)
 
@@ -431,3 +477,26 @@ async def test_the_agent_stopping_kills_the_tool_a_look_runs_and_starts_no_other
     assert process.poll() is not None, "killed, not waited for"
     assert agent_facts._run([sys.executable, "-c", "print('again')"], tools=tools) == "again\n", \
         "and the probes run again once the look has ended"
+
+
+async def test_a_tool_withheld_for_long_has_its_cards_said_unread_not_hidden(agent, box, caplog):
+    """A card that died with its tool stuck: the last whole look stands for five minutes, then the
+    cards are said as they are — unread — so the pool learns of it."""
+    assert cuda(await facts_of(agent)) == ["NVIDIA L4"]
+    plain = box.run
+
+    def withheld(command):
+        if list(command) == agent_facts.NVIDIA_CARDS:
+            agent_facts.TOOLS.note_withheld("nvidia-smi, stopped before, is still running")
+            return None
+        return plain(command)
+
+    box.probes.run = withheld
+    agent.state.cards.clock.now += 200
+    held = await facts_of(agent)
+    assert cuda(held) == ["NVIDIA L4"] and held["cards_unread"] is False and held["cards_read_age_s"] == 200.0
+    agent.state.cards.clock.now += 101
+    told = await facts_of(agent)
+    assert cuda(told) == [] and told["cards_unread"] is True and told["cards_unread_by_kind"]["cuda"] is True
+    assert told["cards_read_age_s"] == 0.0
+    assert any("has not answered for 301s" in record.getMessage() for record in caplog.records)

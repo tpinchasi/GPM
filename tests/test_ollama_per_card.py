@@ -192,7 +192,10 @@ def test_the_cards_are_those_the_driver_lists_or_the_environment_limits_it_to():
 
 def test_a_machine_without_an_nvidia_card_is_unchanged():
     """An Apple-silicon Mac, an AMD card, the processor: `nvidia-smi` is not there to answer."""
-    assert ollama_cards.nvidia_cards({"CUDA_VISIBLE_DEVICES": "0,1"}, lambda command: None) == []
+    assert ollama_cards.nvidia_cards({"CUDA_VISIBLE_DEVICES": "0,1"}, lambda command: None, which=lambda name: None) == []
+    # Installed and not answering — slow, failing, a run of it stopped before still alive — is not
+    # read, never no card (D-PROBE-LIMIT).
+    assert ollama_cards.nvidia_cards({}, lambda command: None, which=lambda name: "/usr/bin/" + name) is None
 
 
 # --- what is on disk ---
@@ -1070,3 +1073,31 @@ async def test_a_router_found_not_running_has_the_engine_started_again_a_few_tim
     host.agent_facts["engine"]["layout"]["running"] = True
     fleet.recover_per_card(host)
     assert len(asked) == 3, "a router running is left alone"
+
+
+async def test_a_card_list_nvidia_smi_did_not_answer_keeps_the_servers_per_card(tmp_path):
+    """A slow or stuck `nvidia-smi` as the runner looks at its cards again (D-PROBE-LIMIT): its cards
+    and their memory stand, so the servers per card are not folded into one server and back —
+    two restarts that would cut the requests in flight. Asked again a minute later, not five."""
+    said: dict = {"cards": ["0", "1"], "bytes": 24 * GIB}
+    now = [1000.0]
+    async with httpx.AsyncClient() as client:
+        runner = OllamaCards(tmp_path / "engines" / "ollama" / "11434", engine_url="http://127.0.0.1:11434",
+                             models_path=str(tmp_path / "models"), client=client, cards=lambda: said["cards"],
+                             card_bytes=lambda: said["bytes"], clock=lambda: now[0])
+        manifest(tmp_path / "models", "small:1", 4 * GIB)
+        runner.held = lambda: ["small:1"]
+        await runner.look_at_cards()
+        assert runner.plan().cards == ("0", "1")
+        said["cards"] = None  # installed, and no answer
+        now[0] += ollama_cards.CARDS_KEPT_S + 1
+        await runner.look_at_cards()
+        assert runner.plan().cards == ("0", "1"), "kept, never taken for no card"
+        said["cards"], said["bytes"] = ["0", "1"], None  # the cards listed, their memory not
+        now[0] += ollama_cards.NO_CARDS_KEPT_S + 1
+        await runner.look_at_cards()
+        assert runner.plan().cards == ("0", "1")
+        said["bytes"] = 24 * GIB
+        said["cards"] = []  # answered: no NVIDIA card now
+        now[0] += ollama_cards.NO_CARDS_KEPT_S + 1
+        assert (await runner.look_at_cards()).variable == ollama_cards.AMD_PIN, "an answer of none is taken"

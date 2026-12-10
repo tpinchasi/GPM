@@ -188,12 +188,19 @@ def _smi(field: str, run: Runner) -> list[str]:
     return [line.strip() for line in (out or "").splitlines() if line.strip()]
 
 
-def nvidia_cards(env: Mapping[str, str], run: Runner = machine_facts._run) -> list[str]:
+def nvidia_cards(
+    env: Mapping[str, str], run: Runner = machine_facts._run, which: Callable[[str], Optional[str]] = shutil.which,
+) -> Optional[list[str]]:
     """The NVIDIA cards to put a server on: those the machine's environment limits it to
     (`CUDA_VISIBLE_DEVICES`), or every card the driver lists — and none where the driver lists
     none: a machine without an NVIDIA card (a Mac, the processor alone) is unchanged (D190), and
-    one of AMD's cards is asked about apart (`amd_cards`)."""
-    listed = [index for index in _smi("index", run) if index.isdigit()]
+    one of AMD's cards is asked about apart (`amd_cards`). None where `nvidia-smi` is installed and
+    gave no answer — slow, failing, or a run of it stopped before still alive: not read, which is
+    never taken for no card (D-PROBE-LIMIT)."""
+    said = run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader,nounits"])
+    if said is None:
+        return None if which("nvidia-smi") is not None else []
+    listed = [line.strip() for line in said.splitlines() if line.strip().isdigit()]
     if not listed:
         return []
     visible = env.get("CUDA_VISIBLE_DEVICES", "").strip()
@@ -412,7 +419,7 @@ class OllamaCards:
         client: httpx.AsyncClient,
         os_name: Optional[str] = None,
         environment: Optional[Callable[[], dict[str, str]]] = None,
-        cards: Optional[Callable[[], list[str]]] = None,
+        cards: Optional[Callable[[], Optional[list[str]]]] = None,
         card_bytes: Optional[Callable[[], Optional[int]]] = None,
         amd: Optional[Callable[[], Cards]] = None,
         command: Optional[Sequence[str]] = None,
@@ -461,19 +468,35 @@ class OllamaCards:
 
     # --- the machine, and the plan ---
 
-    def _look_now(self) -> Cards:
-        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory. A machine
-        with an NVIDIA card is planned on NVIDIA's alone, as it always was. Runs `nvidia-smi` and
-        reads the kernel's files: never on the agent's event loop but the first time (`look_at_cards`)."""
-        nvidia = tuple(self._cards())
-        if nvidia:
-            return Cards(nvidia, NVIDIA_PIN, self._card_bytes() if len(nvidia) > 1 else None)
-        return self._amd()
+    def _look_now(self) -> tuple[Cards, bool]:
+        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory, and
+        whether they were read now. A machine with an NVIDIA card is planned on NVIDIA's alone, as
+        it always was. Runs `nvidia-smi` and reads the kernel's files: never on the agent's event
+        loop but the first time (`look_at_cards`).
+
+        NVIDIA's cards that `nvidia-smi` did not answer for — slow, failing, a run of it stopped
+        before still alive — are not taken for none: the cards of the last look stand, and so does
+        their memory where only it went unanswered, so a slow tool never folds the servers per card
+        into one server and back (D-PROBE-LIMIT)."""
+        previous = self._looked[1] if self._looked is not None else None
+        kept = previous if previous is not None and previous.variable == NVIDIA_PIN and previous.pins else None
+        listed = self._cards()
+        if listed is None:
+            if kept is not None:
+                return kept, False
+            listed = []
+        nvidia = tuple(listed)
+        if not nvidia:
+            return self._amd(), True
+        size = self._card_bytes() if len(nvidia) > 1 else None
+        if size is None and len(nvidia) > 1 and kept is not None and kept.pins == nvidia and kept.smallest_bytes:
+            return kept, False
+        return Cards(nvidia, NVIDIA_PIN, size), True
 
     def machine(self) -> Cards:
         """The last look at the cards (`look_at_cards`), or one made now where none has been."""
         if self._looked is None:
-            self._looked = (self.clock(), self._look_now())
+            self._looked = (self.clock(), self._look_now()[0])
         return self._looked[1]
 
     async def look_at_cards(self) -> Cards:
@@ -485,8 +508,9 @@ class OllamaCards:
             at, looked = self._looked
             if now - at < (CARDS_KEPT_S if looked.pins else NO_CARDS_KEPT_S):
                 return looked
-        looked = await asyncio.to_thread(self._look_now)
-        self._looked = (now, looked)
+        looked, read = await asyncio.to_thread(self._look_now)
+        # Cards kept for want of an answer are asked about again sooner.
+        self._looked = (now if read else now - CARDS_KEPT_S + NO_CARDS_KEPT_S, looked)
         return looked
 
     def _plan(self) -> tuple[Layout, tuple[Any, ...]]:

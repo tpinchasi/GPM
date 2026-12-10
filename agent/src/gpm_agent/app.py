@@ -227,6 +227,8 @@ def choose_engine(
 #: driver bringing its cards up — just after the machine started — can take far longer than the
 #: look the facts take on every pass (5 s), and that look failing is no answer about the cards.
 PATIENT_PROBE_S = 60.0
+#: How often that patient asking looks again for a run of the same command stopped before to end.
+PATIENT_RETRY_S = 0.5
 
 #: What says an NVIDIA driver is installed even where `nvidia-smi` did not answer.
 NVIDIA_DRIVER_FILE = "/proc/driver/nvidia/version"
@@ -326,6 +328,10 @@ def _here_and_unread(
 #: whole one: well inside the four seconds the pool waits for the whole answer, so a card tool that
 #: is slow or hangs — each is given five — never costs the pool its answer.
 CARDS_WAIT_S = 2.0
+#: How long a look may be answered for by the one before it while a card tool it needs stays
+#: withheld — stopped before and still alive (`facts.ToolRuns`). Past this the look is said as it
+#: is: that make's cards unread, so a card that died is never hidden from the pool for good.
+STALE_LOOK_S = 300.0
 #: How long the agent, stopping, waits for a look at the cards under way once the tools it runs
 #: are killed: a look whose tool is killed ends at once, and one whose tool does not die gives it
 #: up two seconds after (`facts._stop`). Asyncio's own shutdown waits for the look's thread anyway.
@@ -365,9 +371,9 @@ class CardReader:
     waits for the look at most `CARDS_WAIT_S`, and past that answers with the last whole look,
     saying how long ago it ended: no tool that is slow or hangs holds the answer, or the agent's
     other verbs, which shared the one thread the facts were read in. The look goes on, and the next
-    call takes it. A look that could not run a tool — one stopped before and still alive, or held
-    back after it had to be stopped (`facts.ToolRuns`) — leaves the last whole look standing, said
-    once in the log. Only the first look, with none before it to answer with, is waited for to its end: an
+    call takes it. A look that could not run a tool — one stopped before and still alive
+    (`facts.ToolRuns`) — leaves the last whole look standing, said once in the log, for
+    `STALE_LOOK_S` at most: past that it is said as it is, that tool's cards unread. Only the first look, with none before it to answer with, is waited for to its end: an
     answer that could not tell its cards would have the pool resolve the machine's set without them,
     and its agent delete the builds that need them (D289)."""
 
@@ -389,12 +395,16 @@ class CardReader:
     def _look(self) -> CardReading:
         reading = read_cards(self.probes, self.which, self.clock, self.tools)
         if reading.withheld and self.last is not None:
-            # A tool not run — one stopped before and still alive, or held back after it had to be
-            # stopped — is not a look that read no card: the last whole look stands, its age growing.
-            if not self._withheld_said:
-                self._withheld_said = True
-                log.warning("answering with the last whole look at the cards: %s", "; ".join(reading.withheld))
-            return self.last
+            # A tool not run — one stopped before and still alive — is not a look that read no
+            # card: the last whole look stands, its age growing, for `STALE_LOOK_S` at most.
+            age = reading.at - self.last.at
+            if age < STALE_LOOK_S:
+                if not self._withheld_said:
+                    self._withheld_said = True
+                    log.warning("answering with the last whole look at the cards: %s", "; ".join(reading.withheld))
+                return self.last
+            log.warning("a card tool has not answered for %.0fs (%s): the cards it reads are said unread",
+                        age, "; ".join(reading.withheld))
         self._withheld_said = False
         self.last = reading
         return reading
@@ -451,7 +461,14 @@ def _patient(probes: Probes) -> Probes:
     deadline = time.monotonic() + PATIENT_PROBE_S
 
     def patiently(command: Sequence[str]) -> Optional[str]:
-        return facts_module._run(command, timeout_s=max(1.0, deadline - time.monotonic()))
+        # A run of the same command stopped before and still alive (`facts.ToolRuns`) is waited
+        # for, within the same patience, rather than taken for no answer.
+        while True:
+            with facts_module.TOOLS.noting() as withheld:
+                said = facts_module._run(command, timeout_s=max(1.0, deadline - time.monotonic()))
+            if said is not None or not withheld or time.monotonic() + PATIENT_RETRY_S >= deadline:
+                return said
+            time.sleep(PATIENT_RETRY_S)
 
     return dataclasses.replace(probes, run=patiently)
 

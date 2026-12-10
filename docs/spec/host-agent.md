@@ -1366,8 +1366,8 @@ loopback port — the engine port plus one, plus two, and so on — with the rou
   kernel's compute nodes (`/sys/class/kfd/kfd/topology/nodes/<n>`, in the order of `n`) as the
   runtime reads it: processor nodes (`gpu_id` 0) left out; a card whose render node
   (`/dev/dri/renderD<drm_render_minor>`) the agent was not given — not there, or its opening
-  refused with `EPERM`, as a container's device rules refuse it; the agent opens it read-only and
-  closes it at once — left out before anything is numbered; each node left with compute units
+  refused with `EPERM`, as a container's device rules refuse it; the agent opens it for reading
+  and writing, as ROCm does, and closes it at once — left out before anything is numbered; each node left with compute units
   numbered 0, 1, …, in that order; and each matched to
   a card of the facts by its `domain` and `location_id` (bus, slot and function packed as
   `bus << 8 | slot << 3 | function`). The servers are started in that order; a listed card with no
@@ -1457,10 +1457,14 @@ can find no card it runs on.
 given its time limit (five seconds); at most 1 MiB of what it prints is read, as it comes and
 without blocking, and a program past that or past its time is killed with everything it started,
 its output closed, and its answer is none, as for a program that fails (a list cut short is not
-the list); its error stream is not read. A program that had to be stopped is not started again
-while it is still alive — one stuck in the kernel does not die of a kill — nor for a minute after,
-then twice as long after each run stopped in a row, up to an hour; a run that ends by itself lifts
-that. A system file a probe reads is none where it is longer than 1 MiB or not text.
+the list); its error stream is not read. A command whose stopped run is still alive — one stuck
+in the kernel does not die of a kill — is not started again, by its same arguments, until that run
+dies; nothing else is held back. A run so withheld is no answer and is never taken for "no card":
+Ollama's runner keeps the cards and memory of its last look (§2.4), as it does wherever
+`nvidia-smi` is installed and gives no answer, and the patient re-ask of an agent of `auto` as it
+starts waits for the run to die, within its sixty seconds. A probe's program leads a process group
+of its own, so a group kill of the agent's does not reach it: the agent kills it itself. A system
+file a probe reads is none where it is longer than 1 MiB or not text.
 
 **The cards are looked at off the facts call** (D-PROBE-LIMIT). One look at the cards —
 `accelerators`, and whether each maker's driver is here while that look read none of its cards
@@ -1473,7 +1477,8 @@ An answer's cards and its flags always come from one look, judged together, howe
 ended while this call waited for it. The agent's first look is waited for to its end, so no answer
 says it could not tell the cards for want of time; a first look that fails fails the call, and a
 later one that fails, or could not run a tool (above), leaves the last whole look standing, said
-once in the agent's log. The rest of the facts — memory, disk, each engine's part — is read at the
+once in the agent's log — a tool withheld for five minutes no longer: the look is then said as it
+is, that make's cards unread, so a card that died with its tool stuck is not hidden from the pool. The rest of the facts — memory, disk, each engine's part — is read at the
 call, the engines' while the cards are looked at. Ollama's runner looks at the cards for its layout
 (§2.4) in a thread as well. As the agent stops, the tools a look runs are killed and no other is
 started.
