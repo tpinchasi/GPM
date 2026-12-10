@@ -718,7 +718,7 @@ carries, on one build — where no machine the pool could rent would take them, 
 input_not_accepted` when it is asked for rather than queued; a job no machine takes for now waits in
 the queue as any job does, and is dispatched only to a build that takes what it carries.
 
-**Guidance is carried as a picture is** (D-UNGUIDED). A build distilled to draw without guidance
+**Guidance is carried as a picture is** (D326). A build distilled to draw without guidance
 (D297) takes neither a `guidance` over 1 nor a `negative_prompt`. A video job naming either carries
 guidance, and so does a picture request (`/v1/images/generations`, `/v1/images/edits`) naming a
 `negative_prompt` — the picture paths send a build no `guidance` (D228). A build refuses guidance
@@ -922,7 +922,7 @@ catalog:
     fps: 24                           # a 24 fps model, in a pool whose videos.fps is another's
     weights: { hub: owner/video-model, revision: <the commit, 40 hex digits> }
   ```
-- **`steps`** is optional (D-STEPS-DEFAULT): the steps a picture or clip the build draws is asked at
+- **`steps`** is optional (D327): the steps a picture or clip the build draws is asked at
   where the request or job names none — a distilled build's few, where its pipeline's own default is a
   guided one's — a whole number from 1 to 100 written as one (`true`, `10.5` or `"10"` is refused).
   Only on a `pytorch` build of `text-to-image` or `text-to-video`; elsewhere it is refused, and two
@@ -931,7 +931,7 @@ catalog:
   as it is translated — so builds of one model may state different steps, each drawing at its own. A
   request's or job's own `steps` always win; `/v1/predict` is passed as sent. It is not sent to the
   agent; a build that states none draws at its pipeline's default.
-- **`unguided`** is optional (D-UNGUIDED): `true` says the build is distilled to draw without
+- **`unguided`** is optional (D326): `true` says the build is distilled to draw without
   guidance, so the pool sends it no request or job carrying guidance (above) — it steers one to a build
   of the model that takes it, or refuses it `400 input_not_accepted`. Said only as `true` (leave it
   out otherwise: an engine's word only narrows the catalog's), only on a `pytorch` build of
@@ -1209,9 +1209,9 @@ router's process, looks every `videos.poll_s`, and while it runs fewer than `vid
    again: a job whose every build the catalog says refuses what it carries, or which every ready
    machine holding a build of its model says it does not take and none the pool could rent would,
    fails `input_not_accepted` at once — one accepted before its machines said so does not wait
-   out its queue time asking for a machine (D-UNGUIDED). A job queued for a model only a machine the pool rents could serve asks the
+   out its queue time asking for a machine (D326). A job queued for a model only a machine the pool rents could serve asks the
    shared lease for a machine for it, as a refused request does, where every machine it could rent
-   for the model makes clips and takes what the job carries, by its build's entry (D315, D-UNGUIDED, [supervisor.md](supervisor.md)
+   for the model makes clips and takes what the job carries, by its build's entry (D315, D326, [supervisor.md](supervisor.md)
    §5.2).
 2. **Runs** it as one `predict` on that build's engine, its step events read as they come
    (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.

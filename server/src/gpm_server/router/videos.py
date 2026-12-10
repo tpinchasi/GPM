@@ -141,7 +141,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if asked.carries and (refused := refused_now(
             state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
-        # from (D143, D282), or no reference pictures (D284), or draws without guidance (D-UNGUIDED),
+        # from (D143, D282), or no reference pictures (D284), or draws without guidance (D326),
         # and none the pool could rent would take what it carries: waiting cannot help, so it is
         # refused now rather than queued until `videos.max_queued_s`.
         return _error(400, "bad_request", "input_not_accepted", refused)
@@ -180,7 +180,7 @@ def refused_now(state: Any, need: Need) -> Optional[str]:
     return f"no build of {need.model!r} on this pool's ready machines takes {_carried_words(need.inputs)}"
 
 
-#: What a job may carry besides text, in words (D143, D-UNGUIDED).
+#: What a job may carry besides text, in words (D143, D326).
 _CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from",
             GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
                       "guidance takes neither)"}
@@ -421,7 +421,7 @@ class VideoRunner:
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
         # What it carries besides text — a picture to start from, reference pictures (D284), guidance
-        # (D-UNGUIDED) — so it goes only to a build that takes them (D143).
+        # (D326) — so it goes only to a build that takes them (D143).
         need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
         try:
             assignment = await state.dispatcher.acquire(
@@ -432,7 +432,7 @@ class VideoRunner:
             if refused is not None:
                 # Nothing will run it for what it carries — its builds' entries say so, or every ready
                 # machine holding one does and none the pool could rent would take it: the rule its
-                # creation was held to, asked again now that they have said (D143, D-UNGUIDED). It
+                # creation was held to, asked again now that they have said (D143, D326). It
                 # fails at once rather than waiting out `videos.max_queued_s` asking for a machine.
                 log.info("video %s: %s", job_id, refused)
                 await asyncio.to_thread(self.jobs.fail, job_id, self.router, "input_not_accepted", refused,
@@ -504,7 +504,7 @@ class VideoRunner:
         run_s = run_seconds(assignment.variant, settings, own)
         steps = self.state.steps_of(tag)
         if steps is not None and inputs.get("steps") is None:
-            # The steps this build's entry draws at where the job named none (D-STEPS-DEFAULT): the
+            # The steps this build's entry draws at where the job named none (D327): the
             # build's own, read as it is sent, so a job queued again onto another build draws at that one's.
             inputs = {**inputs, "steps": steps}
         asked: dict[str, Any] = {"model": tag, "inputs": inputs, "progress": True}

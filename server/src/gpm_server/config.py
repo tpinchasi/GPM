@@ -486,11 +486,11 @@ class Variant(BaseModel):
     #: pool's `videos.fps`, as before.
     fps: Optional[int] = Field(default=None, ge=1, le=120)
     #: A `pytorch` text-to-image or text-to-video build: the steps a picture or clip it draws is
-    #: asked at where the request or job names none (D-STEPS-DEFAULT) — a distilled build's own, say,
+    #: asked at where the request or job names none (D327) — a distilled build's own, say,
     #: where its pipeline's default is a guided one's. Per build, not per model: a model's builds may
     #: differ. A request's own `steps` wins. Unset: the pipeline's own default, as before.
     steps: Optional[int] = Field(default=None, ge=1, le=100)
-    #: A `pytorch` text-to-image or text-to-video build that draws without guidance (D-UNGUIDED): the
+    #: A `pytorch` text-to-image or text-to-video build that draws without guidance (D326): the
     #: operator's word, beside the one its agent gives where its engine knows. A request carrying
     #: guidance — a `guidance` over 1, or a `negative_prompt` — is never sent to it. Only `true`;
     #: unset: what its agent says, else that it takes guidance.
@@ -522,7 +522,7 @@ class Variant(BaseModel):
     @field_validator("steps", mode="before")
     @classmethod
     def _a_whole_number_of_steps(cls, value: Any) -> Any:
-        # As `fps` (D-STEPS-DEFAULT): `true`, `10.5` or a quoted `"10"` is a mistake, not the steps a
+        # As `fps` (D327): `true`, `10.5` or a quoted `"10"` is a mistake, not the steps a
         # picture is drawn at.
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise ValueError("steps is a whole number of steps, written as a number")
@@ -531,7 +531,7 @@ class Variant(BaseModel):
     @field_validator("unguided", mode="before")
     @classmethod
     def _unguided_only_as_true(cls, value: Any) -> Any:
-        # Said only as JSON's `true` (D-UNGUIDED): `false` would not make a build its engine refuses
+        # Said only as JSON's `true` (D326): `false` would not make a build its engine refuses
         # guidance on take it — an engine's word only narrows the catalog's (D143) — and a quoted
         # `"true"` is a mistake.
         if value is not None and value is not True:
@@ -642,10 +642,10 @@ class Variant(BaseModel):
                              "build makes no clip")
         if self.steps is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `steps` is the steps a picture or clip is drawn at where a request names "
-                             f"none (D-STEPS-DEFAULT), and a {self.task} build draws neither")
+                             f"none (D327), and a {self.task} build draws neither")
         if self.unguided is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `unguided` says a picture's or clip's build draws without guidance "
-                             f"(D-UNGUIDED), and a {self.task} build draws neither")
+                             f"(D326), and a {self.task} build draws neither")
         repositories = self.repositories()
         if not repositories:
             raise ValueError(f"{self.tag!r}: a pytorch build names its `weights`: the hub repository, pinned to a "
@@ -2854,7 +2854,7 @@ class PoolConfig(BaseModel):
                                   inputs: frozenset[str] = frozenset()) -> bool:
         """Whether every machine the shared lease could rent for this model holds a build of it
         that does this kind — the build a job named by its tag, where it named one (D315) — and
-        takes what the job carries (`inputs`), where its catalog entry says (D143, D-UNGUIDED): a
+        takes what the job carries (`inputs`), where its catalog entry says (D143, D326): a
         build its entry says refuses it does not count."""
         from .catalog import takes
 
@@ -3680,7 +3680,7 @@ class PoolConfig(BaseModel):
     def build_traits(self) -> dict[str, tuple[frozenset[str], Optional[frozenset[str]], bool]]:
         """Every catalogued build's tag, with what it serves, what it accepts, and whether its entry
         says it draws without guidance — what the router reads requests against, from its own
-        configuration (D143, D-UNGUIDED)."""
+        configuration (D143, D326)."""
         return {
             variant.tag: (variant.kinds(), variant.accepts(), variant.unguided is True)
             for entry in self.catalog.values()

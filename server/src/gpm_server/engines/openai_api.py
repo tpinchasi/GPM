@@ -338,7 +338,7 @@ def pictures_sent_in(fields: dict[str, Any]) -> int:
 
 #: The fields the pool reads from a picture request, each once and in lower case (D141): every
 #: one of them sets what the request may cost, or what it carries — `negative_prompt` that it asks
-#: for guidance (D-UNGUIDED).
+#: for guidance (D326).
 IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "partial_images", "images", "mask",
                           "response_format", "negative_prompt"})
 #: The fields the pool reads from a speech request — and those a speech build's translation
@@ -412,7 +412,7 @@ def image_facts(path: str, body: bytes) -> RequestFacts:
     partials = _whole_number(partials, "partial_images", 0, MOST_PARTIALS) if partials is not None else 0
     prompt = fields.get("prompt")
     # A negative prompt asks for guidance, which a build distilled to draw without it refuses
-    # (D-UNGUIDED). Only it, on this path: a build here is never sent a `guidance` (D228).
+    # (D326). Only it, on this path: a build here is never sent a `guidance` (D228).
     guided = isinstance(fields.get("negative_prompt"), str)
     return RequestFacts(
         model=model, kind=IMAGE,

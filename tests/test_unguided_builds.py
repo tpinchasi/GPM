@@ -1,4 +1,4 @@
-"""Builds that draw without guidance, and a build's own steps (D-UNGUIDED, D-STEPS-DEFAULT).
+"""Builds that draw without guidance, and a build's own steps (D326, D327).
 
 A distilled build — drawn at a guidance of 1 — refuses a `guidance` over 1 and a `negative_prompt`
 (D297). The pool is told which builds those are, by their agent (from the plan its server applied)
@@ -197,7 +197,7 @@ def test_an_unguided_job_is_refused_when_created_where_every_ready_build_draws_w
 
 
 def test_an_agent_that_says_nothing_of_guidance_has_its_builds_sent_guided_jobs_as_before(monkeypatch):
-    """An agent before D-UNGUIDED says what a clip's build takes and nothing of guidance; one before
+    """An agent before D326 says what a clip's build takes and nothing of guidance; one before
     gpm-agent 0.47.0 says nothing at all. Either way the build is read as taking guidance: the job is
     accepted and sent (its engine refuses it where the build is distilled, as before)."""
     for said in ({"inputs": []}, {}):
@@ -322,7 +322,7 @@ def test_a_queued_job_asks_for_a_machine_only_where_its_build_would_take_what_it
         database.close()
 
 
-# --- a build's own steps (D-STEPS-DEFAULT) ---
+# --- a build's own steps (D327) ---
 
 
 def test_a_job_naming_no_steps_is_drawn_at_its_builds_own(monkeypatch):

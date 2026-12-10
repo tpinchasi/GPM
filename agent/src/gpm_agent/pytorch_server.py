@@ -4706,7 +4706,7 @@ class Server:
                     if _unguided(build.entry):
                         # And that it draws without guidance (D297), so the pool sends it no job asking a
                         # guidance over 1 or a negative prompt, and steers one to a build that takes it
-                        # (D-UNGUIDED). Said beside `inputs`, of the same plan.
+                        # (D326). Said beside `inputs`, of the same plan.
                         row["unguided"] = True
                 rows.append(row)
             # Every request in the server, a build set aside by a new plan included (D281).

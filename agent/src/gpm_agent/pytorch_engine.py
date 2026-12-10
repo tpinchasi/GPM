@@ -237,7 +237,7 @@ def _inputs_served(said: Optional[dict[str, Any]]) -> dict[str, list[str]]:
 
 def _unguided_served(said: Optional[dict[str, Any]]) -> set[str]:
     """The builds the running server says draw without guidance (`unguided: true` beside its
-    `inputs`, D297, D-UNGUIDED) — from the plan it applied, as `inputs` are."""
+    `inputs`, D297, D326) — from the plan it applied, as `inputs` are."""
     return {row["id"] for row in (said or {}).get("data") or []
             if row.get("unguided") is True and isinstance(row.get("inputs"), list)}
 
@@ -805,7 +805,7 @@ class PytorchFacts:
                 # gpm-agent 0.47.0 says nothing, so nothing is said.
                 row["inputs"] = takes[row["tag"]]
                 if row["tag"] in unguided:
-                    # And that it draws without guidance, as the same server says (D-UNGUIDED).
+                    # And that it draws without guidance, as the same server says (D326).
                     row["unguided"] = True
         failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
         described: dict[str, Any] = {

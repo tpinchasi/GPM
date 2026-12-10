@@ -443,7 +443,7 @@ class ModelWork:
         state = await self.engine.describe(self.client)
         on_disk = {m["tag"]: m.get("size_bytes") for m in state.get("models_on_disk", [])}
         # What a build takes besides text, where its engine says from its files (D143, D282) — and,
-        # beside it, that it draws without guidance (D-UNGUIDED).
+        # beside it, that it draws without guidance (D326).
         takes = {m["tag"]: list(m["inputs"]) for m in state.get("models_on_disk", []) if isinstance(m.get("inputs"), list)}
         unguided = {m["tag"] for m in state.get("models_on_disk", [])
                     if m.get("unguided") is True and m["tag"] in takes}

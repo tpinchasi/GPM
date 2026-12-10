@@ -577,7 +577,7 @@ def inputs_said(models: Optional[dict[str, Any]], tags: Iterable[str]) -> dict[s
     """What each of `tags` takes besides text, where the agent says from the build's own files
     (D143, D282) — only the inputs the pool knows; a build it says nothing of is left out, which
     is not "nothing". Where it also says the build draws without guidance (`unguided: true`,
-    D-UNGUIDED), `UNGUIDED` is among them — read only beside its `inputs`, which its server says of
+    D326), `UNGUIDED` is among them — read only beside its `inputs`, which its server says of
     the same plan; a build it says nothing of guidance of takes it, as under an older agent."""
     wanted, found = set(tags), {}
     for model in (models or {}).get("models") or []:

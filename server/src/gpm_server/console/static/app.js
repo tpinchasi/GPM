@@ -4873,7 +4873,7 @@ screens.models = (status) => {
   const schema = (value) => value === true ? "enforces" : value === false ? "ignores" : "unknown";
   // What the host's engine or agent says the build takes besides text (D143) — for a clip's build,
   // whether it takes a picture to start from (D282) and reference pictures to draw from (D284), and
-  // whether it draws without guidance (D-UNGUIDED); unknown where it says nothing.
+  // whether it draws without guidance (D326); unknown where it says nothing.
   const inputWords = { reference_images: "reference pictures" };
   const takes = (served) => !Array.isArray(served.inputs) ? "unknown"
     : (served.inputs.length ? served.inputs.map((name) => inputWords[name] || name).join(", ") : "nothing")

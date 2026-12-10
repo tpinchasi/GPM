@@ -116,7 +116,7 @@ def test_serves_and_inputs_are_three_valued_and_speech_hears():
         pool={"models_per_host": "declared"},
     )
     traits = pool.build_traits()
-    # The third: whether its entry says it draws without guidance (D-UNGUIDED) — none of these.
+    # The third: whether its entry says it draws without guidance (D326) — none of these.
     assert traits["v:said"] == (frozenset({"chat", "embed"}), frozenset({"image"}), False)
     assert traits["v:text"][1] == frozenset()
     assert traits["v:unsaid"][1] is None

@@ -1288,7 +1288,7 @@ class Supervisor:
                 n = int(row["n"])
                 if not self.config.every_rented_machine_does(model, VIDEO, row["model"], video_jobs.CARRIED):
                     # And takes what each job carries, where a build's entry says it refuses some of
-                    # it (D143, D-UNGUIDED): a job its machine would only refuse asks for none. What
+                    # it (D143, D326): a job its machine would only refuse asks for none. What
                     # the jobs carry is read only for such a model; any other takes all a job may.
                     n = sum(
                         1 for job in self.db.query(

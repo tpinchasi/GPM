@@ -94,7 +94,7 @@ class VideoRequest:
     @property
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
-        from (D284), guidance (D-UNGUIDED), or nothing."""
+        from (D284), guidance (D326), or nothing."""
         return carried(self.inputs)
 
 
@@ -106,7 +106,7 @@ def carried(inputs: dict[str, Any]) -> frozenset[str]:
     """What a job's inputs, as its engine is sent them, carry besides text (D143): `image`, a picture
     to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284);
     `guidance`, a `guidance` over 1 or a negative prompt — what a build distilled to draw without
-    guidance refuses (D297), so the job goes to a build that takes it (D-UNGUIDED)."""
+    guidance refuses (D297), so the job goes to a build that takes it (D326)."""
     found = set()
     if inputs.get("image") is not None:
         found.add("image")

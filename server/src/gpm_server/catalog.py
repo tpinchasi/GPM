@@ -105,7 +105,7 @@ def literal_variants_for_host(
 
 
 #: What a build does and takes, as the router's configuration says: (kinds, accepts, unguided) by
-#: tag — `unguided` where its entry says it draws without guidance (D-UNGUIDED).
+#: tag — `unguided` where its entry says it draws without guidance (D326).
 Traits = Callable[[str], tuple[frozenset[str], Optional[frozenset[str]], bool]]
 
 #: A build the catalog does not list: chat and embeddings, accepting what nobody has stated.
@@ -120,7 +120,7 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
 
     `accepts` is what its entry says it takes besides text (None: nothing said); `seen`, where its
     host's engine says, narrows it (D143, D282). **Guidance** (`GUIDANCE`: a `guidance` over 1 or a
-    negative prompt, D-UNGUIDED) is taken by every build but one its entry (`unguided`) or its
+    negative prompt, D326) is taken by every build but one its entry (`unguided`) or its
     engine (`UNGUIDED` among what it says it takes) says draws without it: an engine that says
     nothing of it is read as taking it, so no build is refused guidance for what was not said."""
     if seen is not None:
@@ -137,7 +137,7 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     return media <= accepts
 
 
-#: Guidance, as a refusal names what a request carries (D-UNGUIDED).
+#: Guidance, as a refusal names what a request carries (D326).
 GUIDANCE_WORDS = ("guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
                   "guidance takes neither)")
 
@@ -170,7 +170,7 @@ def select_variant(
     The same rule holds for what a request carries (D143): a picture goes to a build that takes
     pictures, then to one nobody has said about, never to one that leaves them out — the
     catalog's word narrowed by what the host's engine reports. Guidance goes to every build but
-    one said to draw without it (D-UNGUIDED). And a build serves only the kinds it is for (D142).
+    one said to draw without it (D326). And a build serves only the kinds it is for (D142).
     """
     usable = [
         variant

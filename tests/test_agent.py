@@ -758,7 +758,7 @@ async def test_what_an_engine_says_a_build_takes_besides_text_is_in_the_agents_r
     work.desired = dataclasses.replace(work.desired, tags=("clip", "words", "distilled", "unsaid"))
     said = {m["tag"]: m for m in (await work.snapshot())["models"]}
     assert said["clip"]["inputs"] == ["image"] and said["words"]["inputs"] == []
-    # And that a build draws without guidance (D-UNGUIDED) — only beside what it takes.
+    # And that a build draws without guidance (D326) — only beside what it takes.
     assert said["distilled"]["unguided"] is True and "unguided" not in said["clip"]
     assert "unguided" not in said["unsaid"] and "inputs" not in said["unsaid"]
 

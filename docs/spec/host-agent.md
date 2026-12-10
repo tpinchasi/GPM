@@ -647,7 +647,7 @@ whose `model_index.json` names one `unguided: true`, and the server draws each o
 guidance of 1 — its warm-up too — answers `400` to a `guidance` over 1 (`this build is distilled to
 draw without guidance`) or a `negative_prompt` before it is loaded, and measures its clips though
 they run unguided. A plan saying `unguided` of anything but a clip's build, or as anything but true,
-is the build's fault. **The pool is told** (D-UNGUIDED): the server's `/v1/models` says
+is the build's fault. **The pool is told** (D326): the server's `/v1/models` says
 `unguided: true` on such a build's row, beside its `inputs` and from the same plan, and the agent puts
 it on the build's row of its models report, beside `inputs`; the pool reads it as the engine's word
 that the build takes no guidance, so the router refuses a job asking a `guidance` over 1 or a

@@ -1381,7 +1381,7 @@ def test_a_build_distilled_to_draw_without_guidance_draws_at_one_and_is_refused_
 
 
 def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
-    """D-UNGUIDED: the server says on the build's row of its `/v1/models` that it draws without
+    """D326: the server says on the build's row of its `/v1/models` that it draws without
     guidance, beside its `inputs`, from the plan it applied — so the pool sends it no job asking for
     guidance. A build that draws with guidance says nothing of it."""
     made, _ = server()

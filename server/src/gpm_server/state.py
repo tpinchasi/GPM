@@ -39,7 +39,7 @@ class _Holder:
     tag: str
     kinds: frozenset[str]
     accepts: Optional[frozenset[str]]
-    #: Its catalog entry says it draws without guidance (D-UNGUIDED).
+    #: Its catalog entry says it draws without guidance (D326).
     unguided: bool = False
 
 
@@ -279,7 +279,7 @@ class RouterState:
 
     def steps_of(self, tag: str) -> Optional[int]:
         """The steps a catalogued picture or clip build draws at where a request names none
-        (D-STEPS-DEFAULT), or None for its pipeline's own. One tag under two names states one
+        (D327), or None for its pipeline's own. One tag under two names states one
         (`_one_build_one_declaration`), so any copy says it."""
         variant = self._by_tag.get(tag)
         return variant.steps if variant is not None else None
@@ -562,7 +562,7 @@ class RouterState:
 
         Only when ready hosts would serve it without its picture, no host the pool could rent
         would take it (guidance not, by a build a ready host's engine says draws without it:
-        D-UNGUIDED), and every configured host that could hold a build taking it is ready and
+        D326), and every configured host that could hold a build taking it is ready and
         either does not hold that build or reports, through its engine, that the build does not
         take it. A host that is not ready may come back holding one that does; a host this
         request already failed on may have been the one that would. Either is a `503`, which an
@@ -596,13 +596,13 @@ class RouterState:
                 continue  # not on this host, and nothing fetches it because a request asked (D39)
             seen = host.observed_inputs.get(holder.tag)
             # Its engine says nothing, or says it takes it — guidance too, unless it says otherwise
-            # (D-UNGUIDED): it may be the one that takes it.
+            # (D326): it may be the one that takes it.
             if seen is None or takes(need.inputs, holder.accepts, holder.unguided, seen) is not False:
                 return False
         return True
 
     def _said_unguided(self, tag: str) -> bool:
-        """Whether a ready host's engine says this build draws without guidance (D-UNGUIDED). Its
+        """Whether a ready host's engine says this build draws without guidance (D326). Its
         agent reads that from the build's own files at its pinned commit (D297), so it holds
         wherever the build runs — on a machine the pool would rent for it as well. Only that word
         is carried over: what else an engine says a build takes (D143) can depend on the engine's

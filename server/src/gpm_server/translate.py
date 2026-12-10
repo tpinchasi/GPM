@@ -623,7 +623,7 @@ def images_to_predict_request(body: bytes, *, lenient: bool = False, edit: bool 
     even when the app allows drops: a picture drawn here comes whole, and a client reading events
     would wait for ever. So are an edit sent as a form, and one whose pictures are not inside it.
     `steps` is what the build's catalog entry draws at, asked where the request carries none of its
-    own (D-STEPS-DEFAULT)."""
+    own (D327)."""
     try:
         asked = json.loads(body)
     except ValueError:
@@ -1150,7 +1150,7 @@ class Translation:
         self.dropped: list[str] = []
         self.include_usage = False
         #: A picture's: the steps its build's catalog entry draws at, set by the router for the build
-        #: chosen (D-STEPS-DEFAULT) — asked where the request names none.
+        #: chosen (D327) — asked where the request names none.
         self.default_steps: Optional[int] = None
 
     def request(self, body: bytes) -> bytes:

@@ -267,11 +267,11 @@ INPUTS = frozenset({"image", "audio", "reference_images"})
 #: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
 DECLARED_INPUTS = frozenset({"image", "audio"})
 #: What a picture request or a video job carries where it asks a build to draw with guidance
-#: (D-UNGUIDED): a `guidance` over 1, or a `negative_prompt` — beside its media in its `inputs`. Every
+#: (D326): a `guidance` over 1, or a `negative_prompt` — beside its media in its `inputs`. Every
 #: build takes it but one said to draw without guidance (`UNGUIDED`).
 GUIDANCE = "guidance"
 #: The word, among what an engine says a build takes (a host's observed inputs), that the build is
-#: distilled to draw without guidance and refuses it (D-UNGUIDED) — never an input a request carries.
+#: distilled to draw without guidance and refuses it (D326) — never an input a request carries.
 #: A word an older router ignores: it never asks for it.
 UNGUIDED = "unguided"
 #: What an engine that does not say serves: what every engine served before kinds existed.

@@ -785,7 +785,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         def said(tag: str) -> dict[str, Any]:
             # What it takes besides text, as this host's engine or agent says (D143, D282) — None
             # where it says nothing; and that it draws without guidance, where its agent says so
-            # (D-UNGUIDED): a word beside what it takes, never one of its inputs.
+            # (D326): a word beside what it takes, never one of its inputs.
             seen = observed.get(tag) if observed else None
             if seen is None:
                 return {"inputs": None}

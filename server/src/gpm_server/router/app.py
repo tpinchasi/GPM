@@ -2494,7 +2494,7 @@ def create_app(
                     # The opened sample, handed to the speech build's translation alone (D269).
                     translation.speaks_in(voice.sample, voice.transcript)
                 if isinstance(translation, translate.Translation):
-                    # The steps the build's entry draws at where the request names none (D-STEPS-DEFAULT):
+                    # The steps the build's entry draws at where the request names none (D327):
                     # this build's own, so a request sent again to another build draws at that one's.
                     translation.default_steps = state.steps_of(assignment.variant.tag)
                 source = body
