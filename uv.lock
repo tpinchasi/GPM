@@ -352,7 +352,7 @@ requires-dist = [
 
 [[package]]
 name = "gpm-client"
-version = "0.22.0"
+version = "0.22.1"
 source = { editable = "client" }
 dependencies = [
     { name = "httpx" },
