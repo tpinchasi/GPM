@@ -642,10 +642,12 @@ changes, its figures aside — not for a machine already on its way, nor with no
    must offer and the disk the rental asks for — so the all-in compared is the all-in billed. The
    models' size is not typed: it is read from the sizes of the builds the next host will fetch —
    the catalog's `size_gb` where the file states it, otherwise what a host measured that very
-   build (its digest) to take on disk, otherwise its published size — for a container build's
-   image, its `linux/amd64` layers as its registry said when it was checked (D-IMAGE-CHECK),
-   which leaves out weights the agent fetches from the hub (D208). A build nobody has measured
-   is named, not counted.
+   build (its digest) to take on disk, otherwise its published size. A container build none of
+   these sizes is counted, for the download and the disk the machine is rented with, at its
+   image's `linux/amd64` layers as its registry said when it was checked (D-IMAGE-CHECK) — which
+   leaves out weights the agent fetches from the hub (D208) — and never for the card searched for:
+   an image's bytes are its libraries and its system, not what its model takes loaded. A volume
+   holds no image and is sized without it. A build nobody has measured is named, not counted.
 
    **The pool's own builds' sizes are looked up, and measured where they run (D207).** For every
    build in the model set whose size the file does not state, the supervisor reads that build's

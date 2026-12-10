@@ -143,7 +143,8 @@ and is recorded as an event. Your image:
 keeps for that registry (or none, for a public image): that the digest is there and the login may
 pull it, the platforms it offers (a rented machine runs `linux/amd64`), the cards its environment
 says it is built for (CUDA's or ROCm's own variables), and its size — what a machine downloads,
-counted for the machine's disk and its download where the catalog states no `size_gb`. It spends
+counted for the machine's disk and its download where the catalog states no `size_gb`, never for
+the card it is rented with (an image's libraries say nothing of what its model needs). It spends
 nothing and downloads no layer. **Add** refuses, in those words, an image its registry refuses, or
 one the rented machines it is meant for could not run. A registry the pool cannot reach does not
 stop the Add: the image is added and said *not checked*. `gpm config validate` and `plan` say the

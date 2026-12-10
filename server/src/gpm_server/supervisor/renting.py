@@ -1900,7 +1900,7 @@ class Fleet:
             if not any(h.lease_id == lease.lease_id and h.ready_at is not None and h.ready_at > last
                        for h in self.hosts.values() if not h.released):
                 return "no host on its lease has become ready since the last one given up: one at a time"
-        sizes = self.build_sizes(host.models, host.builds)  # not model_set_gb: it rewrites the unknowns
+        sizes = self.download_sizes(host.models, host.builds)  # not model_set_gb: it rewrites the unknowns
         ready_h = workload_math.time_to_ready_hours(
             sum(size for size in sizes.values() if size), host.offer.download_mbps or 100.0,
             self.config.workloads.engine_load_s)
@@ -2602,12 +2602,42 @@ class Fleet:
                 sizes[model] = stated[tag]
         return sizes
 
-    def model_set_gb(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                     platform: Optional[str] = None) -> float:
-        """What these models take on disk, from the sizes of the builds this pool's rented
-        engine fetches (D108) — the builds the directory has measured. A build it has not is
-        left out and said so in `model_sizes_unknown`, rather than guessed at."""
+    def image_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                    platform: Optional[str] = None) -> dict[str, float]:
+        """Each container build's image size in GB, by model, as its registry said when it was checked
+        (D-IMAGE-CHECK): what a rented machine downloads before its server starts. Only where one was
+        read: a model of another engine, or an image never checked, is not here."""
+        from ..image_check import remembered
+
+        found: dict[str, float] = {}
+        for model, variant in self._chosen_variants(models, builds, platform).items():
+            if variant.engine != "container":
+                continue
+            kept = remembered(self.leases.db, variant.tag)
+            if kept is not None and kept.get("size_gb"):
+                found[model] = float(kept["size_gb"])
+        return found
+
+    def download_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                       platform: Optional[str] = None) -> dict[str, Optional[float]]:
+        """`build_sizes`, with a container build's image size where its build's is not known
+        (D-IMAGE-CHECK): what a rented machine downloads and holds on its disk. Never the card's
+        figure — an image's bytes are its libraries and its system, not the memory its model takes."""
         sizes = self.build_sizes(models, builds, platform)
+        for model, gb in self.image_sizes(models, builds, platform).items():
+            if not sizes.get(model):
+                sizes[model] = gb
+        return sizes
+
+    def model_set_gb(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                     platform: Optional[str] = None, *, images: bool = True) -> float:
+        """What these models take to download and on disk, from the sizes of the builds this pool's
+        rented engine fetches (D108) — the builds the directory has measured, and a container build's
+        image its registry sized (D-IMAGE-CHECK; `images=False` leaves it out, for a volume, which
+        holds no image). A build none says is left out and said so in `model_sizes_unknown`, rather
+        than guessed at."""
+        sizes = (self.download_sizes(models, builds, platform) if images
+                 else self.build_sizes(models, builds, platform))
         self.model_sizes_unknown = sorted(model for model, size in sizes.items() if size is None)
         return round(sum(size for size in sizes.values() if size), 3)
 
@@ -2619,14 +2649,19 @@ class Fleet:
         builds of an engine whose server runs on one card, by that engine's own fit check (D301) —
         its disk sized for each volume what it holds lands on (D313)."""
         engine = self._engine_named(self.engine_name_for(builds))
+        sizes = self.build_sizes(models, builds, platform)
         if getattr(engine, "runs_on_one_card", False):
             chosen = self._chosen_variants(models, builds, platform)
             in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
-            needs = pytorch_needs_for(self.build_sizes(models, builds, platform),
-                                      self._figures_by_commit(engine.name, chosen), in_turns)
+            needs = pytorch_needs_for(sizes, self._figures_by_commit(engine.name, chosen), in_turns)
         else:
-            needs = needs_for(self.build_sizes(models, builds, platform), cards_per_copy,
-                              self.build_memory(models, builds, platform))
+            needs = needs_for(sizes, cards_per_copy, self.build_memory(models, builds, platform))
+        downloads = self.download_sizes(models, builds, platform)
+        if downloads != sizes:
+            # A container image its registry sized lands on the machine's disk (D-IMAGE-CHECK): the
+            # disk counts it; the card searched for stays what the builds' own sizes say.
+            needs = dataclasses.replace(
+                needs, disk_gb=max(needs.disk_gb, needs_for(downloads, cards_per_copy).disk_gb))
         return placed_on_disk(
             needs,
             # What its agent asks free to install the engine, by its own installer's figure, where it
@@ -7222,7 +7257,7 @@ class Fleet:
         return None
 
     def _volume_size(self, models: Sequence[str], builds: dict[str, str]) -> int:
-        return max(10, math.ceil(self.model_set_gb(models, builds) * 1.1) + 1)
+        return max(10, math.ceil(self.model_set_gb(models, builds, images=False) * 1.1) + 1)
 
     def _new_volume_hourly(self, spec: Any, offer: Offer, here: dict[str, Volume],
                            models: Sequence[str], builds: dict[str, str]) -> float:
@@ -7242,7 +7277,7 @@ class Fleet:
             return ranked, []
         top, best = ranked[0][0], reaching[0][0]
         volume = self._volume_role(best, here)[1]
-        gigabytes = self.model_set_gb(models, builds)
+        gigabytes = self.model_set_gb(models, builds, images=False)  # what the volume holds: no image
         download_s = gigabytes * 8000 / max(top.download_mbps or 0.0, 100.0)
         copy_s = gigabytes * 1000 / VOLUME_COPY_MB_PER_S
         saved_h = max(0.0, download_s - copy_s) / 3600

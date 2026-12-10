@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fakes.fake_registry import FakeRegistry
 from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness
-from gpm_server import directory
+from gpm_server import directory, image_check
 from gpm_server.providers.base import InstanceState
 from gpm_server.supervisor.control import create_control_app
 from test_rented_container_host import BUILD, RENTED
@@ -69,8 +69,10 @@ def test_test_says_what_the_registry_says_and_add_refuses_an_image_it_refuses(po
     added = api.post("/pool/models/trained", json={"name": "painter", "build": container(image), "hosts": ["studio"]})
     assert added.status_code == 200 and "warnings" not in added.json(), added.text
     assert supervisor.config.catalog["painter"].variants[0].tag == image
-    # Its size is the image's published size (D108), where the catalog states none.
-    assert directory.build_sizes_gb(supervisor.db, {"painter": image}) == {"painter": 1.0}
+    # Its size is kept as what a rented machine downloads — never as the build's own size, which
+    # sizes the card searched for.
+    assert image_check.remembered(supervisor.db, image)["size_gb"] == 1.0
+    assert directory.build_sizes_gb(supervisor.db, {"painter": image}) == {"painter": None}
 
 
 def test_an_image_whose_registry_cannot_be_reached_is_added_and_said_not_checked(pool):  # noqa: F811
@@ -252,6 +254,30 @@ def test_an_image_is_remembered_by_its_digest_alone():
                                 (IMAGE, "did not serve", time.time()))
         assert "failed on a rented machine (did not serve)" in fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE})
         assert json.dumps(fleet.failed_images())
+
+
+def test_an_images_size_counts_for_its_download_and_disk_and_never_its_card():
+    with rented_pool(BUILD) as rig:
+        fleet = rig.supervisor.fleet
+        builds = {DETECTOR: IMAGE}
+        before = fleet.needs_of((DETECTOR,), builds)
+        assert fleet.model_set_gb((DETECTOR,), builds) == 0.0
+        image_check.remember(rig.supervisor.db, image_check.ImageCheck(
+            image=IMAGE, checked=True, platforms=["linux/amd64"], size_bytes=30_000_000_000, rented=True))
+
+        assert fleet.image_sizes((DETECTOR,), builds) == {DETECTOR: 30.0}
+        assert fleet.model_set_gb((DETECTOR,), builds) == 30.0, "the download line counts the image"
+        assert fleet.model_set_gb((DETECTOR,), builds, images=False) == 0.0, "a volume holds no image"
+        after = fleet.needs_of((DETECTOR,), builds)
+        assert after.disk_gb > 30 > before.disk_gb, "the disk holds the image"
+        assert after.card_memory_gb == before.card_memory_gb, "an image's bytes say nothing of its card"
+        policy = fleet.policy_for((DETECTOR,), builds)
+        assert policy.min_disk_gb == after.disk_gb
+        assert policy.min_gpu_memory_gb == fleet.rented.policy_in_force.min_gpu_memory_gb, "the card searched for is unchanged"
+
+        # A size the catalog states is the build's: the image's stands only where none does.
+        fleet.config.catalog[DETECTOR].variants[0].size_gb = 2.0
+        assert fleet.model_set_gb((DETECTOR,), builds) == 2.0
 
 
 def test_an_example_input_is_a_container_builds_and_small():

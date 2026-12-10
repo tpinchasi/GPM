@@ -394,9 +394,10 @@ def rented_accelerator(build: Any, engine: Any) -> str:
 
 
 def remember(database: Any, check: ImageCheck) -> None:
-    """Keep a check that reached its registry, by image, in the directory (D108): the size it read
-    is the image's published size, so a rented machine's download is counted where the catalog
-    states none and no host has measured it. One that did not reach its registry says nothing new."""
+    """Keep a check that reached its registry, by image, in the directory: the size it read is what
+    a rented machine downloads, counted for its download and its disk where the catalog states no
+    size and no host has measured one — never its card (`Fleet.download_sizes`). One that did not
+    reach its registry says nothing new."""
     if not check.checked:
         return
     from .directory import REGISTRY_IMAGE, DirectoryStore
