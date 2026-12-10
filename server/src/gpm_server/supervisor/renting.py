@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import logging
 import math
@@ -131,6 +132,15 @@ def provider_words(status: InstanceStatus) -> Optional[str]:
 #: again, and a layer done. Only these are read; anything else a provider says leaves the clock alone.
 _PULL_RETRYING = re.compile(r"\bRetrying in \d+ seconds?\b")
 _LAYER_DONE = ("Pull complete", "Already exists", "Download complete")
+def example_key(example: Optional[Mapping[str, Any]]) -> str:
+    """What a failed image's record names a build's example input by (D-IMAGE-CHECK): its hash, as
+    written out with sorted keys — '' for none — so a corrected example is tried afresh."""
+    if example is None:
+        return ""
+    written = json.dumps(example, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(written.encode()).hexdigest()[:16]
+
+
 #: Docker's words for an image its registry will not give, as a provider relays them (D-IMAGE-CHECK):
 #: not there, not to this login, or no manifest for the machine's platform. The image's, by digest —
 #: never a machine's link, which `_PULL_RETRYING` reads.
@@ -1077,6 +1087,10 @@ class Fleet:
         #: The login for an image's private registry, where the operator saved one (D183) — set by
         #: the supervisor; handed only to a provider that declares `private_images`.
         self.registry_login: Optional[Callable[[str], Any]] = None
+        #: A container image whose server answered its example input with a server error on one
+        #: machine, by (image, example key): that machine and what it said (D-IMAGE-CHECK). A second,
+        #: other machine saying it remembers the image; a restart forgets the first.
+        self._image_suspects: dict[tuple[str, str], tuple[str, str]] = {}
         #: Engine adapters by name, loaded once each.
         self._engines: dict[str, Any] = {}
         #: How a forward is opened — `SshTunnel` here, or through the forwarder (D110), which the
@@ -4376,14 +4390,19 @@ class Fleet:
     # --- an image a rented machine could not pull or serve from, remembered by digest (D-IMAGE-CHECK) ---
 
     def failed_images(self) -> list[dict[str, Any]]:
-        """Every container image no machine is rented for, oldest first: why, where and when."""
+        """Every container image no machine is rented for, oldest first: why, where and when, and
+        `example` — the hash of the example input it failed on, or '' where it failed whatever the
+        example."""
         rows = self.leases.db.query(
-            "SELECT image, why, host_id, lease_id, failed_at FROM failed_images ORDER BY failed_at")
+            "SELECT image, example, why, host_id, lease_id, failed_at FROM failed_images ORDER BY failed_at")
         return [dict(row) for row in rows]
 
-    def image_failure(self, image: str) -> Optional[dict[str, Any]]:
+    def image_failure(self, image: str, example: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+        """The failure that holds for a build of this image and example input, or None: one whatever
+        the example, or one on this very example."""
         rows = self.leases.db.query(
-            "SELECT image, why, host_id, lease_id, failed_at FROM failed_images WHERE image = ?", (image,))
+            "SELECT image, example, why, host_id, lease_id, failed_at FROM failed_images "
+            "WHERE image = ? AND example IN ('', ?) ORDER BY example", (image, example_key(example)))
         return dict(rows[0]) if rows else None
 
     def image_of(self, host: RentedHost) -> Optional[str]:
@@ -4396,33 +4415,80 @@ class Fleet:
         container = self.container_build_for(host.builds or None)
         return container.tag if container is not None else None
 
-    def image_failed(self, host: RentedHost, words: str) -> None:
-        """Remember the machine's image as one that cannot serve, by its digest: the same bytes fail
-        the same way on every machine, so no machine is rented for it again until the build names
-        another digest or the operator clears it. Said once (`image_failed`)."""
+    def image_failed(self, host: RentedHost, words: str, *, example: Optional[Mapping[str, Any]] = None) -> None:
+        """Remember the machine's image as one that cannot serve, by its digest — and, where it failed
+        on its build's example input (`example`), by that example: the same bytes fail the same way
+        on every machine, so no machine is rented for it again until the build names another digest
+        (or example), a machine serves it, or the operator clears it. Said once (`image_failed`)."""
         image = self.image_of(host)
-        if image is None or self.image_failure(image) is not None:
+        key = example_key(example)
+        if image is None or self.leases.db.query(
+                "SELECT 1 FROM failed_images WHERE image = ? AND example = ?", (image, key)):
             return
         shown = words if len(words) <= 500 else words[:500] + _CUT
         self.leases.db.execute(
-            "INSERT OR REPLACE INTO failed_images (image, why, host_id, lease_id, failed_at) VALUES (?, ?, ?, ?, ?)",
-            (image, shown, host.host_id, host.lease_id, time.time()))
+            "INSERT OR REPLACE INTO failed_images (image, example, why, host_id, lease_id, failed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)", (image, key, shown, host.host_id, host.lease_id, time.time()))
         self.events.record(
             "image_failed",
             f"{host.host_id}'s image {image} {shown}: no machine is rented for it again until its build names "
-            "another digest or the image is cleared",
-            numbers={"image": image, "why": shown, "machine": host.offer.machine_id},
+            + ("another digest or example input" if key else "another digest")
+            + ", a machine serves it, or the image is cleared",
+            numbers={"image": image, "example": key, "why": shown, "machine": host.offer.machine_id},
             host_id=host.host_id, lease_id=host.lease_id,
         )
 
+    def image_suspected(self, host: RentedHost, words: str, example: Optional[Mapping[str, Any]]) -> bool:
+        """A server error answering the build's example input (D-IMAGE-CHECK): the machine's — its card,
+        its memory — or the image's. The first machine to say it is avoided, the image not blamed;
+        a second, other machine saying it remembers the image, as `image_failed`. Whether it did."""
+        image = self.image_of(host)
+        if image is None:
+            return False
+        key, machine = (image, example_key(example)), host.offer.machine_id
+        before = self._image_suspects.get(key)
+        if before is not None and before[0] != machine:
+            self._image_suspects.pop(key, None)
+            self.image_failed(host, f"did not serve: {words} — as machine {before[0]} did before it", example=example)
+            return True
+        self._image_suspects[key] = (machine, words)
+        self.events.record(
+            "image_suspected",
+            f"{host.host_id}'s server answered {image}'s example input with a server error ({words}): the machine "
+            "is given up and avoided; the image is not rented for again if another machine does the same",
+            numbers={"image": image, "example": key[1], "machine": machine, "why": words},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+        self.avoid(machine, f"answered {image}'s example input with a server error")
+        return False
+
+    def image_served(self, host: RentedHost) -> None:
+        """A machine served its image (D-IMAGE-CHECK): whatever was remembered of that image — a pull
+        refused, another machine's failure, a suspicion — no longer holds. Said where something did."""
+        image = self.image_of(host)
+        if image is None:
+            return
+        for key in [k for k in self._image_suspects if k[0] == image]:
+            self._image_suspects.pop(key, None)
+        held = self.leases.db.query("SELECT why FROM failed_images WHERE image = ?", (image,))
+        if not held:
+            return
+        self.leases.db.execute("DELETE FROM failed_images WHERE image = ?", (image,))
+        self.events.record("image_cleared", f"{image} may be rented for again: {host.host_id} serves it "
+                                            f"(it had failed: {held[0]['why']})",
+                           numbers={"image": image, "by": "served"}, host_id=host.host_id, lease_id=host.lease_id)
+
     def clear_failed_image(self, image: str) -> bool:
-        """The operator's word: the image may be rented for again. Said once (`image_cleared`)."""
-        found = self.image_failure(image)
-        if found is None:
+        """The operator's word: the image may be rented for again, whatever example it failed on.
+        Said once (`image_cleared`)."""
+        found = self.leases.db.query("SELECT why FROM failed_images WHERE image = ?", (image,))
+        if not found:
             return False
         self.leases.db.execute("DELETE FROM failed_images WHERE image = ?", (image,))
+        for key in [k for k in self._image_suspects if k[0] == image]:
+            self._image_suspects.pop(key, None)
         self.events.record("image_cleared", f"{image} may be rented for again: cleared by the operator "
-                                            f"(it had failed: {found['why']})", numbers={"image": image})
+                                            f"(it had failed: {found[0]['why']})", numbers={"image": image, "by": "operator"})
         return True
 
     def failed_image_refusal(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -4431,11 +4497,12 @@ class Fleet:
         container = self.container_build_for(dict(builds) if builds else None)
         if container is None:
             return None
-        found = self.image_failure(container.tag)
+        found = self.image_failure(container.tag, container.example)
         if found is None:
             return None
+        another = "another digest or example input" if found["example"] else "another digest"
         return (f"no machine is rented for {', '.join(models) or container.tag}: its image {container.tag} failed on a "
-                f"rented machine ({found['why']}) — nothing is rented for it until the build names another digest "
+                f"rented machine ({found['why']}) — nothing is rented for it until the build names {another} "
                 "or the image is cleared (Models → Images not rented for, or DELETE /pool/containers/failed-images)")
 
     async def _image_refused(self, host: RentedHost, status: InstanceStatus) -> bool:
@@ -4446,12 +4513,25 @@ class Fleet:
         if host.engine_seen_at is not None or host.agent is not None or self.image_of(host) is None:
             return False
         words = provider_words(status) or ""
-        if not _IMAGE_REFUSED.search(words):
+        refused = _IMAGE_REFUSED.search(words)
+        if refused is None:
             return False
+        words = self._without_login(host, words, refused.group(0))
         said = f"could not be pulled — the provider says: {words}"
         self.image_failed(host, said)
         await self.destroy(host, f"its image could not be pulled: {words}", failed_preparing=said)
         return True
+
+    def _without_login(self, host: RentedHost, words: str, safe: str) -> str:
+        """A provider's words about a container machine's pull, its registry login's password taken
+        out before they are kept anywhere (D183) — a provider may echo the `docker login` it ran. Where
+        the login cannot be read, only `safe`, the words the pool itself matched."""
+        image = self.image_of(host)
+        try:
+            login = self.registry_login_for(image, host.builds or None) if image else None
+        except Exception:  # noqa: BLE001 — a store that cannot be read: nothing of the provider's kept
+            return safe
+        return login.scrub(words) if login is not None else words
 
     async def _pull_with_retries(self, host: RentedHost, engine, client, tag: str):
         """One model's download, tried again when the failure is the kind that passes.
@@ -5506,6 +5586,7 @@ class Fleet:
         if minutes < limit:
             return False
         self.avoid(host.offer.machine_id, "its image download kept retrying")
+        words = self._without_login(host, words, "Retrying")  # a provider may echo its `docker login` (D183)
         self.events.record(
             "image_pull_stuck",
             f"{host.host_id}: the provider's download of its image has been retrying for {minutes:.0f} minutes "

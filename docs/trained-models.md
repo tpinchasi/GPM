@@ -201,8 +201,10 @@ is armed, as it starts any rented engine, and the machine is ready once `GET /he
 `POST /v1/predict` with it is answered with `outputs`. A server that does not serve `/v1/models`, or
 that answers the example with an error, fails: the machine is released, and **its image is not
 rented for again** — the same bytes fail the same way on every machine — until the build names
-another digest or you clear it (Models → *Images not rented for*, or
-`DELETE /pool/containers/failed-images?image=…`; `GET` lists them, with why). An image whose pull
+another digest (or, where it failed on the example, another example), a machine serves it, or you
+clear it (Models → *Images not rented for*, or `DELETE /pool/containers/failed-images?image=…`;
+`GET` lists them, with why). A server error (`500`) answering the example may be the machine's: that
+machine is released and avoided, and only a second machine saying the same holds the image. An image whose pull
 the provider says was refused (not there, not to this login, no `linux/amd64`) is remembered the
 same way. The events (`image_failed`, `rent_refused`) and the console say why nothing is rented.
 The provider stores that script: put nothing secret in `start`. No agent is put on it. The

@@ -246,7 +246,10 @@ class ContainerEngine(TrainedModelEngine):
 
         (`SERVES`, words) where it does; (`NOT_YET`, words) where it may still — not answering, busy
         loading, nothing listed yet: asked again, within the machine's preparing limit; (`FAILED`,
-        words) where the image itself answers what the predict contract (D178, D180) does not."""
+        words) where the image itself answers what the predict contract (D178, D180) does not, whatever
+        the example; (`EXAMPLE_FAILED`, words) where it answers the example with anything but outputs
+        or a server error — the image's fault or the example's; (`SUSPECT`, words) where it answers
+        the example with a server error, which may be the machine's (its card, its memory)."""
         try:
             listed = await client.get("/v1/models", timeout=MODELS_TIMEOUT_S)
         except httpx.HTTPError as exc:
@@ -276,20 +279,27 @@ class ContainerEngine(TrainedModelEngine):
         if answer.status_code in (408, 425, 429, 503):
             return NOT_YET, f"its example input was answered {answer.status_code}: not ready yet"
         said = one_line(answer.text, 200)
+        words = f"its server answered {answer.status_code} to the build's example input" + (f": {said}" if said else "")
+        if answer.status_code == 501:
+            return FAILED, "its server does not serve POST /v1/predict (it answered 501), which the predict contract asks"
+        if answer.status_code >= 500:
+            return SUSPECT, words
         if answer.status_code != 200:
-            return FAILED, f"its server answered {answer.status_code} to the build's example input" + (f": {said}" if said else "")
+            return EXAMPLE_FAILED, words
         try:
             outputs = answer.json().get("outputs")
         except (ValueError, AttributeError):
             outputs = None
         if not isinstance(outputs, dict):
-            return FAILED, ("its server answered the build's example input with no `outputs` object, the predict "
-                            "contract's answer (D178)")
+            return EXAMPLE_FAILED, ("its server answered the build's example input with no `outputs` object, the "
+                                    "predict contract's answer (D178)")
         return SERVES, f"its server lists {listed_as} on /v1/models and answered its example input"
 
 
-#: What a rented container machine's serving check found (D-IMAGE-CHECK).
-SERVES, NOT_YET, FAILED = "serves", "not_yet", "failed"
+#: What a rented container machine's serving check found (D-IMAGE-CHECK): it serves; not yet; its
+#: image fails whatever the example; it fails the example (the image's fault or the example's); a
+#: server error answering the example (the machine's, or the image's where a second machine says it).
+SERVES, NOT_YET, FAILED, EXAMPLE_FAILED, SUSPECT = "serves", "not_yet", "failed", "example_failed", "suspect"
 #: How long `/v1/models` may take to answer, and the example input — a model's first answer, which
 #: may load what it needs as it is asked.
 MODELS_TIMEOUT_S = 10.0

@@ -7,6 +7,7 @@ Handed to the pool as an `httpx.MockTransport` (`transport`), so no test reaches
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 from typing import Any, Optional
@@ -28,6 +29,8 @@ class FakeRegistry:
 
     `private`: a repository is given only to `login` (user, password); else to anyone, anonymously.
     `answer`: set to a status to answer every manifest with it (a registry down, or asking to wait).
+    `storage`: where a blob is redirected to; `redirect_body`, what that redirect carries as its body;
+    `encoding`: a `Content-Encoding` every manifest is said to be answered in.
     """
 
     def __init__(self, host: str = "registry.example", *, private: bool = False,
@@ -40,6 +43,9 @@ class FakeRegistry:
         self.answer: Optional[int] = None
         #: Bytes answered for a digest in place of its own (a registry answering another image).
         self.tampered: dict[str, bytes] = {}
+        self.storage = "https://storage.example"
+        self.redirect_body: Any = None
+        self.encoding: Optional[str] = None
 
     # --- what it holds ---
 
@@ -82,6 +88,13 @@ class FakeRegistry:
         self.manifests[(repo, digest)] = (INDEX, body)
         return digest
 
+    def raw(self, repo: str, document: Any, media: str = MANIFEST) -> str:
+        """A manifest of any shape, by its digest — as a registry answering what is not the API."""
+        body = json.dumps(document).encode()
+        digest = digest_of(body)
+        self.manifests[(repo, digest)] = (media, body)
+        return digest
+
     def ref(self, repo: str, digest: str) -> str:
         return f"{self.host}/{repo}@{digest}"
 
@@ -117,7 +130,7 @@ class FakeRegistry:
             if request.headers.get("authorization"):
                 return httpx.Response(401, json={"errors": [{"code": "UNAUTHORIZED"}]})
             return httpx.Response(200, json={"token": "anonymous-token"})
-        if url.host == "storage.example":
+        if url.host == httpx.URL(self.storage).host:
             assert "authorization" not in request.headers, "no login goes to the storage a blob is redirected to"
             body = self.blobs.get(url.path.rsplit("/", 1)[-1])
             return httpx.Response(200, content=body) if body is not None else httpx.Response(404)
@@ -131,10 +144,12 @@ class FakeRegistry:
         if self.answer is not None:
             return httpx.Response(self.answer, json={"errors": [{"code": "TOOMANYREQUESTS"}]})
         if kind == "blobs":
-            return httpx.Response(307, headers={"Location": f"https://storage.example/blobs/{rest}"})
+            return httpx.Response(307, headers={"Location": f"{self.storage}/blobs/{rest}"}, content=self.redirect_body)
         found = self.manifests.get((repo, rest))
         if found is None:
             return httpx.Response(404, json={"errors": [{"code": "MANIFEST_UNKNOWN", "message": "manifest unknown"}]})
         media, body = found
-        return httpx.Response(200, content=self.tampered.get(rest, body),
-                              headers={"Content-Type": media, "Docker-Content-Digest": rest})
+        body = self.tampered.get(rest, body)
+        return httpx.Response(200, content=gzip.compress(body) if self.encoding == "gzip" else body,
+                              headers={"Content-Type": media, "Docker-Content-Digest": rest,
+                                       **({"Content-Encoding": self.encoding} if self.encoding else {})})

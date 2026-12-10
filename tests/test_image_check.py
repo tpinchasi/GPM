@@ -182,3 +182,107 @@ def test_docker_hubs_images_are_asked_of_its_registrys_own_address():
     digest = registry.image("me/x")
     assert check(f"me/x@{digest}", registry).ok
     assert {r.url.host for r in registry.seen if r.url.path.startswith("/v2/")} == {"registry-1.docker.io"}
+
+
+# --- what a hostile or odd registry answers: read capped, never followed far, only ever a warning ---
+
+
+def test_an_answer_past_the_cap_is_not_read_whole():
+    registry = FakeRegistry()
+    big = registry.raw("me/x", {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                                "annotations": {"pad": "x" * (image_check.MOST_BYTES + 1)}})
+    found = check(registry.ref("me/x", big), registry)
+    assert not found.checked and not found.problems and "more than 4 MB" in found.why_not
+
+
+def test_a_redirects_body_is_never_read():
+    registry = FakeRegistry()
+    image = a_public_image(registry)
+    sent = []
+
+    async def endless():
+        for _ in range(64):  # 64 MB, were it read
+            sent.append(1)
+            yield b"x" * 2**20
+
+    registry.redirect_body = endless()
+    found = check(image, registry)
+    assert found.ok, found
+    assert len(sent) <= 1, "a redirect's body is not read: only where it points is"
+
+
+@pytest.mark.parametrize(("storage", "said"), [
+    ("http://storage.example", "is not on HTTPS, so it is not asked"),
+    ("https://127.0.0.1", "an address of this machine or its own network (127.0.0.1)"),
+    ("https://169.254.169.254", "an address of this machine or its own network (169.254.169.254)"),
+    ("https://[::1]", "an address of this machine or its own network (::1)"),
+    ("https://localhost", "an address of this machine or its own network (localhost)"),
+    ("https://storage.internal", "an address of this machine or its own network (storage.internal)"),
+])
+def test_a_redirect_off_https_or_to_this_machines_network_is_not_followed(storage, said, monkeypatch):
+    async def resolve(host):
+        return ["10.0.0.5"] if host == "storage.internal" else ["1.2.3.4"]
+
+    monkeypatch.setattr(image_check, "addresses_of", resolve)
+    registry = FakeRegistry()
+    image = a_public_image(registry)
+    registry.storage = storage
+    found = check(image, registry)
+    assert not found.checked and not found.problems and said in found.why_not, found
+    assert not [r for r in registry.seen if r.url.host == httpx.URL(storage).host], "it is never asked"
+
+
+def test_a_registry_on_its_own_network_may_send_a_read_within_it(monkeypatch):
+    async def resolve(host):
+        return ["10.0.0.5"]  # the registry, its token service and its storage, all on one network
+
+    monkeypatch.setattr(image_check, "addresses_of", resolve)
+    registry = FakeRegistry(private=True, login=("puller", "not-a-real-token"))
+    image = a_public_image(registry)
+    registry.storage = "https://storage.internal"
+    assert check(image, registry, login=LOGIN).ok
+
+
+def test_every_answer_is_asked_uncompressed_and_a_compressed_one_is_not_expanded():
+    registry = FakeRegistry()
+    image = a_public_image(registry)
+    assert check(image, registry).ok
+    assert registry.seen and all(r.headers.get("accept-encoding") == "identity" for r in registry.seen)
+    registry.encoding = "gzip"
+    found = check(image, registry)
+    assert not found.checked and "answered compressed" in found.why_not
+
+
+@pytest.mark.parametrize(("document", "said"), [
+    ({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "layers": 5},
+     "`layers` is not a list"),
+    ({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": 5},
+     "`manifests` is not a list"),
+])
+def test_a_manifest_of_another_shape_leaves_the_image_not_checked(document, said):
+    registry = FakeRegistry()
+    found = check(registry.ref("me/x", registry.raw("me/x", document)), registry)
+    assert not found.checked and not found.problems and said in found.why_not
+
+
+def test_a_configuration_of_another_shape_says_no_cards():
+    assert image_check.accelerator_of({"config": "x"}) is None
+    assert image_check.accelerator_of({"config": {"Env": "CUDA_VERSION=12"}}) is None
+    assert image_check.accelerator_of({"config": {"Env": ["CUDA_VERSION=12", 7]}}) == "cuda"
+
+
+def test_a_token_service_named_by_no_address_leaves_the_image_not_checked():
+    registry = FakeRegistry(private=True, login=("puller", "not-a-real-token"), realm="https://[::1/t")
+    image = registry.ref("me/x", registry.image("me/x"))
+    found = check(image, registry, login=LOGIN)
+    assert not found.checked and "no address this check reads" in found.why_not
+
+
+def test_whatever_breaks_in_a_check_only_says_it_was_not_checked():
+    def broken(request):
+        raise ValueError("not-a-real-token somewhere in a message")
+
+    found = asyncio.run(image_check.check_image("registry.example/me/x@sha256:" + "a" * 64, login=LOGIN,
+                                                transport=httpx.MockTransport(broken)))
+    assert not found.checked and not found.problems and found.why_not.endswith("(ValueError)")
+    assert "not-a-real-token" not in json.dumps(found.as_dict()), "only its kind is said"

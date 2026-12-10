@@ -15,7 +15,10 @@ from fakes.fake_registry import FakeRegistry
 from fakes.harness import APP_KEY, EngineSpec, ServerHandle, pool_harness
 from gpm_server import directory, image_check
 from gpm_server.providers.base import InstanceState
+from gpm_server.providers.fake import default_offer
+from gpm_server.registry_logins import RegistryLogin
 from gpm_server.supervisor.control import create_control_app
+from gpm_server.supervisor.renting import _IMAGE_REFUSED, example_key
 from test_rented_container_host import BUILD, RENTED
 from test_trained_add import pool  # noqa: F401 - the control API over a pool from a file
 from test_trained_models import DETECTOR, IMAGE
@@ -179,15 +182,15 @@ def test_a_rented_machine_serves_once_its_model_is_listed_and_its_example_answer
         assert answer.status_code == 200, answer.text
 
 
-@pytest.mark.parametrize(("break_it", "said"), [
-    (lambda server: setattr(server, "refuse_with", (500, {"error": "the server fell over"})),
-     "answered 500 to the build's example input: {\"error\":\"the server fell over\"}"),
+@pytest.mark.parametrize(("break_it", "said", "on_its_example"), [
+    (lambda server: setattr(server, "refuse_with", (422, {"error": "frame is not an image"})),
+     "answered 422 to the build's example input: {\"error\":\"frame is not an image\"}", True),
     (lambda server: setattr(server, "models_answer", (404, {"detail": "Not Found"})),
-     "does not serve GET /v1/models (it answered 404)"),
+     "does not serve GET /v1/models (it answered 404)", False),
     (lambda server: setattr(server, "models_answer", (200, {"models": ["x"]})),
-     "with something other than a list of models"),
+     "with something other than a list of models", False),
 ])
-def test_an_image_that_does_not_serve_gives_its_machine_up_and_is_not_rented_for_again(break_it, said):
+def test_an_image_that_does_not_serve_gives_its_machine_up_and_is_not_rented_for_again(break_it, said, on_its_example):
     with rented_pool({**BUILD, "example": {"frame": "aGk="}}) as rig:
         supervisor, fleet, server = rig.supervisor, rig.supervisor.fleet, rig.rentable["market-1"].fake
         server.start([IMAGE])
@@ -197,6 +200,9 @@ def test_an_image_that_does_not_serve_gives_its_machine_up_and_is_not_rented_for
         until(rig, lambda: fleet.failed_images(), what="its image fails")
         (failed,) = fleet.failed_images()
         assert failed["image"] == IMAGE and said in failed["why"]
+        # Failed on its example: remembered with it, so a corrected example is tried afresh; failed
+        # whatever the example: remembered by its digest alone.
+        assert bool(failed["example"]) is on_its_example
         event = next(e for e in supervisor.events.recent(50) if e["kind"] == "image_failed")
         assert IMAGE in event["summary"] and "until its build names another digest" in event["summary"]
         provider = fleet.provider_for(None)
@@ -254,6 +260,147 @@ def test_an_image_is_remembered_by_its_digest_alone():
                                 (IMAGE, "did not serve", time.time()))
         assert "failed on a rented machine (did not serve)" in fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE})
         assert json.dumps(fleet.failed_images())
+
+
+def test_a_failure_on_an_example_holds_for_that_example_alone():
+    with rented_pool({**BUILD, "example": {"frame": "aGk="}}) as rig:
+        fleet = rig.supervisor.fleet
+        build = fleet.config.catalog[DETECTOR].variants[0]
+        fleet.leases.db.execute("INSERT INTO failed_images (image, example, why, failed_at) VALUES (?, ?, ?, ?)",
+                                (IMAGE, example_key(build.example), "did not serve: answered 422", time.time()))
+        refusal = fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE})
+        assert refusal and "until the build names another digest or example input" in refusal
+        build.example = {"frame": "aGVsbG8="}  # the example corrected: tried afresh
+        assert fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE}) is None
+        build.example = None
+        assert fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE}) is None
+        # A failure whatever the example — a pull refused, /v1/models — holds for every example.
+        fleet.leases.db.execute("INSERT INTO failed_images (image, why, failed_at) VALUES (?, ?, ?)",
+                                (IMAGE, "could not be pulled", time.time()))
+        build.example = {"frame": "b3RoZXI="}
+        assert "could not be pulled" in fleet.failed_image_refusal((DETECTOR,), {DETECTOR: IMAGE})
+
+
+def test_a_server_error_on_one_machine_avoids_it_and_on_a_second_remembers_the_image():
+    with rented_pool({**BUILD, "example": {"frame": "aGk="}}) as rig:
+        supervisor, fleet, server = rig.supervisor, rig.supervisor.fleet, rig.rentable["market-1"].fake
+        provider = fleet.provider_for(None)
+        provider.offers = [default_offer("o-1", "m-1"), default_offer("o-2", "m-2", min_bid_hourly=0.11)]
+        provider.reuse_engine_urls = True
+        server.start([IMAGE])
+        server.refuse_with = (500, {"error": "CUDA error: out of memory"})
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+        until(rig, lambda: any(e["kind"] == "image_suspected" for e in supervisor.events.recent(50)),
+              what="the first machine's server error")
+        assert fleet.failed_images() == [], "one machine's server error is not the image's"
+        assert "m-1" in fleet.avoided_now(), "the machine is avoided"
+        until(rig, lambda: fleet.failed_images(), what="a second machine says the same")
+        (failed,) = fleet.failed_images()
+        assert failed["example"] and "as machine m-1 did before it" in failed["why"]
+        assert [h.offer.machine_id for h in fleet.hosts.values() if not h.released] == []
+
+
+def test_a_machine_that_serves_its_image_clears_what_was_remembered_of_it():
+    with rented_pool(BUILD) as rig:
+        supervisor, fleet, server = rig.supervisor, rig.supervisor.fleet, rig.rentable["market-1"].fake
+        server.models_answer = (503, {"error": "loading"})
+        server.start([IMAGE])
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+        until(rig, lambda: any(h.stage.startswith("checking it serves") for h in fleet.hosts.values()),
+              what="it is checked")
+        # Another machine's failure, remembered while this one was still coming up.
+        fleet.leases.db.execute("INSERT INTO failed_images (image, why, failed_at) VALUES (?, ?, ?)",
+                                (IMAGE, "could not be pulled", time.time()))
+        (host,) = fleet.hosts.values()
+        host.serving_asked_at = 0
+        server.models_answer = None
+        until(rig, lambda: ready(fleet), what="it serves")
+        assert fleet.failed_images() == []
+        cleared = next(e for e in supervisor.events.recent(30) if e["kind"] == "image_cleared")
+        assert f"{host.host_id} serves it" in cleared["summary"] and cleared["numbers"]["by"] == "served"
+
+
+def test_the_serving_check_never_holds_the_supervisors_pass():
+    with rented_pool({**BUILD, "example": {"frame": "aGk="}}) as rig:
+        fleet, server = rig.supervisor.fleet, rig.rentable["market-1"].fake
+        server.start([IMAGE])
+        server.predict_delay_s = 2.0  # a first answer that takes its time
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+        longest = 0.0
+        deadline = time.monotonic() + 20
+        while not ready(fleet) and time.monotonic() < deadline:
+            started = time.monotonic()
+            rig.reprobe()
+            longest = max(longest, time.monotonic() - started)
+            time.sleep(0.05)
+        assert ready(fleet) and ("/v1/predict", {"model": IMAGE, "inputs": {"frame": "aGk="}}) in server.received
+        assert longest < 1.5, f"a pass waited {longest:.1f} s on the example's answer: it is asked off the pass"
+
+
+def test_a_provider_echoing_the_registry_login_keeps_no_password():
+    with rented_pool(BUILD) as rig:
+        supervisor, fleet = rig.supervisor, rig.supervisor.fleet
+        fleet.registry_login = lambda image: RegistryLogin("registry.example", "puller", "not-a-real-token", "k")
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+        until(rig, lambda: fleet.hosts, what="a machine is rented")
+        (host,) = fleet.hosts.values()
+        instance = fleet.provider_for(host.offer).instances[host.instance.instance_id]
+        instance.state = InstanceState.SCHEDULING
+        instance.reported = ("docker login -u puller -p not-a-real-token registry.example: "
+                             "unauthorized: authentication required")
+        host.engine_seen_at = None
+        until(rig, lambda: fleet.failed_images(), what="its image is refused")
+        assert "unauthorized: authentication required" in fleet.failed_images()[0]["why"]
+        kept = json.dumps([fleet.failed_images(), supervisor.events.recent(100)])
+        assert "not-a-real-token" not in kept and "[redacted]" in kept
+
+
+@pytest.mark.parametrize("words", [
+    "Pulling fs layer", "a1b2c3: Retrying in 5 seconds", "Download complete", "Pull complete",
+    "Digest: sha256:" + "a" * 64, "Status: Downloaded newer image for registry.example/me/detector",
+    "loading: the manifest of the model is being read", "unauthorized access to the GPU was not seen",
+    "Error response from daemon: toomanyrequests: You have reached your pull rate limit",
+])
+def test_only_dockers_own_refusals_read_as_an_image_refused(words):
+    assert _IMAGE_REFUSED.search(words) is None
+
+
+def test_a_machine_already_up_is_never_given_up_for_its_providers_words():
+    with rented_pool(BUILD) as rig:
+        fleet, server = rig.supervisor.fleet, rig.rentable["market-1"].fake
+        server.start([IMAGE])
+        fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+        until(rig, lambda: ready(fleet), what="it serves")
+        (host,) = fleet.hosts.values()
+        instance = fleet.provider_for(host.offer).instances[host.instance.instance_id]
+        instance.reported = "pull access denied for registry.example/me/other"  # an old line, still shown
+        for _ in range(3):
+            rig.reprobe()
+        assert ready(fleet) and fleet.failed_images() == []
+
+
+def test_a_check_that_breaks_never_fails_a_test_add_validate_or_plan(pool):  # noqa: F811
+    supervisor, api, _ = pool
+    containers_on(api, supervisor)
+
+    def broken(request):
+        raise ValueError("an answer no check expected")
+
+    supervisor._registry_transport = httpx.MockTransport(broken)
+    tested = api.post("/pool/models/test", json={"build": container(IMAGE)})
+    assert tested.status_code == 200 and "(ValueError)" in tested.json()["warnings"][0], tested.text
+    added = api.post("/pool/models/trained", json={"name": DETECTOR, "build": container(IMAGE), "hosts": ["studio"]})
+    assert added.status_code == 200 and "(ValueError)" in added.json()["warnings"][0], added.text
+
+    async def raises(*args, **kwargs):
+        raise RuntimeError("a check that raised")
+
+    supervisor.check_container_image = raises
+    text = supervisor.store.read()[0]
+    for path in ("/pool/config/validate", "/pool/config/plan"):
+        said = api.post(path, json={"text": text})
+        assert said.status_code == 200, said.text
+        assert any(f"{IMAGE} was not checked" in w and "(RuntimeError)" in w for w in said.json()["warnings"])
 
 
 def test_an_images_size_counts_for_its_download_and_disk_and_never_its_card():

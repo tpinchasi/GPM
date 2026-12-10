@@ -1541,12 +1541,15 @@ class Supervisor:
         except Exception as exc:  # noqa: BLE001 — a store that cannot be read is said, never a traceback
             return image_check.ImageCheck(
                 image=build.tag, why_not=f"the pool's registry logins could not be read ({exc.__class__.__name__})")
-        check = await image_check.check_image(
-            build.tag, login=login, rented=rented,
-            accelerator=image_check.rented_accelerator(build, get_engine(CONTAINER_ENGINE)),
-            needs_card=bool(build.needs is not None and build.needs.card), transport=self._registry_transport,
-            timeout_s=timeout_s or image_check.TIMEOUT_S)
-        image_check.remember(self.db, check)
+        try:
+            check = await image_check.check_image(
+                build.tag, login=login, rented=rented,
+                accelerator=image_check.rented_accelerator(build, get_engine(CONTAINER_ENGINE)),
+                needs_card=bool(build.needs is not None and build.needs.card), transport=self._registry_transport,
+                timeout_s=timeout_s or image_check.TIMEOUT_S)
+            image_check.remember(self.db, check)
+        except Exception as exc:  # noqa: BLE001 — a check that broke only warns: its kind is said
+            return image_check.ImageCheck(image=build.tag, why_not=f"the check failed ({exc.__class__.__name__})")
         return check
 
     async def image_check_warnings(self, candidate: Any) -> list[str]:
@@ -1569,8 +1572,12 @@ class Supervisor:
             if kept is not None and kept.get("ok") and (kept.get("rented") or tag not in rented_tags):
                 continue
             asked[tag] = build
-        checks = await asyncio.gather(*(self.check_container_image(b, rented=t in rented_tags, timeout_s=8.0)
-                                        for t, b in asked.items()))
+        answers = await asyncio.gather(*(self.check_container_image(b, rented=t in rented_tags, timeout_s=8.0)
+                                         for t, b in asked.items()), return_exceptions=True)
+        # A check that broke is that image not checked, never the validate or plan failing (D317).
+        checks = [answer if isinstance(answer, image_check.ImageCheck) else image_check.ImageCheck(
+                      image=tag, why_not=f"the check failed ({answer.__class__.__name__})")
+                  for tag, answer in zip(asked, answers, strict=True)]
         said = []
         for check in checks:
             if not check.checked:
@@ -2133,10 +2140,13 @@ class Supervisor:
         its build (D-IMAGE-CHECK): `/v1/models` lists a model, and its build's example input, where it
         gives one, is answered with outputs — asked off the pass, since a model's first answer may take
         minutes. A server that answers what the predict contract does not is its image's fault, the
-        same on every machine: the machine is given up and the image remembered, by digest, as not
-        to be rented for again. A machine of another engine, or one that served before (adopted after
-        a restart), is not asked."""
-        from ..engines.trained import FAILED, SERVES
+        same on every machine: the machine is given up and the image remembered, by digest — and by
+        the example, where it failed on that — as not to be rented for again. A server error answering
+        the example may be the machine's: that machine is given up and avoided, and only a second,
+        other machine saying it remembers the image. A machine that serves clears what was remembered
+        of its image. A machine of another engine, or one that served before (adopted after a restart),
+        is not asked."""
+        from ..engines.trained import EXAMPLE_FAILED, FAILED, SERVES, SUSPECT
 
         engine = self.engine_for(host)
         if host.serving_proven or host.ready_recorded or not hasattr(engine, "serves"):
@@ -2147,17 +2157,25 @@ class Supervisor:
                 return False
             self._serving_checks.pop(host_id, None)
             try:
-                verdict, words = task.result()
+                verdict, words, example = task.result()
             except Exception as exc:  # noqa: BLE001 — a check that broke is asked again, never a crash
-                verdict, words = "not_yet", f"the check could not be made ({exc.__class__.__name__})"
+                verdict, words, example = "not_yet", f"the check could not be made ({exc.__class__.__name__})", None
             host.serving_said = words
             if verdict == SERVES:
                 host.serving_proven = True
                 host.stage = ""
+                self.fleet.image_served(host)
                 return True
-            if verdict == FAILED:
-                self.fleet.image_failed(host, f"did not serve: {words}")
+            if verdict in (FAILED, EXAMPLE_FAILED):
+                self.fleet.image_failed(host, f"did not serve: {words}",
+                                        example=example if verdict == EXAMPLE_FAILED else None)
                 await self.fleet.destroy(host, f"its image did not serve: {words}", failed_preparing=words)
+                return False
+            if verdict == SUSPECT:
+                remembered = self.fleet.image_suspected(host, words, example)
+                await self.fleet.destroy(
+                    host, f"its {'image' if remembered else 'server'} answered its example input with a server error: "
+                          f"{words}", failed_preparing=words)
                 return False
             host.stage = f"checking it serves: {words}"
             return False
@@ -2169,8 +2187,12 @@ class Supervisor:
         tag = self.fleet.image_of(host) or (container.tag if container is not None else "")
         example = container.example if container is not None else None
         host.stage = "checking it serves: /v1/models" + (", then its example input" if example is not None else "")
-        self._serving_checks[host_id] = asyncio.create_task(
-            engine.serves(client, tag, example), name=f"serves:{host_id}")
+
+        async def ask() -> tuple[str, str, Any]:
+            verdict, words = await engine.serves(client, tag, example)
+            return verdict, words, example  # judged by the example it was asked with
+
+        self._serving_checks[host_id] = asyncio.create_task(ask(), name=f"serves:{host_id}")
         return False
 
     async def _bring_up_through_its_agent(self, host_id: str, host: Any, client: httpx.AsyncClient) -> None:

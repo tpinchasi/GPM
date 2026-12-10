@@ -16,8 +16,11 @@ What it says of an image named by digest (a tag alone is refused before, D180):
 - **its size**: the layers of its `linux/amd64` manifest, summed — what a machine downloads.
 
 A registry it cannot reach, or that answers something it cannot read as the API, leaves the image
-**not checked**, said as such: a warning, never a refusal. The login's password goes only to the
-registry or the token service the registry names, over HTTPS; it is never in what is answered.
+**not checked**, said as such: a warning, never a refusal — whatever went wrong, only its kind is
+said. The login's password goes only to the registry or the token service the registry names, over
+HTTPS; it is never in what is answered. Every answer is read streamed, uncompressed and capped;
+a redirect is followed once, by hand, to HTTPS only and never to an address of this machine or its
+network (but for a registry that is itself on one), and carries no login.
 """
 
 from __future__ import annotations
@@ -26,8 +29,10 @@ import asyncio
 import base64
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import re
+import socket
 import time
 from typing import Any, Optional
 
@@ -60,6 +65,46 @@ _DOCKER_HUB_API = "registry-1.docker.io"
 #: How a registry is reached where a check is handed no transport of its own: the network. The test
 #: suite puts one here that reaches nothing, so no test asks a real registry.
 default_transport: Optional[httpx.AsyncBaseTransport] = None
+#: The answers a registry may redirect a read with: followed once, by hand.
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+
+
+async def addresses_of(host: str) -> list[str]:
+    """The addresses a host name resolves to. The test suite puts its own here: no test asks DNS."""
+    found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in found]
+
+
+def _public_address(address: str) -> bool:
+    """Whether an address is on the internet: not this machine's, its network's, a link's own or
+    one set aside — where a registry's token service or storage has no reason to be."""
+    try:
+        ip = ipaddress.ip_address(address.strip("[]"))
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (ip.is_loopback or ip.is_link_local or ip.is_private or ip.is_unspecified
+                or ip.is_multicast or ip.is_reserved)
+
+
+async def _on_the_internet(host: str) -> bool:
+    """Whether a host is on the internet, by its address or what its name resolves to — every one.
+    A name that resolves to nothing is let be: asking it fails on its own."""
+    host = host.strip("[]").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return _public_address(host)
+    try:
+        found = await addresses_of(host)
+    except OSError:
+        return True
+    return all(_public_address(a) for a in found)
 
 
 @dataclasses.dataclass
@@ -144,9 +189,10 @@ def _error_code(response: httpx.Response, body: bytes) -> str:
 
 def accelerator_of(config: dict[str, Any]) -> Optional[str]:
     """The cards an image's configuration says it is built for, from its environment's names — or
-    None where it says neither, or both."""
-    env = (config.get("config") or {}).get("Env") or []
-    names = {str(e).split("=", 1)[0] for e in env if isinstance(e, str)}
+    None where it says neither, or both, or says it in no form this reads."""
+    settings = config.get("config")
+    env = settings.get("Env") if isinstance(settings, dict) else None
+    names = {e.split("=", 1)[0] for e in env if isinstance(e, str)} if isinstance(env, list) else set()
     cuda, rocm = bool(names & CUDA_VARIABLES), bool(names & ROCM_VARIABLES)
     return "cuda" if cuda and not rocm else "rocm" if rocm and not cuda else None
 
@@ -158,19 +204,42 @@ class _Registry:
         self.client, self.base, self.repository, self.login = client, base, repository, login
         self.authorization: Optional[str] = None
         self.tried_login = False
+        self._registry_public: Optional[bool] = None
 
     def _basic(self) -> str:
         assert self.login is not None
         return "Basic " + base64.b64encode(f"{self.login.username}:{self.login.password}".encode()).decode()
 
-    async def _read(self, method: str, url: str, headers: dict[str, str], follow: bool = False) -> tuple[httpx.Response, bytes]:
-        async with self.client.stream(method, url, headers=headers, follow_redirects=follow) as response:
+    async def _read(self, method: str, url: str, headers: dict[str, str]) -> tuple[httpx.Response, bytes]:
+        """One answer, never redirected by the client, uncompressed and read up to `MOST_BYTES` — a
+        redirect's body not at all."""
+        headers = {**headers, "Accept-Encoding": "identity"}
+        async with self.client.stream(method, url, headers=headers, follow_redirects=False) as response:
             body = bytearray()
-            async for chunk in response.aiter_bytes():
+            if response.status_code in _REDIRECTS:
+                return response, b""
+            if response.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+                # Asked for as it is: a compressed answer is never expanded, past the cap or not.
+                raise _NotChecked("the registry answered compressed, though asked not to")
+            async for chunk in response.aiter_bytes():  # no decoding: a compressed answer was refused above
                 body += chunk
                 if len(body) > MOST_BYTES:
                     raise _NotChecked(f"the registry answered more than {MOST_BYTES // 2**20} MB for {url.rsplit('/', 1)[-1][:19]}…")
             return response, bytes(body)
+
+    async def _may_ask(self, url: httpx.URL, what: str, *, login: bool = False) -> None:
+        """Refuse to ask `url`, which the registry named, where it is not on HTTPS — but for a
+        registry this pool reaches without it (one on this machine) — or not on the internet, but
+        for a registry that is not either."""
+        if url.scheme != "https" and not (url.scheme == "http" and self.base.startswith("http://")):
+            raise _NotChecked(f"{what} is not on HTTPS, so " + ("no login is sent to it" if login else "it is not asked"))
+        if await _on_the_internet(url.host):
+            return
+        if self._registry_public is None:
+            self._registry_public = await _on_the_internet(httpx.URL(self.base).host)
+        if self._registry_public:
+            raise _NotChecked(f"{what} is at an address of this machine or its own network ({url.host[:80]}), "
+                              "where a registry on the internet has no reason to send it")
 
     async def _authorize(self, header: str) -> None:
         """Sign in as the registry's 401 asks: a bearer token from the service it names — with the
@@ -184,16 +253,18 @@ class _Registry:
             return
         if scheme != "bearer" or not params.get("realm"):
             raise _NotChecked(f"the registry asked to sign in a way this check does not take ({scheme or 'none said'})")
-        realm = params["realm"]
         # The login goes where the registry says its tokens are, as Docker sends it — over HTTPS only,
         # but for a registry this pool itself reaches without it (one on this machine).
-        if not realm.startswith("https://") and not (realm.startswith("http://") and self.base.startswith("http://")):
-            raise _NotChecked("the registry's token service is not on HTTPS, so no login is sent to it")
+        try:
+            realm = httpx.URL(params["realm"])
+        except (httpx.InvalidURL, ValueError, TypeError) as exc:
+            raise _NotChecked("the registry named its token service by no address this check reads") from exc
+        await self._may_ask(realm, "the registry's token service", login=True)
         query = {"scope": params.get("scope") or f"repository:{self.repository}:pull"}
         if params.get("service"):
             query["service"] = params["service"]
         headers = {"Authorization": self._basic()} if self.login is not None else {}
-        response, body = await self._read("GET", str(httpx.URL(realm, params=query)), headers)
+        response, body = await self._read("GET", str(realm.copy_merge_params(query)), headers)
         if response.status_code in (401, 403):
             raise _Refused("anonymous" if self.login is None else "login")
         if response.status_code != 200:
@@ -208,17 +279,28 @@ class _Registry:
         self.authorization = f"Bearer {token}"
 
     async def get(self, path: str, accept: Optional[str] = None, follow: bool = False) -> tuple[httpx.Response, bytes]:
-        """`GET` a path of the repository, signing in once where the registry asks."""
+        """`GET` a path of the repository, signing in once where the registry asks — and, with
+        `follow`, one redirect followed (a blob's storage), without the login."""
         url = f"{self.base}/v2/{self.repository}/{path}"
         for _ in range(2):
             headers = {"Accept": accept} if accept else {}
             if self.authorization:
                 headers["Authorization"] = self.authorization
-            response, body = await self._read("GET", url, headers, follow)
+            response, body = await self._read("GET", url, headers)
             if response.status_code == 401 and self.authorization is None:
                 await self._authorize(response.headers.get("www-authenticate", ""))
                 continue
+            break
+        if not follow or response.status_code not in _REDIRECTS:
             return response, body
+        try:
+            target = response.url.join(response.headers.get("location", ""))
+        except (httpx.InvalidURL, ValueError, TypeError) as exc:
+            raise _NotChecked("the registry redirected to no address this check reads") from exc
+        await self._may_ask(target, "the storage the registry redirected to")
+        response, body = await self._read("GET", str(target), {})
+        if response.status_code in _REDIRECTS:
+            raise _NotChecked("the storage the registry redirected to redirected again")
         return response, body
 
 
@@ -290,6 +372,9 @@ async def check_image(image: str, *, login: Optional[RegistryLogin] = None, rent
         result.why_not = f"{registry} could not be reached ({exc.__class__.__name__})"
     except OSError as exc:  # a transport refusing outright, as one in a test does
         result.why_not = f"{registry} could not be reached ({exc.__class__.__name__})"
+    except Exception as exc:  # noqa: BLE001 — whatever a registry answered, a warning: its kind alone said
+        result.checked, result.problems, result.notes = False, [], []
+        result.why_not = f"what {registry} answered could not be read ({exc.__class__.__name__})"
     if login is not None:
         result.problems = [login.scrub(p) for p in result.problems]
         result.why_not = login.scrub(result.why_not) if result.why_not else None
@@ -315,7 +400,10 @@ async def _check(registry: _Registry, result: ImageCheck, digest: str, rented: b
     found = _verified(body, digest, "a manifest")
     media = str(found.get("mediaType") or media)
     if media in INDEX_TYPES:
-        entries = [e for e in found.get("manifests") or [] if isinstance(e, dict)]
+        listed = found.get("manifests")
+        if not isinstance(listed, list):
+            raise _NotChecked("the registry answered an index whose `manifests` is not a list")
+        entries = [e for e in listed if isinstance(e, dict)]
         result.platforms = [p for p in (_platform(e) for e in entries) if p]
         chosen = next((e for e in entries if _platform(e) in (RENTED_PLATFORM, RENTED_PLATFORM + "/v1")), None)
         if chosen is None or not _DIGEST.match(str(chosen.get("digest") or "")):
@@ -327,7 +415,10 @@ async def _check(registry: _Registry, result: ImageCheck, digest: str, rented: b
         media = str(found.get("mediaType") or (response.headers.get("content-type") or "").split(";", 1)[0].strip())
     if media not in MANIFEST_TYPES:
         raise _NotChecked(f"the registry answered a manifest of a kind this check does not read ({media or 'none said'})")
-    layers = [layer for layer in found.get("layers") or [] if isinstance(layer, dict)]
+    listed = found.get("layers") or []
+    if not isinstance(listed, list):
+        raise _NotChecked("the registry answered a manifest whose `layers` is not a list")
+    layers = [layer for layer in listed if isinstance(layer, dict)]
     sizes = [layer.get("size") for layer in layers]
     if layers and all(isinstance(s, int) and s >= 0 for s in sizes):
         result.size_bytes = sum(sizes)

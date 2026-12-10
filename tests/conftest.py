@@ -63,6 +63,11 @@ def _no_image_registry(monkeypatch):
 
     monkeypatch.setattr("gpm_server.image_check.default_transport", httpx.MockTransport(away))
 
+    async def on_the_internet(host):
+        return ["1.2.3.4"]  # an address on the internet, never dialed: every test's transport is a fake
+
+    monkeypatch.setattr("gpm_server.image_check.addresses_of", on_the_internet)
+
 
 @pytest.fixture(autouse=True)
 def _no_runner_reading(monkeypatch):

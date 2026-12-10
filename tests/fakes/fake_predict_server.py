@@ -49,6 +49,8 @@ class FakePredictServer:
         #: `models_answer` to a status and body to answer it otherwise.
         self.models: list[str] = []
         self.models_answer: Optional[tuple[int, Any]] = None
+        #: How long each predict takes before it is answered, in seconds.
+        self.predict_delay_s = 0.0
         self.app = Starlette(routes=[
             Route("/health", self._health, methods=["GET"]),
             Route("/v1/models", self._models, methods=["GET"]),
@@ -124,6 +126,8 @@ class FakePredictServer:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
         self.headers_seen.append(dict(request.headers))
+        if self.predict_delay_s:
+            await asyncio.sleep(self.predict_delay_s)
         if self.refuse_with is not None:
             return JSONResponse(self.refuse_with[1], status_code=self.refuse_with[0])
         inputs = body.get("inputs") or {}

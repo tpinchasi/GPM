@@ -5120,9 +5120,11 @@ function failedImagesPanel(status) {
     el("h3", {}, "Images not rented for"),
     el("p", { class: "muted" }, "Each failed on a rented machine — it could not be pulled, or its server did not serve as the ",
       "predict contract asks. The same image fails the same way on every machine, so none is rented for it until its build ",
-      "names another digest or you clear it here."),
+      "names another digest — or, where it failed on its example input, another example — a machine serves it, or you ",
+      "clear it here."),
     el("table", {}, el("tbody", {}, failed.map((f) => el("tr", {},
-      el("td", { class: "mono" }, f.image), el("td", {}, f.why), el("td", {}, clock(f.failed_at)),
+      el("td", { class: "mono" }, f.image), el("td", {}, f.example ? `${f.why} (on its example input)` : f.why),
+      el("td", {}, clock(f.failed_at)),
       el("td", {}, el("button", { class: "small", onclick: clear(f.image) }, "Clear")))))));
 }
 
