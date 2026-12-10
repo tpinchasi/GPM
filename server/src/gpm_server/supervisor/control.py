@@ -1057,12 +1057,14 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "voices": {"enabled": supervisor.config.pool.voices.enabled,
                            "shared": supervisor.config.pool.voices.shared,
                            "workloads": list(supervisor.config.pool.voices.workloads)},
-                # What a video job not naming its length or size is asked at, and the most it may
-                # ask (D256): what "Try a model" fills in and says for a clip (D-VIDEO-SDK-CONSOLE).
+                # What a video job not naming its length or size is asked at, the most it may ask
+                # (D256), and how long a finished one is kept: what "Try a model" fills in and says
+                # for a clip (D-VIDEO-SDK-CONSOLE).
                 "videos": {"default_seconds": supervisor.config.pool.videos.default_seconds,
                            "default_size": supervisor.config.pool.videos.default_size,
                            "max_seconds": supervisor.config.pool.videos.max_seconds,
-                           "max_side": supervisor.config.pool.videos.max_side},
+                           "max_side": supervisor.config.pool.videos.max_side,
+                           "keep_s": supervisor.config.pool.videos.keep_s},
                 "catalog": {
                     name: [
                         {

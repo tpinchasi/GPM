@@ -56,9 +56,6 @@ class VideoJob:
     completed_at: Optional[int] = None
     expires_at: Optional[int] = None
     error: Optional[dict] = None
-    #: Fields the pool dropped from the request because the app said it may (`X-GPM-Dropped`), as
-    #: `create_video()` was answered; None where none were, and on any later look.
-    dropped: Optional[str] = None
     raw: dict = dataclasses.field(default_factory=dict, repr=False)
 
     @property
@@ -125,7 +122,7 @@ def _whole_or_none(value: Any) -> Optional[int]:
     return None
 
 
-def job_from(data: Any, dropped: Optional[str] = None) -> VideoJob:
+def job_from(data: Any) -> VideoJob:
     """A `VideoJob` from the pool's video object."""
     if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not isinstance(data.get("status"), str):
         raise ValueError(f"the pool's answer is not a video job: {str(data)[:200]}")
@@ -140,12 +137,11 @@ def job_from(data: Any, dropped: Optional[str] = None) -> VideoJob:
         created_at=_whole_or_none(data.get("created_at")),
         completed_at=_whole_or_none(data.get("completed_at")),
         expires_at=_whole_or_none(data.get("expires_at")),
-        error=error if isinstance(error, dict) else None,
-        dropped=dropped, raw=data)
+        error=error if isinstance(error, dict) else None, raw=data)
 
 
 def job_from_response(response: httpx.Response) -> VideoJob:
-    return job_from(response.json(), response.headers.get("X-GPM-Dropped"))
+    return job_from(response.json())
 
 
 def jobs_from_response(response: httpx.Response) -> list[VideoJob]:
@@ -203,6 +199,16 @@ class Pace:
             return wait
         left = self.deadline - time.monotonic()
         return None if left <= 0 else min(wait, left)
+
+    def left(self) -> Optional[float]:
+        """Seconds until the deadline, 0 once it has passed; None where there is none. A look is
+        bounded by it — its transport's waits and retries included — so that a pool not answering
+        cannot hold a wait far past it."""
+        return None if self.deadline is None else max(0.0, self.deadline - time.monotonic())
+
+    def passed(self) -> bool:
+        """Whether the deadline has come."""
+        return self.deadline is not None and time.monotonic() >= self.deadline
 
 
 def made(job: VideoJob) -> bool:

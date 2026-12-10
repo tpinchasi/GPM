@@ -26,9 +26,64 @@ FINAL_503 = frozenset({"workload_ended", "no_allowed_source"})
 #: at the pool's status before an answer (D321), which must never add a wait of its own to the call's.
 ONCE = "gpm_once"
 
+#: A request's extension bounding the whole of it — its waits, its retries and each attempt's own
+#: time — to this many seconds from when it is handed over: a look at a video job never outlasts
+#: the deadline its caller gave by more than one short attempt (D-VIDEO-SDK-CONSOLE).
+WITHIN = "gpm_within_s"
+
+#: The least time an attempt under `WITHIN` is given — the one made as the bound runs out included,
+#: so that a last look at the deadline is a look, not a timeout by construction.
+ATTEMPT_FLOOR_S = 2.0
+
+#: A request's extension asking it be sent again only where it never reached the pool — its
+#: connection refused or never made — or the pool answered `503`, which takes nothing: one that
+#: leaves something behind, a video job's start (D-VIDEO-SDK-CONSOLE), must never be done twice.
+UNSENT_ONLY = "gpm_resend_unsent_only"
+
+#: Transport errors raised before any of a request was written: it never reached the pool.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 
 def _policy_for(policy: RetryPolicy, request: httpx.Request) -> RetryPolicy:
-    return dataclasses.replace(policy, max_wait_s=0.0) if request.extensions.get(ONCE) else policy
+    if request.extensions.get(ONCE):
+        return dataclasses.replace(policy, max_wait_s=0.0)
+    within = request.extensions.get(WITHIN)
+    if within is not None and (policy.max_wait_s is None or within < policy.max_wait_s):
+        return dataclasses.replace(policy, max_wait_s=max(0.0, float(within)))
+    return policy
+
+
+def _until(request: httpx.Request, start: float) -> Optional[float]:
+    """When a request under `WITHIN` must be done by — its own bound, not the policy's `max_wait`,
+    which bounds waiting for capacity and never an attempt's read."""
+    within = request.extensions.get(WITHIN)
+    return None if within is None else start + max(0.0, float(within))
+
+
+def _fit_attempt(request: httpx.Request, until: Optional[float]) -> None:
+    """Under `WITHIN`, the next attempt's every timeout cut to the time left — at least
+    `ATTEMPT_FLOOR_S` — so that one attempt cannot outlast the bound where the client's own
+    timeouts are longer."""
+    if until is None:
+        return
+    left = max(until - time.monotonic(), ATTEMPT_FLOOR_S)
+    timeout = request.extensions.get("timeout") or {"connect": None, "read": None, "write": None, "pool": None}
+    request.extensions["timeout"] = {phase: left if seconds is None else min(seconds, left)
+                                     for phase, seconds in timeout.items()}
+
+
+def _lost_after_sent(request: httpx.Request, exc: Exception) -> PoolRequestError:
+    """A request asked never to be done twice (`UNSENT_ONLY`), whose connection failed after it may
+    have reached the pool: reported, not sent again."""
+    return PoolRequestError(
+        502,
+        reason="connection_lost",
+        detail=(
+            f"the connection failed after {request.method} {request.url.path} may have reached the pool ({exc}); "
+            "it was not sent again, since it could then be done twice. Look whether it was (a video job: "
+            "list_videos())"
+        ),
+    )
 
 
 def _parse_503(response: httpx.Response) -> tuple[Optional[str], Optional[float], Optional[str]]:
@@ -53,17 +108,23 @@ def _parse_503(response: httpx.Response) -> tuple[Optional[str], Optional[float]
 
 
 def _parse_error(response: httpx.Response) -> tuple[Optional[str], Optional[str]]:
-    try:
-        body = response.json()
-    except ValueError:
-        return None, None
-    if not isinstance(body, dict):
+    body = _json_object(response)
+    if body is None:
         return None, None
     said = body.get("error")
     if isinstance(said, dict):  # OpenAI's error shape, as an engine or a translated refusal gives it
         return (body.get("reason") or (said.get("type") if isinstance(said.get("type"), str) else None),
                 body.get("detail") or (said.get("message") if isinstance(said.get("message"), str) else None))
     return body.get("reason"), body.get("detail") or said
+
+
+def _json_object(response: httpx.Response) -> Optional[dict]:
+    """An answer's body where it is one JSON object, else None: an error's `.body`."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 def _read_timed_out(request: httpx.Request) -> PoolRequestError:
@@ -161,13 +222,17 @@ class PoolTransport(httpx.BaseTransport):
         policy = _policy_for(self._policy, request)
         request.read()  # cache the body as bytes so it can be resent on retry
         start = time.monotonic()
+        until = _until(request, start)
         attempt = 0
         while True:
+            _fit_attempt(request, until)
             try:
                 response = self._inner.handle_request(request)
             except httpx.ReadTimeout as exc:
                 raise _read_timed_out(request) from exc
             except httpx.TransportError as exc:
+                if request.extensions.get(UNSENT_ONLY) and not isinstance(exc, _NEVER_SENT):
+                    raise _lost_after_sent(request, exc) from exc
                 wait_s = _next_wait(policy, start, attempt)
                 if wait_s is None:
                     raise PoolUnavailable(reason="transport_error", detail=str(exc)) from exc
@@ -194,7 +259,7 @@ class PoolTransport(httpx.BaseTransport):
             if response.status_code >= 400:
                 response.read()
                 reason, detail = _parse_error(response)
-                raise PoolRequestError(response.status_code, reason=reason, detail=detail)
+                raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
 
             response.stream = _StreamInterruptWrapper(response.stream)
             return response
@@ -217,13 +282,17 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
         policy = _policy_for(self._policy, request)
         await request.aread()
         start = time.monotonic()
+        until = _until(request, start)
         attempt = 0
         while True:
+            _fit_attempt(request, until)
             try:
                 response = await self._inner.handle_async_request(request)
             except httpx.ReadTimeout as exc:
                 raise _read_timed_out(request) from exc
             except httpx.TransportError as exc:
+                if request.extensions.get(UNSENT_ONLY) and not isinstance(exc, _NEVER_SENT):
+                    raise _lost_after_sent(request, exc) from exc
                 wait_s = _next_wait(policy, start, attempt)
                 if wait_s is None:
                     raise PoolUnavailable(reason="transport_error", detail=str(exc)) from exc
@@ -250,7 +319,7 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
             if response.status_code >= 400:
                 await response.aread()
                 reason, detail = _parse_error(response)
-                raise PoolRequestError(response.status_code, reason=reason, detail=detail)
+                raise PoolRequestError(response.status_code, reason=reason, detail=detail, body=_json_object(response))
 
             response.stream = _AsyncStreamInterruptWrapper(response.stream)
             return response

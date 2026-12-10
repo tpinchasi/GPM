@@ -75,8 +75,9 @@ def test_the_operator_reads_each_job_the_store_and_its_limits_never_what_was_ask
     assert listed["settings"] == {"keep_s": 86400.0, "max_attempts": 2, "max_jobs_per_key": 4, "max_clips_per_key": 20,
                                   "max_running": 8, "max_queued_s": 21600.0, "max_clip_mb": 100.0}
     assert "a secret prompt" not in json.dumps(listed) and "request" not in row and "public_key" not in row
-    # What "Try a model" fills in for a clip: the pool's defaults and its most.
-    assert status["videos"] == {"default_seconds": 4, "default_size": "832x480", "max_seconds": 10, "max_side": 1920}
+    # What "Try a model" fills in and says for a clip: the pool's defaults, its most, how long one is kept.
+    assert status["videos"] == {"default_seconds": 4, "default_size": "832x480", "max_seconds": 10, "max_side": 1920,
+                                "keep_s": 86400.0}
     assert status["catalog"]["clips"][0]["kinds"] == ["predict", "video"]
 
 
@@ -146,6 +147,8 @@ def test_the_videos_screen_reaches_only_the_control_api():
     screen = script[script.index("// --- video jobs and the clips kept for them"):script.index("// --- try a model (D241) ---")]
     assert "fetch(" not in screen and "tryDraft" not in screen, "no app key, no router: the admin's calls alone"
     assert "innerHTML" not in screen and "html:" not in screen
+    # Try a model's form is drawn again when what it fills in for a clip changes, as for the rest.
+    assert "status.voices, status.videos]);" in script
 
 
 # --- Try a model makes a clip ---
@@ -160,6 +163,9 @@ def test_try_a_model_makes_a_clip_as_an_app_follows_it_and_plays_it(pool):
         page.until("!!__field('What to show')", what="the video form")
         assert page.js("__field('What to ask of it').value") == "video", "a clip's build is asked for a clip first"
         assert page.js("[__field('Seconds').value, __field('Size').value]") == ["4", "832x480"], "the pool's defaults"
+        terms = page.js("document.querySelector('[data-video-terms]').textContent")
+        assert "counts against that key's limits" in terms and "kept 24 h from when it finished" in terms, terms
+        assert "Stop only stops watching it" in terms and "remove it on the Videos screen" in terms, terms
         page.js(f"window.__sent = []; const real = window.fetch; const router = {json.dumps(pool.url)};"
                 "window.fetch = (url, init) => { if (String(url).startsWith(router)) __sent.push([init.method, String(url).slice(router.length),"
                 " init.headers.Authorization, init.body ? JSON.parse(init.body) : null]); return real(url, init); }; true")

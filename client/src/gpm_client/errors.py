@@ -25,12 +25,21 @@ class PoolRequestError(PoolError):
     out after the whole request was sent. That is the client's clock, not an answer from the
     pool: the pool may still be working on the request, so sending it again could run it twice
     (D144). Allow longer, or send shorter work.
+
+    Also raised, with status 502 and reason `connection_lost`, where the connection failed after a
+    request that must never be done twice — a video job's start — may have reached the pool: it is
+    not sent again, and whether it was taken is for the app to look (`list_videos()`).
+
+    `.body` is the pool's answer as it came, where it was a JSON object, else None: what an error
+    says beyond its reason and words — which limit a `429 video_limit` met, as `body["limit"]`.
     """
 
-    def __init__(self, status_code: int, reason: str | None = None, detail: str | None = None):
+    def __init__(self, status_code: int, reason: str | None = None, detail: str | None = None,
+                 body: dict | None = None):
         self.status_code = status_code
         self.reason = reason
         self.detail = detail
+        self.body = body
         super().__init__(f"{status_code} {reason or ''}: {detail or ''}".strip())
 
 
@@ -80,10 +89,15 @@ class VideoFailed(PoolError):
 
 
 class VideoWaitTimedOut(PoolError):
-    """`wait_for_video()` reached its `timeout_s` with the job still queued or running. The job goes
-    on: `.job` is it as last read — wait for it again, or remove it with `delete_video()`."""
+    """`wait_for_video()` reached its `timeout_s` with the job still queued or running, or with the
+    pool not answering a look in time. The job goes on: `.job` is it as last read — None where no
+    look was answered and only its id was given — and `.video_id` its id; wait for it again, or
+    remove it with `delete_video()`."""
 
-    def __init__(self, job, timeout_s):  # a VideoJob, and the seconds waited
+    def __init__(self, video_id, job, timeout_s):  # the job's id, a VideoJob or None, the seconds waited
+        self.video_id = video_id
         self.job = job
         self.timeout_s = timeout_s
-        super().__init__(f"video job {job.id} still {job.status} ({job.progress}%) after {timeout_s:g} s; it goes on")
+        said = (f"still {job.status} ({job.progress}%) after {timeout_s:g} s; it goes on" if job is not None
+                else f"not looked at within {timeout_s:g} s: the pool did not answer in time")
+        super().__init__(f"video job {video_id} {said}")

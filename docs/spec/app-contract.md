@@ -471,8 +471,9 @@ SDK waits out like any other.
 **Video, as a job** (S25, D-VIDEO-SDK-CONSOLE; an addition — the contract version is unchanged).
 `create_video(model, prompt, seconds=, size=, input_reference=, reference_images=, seed=,
 negative_prompt=, steps=, guidance=)` starts one on `POST /v1/videos` as JSON — each picture a path,
-bytes or an open binary file, sent inside it as a `data:` address named by its own first bytes (PNG,
-JPEG or WebP; any other refused before anything is sent), what is not given left out — and returns
+bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
+its own first bytes (PNG, JPEG or WebP; any other refused before anything is sent), what is not
+given left out — and returns
 the job, `queued`, as a `VideoJob` (OpenAI's video object; `seconds` a number). `video_status()`,
 `list_videos()`, `video_content()` — a `VideoClip`, its bytes, type, build and machine, with
 `save(path)` — and `delete_video()` (the job removed whatever its state, a finished one's clip too)
@@ -482,9 +483,13 @@ poll_s=2, max_poll_s=30, on_progress=None)`** looks at the job `poll_s` after a 
 state or progress changed, half as long again after each that found it as it was, up to
 `max_poll_s`, never sooner than a `Retry-After` on the answer, and never past `timeout_s`, where one
 last look is made; `on_progress(job)` is called on each change (awaited on the async client where it
-is a coroutine). It returns the job `completed`; one that ended otherwise raises `VideoFailed`
-(`.job`, `.code`, `.message`), and a `timeout_s` passed with the job still queued or running raises
-`VideoWaitTimedOut` — the job goes on. **A job runs where the pool's job runner puts it**, which
+is a coroutine). Under `timeout_s` each look is bounded by the time left — the transport's waits for
+a pool it cannot reach, and each attempt's own time, at least 2 s — so a pool not answering cannot
+hold the wait past it by more than that. It returns the job `completed`; one that ended otherwise
+raises `VideoFailed` (`.job`, `.code`, `.message`), and a `timeout_s` passed with the job still queued
+or running, or with the pool not answering in time, raises `VideoWaitTimedOut` (`.video_id`, `.job`
+as last read) — the job goes on. A `429 video_limit` names the limit met in the error's body
+(`limit`), which `PoolRequestError.body` carries. **A job runs where the pool's job runner puts it**, which
 reads no request option: a client made with `keep_on` refuses `create_video` with
 `PoolOptionNotHonoured`, sending nothing; `priority` and `substitute` are not sent with a job.
 
@@ -495,7 +500,7 @@ Every field is overridable per call, per client, or by environment variable, in 
 | Situation | Default |
 |---|---|
 | `503` other than `no_lease` and `no_allowed_source` | Retry. Wait `Retry-After` if present, else exponential back-off 2 s → 60 s with jitter |
-| Transport error before any response byte, other than a read timeout | Retry, same back-off |
+| Transport error before any response byte, other than a read timeout | Retry, same back-off — a video job's start only where it never reached the pool (below) |
 | Read timeout: the request was sent and no answer came within the read time — for a whole answer, the longer of the client's own and the model's published wait (§5 rule 7) | **Not retried** — `PoolRequestError`, status 504, reason `read_timeout`. The pool may still be working on it; sending it again would run it twice (D144) |
 | Failure **mid-stream**, after output was delivered | **Not retried** — `PoolStreamInterrupted`. The app has consumed partial output; only it can decide to redo the call |
 | `401` | Not retried — `PoolAuthError` |
@@ -506,14 +511,18 @@ Every field is overridable per call, per client, or by environment variable, in 
 
 Retrying is safe because a chat or generate call has no server-side effect to duplicate: the
 full conversation travels with each request, and tools are executed by the app, not the engine.
-A video job's start (`POST /v1/videos`) leaves something behind, and is sent
-under the same rules, so a connection lost after the pool accepted it, before its answer came, could
-start it twice — each is the key's, listed by `list_videos()`, and counted against its limits.
+A video job's start (`POST /v1/videos`) leaves something behind, so it is sent again only where it
+never reached the pool — a connection refused or never made — or the pool answered `503`, which
+takes nothing. A connection that fails after it may have reached the pool is `PoolRequestError`,
+status 502, reason `connection_lost`, not sent again: whether the job started is for the app to
+look (`list_videos()`).
 
 ### What else it carries
 
 - **Typed errors**: `PoolUnavailable`, `PoolStreamInterrupted`, `PoolRequestError`, `PoolAuthError`;
-  and, waiting for a video job, `VideoFailed` and `VideoWaitTimedOut`.
+  and, waiting for a video job, `VideoFailed` and `VideoWaitTimedOut`. `PoolRequestError.body` is
+  the pool's error answer as it came, where it was a JSON object — what it says beyond its reason
+  and words.
 - **The facts of each call**: `served_model`, and — where the calling library exposes response
   headers — serving host, runtime class and `pool_wait_s`, so time spent waiting for capacity is
   never mistaken for generation time — and, for a hosted API's whole answer, `cost_usd`. Where headers are not reachable through the app's client

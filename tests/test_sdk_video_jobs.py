@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 
 import httpx
 import pytest
@@ -19,11 +20,14 @@ from gpm_client import (
     PoolClient,
     PoolOptionNotHonoured,
     PoolRequestError,
+    PoolUnavailable,
+    RetryPolicy,
     VideoClip,
     VideoFailed,
     VideoJob,
     VideoWaitTimedOut,
 )
+from gpm_client.transport import ATTEMPT_FLOOR_S, async_pool_transport, pool_transport
 from test_video_jobs import OTHER_KEY, clip_pool, fake, png_header, quick_retries, ready  # noqa: F401 - the fixture
 
 QUICK = {"poll_s": 0.05, "max_poll_s": 0.2}
@@ -255,3 +259,180 @@ def test_pictures_go_inside_the_request_by_their_own_kind(tmp_path):
     assert body["input_reference"].startswith("data:image/jpeg;base64,")
     assert len(body["reference_images"]) == 1 and body["reference_images"][0].startswith("data:image/jpeg;base64,")
     assert set(body) == {"model", "prompt", "input_reference", "reference_images"}, "nothing not given is sent"
+
+
+def test_a_picture_may_be_given_as_a_data_address_and_is_named_by_its_own_bytes():
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    said_png = "data:image/png;base64," + base64.b64encode(jpeg).decode()  # says PNG; a JPEG by its bytes
+    png = "data:image/png;base64,\n" + base64.b64encode(png_header()).decode()
+    sent: list = []
+    with PoolClient(base_url="http://pool.test", api_key="k", transport=scripted([("queued", 0)], sent)) as client:
+        client.create_video("clips", "p", input_reference=said_png, reference_images=[png])
+        with pytest.raises(ValueError, match="data: address is base64"):
+            client.create_video("clips", "p", input_reference="data:image/png,%89PNG")
+        with pytest.raises(ValueError, match=r"reference_images\[0\]: its data: address is not base64"):
+            client.create_video("clips", "p", reference_images="data:image/png;base64,***")
+        with pytest.raises(ValueError, match="input_reference is a PNG, JPEG or WebP picture"):
+            client.create_video("clips", "p", input_reference="data:image/gif;base64,"
+                                + base64.b64encode(b"GIF89a" + b"\x00" * 32).decode())
+    assert len(sent) == 1, "nothing sent for a picture refused"
+    body = json.loads(sent[0].content)
+    assert body["input_reference"] == "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    assert body["reference_images"] == ["data:image/png;base64," + base64.b64encode(png_header()).decode()]
+
+
+def test_a_refused_start_says_which_limit_it_met(monkeypatch):
+    with clip_pool(monkeypatch, max_jobs_per_key=1) as pool, sdk(pool) as client:
+        ready(pool)
+        fake(pool).video_gate.clear()  # the first job holds the machine
+        try:
+            client.create_video("clips", "a red kite")
+            with pytest.raises(PoolRequestError) as refused:
+                client.create_video("clips", "a blue kite")
+            assert (refused.value.status_code, refused.value.reason) == (429, "video_limit")
+            assert refused.value.body["limit"] == "jobs_per_key"
+        finally:
+            fake(pool).video_gate.set()
+
+
+# --- a deadline the transport's own waiting cannot outlast; a start never sent twice ---
+
+#: A transport patient for longer than any wait below: what bounds them is the wait's own deadline.
+PATIENT = RetryPolicy(max_wait_s=30.0, backoff_initial_s=0.05, backoff_max_s=0.1)
+
+
+def job_body(status="in_progress", progress=5) -> dict:
+    return {"id": "video_1", "object": "video", "model": "clips", "status": status, "progress": progress,
+            "seconds": "4", "size": "832x480", "created_at": 1}
+
+
+def unreachable_after(answered: int, seen: list) -> httpx.MockTransport:
+    """A pool answering the first `answered` looks, then not reachable at all."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) <= answered:
+            return httpx.Response(200, json=job_body())
+        raise httpx.ConnectError("the router is restarting")
+
+    return httpx.MockTransport(answer)
+
+
+@pytest.mark.parametrize("answered", [1, 0], ids=["after-a-look", "from-the-first-look"])
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_a_wait_ends_at_its_deadline_though_the_pool_cannot_be_reached(answered, asynchronous):
+    seen: list = []
+    began = time.monotonic()
+    if asynchronous:
+        async def wait():
+            async with AsyncPoolClient(base_url="http://pool.test", api_key="k",
+                                       transport=async_pool_transport(PATIENT, unreachable_after(answered, seen))) as client:
+                await client.wait_for_video("video_1", timeout_s=0.5, poll_s=0.1, max_poll_s=0.1)
+
+        with pytest.raises(VideoWaitTimedOut) as out:
+            asyncio.run(wait())
+    else:
+        with PoolClient(base_url="http://pool.test", api_key="k",
+                        transport=pool_transport(PATIENT, unreachable_after(answered, seen))) as client:
+            with pytest.raises(VideoWaitTimedOut) as out:
+                client.wait_for_video("video_1", timeout_s=0.5, poll_s=0.1, max_poll_s=0.1)
+    took = time.monotonic() - began
+    assert 0.5 <= took < 2.0, f"the transport's 30 s of retries cut to the wait's deadline: {took:.1f} s"
+    assert len(seen) > answered + 1, "retried until then"
+    assert isinstance(out.value.__cause__, PoolUnavailable)
+    assert out.value.video_id == "video_1" and out.value.timeout_s == 0.5
+    if answered:
+        assert out.value.job.progress == 5 and "goes on" in str(out.value)
+    else:
+        assert out.value.job is None and "did not answer in time" in str(out.value)
+    # Each attempt given the time left, at least the floor — never the client's 300 s read time.
+    assert all(request.extensions["timeout"]["read"] <= ATTEMPT_FLOOR_S for request in seen[answered:])
+
+
+def test_a_look_the_pool_does_not_answer_by_the_deadline_ends_the_wait():
+    seen: list = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            return httpx.Response(200, json=job_body())
+        time.sleep(0.4)  # as a read timeout at the deadline would come
+        raise httpx.ReadTimeout("no answer")
+
+    with PoolClient(base_url="http://pool.test", api_key="k",
+                    transport=pool_transport(PATIENT, httpx.MockTransport(answer))) as client:
+        with pytest.raises(VideoWaitTimedOut) as out:
+            client.wait_for_video("video_1", timeout_s=0.3, poll_s=0.1, max_poll_s=0.1)
+        assert isinstance(out.value.__cause__, PoolRequestError) and out.value.__cause__.reason == "read_timeout"
+        # Before its deadline a read timeout is the call's own error, as on every call.
+        seen.clear()
+        with pytest.raises(PoolRequestError) as early:
+            client.wait_for_video("video_1", timeout_s=30, poll_s=0.1, max_poll_s=0.1)
+        assert early.value.reason == "read_timeout"
+
+
+def first_fails(first, seen: list) -> httpx.MockTransport:
+    """A pool whose first answer to a job's start is `first` — an error raised, or a response — and
+    which takes it after."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            if isinstance(first, httpx.Response):
+                return first
+            raise first("the connection failed")
+        return httpx.Response(202, json=job_body("queued", 0))
+
+    return httpx.MockTransport(answer)
+
+
+STARTS = [
+    pytest.param(httpx.ConnectError, 2, id="connection-refused: sent again"),
+    pytest.param(httpx.ConnectTimeout, 2, id="connection-never-made: sent again"),
+    pytest.param(httpx.Response(503, json={"reason": "router_draining"}, headers={"Retry-After": "0"}), 2,
+                 id="503: sent again"),
+    pytest.param(httpx.ReadError, 1, id="lost-after-sent: not sent again"),
+    pytest.param(httpx.RemoteProtocolError, 1, id="cut-mid-answer: not sent again"),
+    pytest.param(httpx.WriteError, 1, id="cut-while-sending: not sent again"),
+]
+
+
+@pytest.mark.parametrize("first, sends", STARTS)
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_a_start_is_sent_again_only_where_it_never_reached_the_pool(first, sends, asynchronous):
+    seen: list = []
+    if asynchronous:
+        async def start():
+            async with AsyncPoolClient(base_url="http://pool.test", api_key="k",
+                                       transport=async_pool_transport(PATIENT, first_fails(first, seen))) as client:
+                return await client.create_video("clips", "a red kite")
+
+        started = lambda: asyncio.run(start())  # noqa: E731
+    else:
+        def started():
+            with PoolClient(base_url="http://pool.test", api_key="k",
+                            transport=pool_transport(PATIENT, first_fails(first, seen))) as client:
+                return client.create_video("clips", "a red kite")
+
+    if sends == 2:
+        assert started().status == "queued"
+    else:
+        with pytest.raises(PoolRequestError) as lost:
+            started()
+        assert (lost.value.status_code, lost.value.reason) == (502, "connection_lost")
+        assert "list_videos()" in lost.value.detail
+    assert len(seen) == sends
+
+
+def test_a_look_at_a_job_is_still_sent_again_after_a_lost_connection():
+    seen: list = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if len(seen) == 1:
+            raise httpx.ReadError("the connection failed")
+        return httpx.Response(200, json=job_body("completed", 100))
+
+    with PoolClient(base_url="http://pool.test", api_key="k",
+                    transport=pool_transport(PATIENT, httpx.MockTransport(answer))) as client:
+        assert client.video_status("video_1").status == "completed" and len(seen) == 2, "a look leaves nothing behind"

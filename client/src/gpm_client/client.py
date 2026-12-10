@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import dataclasses
 import hashlib
 import inspect
@@ -24,12 +25,15 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Optional, Union
 import httpx
 
 from .config import env_api_key, env_url, pool_root
-from .errors import PoolOptionNotHonoured, PoolUnavailable, VideoWaitTimedOut
+from .errors import PoolError, PoolOptionNotHonoured, PoolRequestError, PoolUnavailable, VideoWaitTimedOut
 from .localcache import LocalAnswers
 from .retry import RetryPolicy
 from .transport import (
+    FINAL_503,
     LOCAL,
     ONCE,
+    UNSENT_ONLY,
+    WITHIN,
     AsyncCachedTransport,
     CachedTransport,
     async_pool_transport,
@@ -48,6 +52,7 @@ from .video_jobs import (
     jobs_from_response,
     made,
     retry_after_s,
+    video_id_of,
 )
 
 if TYPE_CHECKING:
@@ -655,11 +660,26 @@ _JOB_PICTURES = frozenset({"image/png", "image/jpeg", "image/webp"})
 VideoRef = Union[str, VideoJob]
 
 
+def _data_address(address: str, field: str) -> bytes:
+    """The bytes a `data:` address carries, base64 as a picture's always is."""
+    head, comma, payload = address.partition(",")
+    if not comma or not head.lower().endswith(";base64"):
+        raise ValueError(f"{field}: a picture's data: address is base64 (data:image/png;base64,...)")
+    try:
+        return base64.b64decode("".join(payload.split()), validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError(f"{field}: its data: address is not base64") from None
+
+
 def _job_picture(picture: Any, field: str) -> str:
     """A picture a clip is made from, as the `data:` address the pool takes it in: read here — a
-    path, bytes or an open binary file — and named by its own first bytes, as the pool reads it.
-    A picture of another kind is refused here, before anything is sent."""
-    data = _bytes_of(picture)
+    path, bytes, an open binary file, or a `data:` address already — and named by its own first
+    bytes, as the pool reads it, whatever an address named it. A picture of another kind is refused
+    here, before anything is sent."""
+    if isinstance(picture, str) and picture[:5].lower() == "data:":
+        data = _data_address(picture, field)
+    else:
+        data = _bytes_of(picture)
     kind = _sniff_picture(data)
     if kind not in _JOB_PICTURES:
         raise ValueError(f"{field} is a PNG, JPEG or WebP picture")
@@ -668,7 +688,7 @@ def _job_picture(picture: Any, field: str) -> str:
 
 def _video_body(model: str, prompt: str, *, seconds: Optional[int], size: Optional[str], input_reference: Any,
                 reference_images: Any, seed: Optional[int], negative_prompt: Optional[str], steps: Optional[int],
-                guidance: Optional[float], extra: dict) -> dict[str, Any]:
+                guidance: Optional[float]) -> dict[str, Any]:
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
     the build's — and every picture goes inside it, never as a link."""
     body: dict[str, Any] = {"model": model, "prompt": prompt}
@@ -683,7 +703,7 @@ def _video_body(model: str, prompt: str, *, seconds: Optional[int], size: Option
         if pictures:
             body["reference_images"] = [_job_picture(picture, f"reference_images[{at}]")
                                         for at, picture in enumerate(pictures)]
-    return {**body, **extra}
+    return body
 
 
 def _job_options_honoured(options: dict[str, str]) -> None:
@@ -695,6 +715,23 @@ def _job_options_honoured(options: dict[str, str]) -> None:
             f"this client was made with keep_on={options['keep_on']!r}, and a video job runs where the pool's job "
             "runner puts it, which reads no request option in this release; the job was not started. Use a "
             "client made without keep_on to start one")
+
+
+def _look_bounds(pace: Pace) -> dict[str, Any]:
+    """What a look at a job is sent with: under a deadline, the whole look — the transport's waits
+    and retries, each attempt's own time — bounded to the time left (`WITHIN`)."""
+    left = pace.left()
+    return {} if left is None else {"extensions": {WITHIN: left}}
+
+
+def _ran_out(error: PoolError, pace: Pace) -> bool:
+    """Whether a look that failed failed for the deadline: the pool did not answer it, or could not
+    be reached, before the deadline came. One it refused for good is its own error."""
+    if not pace.passed():
+        return False
+    if isinstance(error, PoolUnavailable):
+        return error.reason not in FINAL_503
+    return isinstance(error, PoolRequestError) and error.reason == "read_timeout"
 
 
 def _ranked_of(data: dict) -> list[Ranked]:
@@ -1079,7 +1116,7 @@ class PoolClient:
     def create_video(self, model: str, prompt: str, *, seconds: Optional[int] = None, size: Optional[str] = None,
                      input_reference: Any = None, reference_images: Any = None, seed: Optional[int] = None,
                      negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                     guidance: Optional[float] = None, **extra: Any) -> VideoJob:
+                     guidance: Optional[float] = None) -> VideoJob:
         """Start a clip of `prompt` (S25) and return the job at once, `queued`: it runs on the
         pool's machines for minutes or hours, so follow it with `wait_for_video()` (or
         `video_status()`) and fetch it with `video_content()`.
@@ -1087,20 +1124,21 @@ class PoolClient:
         `seconds` and `size` (`"WIDTHxHEIGHT"`, each side a multiple of 16) left out are the pool's
         defaults; `steps`, `guidance`, `negative_prompt` and `seed` left out are the build's own.
         `input_reference` is one picture to bring to life and `reference_images` up to three of the
-        people, objects or places to draw into the scene — each a path, bytes or an open binary
-        file, PNG, JPEG or WebP, sent inside the request; only builds that take them are given them
-        (`400 input_not_accepted` where none does). `extra` goes in the request as the pool names it.
-        Refusals are `PoolRequestError`: a bound passed (`invalid_field`), too many jobs or clips
-        for this key (`429 video_limit`), the pool's store full (`507 store_full`).
+        people, objects or places to draw into the scene — each a path, bytes, an open binary file or
+        a `data:` address, PNG, JPEG or WebP, sent inside the request; only builds that take them
+        are given them (`400 input_not_accepted` where none does). Refusals are `PoolRequestError`:
+        a bound passed (`invalid_field`), too many jobs or clips for this key (`429 video_limit`,
+        which in `.body["limit"]`), the pool's store full (`507 store_full`).
 
-        Sent under the transport's rules like every call: a pool that cannot be reached is waited
-        for. A connection lost after the pool accepted the job, before its answer came, could start
-        it twice; `list_videos()` shows this key's jobs."""
+        A pool that cannot be reached, or answers `503`, is waited for under the transport's rules,
+        as on every call. A start is never sent twice: a connection that fails after the request may
+        have reached the pool is `PoolRequestError` 502 `connection_lost` — `list_videos()` shows
+        whether the job started."""
         _job_options_honoured(self._options)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
                            reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-                           guidance=guidance, extra=extra)
-        return job_from_response(self._client.post(VIDEOS_PATH, json=body))
+                           guidance=guidance)
+        return job_from_response(self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
 
     def video_status(self, video: VideoRef) -> VideoJob:
         """How a job is going: its state, and its progress from 0 to 100 as the machine's steps go.
@@ -1120,11 +1158,19 @@ class PoolClient:
 
         A job that ended `failed` raises `VideoFailed`, with its error's code and words. With
         `timeout_s`, a job still queued or running then raises `VideoWaitTimedOut` — the job goes
-        on. Unset, it waits until the job ends: the pool itself ends one that waits or runs past its
-        limits (`no_capacity`, `deadline`)."""
+        on — and so does a pool not answering a look by then: each look, the transport's waits for
+        an unreachable pool included, is bounded by the time left (at least a 2 s attempt at the
+        deadline). Unset, it waits until the job ends: the pool itself ends one that waits or runs
+        past its limits (`no_capacity`, `deadline`)."""
         pace = Pace(poll_s, max_poll_s, timeout_s)
+        job = video if isinstance(video, VideoJob) else None
         while True:
-            response = self._client.get(job_path(video))
+            try:
+                response = self._client.get(job_path(video), **_look_bounds(pace))
+            except (PoolUnavailable, PoolRequestError) as error:
+                if _ran_out(error, pace):
+                    raise VideoWaitTimedOut(video_id_of(video), job, timeout_s) from error
+                raise
             job = job_from_response(response)
             if pace.saw(job) and on_progress is not None:
                 on_progress(job)
@@ -1132,7 +1178,7 @@ class PoolClient:
                 return job
             wait = pace.next_wait(retry_after_s(response))
             if wait is None:
-                raise VideoWaitTimedOut(job, timeout_s)
+                raise VideoWaitTimedOut(job.id, job, timeout_s)
             time.sleep(wait)
 
     def video_content(self, video: VideoRef) -> VideoClip:
@@ -1427,14 +1473,14 @@ class AsyncPoolClient:
     async def create_video(self, model: str, prompt: str, *, seconds: Optional[int] = None, size: Optional[str] = None,
                            input_reference: Any = None, reference_images: Any = None, seed: Optional[int] = None,
                            negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                           guidance: Optional[float] = None, **extra: Any) -> VideoJob:
+                           guidance: Optional[float] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
         body = await asyncio.to_thread(
             _video_body, model, prompt, seconds=seconds, size=size, input_reference=input_reference,
             reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-            guidance=guidance, extra=extra)
-        return job_from_response(await self._client.post(VIDEOS_PATH, json=body))
+            guidance=guidance)
+        return job_from_response(await self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
 
     async def video_status(self, video: VideoRef) -> VideoJob:
         """See `PoolClient.video_status`."""
@@ -1449,8 +1495,14 @@ class AsyncPoolClient:
         """See `PoolClient.wait_for_video`. `on_progress` may be a plain function or a coroutine
         function; it is awaited where it is one."""
         pace = Pace(poll_s, max_poll_s, timeout_s)
+        job = video if isinstance(video, VideoJob) else None
         while True:
-            response = await self._client.get(job_path(video))
+            try:
+                response = await self._client.get(job_path(video), **_look_bounds(pace))
+            except (PoolUnavailable, PoolRequestError) as error:
+                if _ran_out(error, pace):
+                    raise VideoWaitTimedOut(video_id_of(video), job, timeout_s) from error
+                raise
             job = job_from_response(response)
             if pace.saw(job) and on_progress is not None:
                 said = on_progress(job)
@@ -1460,7 +1512,7 @@ class AsyncPoolClient:
                 return job
             wait = pace.next_wait(retry_after_s(response))
             if wait is None:
-                raise VideoWaitTimedOut(job, timeout_s)
+                raise VideoWaitTimedOut(job.id, job, timeout_s)
             await asyncio.sleep(wait)
 
     async def video_content(self, video: VideoRef) -> VideoClip:

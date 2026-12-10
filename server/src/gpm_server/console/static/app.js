@@ -7835,7 +7835,12 @@ function tryForm(status) {
         text("picture", "A picture to start from (optional)", { type: "file", accept: "image/png,image/jpeg,image/webp" })),
       el("p", { class: "muted small-text" },
         "A clip takes minutes on a rented card and can take hours on a Mac: it is started as a job, followed here, and played once made. "
-        + "A picture to start from is resized to the clip's size, so ask a size of its shape.")];
+        + "A picture to start from is resized to the clip's size, so ask a size of its shape."),
+      // What a job started here is, said before it is started: the typed key's own, as any app's.
+      el("p", { class: "muted small-text", "data-video-terms": "" },
+        "A job started here is the typed key's, as one its app started: it counts against that key's limits on jobs at once and clips kept, "
+        + `and it and its clip are kept ${pool.keep_s ? videoSpan(pool.keep_s) : "a while"} from when it finished. Stop only stops watching it — `
+        + "the job goes on; remove it on the Videos screen.")];
   };
 
   const drawInputs = () => {
@@ -8081,7 +8086,7 @@ screens.try = (status) => {
   // Drawn once and kept: the screen is drawn again whenever the console refreshes or the operator
   // comes back to it, and a typed prompt, a chosen file and an answer being listened to must stay
   // as they are. Made again — the answer before it let go — only when what it offers changes.
-  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog, status.voices]);
+  const drawnFor = JSON.stringify([status.try_models, status.model_set, status.catalog, status.voices, status.videos]);
   if (!tryDraft.node || tryDraft.drawnFor !== drawnFor) {
     if (tryDraft.asking) return [...about, tryDraft.node];  // never under a request in flight
     for (const url of tryDraft.urls.splice(0)) URL.revokeObjectURL(url);
