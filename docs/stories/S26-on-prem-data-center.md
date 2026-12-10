@@ -1,6 +1,7 @@
 # S26 — A pool over an on-premises data center: many owned GPU servers, several teams, no internet
 
-> Status: **proposed** (2026-12-10), for the owner's review; nothing in it is specification until its
+> Status: **proposed** (2026-12-10); **the owner answered its open questions on 2026-12-11** (see
+> [The owner's answers](#the-owners-answers-2026-12-11)). Nothing in it is specification until its
 > decisions are recorded. Part of the [feature list](README.md). Builds on S9 and S10 (the agent
 > installs and runs engines on the operator's own machines), S17 (one Ollama per card), D214 (one
 > agent, several engines), D302, D303 and D309 (AMD's cards), D115, D117 and D193 (workloads,
@@ -206,7 +207,7 @@ operators' exporters already publish per-card figures in it.
 **In:** many owned Linux servers with NVIDIA or AMD cards, enrolled and identified at scale; labels
 and maintenance by rack or team; networks without internet; several teams' keys, shares and
 chargeback; a rule that keeps a model or an app inside the building; the pool's availability, scale,
-metrics and audit; partitioned cards read as cards; Kubernetes and Slurm as providers; bursting to
+metrics and audit; partitioned cards read as cards; Kubernetes as a provider; bursting to
 clouds as today.
 
 **Out, and why:**
@@ -222,6 +223,9 @@ clouds as today.
   GPM stays the pool; the cluster is reached as a provider over its API.
 - **Active-active routers** (several routers sharing one queue). It would need a database server in
   place of SQLite. Section 7 says why, and what comes first.
+- **Slurm as a provider** (the owner, 2026-12-11: "sounds like a competitor more then an
+  integration"). Slurm schedules the same cards the pool would; a Slurm site gives the pool nodes
+  as servers (section 2). Section 8 keeps the analysis for the record.
 - **Training and batch jobs.** GPM serves inference; the scheduler keeps everything else.
 - **Card-level metrics.** DCGM's and AMD's exporters publish them; GPM labels its own metrics so the
   two can be joined.
@@ -237,8 +241,7 @@ is answered **both, the first before the second**:
    the nodes set aside, on the node's own network so each keeps its address), and the server is a
    `fixed-remote` host. This is what works today, made fit for hundreds of servers. Its cost: those
    cards are the pool's whether it is busy or not.
-2. **The scheduler as a provider** (section 8). The pool asks Kubernetes for a pod, or Slurm for a
-   job, when a lease needs workers, and gives it back when idle — exactly how it rents a cloud
+2. **The scheduler as a provider** (section 8). The pool asks Kubernetes for a pod when a lease needs workers, and gives it back when idle — exactly how it rents a cloud
    machine today, with the organisation's internal rate as the price, the dead-man timer kept, and
    the scheduler's own time limit as a second end. Its cost: start-up time on every acquisition,
    and the scheduler may take the capacity back.
@@ -352,6 +355,15 @@ repository.
    qwen3:8b`), which the agent's tag check already admits (a registry named with a port is refused
    today). Kept for after a live check: Ollama documents no such registry (Unverified).
 
+**Asked at setup** (the owner, 2026-12-11: "internal mirrors - need during setup by admin if www is
+blocked and what is the artifactory/pypi/repo"). The agent's setup, and the pool's, try the public
+sources they need — the package index, the model hub, the engines' releases — and where they cannot
+be reached, ask the administrator for the internal ones: the package index or Artifactory/Nexus
+repository, the hub mirror, the releases mirror, the CA file and the proxy. What is given is checked
+on the spot (each answers, the CA verifies it) and written into the agent's settings file — never
+sent by the pool. A setup run with no terminal takes them as options and refuses, naming what it
+could not reach, rather than install half.
+
 **GPM's own files**: the wheels on each release, and the locked sets' wheels, go into the internal
 index or a directory; `uv tool install gpm-agent --index-url …` installs from it.
 
@@ -438,6 +450,16 @@ from them, not guessed.
   same configuration, keys and certificates, and starts from the latest copy when the first is
   lost — by the data center's own failover, or by hand. Apps ride through the gap on the SDK's
   retries; what the gap loses is the request log since the last copy, and in-flight requests.
+- **Kept in sync as it happens** (the owner, 2026-12-11: "can we have master ship events to standby
+  for keeping them in sync?" — yes). The primary ships every change to its database to the standby
+  as it is written — SQLite's write-ahead log, frame by frame — over a connection the standby opens
+  to the primary with a key of its own, so the standby is seconds behind rather than a schedule's
+  interval. The standby applies them to its copy and serves nothing, and runs no supervisor, while
+  the primary holds the pool's lock (fencing: two supervisors at once would rent twice). Promotion
+  stays the data center's failover or the operator's command; the gap then loses in-flight requests
+  and only the last seconds' changes. `gpm backup` stays, for copies kept outside the building.
+  Whether GPM ships the log itself or an operator runs a tool such as Litestream is settled at its
+  build stage, from stage 3's measured write rate.
 - **Scale-out by partition works today**: several pools — per room, per team — each its own router
   and database, behind the data center's load balancer by path or name. It gives up sharing idle
   cards between them.
@@ -461,7 +483,12 @@ change through the control API and every configuration version records the name 
 it; and those events are kept for `stats.keep_audit_days` (365 by default), apart from the 30-day
 prune of the rest of the decision log (D195).
 
-### 8. Kubernetes and Slurm as providers
+### 8. Kubernetes as a provider, and why not Slurm
+
+> **The owner, 2026-12-11:** Slurm is not taken as a provider ("sounds like a competitor more then
+> an integration"): it schedules the same cards GPM would. A Slurm site gives the pool nodes as
+> servers (section 2) — a standing reservation the site installs the agent on. The Slurm column
+> and its identity analysis below are kept for the record, and are not built.
 
 A provider plug-in, as Vast's or RunPod's is: an HTTP client with typed errors and timeouts, built
 and tested first against a fake of the scheduler's API. Its credential is held by the supervisor
@@ -484,7 +511,7 @@ identity without it (below).
 A Secret is kept by the cluster, so the cluster's administrators can read that pod's agent key — as
 they can read the node itself; it opens that one pod's agent and nothing else, and goes with the pod.
 
-**Proposed decision, which bends a principle and needs the owner's word: on Slurm, the pool's
+**Not taken (the owner, 2026-12-11), kept for the record — it would bend a principle: on Slurm, the pool's
 identity is on every node its jobs run on.** A job runs as the pool's Slurm user, and whatever runs
 as that user on a node *is* that user to Slurm: it can submit and cancel that user's jobs through
 MUNGE, and mint a token unless the site turns that off (research, above). An engine, or a model's
@@ -539,7 +566,7 @@ limit gets the host replaced when its limit comes.
 among clouds by expected cost per worker-hour (D131) — so it goes first wherever its rate is lower.
 With `site: owned`, `keep_on: owned` and `confine: owned` admit it.
 
-**Which first**: Kubernetes is where inference serving usually runs and where both card makers ship
+**Which first** (the owner, 2026-12-11: Kubernetes; Slurm not as a provider): Kubernetes is where inference serving usually runs and where both card makers ship
 operators; Slurm maps most directly onto what the pool already does (SSH, the agent copied over,
 a time limit), but puts the pool's identity on its nodes (above). The owner's choice, below.
 
@@ -578,7 +605,7 @@ request says.
 - **Given servers are the pool's whether busy or not**; only scheduler capacity is given back when
   idle, at the cost of minutes to start, and the scheduler may take it back.
 - **One router and one SQLite database** remain the pool's shape. Availability is a standby the data
-  center fails over to, not two routers serving at once; the gap loses in-flight requests and the
+  center fails over to, not two routers serving at once, kept seconds behind; the gap loses in-flight requests and the
   request log since the last copy.
 - **The internal rate is accounting, not enforcement**: a team can use more of the shared owned
   capacity than its budget, until the operator reserves workers or gives the team a pool of its
@@ -588,9 +615,8 @@ request says.
 - **More to operate**: an internal CA's certificates on every agent, a members file from the
   inventory, mirrors for the hub, packages and Ollama's models.
 - **Ollama's models carried in by hand** until a registry is checked.
-- **On Slurm, the pool's identity on every node its jobs run on** (section 8): bounded by an
-  account of the pool's own and a sweep of jobs it did not make, not removed. Kubernetes has no such
-  gap.
+- **No Slurm provider**: a Slurm site's nodes are the pool's as given servers, busy or not; Slurm
+  cannot lend them for peaks.
 - **No card partitioning by the pool**: a team wanting different MIG layouts asks the data center.
 - **A new key role** (observer) and a certificate identity beside the agent key — more for an
   operator to understand, each refused by name everywhere it does not belong.
@@ -610,7 +636,7 @@ request says.
 - **Kubernetes**: that a pod whose main process ends, with restart policy `Never`, gives its cards
   back at once; how a preemption shows in a pod's status and conditions; a pod's address being
   reachable from where the pool runs.
-- **Slurm**: a service user's token lifetime and who renews it; whether sites will give the pool a
+- **Slurm** (kept for the record; not built): a service user's token lifetime and who renews it; whether sites will give the pool a
   user and account of its own and set `disable_token_creation`; that a job whose script ends gives
   its cards back at once; how a preempted job shows through `slurmrestd`; `pam_slurm_adopt` at a
   given site; the container runtime a site offers for the engine's image (Apptainer, Enroot, or
@@ -619,40 +645,33 @@ request says.
 - vLLM's AMD wheels as a locked set the agent could install, as it installs NVIDIA's from PyPI
   (D158).
 
-## Still open — the owner's answers wanted
+## The owner's answers (2026-12-11)
 
-1. **Which scheduler first, or neither yet?** *Recommendation:* neither in the first cut — stages 1–8
-   make given servers work at data-center scale, and need no cluster. Then Kubernetes. A data center
-   that runs only Slurm gives nodes as servers from the first cut; Slurm as a provider follows on
-   question 8's answer.
-2. **The internal rate: accounting only?** *Recommendation:* yes. Show each team its cost first;
-   enforce only on scheduler capacity, through leases. Budgets on shared owned capacity can follow
-   once the reports are used.
-3. **Take up D17 in its smallest form — two sites, `owned` and `outside`?** *Recommendation:* yes; it
-   is what makes "inside the building" mean the building once schedulers and leased servers are in.
-4. **A confinement no request can lift, per model and per key?** *Recommendation:* yes, as section 6
-   says; `X-GPM-Keep-On` stays for apps that choose per request.
-5. **Availability: a standby rather than a second active router, and measuring first?**
-   *Recommendation:* yes. A database server is a decision for when a measurement shows the need.
-6. **Agents' keys in a file, and agents identified by certificate beside the key?**
-   *Recommendation:* yes to both. The keys file is small and useful at any size, so it comes with
-   host groups (stage 2); the certificate is opt-in per agent (stage 7), and the key stays the
-   default for small pools.
-7. **A read-only key role for monitoring?** *Recommendation:* yes — giving a scraper the admin key
-   would let it open leases.
-8. **Slurm as a provider, given that the pool's identity is on its nodes?** *Recommendation:* only
-   with section 8's bounds — a user and account of the pool's own, the sweep, token creation
-   turned off — and after Kubernetes. Until then a Slurm site gives nodes as servers.
-9. **Power management over Redfish?** *Recommendation:* not in this story's build; revisit after a
-   data center has run the pool.
-10. **An offline bundle** — one command that gathers, for a pool's file, every wheel, engine release
-    and model it needs, to carry across an air gap. *Recommendation:* later, after the mirror
-    settings; a data center usually has its mirrors already.
-11. **How to check it live with no data center at hand.**
-    *Recommendation:* a rented multi-card Linux machine configured as a fixed host under a small cap
-    (dollars) for stages 2 and 8; a local Kubernetes cluster with no GPU (a CPU pod running the
-    fake engine) and Slurm in containers for the providers' first checks, spending nothing; a cluster
-    with GPUs only with an owner's or an adopter's access.
+1. **Which scheduler first:** neither in the first cut (stages 1–8), then Kubernetes. As recommended.
+2. **The internal rate:** accounting only; enforced only on scheduler capacity, through leases. As
+   recommended.
+3. **Sites:** yes, two — `owned` and `outside` — and **a host's site is the operator's call**: "even
+   local should be consider part of data center if the owner decided it is". Local and fixed hosts
+   are `owned` unless the operator marks one `outside`; a scheduler connection may be marked `owned`.
+4. **A confinement no request can lift**, per model and per key: yes (section 6).
+5. **Availability:** a standby, measured first, **kept in sync as changes happen** — the primary
+   ships its changes to the standby (section 7), not a copy on a schedule.
+6. **Agents' keys in a file, and certificates beside the key:** yes. As recommended.
+7. **A read-only key role for monitoring:** yes. As recommended.
+8. **Slurm as a provider:** no — "sounds like a competitor more then an integration". A Slurm site
+   gives nodes as servers.
+9. **Power over Redfish:** later.
+10. **No internet:** the internal mirrors, **asked of the administrator at setup** where the public
+    sources cannot be reached — which package index or Artifactory/PyPI repository, which hub mirror
+    (section 4). The offline bundle is not built.
+11. **Checking it live without a data center:** as proposed — the project's own machine for stages
+    1–6 (a second, throwaway pool for groups and the 500-host measurement; the running pool for
+    confinement, the rate and the observer key, a hosted request costing under a cent); one rented
+    Linux machine with two NVIDIA cards, and one with two AMD cards, about an hour each under a cap
+    the owner sets, for certificates (stage 7) and several cards (stage 8); a local Kubernetes with no
+    GPU, running the fake engine, for stage 9. Not coverable without access: NVIDIA's card slices
+    (MIG), which rented containers cannot set, and Kubernetes with real GPUs, which needs a machine
+    the pool's operator fully controls.
 
 ## Build stages
 
@@ -661,7 +680,8 @@ no GPU and no cloud account, and no test spends money; each says the live check 
 any live check that rents waits for the owner's word and cap. The first stage is the smallest useful
 cut: it lets a data center without internet run the agents it can already run.
 
-1. **A guide, and the agent's sources in its settings** (section 4): `docs/on-prem.md` — what works
+1. **A guide, and the agent's sources in its settings** (section 4), **asked at setup where the
+   public sources cannot be reached**: `docs/on-prem.md` — what works
    today, an example script writing `hosts:` from an inventory, the supervisor's lookups turned
    off; then `hub_endpoint`, `package_index`, `releases_api`, `ca_file` and `https_proxy` in the
    agent's settings, passed to the engines' own fetches. *Tests*: the agent against a fake hub,
@@ -697,13 +717,17 @@ cut: it lets a data center without internet run the agents it can already run.
    *Live*: a Linux machine with several cards, rented for an hour under a cap the owner sets and
    added to the pool as a fixed host: its agent's facts read, a model split across two of its cards
    (stage 2's `cards_per_copy`); MIG where a provider offers a partitioned card.
-9. **The first scheduler provider** (section 8), at the owner's choice. *Tests*: the plug-in against a
+9. **Kubernetes as a provider** (section 8). *Tests*: the plug-in against a
    fake of the scheduler's API — pending, preempted, deadline reached, deleted behind the pool's back —
    and the supervisor's suite with it; the dead-man timer ending the pod or job by exiting, and the
-   limit ending it when nothing runs; a rate of zero refused at load; for Slurm, a job of the pool's
-   user it did not record cancelled with no grace, and no token in a job's environment. *Live*: a
+   limit ending it when nothing runs; a rate of zero refused at load; *Live*: a
    local cluster with no GPU running the fake engine; then a cluster with cards, with access the
    owner arranges.
-10. **The second scheduler provider.** As stage 9.
-11. **Later, each at the owner's word**: power over Redfish; the offline bundle; the standby's
-    `gpm backup` and its guide (sooner, if stage 3 says the router is the risk).
+10. **The standby, kept in sync** (section 7), after stage 3's figures: the primary's changes shipped
+    as they are written, the standby fenced while the primary holds the lock, promotion by command.
+    *Tests*: a standby fed by a primary under load, its copy compared row for row; a standby that
+    refuses to start its supervisor while the primary holds the lock; promotion after the primary is
+    killed. *Live*: two pools on one machine, the primary killed mid-load, the standby promoted, an
+    app riding through on the SDK's retries.
+11. **Later, at the owner's word**: power over Redfish (the owner, 2026-12-11: "later"). The offline
+    bundle is not planned: the administrator names the internal mirrors at setup (stage 1).
