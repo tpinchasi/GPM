@@ -139,6 +139,21 @@ and is recorded as an event. Your image:
   no new privileges, no added capability and no directory of the host, its memory limited to what
   you declare, and a card only where you say it needs one.
 
+**Test** asks the image's registry about it, over the registry's own API, with the login the pool
+keeps for that registry (or none, for a public image): that the digest is there and the login may
+pull it, the platforms it offers (a rented machine runs `linux/amd64`), the cards its environment
+says it is built for (CUDA's or ROCm's own variables), and its size — what a machine downloads,
+counted for the machine's disk and its download where the catalog states no `size_gb`. It spends
+nothing and downloads no layer. **Add** refuses, in those words, an image its registry refuses, or
+one the rented machines it is meant for could not run. A registry the pool cannot reach does not
+stop the Add: the image is added and said *not checked*. `gpm config validate` and `plan` say the
+same of a file's images, as warnings. A private image only your own machines hold is pulled with
+their own login, never the pool's, so without one saved it is said not checked rather than refused.
+
+**An example input** (*Example input* on the form, `example:` in the file — one JSON object, the
+`inputs` of a predict request, at most 64 KB) lets a rented machine show it serves before any
+request reaches it (section 5).
+
 ## What an app sends
 
 ```
@@ -181,7 +196,15 @@ catalog:
 
 The pool runs `start` in the background from the machine's start-up script after the dead-man timer
 is armed, as it starts any rented engine, and the machine is ready once `GET /health` answers on
-`port`. The provider stores that script: put nothing secret in `start`. No agent is put on it. The
+`port`, `GET /v1/models` lists a model, and — where the build gives an `example` — one
+`POST /v1/predict` with it is answered with `outputs`. A server that does not serve `/v1/models`, or
+that answers the example with an error, fails: the machine is released, and **its image is not
+rented for again** — the same bytes fail the same way on every machine — until the build names
+another digest or you clear it (Models → *Images not rented for*, or
+`DELETE /pool/containers/failed-images?image=…`; `GET` lists them, with why). An image whose pull
+the provider says was refused (not there, not to this login, no `linux/amd64`) is remembered the
+same way. The events (`image_failed`, `rent_refused`) and the console say why nothing is rented.
+The provider stores that script: put nothing secret in `start`. No agent is put on it. The
 image needs `/bin/sh`; on RunPod, which starts no SSH server of its own, the pool installs one
 with the image's package manager (`apt-get` or `apk`). Your own machines ignore `start` and run the
 image's own entrypoint.

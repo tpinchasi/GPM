@@ -52,6 +52,19 @@ def _no_registry(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_image_registry(monkeypatch):
+    """Every test runs without the network (CLAUDE.md): a container build's image check (D-IMAGE-CHECK)
+    finds its registry away, and the image is said not checked. A test of the check hands it a fake
+    registry of its own."""
+    import httpx
+
+    def away(request):
+        raise httpx.ConnectError("no network in tests", request=request)
+
+    monkeypatch.setattr("gpm_server.image_check.default_transport", httpx.MockTransport(away))
+
+
+@pytest.fixture(autouse=True)
 def _no_runner_reading(monkeypatch):
     """Every test sees the same machine wherever it runs: an Ollama agent made in a test reads no
     runner's memory from this machine's processes (D288), which on a Mac it otherwise would. A test

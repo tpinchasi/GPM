@@ -11,6 +11,7 @@ import httpx
 import pytest
 import yaml
 from fakes.browser import a_browser, open_page
+from fakes.fake_registry import FakeRegistry
 from test_host_removal import serve
 from test_trained_add import MODEL
 
@@ -112,6 +113,23 @@ def test_a_model_is_read_described_tested_and_added_and_containers_turned_on(ser
         page.js("__type(__field('Weights from the hub').querySelector('input'), 'owner/painter');"
                 "__type(__field('Which files').querySelector('textarea'), 'model_index.json\\n transformer/* \\n\\n'); true")
         assert page.js("JSON.stringify(trainedBuild().weights)") == '{"hub":"owner/painter","include":["model_index.json","transformer/*"]}'
+
+        # The image asked of its registry at Test (D-IMAGE-CHECK), and an example input for rented machines.
+        registry = FakeRegistry()
+        supervisor._registry_transport = registry.transport
+        image = registry.ref("me/painter", registry.image("me/painter", layers=(400_000_000,)))
+        page.js("__type(__field('Weights from the hub').querySelector('input'), '');"
+                "__type(__field('Which files').querySelector('textarea'), ''); true")
+        page.js(f"__type(__field('Image, by digest').querySelector('input'), {json.dumps(image)}); true")
+        page.js("__type(__field('Example input').querySelector('textarea'), '{\"prompt\": \"a red apple\"}'); render(); true")
+        assert page.js("JSON.stringify(trainedBuild().example)") == '{"prompt":"a red apple"}'
+        page.until("!!__button('Test')", within=30, what="the Test button")
+        page.js("__button('Test').click(); true")
+        page.until("__panel().textContent.includes('found in its registry')", within=30, what="the registry's answer")
+        said = page.js("document.getElementById('image-found').textContent")
+        assert "offers linux/amd64" in said and "400 MB to download" in said and "pulled without a login" in said
+        page.js("__type(__field('Example input').querySelector('textarea'), '[1, 2]'); true")
+        assert "is one object" in page.js("(() => { try { trainedBuild(); return ''; } catch (e) { return e.message; } })()")
     assert supervisor.config.containers.enabled
     assert supervisor.registry_logins().listed() == [{"registry": "ghcr.io", "username": "me"}]
 

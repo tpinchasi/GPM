@@ -61,7 +61,8 @@ const api = {
   hostAction: (id, action) => call("POST", `/pool/hosts/${id}/${action}`),
   // Trained models (S15, D178–D182).
   inspectModel: (source) => call("POST", "/pool/models/inspect", source),
-  testModel: (build) => call("POST", "/pool/models/test", { build }),
+  testModel: (build, rented = false) => call("POST", "/pool/models/test", { build, rented }),
+  clearFailedImage: (image) => call("DELETE", `/pool/containers/failed-images?image=${encodeURIComponent(image)}`),
   addTrained: (body) => call("POST", "/pool/models/trained", body),
   setContainers: (enabled, confirm) => call("PATCH", "/pool/containers", { enabled, confirm }),
   // Logins to private registries, for rented container hosts (D183): never answered back.
@@ -4270,6 +4271,10 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   if (next.cannot_size) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.cannot_size}.`);
   }
+  // Nor for one whose image failed on a rented machine before (D-IMAGE-CHECK): cleared on Models.
+  if (next.failed_image) {
+    return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.failed_image}.`);
+  }
   const raised = searched.min_gpu_memory_gb > typed.min_gpu_memory_gb || searched.min_disk_gb > typed.min_disk_gb
     || (searched.gpus_multiple_of || 1) > (typed.gpus_multiple_of || 1);
   if (onlyWhenRaised && !raised) return null;
@@ -5021,6 +5026,9 @@ async function removeHubToken(button, role) {
 const trained = { kind: "onnx", tag: "", file: null, inputs: [], outputs: [], name: "", port: 8080,
   max_batch: 8, memory_gb: "", card: false, hosts: new Set(), problems: null, busy: "", start: "",
   weightsHub: "", weightsInclude: "", weightsFound: null,
+  // What the image's registry said at Test (D-IMAGE-CHECK), what was not checked, and an example
+  // input a rented machine's server must answer before it serves.
+  imageFound: null, warnings: [], example: "", addedSaid: [],
   // Rented machines run it as a profile of its own (D211): its name, until the operator types one.
   rentAs: false, profileName: "",
   logins: null, login: { registry: "", username: "", password: "" } };
@@ -5042,7 +5050,7 @@ function trainedBuild() {
     const include = trained.weightsInclude.split("\n").map((p) => p.trim()).filter(Boolean);
     const weights = trained.weightsHub.trim()
       ? { weights: { hub: trained.weightsHub.trim(), ...(include.length ? { include } : {}) } } : {};
-    return { ...build, port: Number(trained.port), ...(start.length ? { start } : {}), ...weights };
+    return { ...build, port: Number(trained.port), ...(start.length ? { start } : {}), ...weights, ...exampleOf() };
   }
   const numbers = (text) => text.split(",").map((v) => Number(v.trim())).filter((v) => !Number.isNaN(v));
   const inputs = {}, outputs = {};
@@ -5068,6 +5076,54 @@ function trainedBuild() {
     outputs[o.name] = decl;
   }
   return { ...build, spec: { inputs, outputs }, max_batch: Number(trained.max_batch) || 1 };
+}
+
+// The example input a container build's rented machine is asked before it serves (D-IMAGE-CHECK):
+// `inputs` as an app sends them, typed as JSON. Empty: none.
+function exampleOf() {
+  const typed = trained.example.trim();
+  if (!typed) return {};
+  let example;
+  try { example = JSON.parse(typed); } catch { throw new Error("The example input is not JSON: write the inputs as an app sends them, e.g. {\"prompt\": \"a red apple\"}."); }
+  if (!example || typeof example !== "object" || Array.isArray(example)) {
+    throw new Error("The example input is one object: the inputs as an app sends them, e.g. {\"prompt\": \"a red apple\"}.");
+  }
+  return { example };
+}
+
+// What the image's registry said at Test (D-IMAGE-CHECK), in a line, where it found the image as its
+// machines need it: the platforms it offers, its size, the cards it says it is built for, whose
+// login. Its problems are said under "Not yet", and an image not checked among the warnings.
+function imageFoundLine(found) {
+  if (!found || !found.ok) return null;
+  const parts = [`offers ${(found.platforms || []).join(", ") || "no platform it says"}`];
+  if (found.size_bytes) parts.push(`${bytesWords(found.size_bytes)} to download`);
+  parts.push(found.accelerator === "cuda" ? "built for NVIDIA's cards" : found.accelerator === "rocm" ? "built for AMD's cards"
+    : "does not say which cards it is built for");
+  parts.push(found.login ? `pulled with ${found.login}` : "pulled without a login");
+  return el("p", { id: "image-found" }, pill("found in its registry", "ok"), ` ${parts.join(" · ")}`);
+}
+
+// Container images no machine is rented for, each having failed on a rented machine (D-IMAGE-CHECK):
+// why, and a word to rent for it again. A build that names another digest needs none.
+function failedImagesPanel(status) {
+  const failed = status.failed_images || [];
+  if (!failed.length) return null;
+  const clear = (image) => async (e) => {
+    const sure = await confirmAction({ title: "Rent for this image again?", okLabel: "Clear",
+      body: el("p", {}, "Machines will be rented for ", el("span", { class: "mono" }, image),
+        " again, under a lease that may rent. Clear it once its fault is fixed — a login saved, a registry back — ",
+        "or a build that names another digest needs no clearing.") });
+    if (sure) run(e.target, () => api.clearFailedImage(image));
+  };
+  return el("div", { class: "panel" },
+    el("h3", {}, "Images not rented for"),
+    el("p", { class: "muted" }, "Each failed on a rented machine — it could not be pulled, or its server did not serve as the ",
+      "predict contract asks. The same image fails the same way on every machine, so none is rented for it until its build ",
+      "names another digest or you clear it here."),
+    el("table", {}, el("tbody", {}, failed.map((f) => el("tr", {},
+      el("td", { class: "mono" }, f.image), el("td", {}, f.why), el("td", {}, clock(f.failed_at)),
+      el("td", {}, el("button", { class: "small", onclick: clear(f.image) }, "Clear")))))));
 }
 
 function readDeclarations(found) {
@@ -5150,27 +5206,34 @@ function trainedPanel(status) {
       throw new Error("Name the repository the weights come from, or clear the list of files.");
     }
   };
+  const renting = rentedProfileChoice(status);
   const test = busy("testing", async () => {
     weightsNamed();
-    const tested = await api.testModel(trainedBuild());
+    // Asked as for rented machines where the form will give it a profile (D-IMAGE-CHECK).
+    const tested = await api.testModel(trainedBuild(), renting.offered && trained.rentAs);
     trained.problems = tested.problems;
+    trained.warnings = tested.warnings || [];
     trained.weightsFound = tested.weights || null;
+    trained.imageFound = tested.image || null;
   });
-  const renting = rentedProfileChoice(status);
   const add = busy("adding", async () => {
     weightsNamed();
     const body = { name: trained.name.trim(), build: trainedBuild(), hosts: [...trained.hosts] };
+    let added;
     if (renting.offered && trained.rentAs) {
       // A profile of its own, rented: the whole pool's renting changes, so its plan is shown first.
       body.profile = { name: (trained.profileName || profileNameFor(body.name)).trim(), rent: true };
-      const done = await planThenSave((extra) => api.addTrained({ ...body, ...extra }),
+      added = await planThenSave((extra) => api.addTrained({ ...body, ...extra }),
         `Add ${body.name} and rent machines for it as profile ${body.profile.name}?`, "Add");
-      if (!done) return;
+      if (!added) return;
     } else {
-      await api.addTrained(body);
+      added = await api.addTrained(body);
     }
     Object.assign(trained, { tag: "", file: null, inputs: [], outputs: [], name: "", problems: null, hosts: new Set(),
-      weightsHub: "", weightsInclude: "", weightsFound: null, rentAs: false, profileName: "" });
+      weightsHub: "", weightsInclude: "", weightsFound: null, rentAs: false, profileName: "",
+      imageFound: null, warnings: [], example: "",
+      // What was not checked is said after the form is cleared: its image was added unchecked.
+      addedSaid: (added && added.warnings) || [] });
     await refresh();
   });
   const containers = async () => {
@@ -5249,6 +5312,13 @@ function trainedPanel(status) {
             trained.weightsFound ? el("p", { id: "weights-found" }, pill("found on the hub", "ok"),
               ` ${trained.weightsFound.all_files ? "at most " : ""}${trained.weightsFound.files} files, `
               + `${bytesWords(trained.weightsFound.size_bytes)} to fetch onto each machine`) : null),
+          field("Example input", el("textarea", { rows: 3, class: "mono", placeholder: "optional, as JSON, e.g.\n{\"prompt\": \"a red apple\", \"steps\": 1}",
+            oninput: (e) => { trained.example = e.target.value; } }, trained.example)),
+          el("p", { class: "muted" }, "A rented machine serves once its server answers /health, lists a model on GET /v1/models ",
+            "and — given an example — answers it on POST /v1/predict with outputs. One that answers what the contract does not ",
+            "is given up and its image is not rented for again. Keep it small and quick: it is sent once to each rented machine."),
+          el("p", { class: "muted" }, "Test asks the image's registry, with the login saved for it below: the digest is there, the login ",
+            "can pull it, it offers linux/amd64 (what rented machines run) and its size. Nothing is downloaded."),
           registryLogins()),
     onnx && trained.inputs.length ? el("div", {},
       el("h3", {}, "What it takes in"),
@@ -5294,10 +5364,16 @@ function trainedPanel(status) {
       rentedProfileRow(renting),
       trained.problems === null ? null : trained.problems.length
         ? el("div", { class: "panel" }, el("strong", {}, "Not yet: "), el("ul", {}, trained.problems.map((p) => el("li", {}, p))))
-        : el("p", {}, pill("matches its file", "ok"), onnx ? " — each machine also runs one made-up input through it before it serves." : ""),
+        : el("p", {}, pill(onnx ? "matches its file" : "passed", "ok"),
+          onnx ? " — each machine also runs one made-up input through it before it serves." : ""),
+      onnx ? null : imageFoundLine(trained.imageFound),
+      trained.warnings.length ? el("div", {}, trained.warnings.map((w) => el("p", {}, pill("not checked", "warn"), ` ${w}`))) : null,
       el("div", {},
         el("button", { onclick: test, disabled: !!trained.busy }, trained.busy === "testing" ? "testing…" : "Test"), " ",
         el("button", { onclick: add, disabled: !!trained.busy }, trained.busy === "adding" ? "adding…" : "Add"))) : null,
+    trained.addedSaid.length ? el("div", { role: "status" },
+      trained.addedSaid.map((w) => el("p", {}, pill("added, not checked", "warn"), ` ${w}`))) : null,
+    failedImagesPanel(status),
   );
 }
 

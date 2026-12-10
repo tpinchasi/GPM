@@ -661,7 +661,9 @@ class Workloads:
         # platform is left to search for, for any group (D303): no offer could pass — as its
         # rental would not ask one — and the plan says why.
         cannot = fleet.unsized_refusal(models, builds, cards) or (
-            None if platforms else fleet.no_platform_refusal(models, dict(builds)))
+            None if platforms else fleet.no_platform_refusal(models, dict(builds))) or (
+            # Nor one whose image failed on a rented machine before (D-IMAGE-CHECK).
+            fleet.failed_image_refusal(models, dict(builds)))
         found = await fleet._offers(search, kinds) if cannot is None else []
         # What this search alone did (D317): read off its answer, never the fleet's last search,
         # which a search run meanwhile replaces — and which may say where the pool rents.

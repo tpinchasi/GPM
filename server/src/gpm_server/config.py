@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import json
 import os
 import re
 from pathlib import Path
@@ -159,6 +160,9 @@ TEXT_TO_VIDEO = "text-to-video"
 #: The pytorch task that reads text aloud (S24): served on OpenAI's speech path alone, by
 #: translation (D268, D269) — never on `predict`, so no app names a voice sample (D268).
 TEXT_TO_SPEECH = "text-to-speech"
+#: The most a container build's `example` input may be, written out (D-IMAGE-CHECK): one small input,
+#: kept in the pool's file and sent once to each rented machine before it serves.
+MOST_EXAMPLE_BYTES = 64 * 1024
 TRAINED_ENGINES = frozenset({ONNX_ENGINE, CONTAINER_ENGINE, PYTORCH_ENGINE})
 #: The capabilities a machine's hardware decides (hosts §4.2): found on the machine, never an
 #: operator's statement about a build. Of those, the accelerator platforms an offer can say its
@@ -508,6 +512,11 @@ class Variant(BaseModel):
     #: each pinned to a commit (D216 (2)).
     weights: Optional[Union[BuildWeights, PytorchWeights, list[PytorchWeights]]] = Field(
         default=None, union_mode="left_to_right")
+    #: A container build: one input its server answers once it is up — `inputs` as an app sends
+    #: them on `POST /v1/predict` — sent once on a rented machine before it serves, and a machine
+    #: whose server refuses it is given up, its image not rented for again (D-IMAGE-CHECK). Unset:
+    #: a rented machine serves once its server answers `/health` and lists a model on `/v1/models`.
+    example: Optional[dict[str, Any]] = None
     #: A `pytorch` build (D216): its task, from the engine's closed list; the precision it loads
     #: in; and the precision variant of the files fetched (`fp16`: `*.fp16.safetensors` only).
     task: Optional[str] = None
@@ -605,7 +614,7 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
+                                 "quantized", "memory_in_turns_gb", "fps", "steps", "unguided", "example")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -630,6 +639,9 @@ class Variant(BaseModel):
             if elsewhere:
                 raise ValueError(f"{self.tag!r}: it requires {elsewhere}, and its `accelerators` says its image is "
                                  f"built for {self.accelerators}: no machine could hold it (D328)")
+        if self.engine != CONTAINER_ENGINE and self.example is not None:
+            raise ValueError(f"{self.tag!r}: `example` is a container build's (D-IMAGE-CHECK): the input a rented "
+                             "machine's server is asked before it serves")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
         given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
@@ -658,6 +670,9 @@ class Variant(BaseModel):
             for word in self.start or []:
                 if not word or len(word) > 4096 or any(c in word for c in "\x00\n\r"):
                     raise ValueError(f"{self.tag!r}: each word of `start` is one line of text, not empty (D183)")
+            if self.example is not None and len(json.dumps(self.example)) > MOST_EXAMPLE_BYTES:
+                raise ValueError(f"{self.tag!r}: `example` is one small input, at most {MOST_EXAMPLE_BYTES // 1024} KB "
+                                 "written out (D-IMAGE-CHECK) — a picture in it as a small one")
         return self
 
     def _a_pytorch_build(self) -> "Variant":
@@ -4301,6 +4316,16 @@ class PoolConfig(BaseModel):
         if len(names) != 1 or names[0] not in self.catalog:
             return None
         return next((v for v in self.catalog[names[0]].variants if v.engine == CONTAINER_ENGINE), None)
+
+    def rented_container_tags(self) -> set[str]:
+        """Every container build's image a rented machine of this pool may be started from (D183,
+        D211): the one rented hosts run where `rented.engine` is `container`, and each container
+        profile's — ticked or kept for workloads (D-IMAGE-CHECK)."""
+        if self.rented is None:
+            return set()
+        return {build.tag for build in [self.rented_container_build(),
+                                        *(self.rented_container_build(name) for name in self.rented.model_profiles)]
+                if build is not None}
 
     def container_build_of(self, builds: Mapping[str, str]) -> Optional[Variant]:
         """The container build a machine fetching these builds starts from (D183, D211): their one

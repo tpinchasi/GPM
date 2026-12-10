@@ -131,6 +131,13 @@ def provider_words(status: InstanceStatus) -> Optional[str]:
 #: again, and a layer done. Only these are read; anything else a provider says leaves the clock alone.
 _PULL_RETRYING = re.compile(r"\bRetrying in \d+ seconds?\b")
 _LAYER_DONE = ("Pull complete", "Already exists", "Download complete")
+#: Docker's words for an image its registry will not give, as a provider relays them (D-IMAGE-CHECK):
+#: not there, not to this login, or no manifest for the machine's platform. The image's, by digest —
+#: never a machine's link, which `_PULL_RETRYING` reads.
+_IMAGE_REFUSED = re.compile(
+    r"manifest unknown|manifest for \S+ not found|pull access denied|repository does not exist"
+    r"|requested access to the resource is denied|unauthorized: authentication required"
+    r"|no matching manifest for linux/amd64", re.I)
 
 
 class PullTooSlow(Exception):
@@ -254,6 +261,12 @@ class RentedHost:
     found_too_slow: bool = False
     #: Its failure counted for its demand already: a release reached twice counts once.
     failure_counted: bool = False
+    #: A rented container machine's server shown to serve (D-IMAGE-CHECK): `/v1/models` lists a
+    #: model and, where its build gives one, its example input was answered. Until then, when it was
+    #: last asked and what it said.
+    serving_proven: bool = False
+    serving_asked_at: Optional[float] = None
+    serving_said: str = ""
 
     @property
     def connection_name(self) -> str:
@@ -2886,9 +2899,11 @@ class Fleet:
 
     def _profile_rents_nothing(self, name: str, builds: Mapping[str, str]) -> bool:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
-        (D301), or no accelerator platform left to search for it on (D303)?"""
+        (D301), no accelerator platform left to search for it on (D303), or its image one that
+        failed on a rented machine (D-IMAGE-CHECK)?"""
         return (self._profile_cannot_be_sized(name, builds)
-                or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None)
+                or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None
+                or self.failed_image_refusal(tuple(builds), builds) is not None)
 
     #: How long a given-up host's profile is held for its replacement (D211): long enough for the
     #: next rounds to rent it, short enough that a lease that stopped wanting it moves on.
@@ -3688,16 +3703,19 @@ class Fleet:
         # Nor is one no accelerator platform is left to search for (D303).
         no_platform = (self.no_platform_refusal(next_models, next_builds, profile=next_profile)
                        if decision.rent and refusal is None and unsized is None and not platforms else None)
+        # Nor one whose image failed on a rented machine before (D-IMAGE-CHECK).
+        failed_image = (self.failed_image_refusal(next_models, next_builds)
+                        if decision.rent and refusal is None and unsized is None and no_platform is None else None)
         # Nor one whose renting stopped, the same failure having come back (D313).
         stop = (self.stop_in_force(self.shared_stop_key(lease.lease_id, self.profile_for_new_host(lease.lease_id),
                                                         self.models_for_new_host()))
                 if lease is not None and decision.rent and refusal is None and unsized is None
-                and no_platform is None else None)
+                and no_platform is None and failed_image is None else None)
         step = {
             "step": "acquire",
             "overflow": demand.overflow,
             "would_rent": bool(decision.rent and refusal is None and unsized is None and no_platform is None
-                               and stop is None),
+                               and failed_image is None and stop is None),
             "reasons": decision.reasons,
         }
         if stop is not None:
@@ -3708,8 +3726,10 @@ class Fleet:
             step["cannot_size"] = unsized
         if no_platform:
             step["no_platform"] = no_platform
-        if (decision.rent and refusal is None and unsized is None and no_platform is None and stop is None
-                and lease is not None):
+        if failed_image:
+            step["failed_image"] = failed_image
+        if (decision.rent and refusal is None and unsized is None and no_platform is None and failed_image is None
+                and stop is None and lease is not None):
             async def search_on(platform: str) -> PlatformSearch:
                 searched = self.next_host_policy(platform=platform)
                 found = await self._offers(searched)
@@ -3789,11 +3809,15 @@ class Fleet:
                 refusal = self._refuse_for_caps(Demand(wanted_workers=lease.workers, ready_workers_higher_tiers=0,
                                                        rented_workers=0), lease)
                 stopped = self.stop_in_force(self.shared_stop_key(lease.lease_id, profile, holds))
+                failed_image = self.failed_image_refusal(holds, dict(self.rented.model_profiles[profile]) if profile else None)
                 if parked is not None:
                     step["would_restart"] = parked
                 elif refusal is not None:
                     step["would_rent"] = False
                     step["refused_by_caps"] = refusal
+                elif failed_image is not None:
+                    step["would_rent"] = False
+                    step["failed_image"] = failed_image
                 elif stopped is not None:
                     step["would_rent"] = False
                     step["renting_stopped"] = stopped.refusal
@@ -4030,6 +4054,9 @@ class Fleet:
                 "needs": needs.as_dict(),
                 # Why nothing is rented for it, where its builds cannot be sized (D301); else None.
                 "cannot_size": unsized,
+                # Why nothing is rented for it, where its image failed on a rented machine before
+                # (D-IMAGE-CHECK); else None.
+                "failed_image": self.failed_image_refusal(next_models, next_builds),
                 # The cards' platform beside them (D303): the one its engine's image runs on, which
                 # the operator's own list — None where there is none — only narrows.
                 "searched": {"min_gpu_memory_gb": policy.min_gpu_memory_gb, "min_disk_gb": policy.min_disk_gb,
@@ -4310,6 +4337,86 @@ class Fleet:
         return [stop.as_dict() for demand, stop in self.renting_stopped.items()
                 if (lease_id is None or stop.lease_id == lease_id)
                 and (workload is ... or stop.workload == workload) and self.stop_in_force(demand) is not None]
+
+    # --- an image a rented machine could not pull or serve from, remembered by digest (D-IMAGE-CHECK) ---
+
+    def failed_images(self) -> list[dict[str, Any]]:
+        """Every container image no machine is rented for, oldest first: why, where and when."""
+        rows = self.leases.db.query(
+            "SELECT image, why, host_id, lease_id, failed_at FROM failed_images ORDER BY failed_at")
+        return [dict(row) for row in rows]
+
+    def image_failure(self, image: str) -> Optional[dict[str, Any]]:
+        rows = self.leases.db.query(
+            "SELECT image, why, host_id, lease_id, failed_at FROM failed_images WHERE image = ?", (image,))
+        return dict(rows[0]) if rows else None
+
+    def image_of(self, host: RentedHost) -> Optional[str]:
+        """The container build's image a rented machine was started from, by digest — or None for a
+        machine of another engine."""
+        if self.engine_of(host).name != "container":
+            return None
+        if host.image:
+            return host.image
+        container = self.container_build_for(host.builds or None)
+        return container.tag if container is not None else None
+
+    def image_failed(self, host: RentedHost, words: str) -> None:
+        """Remember the machine's image as one that cannot serve, by its digest: the same bytes fail
+        the same way on every machine, so no machine is rented for it again until the build names
+        another digest or the operator clears it. Said once (`image_failed`)."""
+        image = self.image_of(host)
+        if image is None or self.image_failure(image) is not None:
+            return
+        shown = words if len(words) <= 500 else words[:500] + _CUT
+        self.leases.db.execute(
+            "INSERT OR REPLACE INTO failed_images (image, why, host_id, lease_id, failed_at) VALUES (?, ?, ?, ?, ?)",
+            (image, shown, host.host_id, host.lease_id, time.time()))
+        self.events.record(
+            "image_failed",
+            f"{host.host_id}'s image {image} {shown}: no machine is rented for it again until its build names "
+            "another digest or the image is cleared",
+            numbers={"image": image, "why": shown, "machine": host.offer.machine_id},
+            host_id=host.host_id, lease_id=host.lease_id,
+        )
+
+    def clear_failed_image(self, image: str) -> bool:
+        """The operator's word: the image may be rented for again. Said once (`image_cleared`)."""
+        found = self.image_failure(image)
+        if found is None:
+            return False
+        self.leases.db.execute("DELETE FROM failed_images WHERE image = ?", (image,))
+        self.events.record("image_cleared", f"{image} may be rented for again: cleared by the operator "
+                                            f"(it had failed: {found['why']})", numbers={"image": image})
+        return True
+
+    def failed_image_refusal(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
+        """Why no machine is rented to hold these builds, where their image failed on a rented machine
+        before (D-IMAGE-CHECK) — or None. Said before any market is asked."""
+        container = self.container_build_for(dict(builds) if builds else None)
+        if container is None:
+            return None
+        found = self.image_failure(container.tag)
+        if found is None:
+            return None
+        return (f"no machine is rented for {', '.join(models) or container.tag}: its image {container.tag} failed on a "
+                f"rented machine ({found['why']}) — nothing is rented for it until the build names another digest "
+                "or the image is cleared (Models → Images not rented for, or DELETE /pool/containers/failed-images)")
+
+    async def _image_refused(self, host: RentedHost, status: InstanceStatus) -> bool:
+        """Give up a rented container machine whose image its provider could not pull for a reason that
+        is the image's — not there, not this login's, no platform the machine runs — where the provider
+        relays Docker's words (D209's reading), and remember the image (D-IMAGE-CHECK). Judged while the
+        machine is still starting; a download that is slow or retrying is the machine's link (D209)."""
+        if host.engine_seen_at is not None or host.agent is not None or self.image_of(host) is None:
+            return False
+        words = provider_words(status) or ""
+        if not _IMAGE_REFUSED.search(words):
+            return False
+        said = f"could not be pulled — the provider says: {words}"
+        self.image_failed(host, said)
+        await self.destroy(host, f"its image could not be pulled: {words}", failed_preparing=said)
+        return True
 
     async def _pull_with_retries(self, host: RentedHost, engine, client, tag: str):
         """One model's download, tried again when the failure is the kind that passes.
@@ -5420,6 +5527,8 @@ class Fleet:
                 await self.destroy(host, "came up without its start-up material")
                 continue
 
+            if await self._image_refused(host, status):
+                continue
             if await self._image_pull_stuck(host, status):
                 continue
 
@@ -6581,6 +6690,20 @@ class Fleet:
                 self.events.record("rent_refused", no_platform,
                                    numbers={"no_platform": list(for_this_host), "workload": workload,
                                             "profile": profile},
+                                   lease_id=lease.lease_id)
+            return None
+        failed_image = self.failed_image_refusal(for_this_host, builds)
+        if failed_image is not None:
+            # Stay paused, before any market is asked (D-IMAGE-CHECK): its image failed on a rented
+            # machine, and every machine would pull the same bytes. Written down when it changes.
+            self.last_refusal = failed_image
+            reasons.append(failed_image)
+            if self._said_unsized.get(subject) != failed_image:
+                self._said_unsized[subject] = failed_image
+                container = self.container_build_for(builds or None)
+                self.events.record("rent_refused", failed_image,
+                                   numbers={"failed_image": container.tag if container is not None else None,
+                                            "workload": workload, "profile": profile},
                                    lease_id=lease.lease_id)
             return None
         self._said_unsized.pop(subject, None)

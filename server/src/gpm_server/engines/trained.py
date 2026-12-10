@@ -239,6 +239,69 @@ class ContainerEngine(TrainedModelEngine):
         "an image by digest, `registry.example/owner/image@sha256:<64 hex>` — a tag alone can move (D180)"
     )
 
+    async def serves(self, client: httpx.AsyncClient, tag: str, example: Optional[dict[str, Any]]) -> tuple[str, str]:
+        """Whether a rented machine's server, answering `/health`, serves (D-IMAGE-CHECK): `/v1/models`
+        lists a model — one image a machine, so the model it lists is its build's, whatever it names
+        it — and, where the build gives an example input, `POST /v1/predict` answers it with outputs.
+
+        (`SERVES`, words) where it does; (`NOT_YET`, words) where it may still — not answering, busy
+        loading, nothing listed yet: asked again, within the machine's preparing limit; (`FAILED`,
+        words) where the image itself answers what the predict contract (D178, D180) does not."""
+        try:
+            listed = await client.get("/v1/models", timeout=MODELS_TIMEOUT_S)
+        except httpx.HTTPError as exc:
+            return NOT_YET, f"GET /v1/models was not answered ({exc.__class__.__name__})"
+        if listed.status_code in (404, 405, 501):
+            return FAILED, (f"its server does not serve GET /v1/models (it answered {listed.status_code}), which the "
+                            "predict contract asks of a container build (D180)")
+        if listed.status_code != 200:
+            return NOT_YET, f"GET /v1/models answered {listed.status_code}"
+        try:
+            data = listed.json().get("data")
+        except (ValueError, AttributeError):
+            data = None
+        if not isinstance(data, list) or not all(isinstance(m, dict) and isinstance(m.get("id"), str) for m in data):
+            return FAILED, ('its server answers GET /v1/models with something other than a list of models '
+                            '({"data": [{"id": …}]})')
+        if not data:
+            return NOT_YET, "GET /v1/models lists no model yet"
+        listed_as = one_line(data[0]["id"], 80)
+        if example is None:
+            return SERVES, f"its server lists {listed_as} on /v1/models"
+        try:
+            answer = await client.post(PREDICT_PATH, json={"model": tag, "inputs": example},
+                                       timeout=httpx.Timeout(EXAMPLE_TIMEOUT_S, connect=MODELS_TIMEOUT_S))
+        except httpx.HTTPError as exc:
+            return NOT_YET, f"its example input was not answered ({exc.__class__.__name__})"
+        if answer.status_code in (408, 425, 429, 503):
+            return NOT_YET, f"its example input was answered {answer.status_code}: not ready yet"
+        said = one_line(answer.text, 200)
+        if answer.status_code != 200:
+            return FAILED, f"its server answered {answer.status_code} to the build's example input" + (f": {said}" if said else "")
+        try:
+            outputs = answer.json().get("outputs")
+        except (ValueError, AttributeError):
+            outputs = None
+        if not isinstance(outputs, dict):
+            return FAILED, ("its server answered the build's example input with no `outputs` object, the predict "
+                            "contract's answer (D178)")
+        return SERVES, f"its server lists {listed_as} on /v1/models and answered its example input"
+
+
+#: What a rented container machine's serving check found (D-IMAGE-CHECK).
+SERVES, NOT_YET, FAILED = "serves", "not_yet", "failed"
+#: How long `/v1/models` may take to answer, and the example input — a model's first answer, which
+#: may load what it needs as it is asked.
+MODELS_TIMEOUT_S = 10.0
+EXAMPLE_TIMEOUT_S = 300.0
+
+
+def one_line(text: str, most: int) -> str:
+    """What a machine's server said, as one line of printable text, cut to `most` characters: it is
+    shown in an event, and it is the image's to say."""
+    words = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+    return words if len(words) <= most else words[:most - 1] + "…"
+
 
 class PytorchEngine(TrainedModelEngine):
     """Hub models Ollama and vLLM do not serve, run by the agent's own PyTorch server from a closed

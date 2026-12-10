@@ -57,6 +57,8 @@ HUB_SIZE = "hub-size"
 #: One Ollama model's tags page, read for the sizes of the pool's own builds (D207) — kept apart
 #: from the refresh's copy of the library, which a refresh replaces whole.
 OLLAMA_TAGS = "ollama-tags"
+#: A container image's check against its registry, by image (D-IMAGE-CHECK) — `image_check`'s own.
+REGISTRY_IMAGE = "registry-image"
 #: How long a build whose size could not be read waits before it is asked again.
 SIZE_RETRY_S = 6 * 3600
 #: How often the supervisor checks whether any of the pool's builds has no size.
@@ -402,6 +404,11 @@ def sizer(database: Database) -> Callable[[str, str], Optional[float]]:
         if found is None:
             exact = store.get(HUB_SIZE, tag)
             found = exact[0].get("size_gb") if exact else None
+        if found is None:
+            # A container image's own size, as its registry said when it was checked (D-IMAGE-CHECK):
+            # its layers for the platform rented machines run — what one downloads.
+            image = store.get(REGISTRY_IMAGE, tag)
+            found = image[0].get("size_gb") if image else None
         return float(found) if found else None
 
     return size_of

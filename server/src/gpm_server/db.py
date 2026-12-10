@@ -536,6 +536,17 @@ CREATE TABLE IF NOT EXISTS whole_answer_runs (
     PRIMARY KEY (tag, host_id)
 );
 
+-- Container images a rented machine could not pull or serve from (D-IMAGE-CHECK), by the build's
+-- image by digest: no machine is rented for it again until the build names another digest or an
+-- operator clears it. Written and read by the supervisor alone.
+CREATE TABLE IF NOT EXISTS failed_images (
+    image      TEXT PRIMARY KEY,
+    why        TEXT NOT NULL,
+    host_id    TEXT,
+    lease_id   TEXT,
+    failed_at  REAL NOT NULL
+);
+
 -- One row per pool. Exactly one supervisor runs at a time (supervisor.md §1).
 CREATE TABLE IF NOT EXISTS supervisor_lock (
     pool       TEXT PRIMARY KEY,
