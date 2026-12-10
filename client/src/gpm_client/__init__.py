@@ -25,6 +25,8 @@ from .errors import (
     PoolRequestError,
     PoolStreamInterrupted,
     PoolUnavailable,
+    VideoFailed,
+    VideoWaitTimedOut,
 )
 from .localcache import LocalAnswers
 from .retry import RetryPolicy
@@ -45,12 +47,17 @@ from .video import (
     video_question,
     video_sound,
 )
+from .video_jobs import VideoClip, VideoJob
 from .workloads import Workload, WorkloadProvisioner, WorkloadRefused, serving_plan_schema
 
 __all__ = [
     "Frame",
     "VideoAnswer",
+    "VideoClip",
+    "VideoFailed",
+    "VideoJob",
     "VideoUnreadable",
+    "VideoWaitTimedOut",
     "frame_times",
     "video_frames",
     "video_question",

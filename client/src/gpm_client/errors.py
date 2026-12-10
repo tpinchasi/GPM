@@ -63,3 +63,27 @@ class PoolStreamInterrupted(PoolError):
     The app has consumed partial output; only it can decide whether to redo the call, so
     this is never retried automatically.
     """
+
+
+class VideoFailed(PoolError):
+    """A video job ended without its clip (`wait_for_video()`): `.job` is the job as last read,
+    `.code` and `.message` its error — `host_lost` (its machine was lost more times than the pool
+    tries), `engine_refused`, `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`,
+    `clip_too_large`. Nothing is retried: the pool already ran it as many times as it would."""
+
+    def __init__(self, job):  # a VideoJob
+        self.job = job
+        self.code = job.error_code
+        self.message = job.error_message
+        said = self.code or job.status
+        super().__init__(f"video job {job.id} {job.status}: {said}" + (f": {self.message}" if self.message else ""))
+
+
+class VideoWaitTimedOut(PoolError):
+    """`wait_for_video()` reached its `timeout_s` with the job still queued or running. The job goes
+    on: `.job` is it as last read — wait for it again, or remove it with `delete_video()`."""
+
+    def __init__(self, job, timeout_s):  # a VideoJob, and the seconds waited
+        self.job = job
+        self.timeout_s = timeout_s
+        super().__init__(f"video job {job.id} still {job.status} ({job.progress}%) after {timeout_s:g} s; it goes on")
