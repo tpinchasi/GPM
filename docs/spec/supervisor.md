@@ -570,7 +570,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    A provider billed by the row returns only the best few by its own throughput per dollar —
    Vast 25 per listing, `offers_per_listing` in its settings — and the same question asked of
    the same connection within 30 seconds is answered from the last search for that accelerator
-   platform (D206; each platform searched keeps its own, D-AMD-SEARCH). A rental tried on a
+   platform (D206; each platform searched keeps its own, D328). A rental tried on a
    connection forgets its last answers there; winning back or restarting a machine already
    held asks the market fresh.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
@@ -708,7 +708,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    are sold with, or a provider's most — is refused by the search in its usual words (*disk: 35GB
    below the 41GB this pool rents a host with*), and nothing is rented.
 
-   **A machine's cards are the maker's its engine's image is built for (D301, D303, D-AMD-SEARCH).** Every
+   **A machine's cards are the maker's its engine's image is built for (D301, D303, D328).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama says
    `cuda` and `rocm` (D309), every other engine rented today `cuda` alone, and one

@@ -97,7 +97,7 @@ async def test_reuse_set_to_zero_asks_every_time(fleet):
 
 async def test_each_platform_keeps_its_own_answer(fleet):
     """A pass that searches a second platform where the first found nothing that passes
-    (D-AMD-SEARCH) does not put the first's answer out of memory: each is asked once a window."""
+    (D328) does not put the first's answer out of memory: each is asked once a window."""
     nvidia = OfferPolicy(min_disk_gb=10, max_all_in_hourly=0.60, accelerators=["cuda"])
     amd = OfferPolicy(min_disk_gb=10, max_all_in_hourly=0.60, accelerators=["rocm"])
     for _ in range(3):

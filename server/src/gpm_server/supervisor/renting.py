@@ -521,7 +521,7 @@ class Found(list):
 
 @dataclasses.dataclass
 class PlatformSearch:
-    """One search of the market for a machine of one accelerator platform (D-AMD-SEARCH): the
+    """One search of the market for a machine of one accelerator platform (D328): the
     platform, the search sent, what the market answered (`found`), of it the offers the rental may
     take, those that passed (ranked) and those refused with why — and what more its caller keeps."""
 
@@ -535,7 +535,7 @@ class PlatformSearch:
 
 
 def offers_passed(done: PlatformSearch) -> tuple[bool, str]:
-    """Whether a search for a machine of one platform ends its pass (D-AMD-SEARCH): it does where an
+    """Whether a search for a machine of one platform ends its pass (D328): it does where an
     offer of it passed; where none did, the next platform is searched — and why, in words."""
     if done.ranked:
         return True, f"{len(done.ranked)} {done.platform} offer(s) passed"
@@ -544,7 +544,7 @@ def offers_passed(done: PlatformSearch) -> tuple[bool, str]:
 
 def platforms_said(by_platform: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """Which platforms a machine was searched for on, and why, in an operator's words
-    (D-AMD-SEARCH) — None where one alone was searched and no other was left out for a reason of
+    (D328) — None where one alone was searched and no other was left out for a reason of
     its own: a machine searched for on one platform is said as every machine was before."""
     searched = [line for line in by_platform if line["searched"]]
     left_out = [line for line in by_platform if not line["searched"] and not line.get("after_a_pass")]
@@ -567,7 +567,7 @@ def platforms_said(by_platform: Sequence[Mapping[str, Any]]) -> Optional[str]:
 
 def platforms_sold(capabilities: Any) -> Optional[tuple[str, ...]]:
     """The accelerator platforms whose machines a provider rents, by what it declares
-    (D-AMD-SEARCH) — None where it does not say. `capabilities` is a running plug-in's own, or the
+    (D328) — None where it does not say. `capabilities` is a running plug-in's own, or the
     mapping its class declares."""
     said = (capabilities.get("accelerators") if isinstance(capabilities, Mapping)
             else getattr(capabilities, "accelerators", None))
@@ -625,7 +625,7 @@ class SearchState:
     #: The last search that answered, for each accelerator platform asked for (`OfferQuery.accelerators`,
     #: None for a search naming none): when, what was asked, and what came back (D206). The same
     #: question within `OFFER_REUSE_S` is answered from it, not asked again — each platform's apart, so
-    #: a pass that searches a second platform (D-AMD-SEARCH) does not put the first's out of memory.
+    #: a pass that searches a second platform (D328) does not put the first's out of memory.
     kept: dict[Optional[tuple[str, ...]], tuple[float, OfferQuery, list[Offer]]]
 
     def __init__(self) -> None:
@@ -2392,14 +2392,14 @@ class Fleet:
         D309): the operator's lists pick among the engine's platforms, in its own
         order, and builds and search move together. `rented.engine`'s where none is said — and
         where that is `container`, rented without profiles, what its one build's image is built for
-        (D-AMD-SEARCH)."""
+        (D328)."""
         engine = engine or self.config.rented_engine()
         container = self.config.rented_container_build() if engine == self.config.rented_engine() else None
         return platforms_left(builds_accelerators(self._engine_named(engine), container),
                               self.rented.capabilities, self.rented.policy_in_force.accelerators)
 
     def runs_on(self, builds: Optional[Mapping[str, str]] = None) -> tuple[str, ...]:
-        """The platforms a machine holding these builds runs on (D303, D-AMD-SEARCH): its container
+        """The platforms a machine holding these builds runs on (D303, D328): its container
         build's own, where it says what its image is built for, else its engine's."""
         return builds_accelerators(self._engine_named(self.engine_name_for(builds)), self.container_build_for(builds))
 
@@ -2425,7 +2425,7 @@ class Fleet:
                            base: Optional[OfferPolicy] = None,
                            profile: Optional[str] = None) -> tuple[list[str], dict[str, str]]:
         """Every platform a machine holding these builds is searched for on, in the order searched,
-        and each other the lists leave that is not searched, with why (D303, D309, D-AMD-SEARCH).
+        and each other the lists leave that is not searched, with why (D303, D309, D328).
 
         What its builds run on (`runs_on`: its engine's platforms, or its container build's own),
         held to `rented.capabilities`, to the search in force's `accelerators` and — for the shared
@@ -2476,7 +2476,7 @@ class Fleet:
     def platforms_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                       base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> list[str]:
         """Every platform a machine holding these builds is searched for on, in the order searched
-        (`platforms_searched`, D-AMD-SEARCH)."""
+        (`platforms_searched`, D328)."""
         return self.platforms_searched(models, builds, base, profile)[0]
 
     def accelerators_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
@@ -2484,7 +2484,7 @@ class Fleet:
         """The platform a machine holding these builds is searched for first (D303), as the list an
         offer's cards are checked against: the first of `platforms_for` — the one its builds, disk
         and card are chosen for (`capabilities_for`) unless that search finds nothing that passes
-        and another is searched in the same pass (D-AMD-SEARCH). Empty where no platform is left:
+        and another is searched in the same pass (D328). Empty where no platform is left:
         nothing passes, and no market is asked (`no_platform_refusal`). One platform a search: a
         machine's builds are chosen before its offer (D111), and for one."""
         return self.platforms_for(models, builds, base, profile)[:1]
@@ -2558,7 +2558,7 @@ class Fleet:
                   engine: Optional[str] = None, platform: Optional[str] = None) -> dict[str, str]:
         """The build a rented host fetches for each of these models: the profile's, where one
         names it (D111), and otherwise the catalog's first for the machine's engine — the one its
-        builds name (D211), or `rented.engine`. `platform`: as on a machine of it (D-AMD-SEARCH);
+        builds name (D211), or `rented.engine`. `platform`: as on a machine of it (D328);
         else of the platform its engine's machines are searched for on first."""
         from ..catalog import variants_for_host
 
@@ -2662,7 +2662,7 @@ class Fleet:
     def _chosen_variants(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                          platform: Optional[str] = None) -> dict[str, Any]:
         """The catalog's entry for each build a machine holding these models fetches, by model — of a
-        machine of `platform`, where one is given (D-AMD-SEARCH)."""
+        machine of `platform`, where one is given (D328)."""
         chosen = self.builds_of(models, builds, platform=platform)
         found: dict[str, Any] = {}
         for model, tag in chosen.items():
@@ -2721,7 +2721,7 @@ class Fleet:
         searched for is the disk the host is rented with (D108), so it is raised as one.
 
         For one platform (D303): `platform`, one of `platforms_for`'s — a search after the first
-        in a pass (D-AMD-SEARCH) — else the first, of the machine of `profile` where the shared
+        in a pass (D328) — else the first, of the machine of `profile` where the shared
         lease buys one; the builds are those of a machine of it, and so are its card and disk."""
         base = base or self.rented.policy_in_force
         searched = [platform] if platform is not None else self.accelerators_for(models, builds, base, profile)
@@ -2763,7 +2763,7 @@ class Fleet:
 
     def next_host_policy(self, base: Optional[OfferPolicy] = None, platform: Optional[str] = None) -> OfferPolicy:
         """The search for the next machine, sized for what it would be bought for — on the first
-        platform it is searched for on, or `platform` (D-AMD-SEARCH)."""
+        platform it is searched for on, or `platform` (D328)."""
         return self.policy_for(
             self.models_for_new_host(), self.builds_for_new_host(), base, self.cards_per_copy_for_new_host,
             self.profile_for_new_host(), platform,
@@ -3027,7 +3027,7 @@ class Fleet:
         Only images carrying what the host's builds need are candidates (D146): speech on vLLM
         needs an image with its audio extra, known before the bid as the driver floor is.
 
-        `platform`: the one the machine was searched for on (D-AMD-SEARCH) — the rental says which
+        `platform`: the one the machine was searched for on (D328) — the rental says which
         of its platforms that search was for; else the first its engine's machines may be.
         """
         engine = self.engine_name_for(builds)
@@ -3044,7 +3044,7 @@ class Fleet:
             return None, wrong_maker
         # A container build is its image (D183) — a profile's, whatever `rented.engine` is (D211), or
         # the pool's one where `rented.engine` is `container` — on whichever platform it says it is
-        # built for (D-AMD-SEARCH): never the container engine's own platforms' images.
+        # built for (D328): never the container engine's own platforms' images.
         container = self.container_build_for(builds)
         if container is not None:
             return container.tag, "the container build's own image (D183)"
@@ -3674,7 +3674,7 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
-        # The platforms the next machine is searched for on, in turn (D303, D-AMD-SEARCH).
+        # The platforms the next machine is searched for on, in turn (D303, D328).
         next_models, next_builds, next_profile = (self.models_for_new_host(), self.builds_for_new_host(),
                                                   self.profile_for_new_host())
         platforms, skipped = self.platforms_searched(next_models, next_builds, profile=next_profile)
@@ -3717,7 +3717,7 @@ class Fleet:
                 )
                 return PlatformSearch(platform, searched, found, list(found), ranked, rejected)
 
-            # Each platform in turn, as the rental searches them (D-AMD-SEARCH): what is said below
+            # Each platform in turn, as the rental searches them (D328): what is said below
             # is the last searched's.
             last, by_platform = await self.search_platforms(platforms, skipped, search_on)
             assert last is not None  # a platform is left: `no_platform` says so otherwise
@@ -3725,7 +3725,7 @@ class Fleet:
             # The cards' platform the search is for (D303): every offer of another, or that does
             # not say, is among the rejected below, in the same words a rental refuses it with.
             step["accelerators"] = list(policy.accelerators or [])
-            # Every platform it may be searched for on, searched or not, and why (D-AMD-SEARCH).
+            # Every platform it may be searched for on, searched or not, and why (D328).
             step["platforms"] = by_platform
             platforms_line = platforms_said(by_platform)
             step["offers_seen"] = len(offers)
@@ -3826,7 +3826,7 @@ class Fleet:
         if bidding:
             bid_config = BiddingConfig.model_validate({**bid_config.model_dump(), **bidding})
         # Searched as the next host would be: minimums raised to what it would hold (D111), on each
-        # platform it may be searched for on, in turn, as its rental would (D-AMD-SEARCH).
+        # platform it may be searched for on, in turn, as its rental would (D328).
         typed = policy
         next_models, next_builds = self.models_for_new_host(), self.builds_for_new_host()
         next_cards = self.cards_per_copy_for_new_host
@@ -3986,7 +3986,7 @@ class Fleet:
             # the next machine's engine, the operator's list and its builds do not agree on one.
             "no_platform": no_platform,
             # Each platform the next machine may be searched for on, in the order searched — whether
-            # this search asked for it, what it saw and passed, and why (D-AMD-SEARCH); the offers
+            # this search asked for it, what it saw and passed, and why (D328); the offers
             # below are those of the last searched, `platform`. In words where more than one was
             # a candidate (`platforms_said`), else None.
             "platform": shown,
@@ -6536,7 +6536,7 @@ class Fleet:
                                  else self.models_for_new_host())
             builds = dict(self.rented.model_profiles[profile]) if profile is not None else {}
             cards_per_copy = self.rented.cards_per_copy(profile)
-        # The platforms the machine is searched for on, in turn (D303, D-AMD-SEARCH): the shared
+        # The platforms the machine is searched for on, in turn (D303, D328): the shared
         # lease's machine of a profile by the profile's own list too. A workload's machine is
         # searched for on the one its plan priced it on, as before.
         platforms, skipped = self.platforms_searched(for_this_host, builds, profile=profile)
@@ -6646,7 +6646,7 @@ class Fleet:
         error = found.error if isinstance(found, Found) else self.last_offer_error
         if spec is None and offer_id is None and any(line.get("asked") for line in by_platform):
             self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
-        # Which platforms were searched, and why, where more than one was a candidate (D-AMD-SEARCH).
+        # Which platforms were searched, and why, where more than one was a candidate (D328).
         platforms_line = platforms_said(by_platform)
         if offer_id is not None:
             chosen = [pair for pair in ranked if pair[0].offer_id == offer_id
@@ -6686,7 +6686,7 @@ class Fleet:
             besides += f"; {platforms_line}" if platforms_line else ""
             if error and not_asked and len(failed) == 1 and not error.startswith(f"{failed[0]}: "):
                 error = f"{failed[0]}: {error}"  # beside one named as not asked, the one that failed is named too
-            # Every platform searched in this pass is said, never the last alone (D-AMD-SEARCH): each
+            # Every platform searched in this pass is said, never the last alone (D328): each
             # offer seen counted once, and why each was refused on each platform.
             if len(every) > 1:
                 offers = list({(o.connection, o.offer_id): o for done in every for o in done.offers}.values())
@@ -6733,7 +6733,7 @@ class Fleet:
                 )
             return None
         # Rented on a platform searched after the first found nothing that passes: said with the
-        # rental's reasons, and on the event that names the machine (D-AMD-SEARCH).
+        # rental's reasons, and on the event that names the machine (D328).
         after_the_first = sum(1 for line in by_platform if line["searched"]) > 1
         if after_the_first:
             reasons = [*reasons, platforms_line]
@@ -6999,7 +6999,7 @@ class Fleet:
                     # machine (D315); None for the lease's own demand.
                     "for_model": for_model,
                     # Which platforms were searched, and why, where it could be of more than one
-                    # (D-AMD-SEARCH).
+                    # (D328).
                     **({"platforms": by_platform} if after_the_first else {}),
                 },
                 host_id=host_id,
@@ -7831,7 +7831,7 @@ class Fleet:
 
     def platform_not_sold(self, name: str, platforms: Optional[Sequence[str]]) -> Optional[str]:
         """Why a search for a machine of these platforms does not ask this connection — its provider,
-        by what it declares, rents none of them — or None (D-AMD-SEARCH, D317's rule)."""
+        by what it declares, rents none of them — or None (D328, D317's rule)."""
         provider = self.providers.get(name)
         if provider is None:
             return None
@@ -7843,7 +7843,7 @@ class Fleet:
         connections: Optional[Sequence[str]] = None,
         settled: Optional[Callable[["PlatformSearch"], tuple[bool, str]]] = None,
     ) -> tuple[Optional["PlatformSearch"], list[dict[str, Any]]]:
-        """Search the market for a machine of each platform in turn, within one pass (D-AMD-SEARCH):
+        """Search the market for a machine of each platform in turn, within one pass (D328):
         the first, and each next only where the search before found no offer that passes — and was
         answered: a market that could not be asked says nothing of the platform, and the next search
         would fail alike. A provider's search quota (D121) is spent on a second platform only where
@@ -8012,7 +8012,7 @@ class Fleet:
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         # A provider that sells none of the listings asked for is not asked (D317): it could only
         # answer nothing, and an empty answer reads as no stock. Why is said in its place.
-        # Nor one that rents none of the platform searched for (D-AMD-SEARCH), by the same rule.
+        # Nor one that rents none of the platform searched for (D328), by the same rule.
         searched_for = policy.accelerators if policy is not None else None
         not_asked = {name: why for name in asked
                      if (why := self.not_searched(name, bids, fixed, kinds)

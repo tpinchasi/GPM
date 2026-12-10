@@ -654,7 +654,7 @@ def test_a_profile_naming_a_build_for_another_platform_is_refused():
                                          r"\['cuda'\], and that build is for any engine requiring \['rocm'\]"):
         config("ollama", catalog=catalog, rent_profiles=["amd"], **profiles)
     # Where rented machines may be either maker's, the profile is searched for only on the platform
-    # its build requires (D-AMD-SEARCH): it loads, and its machines are AMD's.
+    # its build requires (D328): it loads, and its machines are AMD's.
     loaded = config("ollama", catalog=catalog, rent_profiles=["amd"], capabilities=["cuda", "rocm"], **profiles)
     assert loaded.profile_platforms("amd") == ("rocm",)
     assert loaded.profile_platforms("any") == ("cuda", "rocm")

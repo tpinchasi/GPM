@@ -461,7 +461,7 @@ rented:
   profile names it (a workload may name any), or as a workload without a profile would rent it —
   the build a workload's own rule chooses (`rented.engine`'s first build of the model that engine
   serves, from an image listed as carrying what it needs) — matched by model and build.
-- **A profile may have its own accelerator platforms** (D-AMD-SEARCH): `profile_accelerators`
+- **A profile may have its own accelerator platforms** (D328): `profile_accelerators`
   gives it a list of `cuda` and `rocm`, which narrows the platforms the shared lease's machines of
   it are searched for on beside `rented.capabilities` and the search in force's `accelerators`
   (supervisor.md §6.1) — so one profile's machines may be AMD's while another's are NVIDIA's. A
@@ -678,7 +678,7 @@ capabilities and a capacity profile's `capability` all read that one set, so a b
 `cuda-<engine>` where the catalog types none — `rocm-<engine>` for a machine of AMD's cards
 (Ollama's: `rocm-ollama`, D309; a container build's built for them: `rocm-container`). The
 platform is the offer's however the machine came to be searched for on it — a profile's own list,
-or a search after the first found no offer that passes (D-AMD-SEARCH). A host rented before its platform was recorded
+or a search after the first found no offer that passes (D328). A host rented before its platform was recorded
 keeps `rented.capabilities` exactly as typed — the builds it was rented with, and the runtime
 class it had — until it is replaced.
 
@@ -792,7 +792,7 @@ catalog:
         # Optional (D208): weights from the hub, fetched by the host's agent and given to the
         # container read-only at /gpm/weights (GPM_WEIGHTS), rather than carried in the image.
         weights: { hub: "owner/detector-weights", include: ["config.json", "weights/*"] }
-        # Optional (D-AMD-SEARCH): the accelerator platforms the image is built for, any of them —
+        # Optional (D328): the accelerator platforms the image is built for, any of them —
         # what a rented machine for it is searched for on. Unset: [cuda].
         accelerators: [rocm]
 ```

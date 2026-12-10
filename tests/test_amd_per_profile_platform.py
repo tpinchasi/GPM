@@ -1,5 +1,5 @@
 """Each kind of rented machine is searched for on its own platform, AMD's where no NVIDIA machine
-passes, and an operator's own container image says what it is built for (D-AMD-SEARCH).
+passes, and an operator's own container image says what it is built for (D328).
 
 - A profile has its own list (`rented.profile_accelerators`): one profile's machines may be AMD's
   while another's, in the same pool, are NVIDIA's.

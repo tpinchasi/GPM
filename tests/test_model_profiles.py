@@ -395,7 +395,7 @@ PROFILES_WITH_PLATFORMS = f"""
 
 
 def test_a_profile_removed_or_renamed_takes_its_own_platforms_with_it(tmp_path):
-    """A profile's own list of platforms (D-AMD-SEARCH) names a profile that must exist: saved
+    """A profile's own list of platforms (D328) names a profile that must exist: saved
     without the profile, its list goes with it, as its split does, rather than refuse the save."""
     config_path = tmp_path / "pool.yaml"
     config_path.write_text(POOL_YAML + PROFILES_WITH_PLATFORMS + f"request_log: {tmp_path / 'gpm.sqlite3'}\n")

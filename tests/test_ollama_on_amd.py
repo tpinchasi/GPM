@@ -201,7 +201,7 @@ def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidia
 def test_a_pool_wide_list_of_amds_cards_is_refused_beside_a_profile_built_for_nvidias():
     """A pool-wide list that rents Ollama's machines on AMD's cards would leave a vLLM profile's
     none, and is refused naming it; a profile's own list is the way to put one profile on AMD's
-    cards beside the other (D-AMD-SEARCH, tested in test_amd_per_profile_platform)."""
+    cards beside the other (D328, tested in test_amd_per_profile_platform)."""
     big, small = "big", "small"
     profiles = {"chat": {big: "big:26b"}, "chat-vllm": {small: "org/Small-1B"}}
     file = {
@@ -263,7 +263,7 @@ def test_an_amd_machine_below_amds_floor_is_refused_in_the_same_words():
 def test_the_registry_is_asked_for_amds_image_only_where_a_search_may_be_for_amds_cards():
     """A pool that never searches for AMD's cards follows Ollama's releases as before; one whose
     offer policy or any search profile may, follows a release only where its `-rocm` is listed. A
-    list naming both may search for AMD's where no NVIDIA machine passes (D-AMD-SEARCH), so AMD's
+    list naming both may search for AMD's where no NVIDIA machine passes (D328), so AMD's
     image is followed there too."""
     assert config("ollama").rented_image_suffixes() == ()
     assert config("ollama", policy={"accelerators": ["cuda"]}).rented_image_suffixes() == ()

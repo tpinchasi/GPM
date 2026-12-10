@@ -170,7 +170,7 @@ class VerdaProvider:
         copies=False,
         interruption_notice=False,
         #: Its host starts the container with NVIDIA's runtime (`--gpus all`), which hands it no AMD
-        #: card, so no AMD type is offered (D309) and a search for AMD's is not sent (D-AMD-SEARCH).
+        #: card, so no AMD type is offered (D309) and a search for AMD's is not sent (D328).
         accelerators=("cuda",),
     )
 
