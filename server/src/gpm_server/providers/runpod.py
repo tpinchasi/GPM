@@ -234,6 +234,8 @@ class RunPodProvider:
         volume_reach="data_center",
         copies=False,
         interruption_notice=False,
+        #: Its catalog lists AMD's types beside NVIDIA's (an MI300X was rented on 2026-12-08, D309).
+        accelerators=("cuda", "rocm"),
     )
 
     def __init__(

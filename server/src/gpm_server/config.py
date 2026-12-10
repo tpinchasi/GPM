@@ -12,7 +12,7 @@ import ipaddress
 import os
 import re
 from pathlib import Path
-from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional, Union
+from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional, Sequence, Union
 from urllib.parse import urlparse
 
 import yaml
@@ -187,13 +187,53 @@ def rented_accelerators_of(engine: Any, capabilities: Iterable[str],
     profile's in force) where there is one — each the operator's word, each narrowing, never
     widening. The first is the one a search is for, and the one the machine's builds are chosen
     for: where both lists leave an engine two, its own order decides (`cuda` before `rocm`)."""
-    said = engine_accelerators(engine)
+    return platforms_left(engine_accelerators(engine), capabilities, allowed)
+
+
+def platforms_left(runs_on: Sequence[str], capabilities: Iterable[str],
+                   allowed: Optional[Iterable[str]] = None) -> tuple[str, ...]:
+    """`rented_accelerators_of`'s rule over the platforms a machine's builds run on (`runs_on`, in
+    their own order): held to those `rented.capabilities` names where it names any, and to those
+    `allowed` allows where it is given."""
+    said = tuple(runs_on)
     held = [c for c in capabilities if c in OFFER_ACCELERATORS]
     left = tuple(a for a in said if a in held) if held else said
     if allowed is None:
         return left
     narrowed = set(allowed)
     return tuple(a for a in left if a in narrowed)
+
+
+def builds_accelerators(engine: Any, container: Optional["Variant"] = None) -> tuple[str, ...]:
+    """The accelerator platforms a machine holding these builds may be (D-AMD-SEARCH): a container
+    build's own `accelerators`, where it says them — what its image is built for, in the order
+    offers name platforms, never the list's — else its engine's (D303: `cuda` for one that says none,
+    a container build that says nothing included)."""
+    if container is not None and getattr(container, "accelerators", None):
+        return tuple(a for a in OFFER_ACCELERATORS if a in container.accelerators)
+    return engine_accelerators(engine)
+
+
+def rented_platforms(runs_on: Sequence[str], capabilities: Iterable[str],
+                     *lists: Optional[Iterable[str]]) -> tuple[str, ...]:
+    """Every platform a machine is searched for on, in the order searched (D-AMD-SEARCH): those its
+    builds run on (`runs_on`, in their engine's order) that `rented.capabilities` holds rented
+    machines to where it names any, and that each list given allows — the search in force's
+    `accelerators`, a profile's own — each narrowing, never widening. **Where none of them names a
+    platform, the first alone**: the machine is searched for on its engine's first platform, as every
+    machine was (D303), and a file that names no platform never rents another maker's cards. Where
+    any names one, every platform left: the first is searched first, and each next one only in a
+    pass where the one before found no offer that passes."""
+    held = [c for c in capabilities if c in OFFER_ACCELERATORS]
+    left = platforms_left(runs_on, held)
+    named = bool(held)
+    for allowed in lists:
+        if allowed is None:
+            continue
+        named = True
+        narrowed = set(allowed)
+        left = tuple(a for a in left if a in narrowed)
+    return left if named else left[:1]
 
 
 def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
@@ -457,6 +497,11 @@ class Variant(BaseModel):
     #: machine with its own command rather than the image's. Machines of the operator's own run the
     #: image's own entrypoint and never use it.
     start: Optional[list[str]] = Field(default=None, min_length=1, max_length=64)
+    #: A container build: the accelerator platforms its image is built for, in an offer's words —
+    #: `cuda` (NVIDIA's cards), `rocm` (AMD's) — so a **rented** machine for it is searched for on
+    #: one of them (D-AMD-SEARCH). Unset: `cuda`, as every container build was taken to be (D303).
+    #: Machines of the operator's own run the build where the operator puts it, and never read it.
+    accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
     #: A container build: its weights, from the model hub, where the image does not carry them
     #: (D208). The host's agent fetches them, resuming a cut transfer, and the server finds them
     #: where `GPM_WEIGHTS` says, read-only. A `pytorch` build: its repositories, one or a list,
@@ -550,6 +595,10 @@ class Variant(BaseModel):
 
     @model_validator(mode="after")
     def _a_trained_models_fields_are_its_own(self) -> "Variant":
+        if self.accelerators is not None and self.engine != CONTAINER_ENGINE:
+            raise ValueError(f"{self.tag!r}: `accelerators` says what a container build's own image is built for "
+                             f"(D-AMD-SEARCH); a build for {self.engine or 'any engine'} runs on what its engine's "
+                             "image is built for")
         trained = self.engine in TRAINED_ENGINES
         if not trained:
             if self.serves is not None and "predict" in self.serves:
@@ -574,6 +623,13 @@ class Variant(BaseModel):
                              "where its pipeline holds a model that answers in words (D243)")
         if self.inputs is not None or self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `inputs`, `price` and `enforces_schema` are not a {self.engine} build's")
+        if self.accelerators is not None:
+            if len(set(self.accelerators)) != len(self.accelerators):
+                raise ValueError(f"{self.tag!r}: `accelerators` names a platform twice")
+            elsewhere = [c for c in self.requires if c in PLATFORM_CAPABILITIES and c not in self.accelerators]
+            if elsewhere:
+                raise ValueError(f"{self.tag!r}: it requires {elsewhere}, and its `accelerators` says its image is "
+                                 f"built for {self.accelerators}: no machine could hold it (D-AMD-SEARCH)")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
         given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
@@ -2335,6 +2391,14 @@ class RentedConfig(BaseModel):
     #: too large for one card fits two, and the search asks for half the card and at least two
     #: of them. 1, 2, 4 or 8; only for an engine that can split a model this way.
     split_across_cards: dict[str, int] = Field(default_factory=dict)
+    #: The accelerator platforms the shared lease's machines of a profile may be, by profile
+    #: (D-AMD-SEARCH): `cuda` (NVIDIA's cards), `rocm` (AMD's). It narrows what the profile's
+    #: builds run on, as `offer_policy.accelerators` does for every machine — both apply, and
+    #: neither widens the other — so a pool may rent one profile's Ollama machines on AMD's cards
+    #: (`{chat: [rocm]}`) while another profile's vLLM machines are NVIDIA's. A profile not named
+    #: here is searched for as the pool's lists say. A workload naming a profile takes its builds,
+    #: not this.
+    profile_accelerators: dict[str, list[Literal["cuda", "rocm"]]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _profiles_are_whole(self) -> "RentedConfig":
@@ -2369,6 +2433,17 @@ class RentedConfig(BaseModel):
                 raise ValueError(
                     f"split_across_cards.{name} is {cards}; a model can be split across 1, 2, 4 or 8 cards"
                 )
+        for name, platforms in self.profile_accelerators.items():
+            if name not in self.model_profiles:
+                known = ", ".join(sorted(self.model_profiles)) or "none are defined"
+                raise ValueError(
+                    f"profile_accelerators names {name!r}, which is not among the model_profiles ({known})"
+                )
+            if not platforms:
+                raise ValueError(f"rented.profile_accelerators.{name} names no platform: name one at least "
+                                 "(cuda, rocm), or remove it")
+            if len(set(platforms)) != len(platforms):
+                raise ValueError(f"rented.profile_accelerators.{name} names a platform twice")
         if self.rent_profiles and self.models is not None:
             raise ValueError(
                 "rented.models and rented.rent_profiles both say what rented hosts hold; keep "
@@ -2842,7 +2917,10 @@ class PoolConfig(BaseModel):
                 if model not in builds:
                     continue
                 engine = self.profile_engine(name)
-                group = variants_for_host([model], self.catalog, self.rented_capabilities(engine), engine)[model]
+                # As on the profile's machine, of the first platform it is searched for on (D-AMD-SEARCH).
+                platform = next(iter(self.profile_platforms(name)), None)
+                group = variants_for_host([model], self.catalog, self.rented_capabilities(engine, platform),
+                                          engine)[model]
                 machines.append((engine, tuple(v for v in group if v.tag == builds[model])))
             return machines
         if model not in self._rented_models():
@@ -3137,9 +3215,12 @@ class PoolConfig(BaseModel):
         # and one the profile's engine can serve (D211) — only catalogued builds are ever resolved.
         for profile, models in self.rented.model_profiles.items():
             engine = self.profile_engine(profile)
-            # As on the machine a search for this profile's engine is for (D303): the platform its
-            # engine's rented machines run on, never one typed in `rented.capabilities`.
-            caps = set(self.rented_capabilities(engine))
+            # As on the machines a search for this profile is for (D303, D-AMD-SEARCH): each platform
+            # its machines may be searched for on — its own list's, and one searched where the one
+            # before found nothing — never one typed in `rented.capabilities`.
+            platforms = self.profile_platforms(profile) or (None,)
+            every = [set(self.rented_capabilities(engine, platform)) for platform in platforms]
+            caps = every[0]
             for name, build in _profile_mapping(models).items():
                 entry = self.catalog.get(name)
                 variants = entry.variants if entry else [Variant(tag=name)]
@@ -3149,7 +3230,8 @@ class PoolConfig(BaseModel):
                         f"model profile {profile!r} holds {name!r} as {build!r}, which the catalog "
                         f"does not list for it. Add it as a variant of {name!r}, or choose one listed."
                     )
-                if not (set(match.requires) <= caps and (match.engine is None or match.engine == engine)
+                if not (any(set(match.requires) <= one for one in every)
+                        and (match.engine is None or match.engine == engine)
                         and match.kinds() & self.engine_kinds(engine)):
                     raise ValueError(
                         f"model profile {profile!r} holds {name!r} as {build!r}, which rented hosts "
@@ -3332,11 +3414,66 @@ class PoolConfig(BaseModel):
         (`accelerators`; `cuda` for one that says none), held to the platforms
         `rented.capabilities` names where it names any, and to those the search in force allows
         (`offer_policy.accelerators`, or its search profile's, D309). Empty: no machine
-        could be rented for it, refused when the file loads. `rented.engine`'s where none is said."""
+        could be rented for it, refused when the file loads. `rented.engine`'s where none is said —
+        and where that is `container`, rented without profiles, what its one build's image is built
+        for (D-AMD-SEARCH)."""
         if self.rented is None:
             return ()
-        return rented_accelerators_of(self._rented_engine_class(engine), self.rented.capabilities,
-                                      self.rented.policy_in_force.accelerators)
+        return platforms_left(self._runs_on(engine), self.rented.capabilities,
+                              self.rented.policy_in_force.accelerators)
+
+    def _runs_on(self, engine: Optional[str] = None) -> tuple[str, ...]:
+        """What a machine rented for this engine's builds as no profile runs on (D303,
+        D-AMD-SEARCH): the engine's platforms — or, where it is `rented.engine` and that is
+        `container`, the one container build's own, where it says them."""
+        engine = engine or self.rented_engine()
+        container = self.rented_container_build() if self.rented is not None and engine == self.rented_engine() else None
+        return builds_accelerators(self._rented_engine_class(engine), container)
+
+    def profile_runs_on(self, name: str) -> tuple[str, ...]:
+        """What a machine of this profile runs on (D-AMD-SEARCH): its container build's own
+        platforms, where it says them, else its engine's (D303)."""
+        return builds_accelerators(self._rented_engine_class(self.profile_engine(name)),
+                                   self.rented_container_build(name))
+
+    def profile_platforms(self, name: str, policy: Optional["OfferPolicy"] = None) -> tuple[str, ...]:
+        """Every platform the shared lease's machines of this profile are searched for on, in the
+        order searched (D-AMD-SEARCH): what its builds run on, held to `rented.capabilities`, the
+        search's `accelerators` (`policy`, else the search in force) and the profile's own
+        (`rented.profile_accelerators`); the first alone where none of them names a platform. A
+        platform one of its builds' `requires` rules out is left out: the profile names its builds."""
+        if self.rented is None:
+            return ()
+        policy = policy or self.rented.policy_in_force
+        left = rented_platforms(self.profile_runs_on(name), self.rented.capabilities, policy.accelerators,
+                                self.rented.profile_accelerators.get(name))
+        required = {c for model, build in _profile_mapping(self.rented.model_profiles.get(name) or {}).items()
+                    if (variant := self._profile_variant(model, build)) is not None
+                    for c in variant.requires if c in PLATFORM_CAPABILITIES}
+        return tuple(p for p in left if required <= {p})
+
+    def _rental_subjects(self) -> list[tuple[Optional[str], str]]:
+        """Every kind of machine the pool may rent, as (its profile, its engine) (D303,
+        D-AMD-SEARCH): `rented.engine`'s, bought as no profile — the shared pool's without profiles,
+        or a workload's on none — and each profile's, rented or not: a workload may rent as one."""
+        if self.rented is None:
+            return []
+        return [(None, self.rented_engine()),
+                *((name, self.profile_engine(name)) for name in self.rented.model_profiles)]
+
+    def _subject_container(self, profile: Optional[str], engine: str) -> Optional["Variant"]:
+        """The container build a machine of this subject starts from, or None."""
+        if profile is not None:
+            return self.rented_container_build(profile)
+        return self.rented_container_build() if engine == self.rented_engine() else None
+
+    @staticmethod
+    def _runs_on_words(engine: str, container: Optional["Variant"]) -> str:
+        """What a machine's builds run on, as the start of a sentence's object: the engine's
+        platforms, or a container build's own where it says them (D-AMD-SEARCH)."""
+        if container is not None and container.accelerators:
+            return f"the container build {container.tag} is built only for"
+        return f"the {engine} engine runs only on"
 
     def _rented_engine_class(self, engine: Optional[str] = None) -> Any:
         """The engine a machine is rented for, or None for one not installed — refused by its own check."""
@@ -3357,20 +3494,12 @@ class PoolConfig(BaseModel):
         platform = accelerator or next(iter(self.rented_accelerators(engine)), None)
         return rented_capabilities_of(self.rented.capabilities, platform)
 
-    def _engines_a_machine_may_be_rented_for(self) -> list[str]:
-        """Every engine a machine may be rented for: those rented for the shared pool, and — where
-        profiles are rented — `rented.engine`'s and every profile's, rented or not: a workload on
-        a profile, or on none, rents under the same search and the same `rented.capabilities`."""
-        if self.rented is None:
-            return []
-        return list(dict.fromkeys([*self.rented_engines(), self.rented_engine(),
-                                   *(self.profile_engine(name) for name in self.rented.model_profiles)]))
-
     def _rented_machines_have_a_platform(self) -> None:
         """A rented machine's platform is its offer's (D303): `rented.capabilities` cannot name one
         no offer says, nor hold the search to one none of an engine's machines run on — either
         would rent nothing, or resolve builds on a machine as what it is not. Judged for every
-        engine a machine may be rented for, a workload's included, as the searches are."""
+        kind of machine the pool may rent, a workload's included, as the searches are — each by
+        what its builds run on: its engine's platforms, or a container build's own (D-AMD-SEARCH)."""
         if self.rented is None:
             return
         named = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
@@ -3384,18 +3513,26 @@ class PoolConfig(BaseModel):
             return  # judged once renting is set up (D172): an account added first rents nothing
         from .engines import EngineNotFound, get_engine
 
-        for engine in self._engines_a_machine_may_be_rented_for():
+        for profile, engine in self._rental_subjects():
             try:
                 found = get_engine(engine)
             except EngineNotFound:
                 continue
-            # `rented.capabilities` alone: a search's own list that leaves an engine none is said
-            # in its own words, by the check of the searches (D301).
-            if rented_accelerators_of(found, self.rented.capabilities):
+            container = self._subject_container(profile, engine)
+            runs_on = builds_accelerators(found, container)
+            # `rented.capabilities` alone: a search's own list, or a profile's, that leaves a machine
+            # none is said in its own words, by the check of the searches (D301).
+            if platforms_left(runs_on, self.rented.capabilities):
                 continue
-            runs_on = engine_accelerators(found)
             if not runs_on:
                 raise ValueError(_no_offer_platform(engine))
+            if container is not None and container.accelerators:
+                raise ValueError(
+                    f"rented.capabilities holds rented machines to {sorted(set(named))}, and the container build "
+                    f"{container.tag} is built for {', '.join(runs_on)}: no machine could be rented for it "
+                    "(D-AMD-SEARCH). Remove the platform from rented.capabilities — a machine's platform is its "
+                    "offer's — or change what the build says it is built for"
+                )
             raise ValueError(
                 f"rented.capabilities holds rented machines to {sorted(set(named))}, and machines rented for {engine} "
                 f"run on {', '.join(runs_on)}: no machine could be rented for it (D303). Remove the platform from "
@@ -3429,33 +3566,66 @@ class PoolConfig(BaseModel):
         the list must leave one of those `rented.capabilities` holds the engine's machines to. What
         it leaves, the first in the engine's order is the platform searched for and the builds are
         chosen for (D309): a list may pick another of an engine's platforms, as
-        `rented.capabilities` may, and builds and search move together."""
+        `rented.capabilities` may, and builds and search move together.
+
+        Judged per kind of machine (D-AMD-SEARCH): `rented.engine`'s, and each profile's by what its
+        builds run on — its engine's platforms, or its container build's own — and by the profile's
+        own list (`rented.profile_accelerators`), which narrows beside the pool's. A refusal names
+        the profile it leaves no platform, so a pool of profiles on different makers' cards is told
+        which one a pool-wide list cannot serve."""
         if self.rented is None:
             return
         from .engines import EngineNotFound, get_engine
 
         policies = self._searches()
-        for engine in self._engines_a_machine_may_be_rented_for():
+        for profile, engine in self._rental_subjects():
             try:
                 found = get_engine(engine)
             except EngineNotFound:
                 continue
-            runs_on = engine_accelerators(found)
+            container = self._subject_container(profile, engine)
+            runs_on = builds_accelerators(found, container)
+            own = self.rented.profile_accelerators.get(profile) if profile is not None else None
             if not runs_on:
                 # Its engine names no platform an offer says, so no list leaves it one: said in
                 # those words — as it is, list or no list, once renting is set up.
-                if any(policy.accelerators is not None for policy in policies.values()):
+                if own is not None or any(policy.accelerators is not None for policy in policies.values()):
                     raise ValueError(_no_offer_platform(engine))
                 continue
-            held = rented_accelerators_of(found, self.rented.capabilities)
+            runs = self._runs_on_words(engine, container)
+            held = platforms_left(runs_on, self.rented.capabilities)
+            mine = f"rented.profile_accelerators.{profile}"
+            if own is not None:
+                if not set(own) & set(runs_on):
+                    raise ValueError(
+                        f"{mine} is {list(own)}, and {runs} {list(runs_on)}: no machine bought for the profile could "
+                        f"pass — name {' or '.join(runs_on)} there, or remove it"
+                    )
+                if held and not set(own) & set(held):
+                    raise ValueError(
+                        f"{mine} is {list(own)}, and rented.capabilities holds machines for the {engine} engine to "
+                        f"{list(held)}: no machine bought for the profile could pass — name {' or '.join(held)} "
+                        "there, remove it, or remove the platform from rented.capabilities"
+                    )
             for where, policy in policies.items():
                 if policy.accelerators is None:
                     continue
                 if not set(policy.accelerators) & set(runs_on):
+                    if profile is None:
+                        raise ValueError(
+                            f"rented.{where}.accelerators is {list(policy.accelerators)}, and {runs} "
+                            f"{list(runs_on)}: no machine bought for its builds could pass — add "
+                            f"{' or '.join(runs_on)} to the list, or remove it"
+                        )
+                    # Named by its profile: a pool-wide list serves every profile, so the way out
+                    # may be a list of the profiles' own instead (D-AMD-SEARCH).
+                    whose = (f"rented.model_profiles.{profile} holds it" if container is not None
+                             and container.accelerators else f"rented.model_profiles.{profile}'s builds are for it")
                     raise ValueError(
-                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and the {engine} engine runs "
-                        f"only on {list(runs_on)}: no machine bought for its builds could pass — add "
-                        f"{' or '.join(runs_on)} to the list, or remove it"
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and {runs} {list(runs_on)} "
+                        f"({whose}): no machine bought for the profile could pass — add {' or '.join(runs_on)} to "
+                        "the list, or remove it and give the profiles that are to rent elsewhere a list of their own "
+                        "(rented.profile_accelerators)"
                     )
                 if held and not set(policy.accelerators) & set(held):
                     # The list allows a platform of the engine's, but not one `rented.capabilities`
@@ -3465,6 +3635,14 @@ class PoolConfig(BaseModel):
                         f"machines for the {engine} engine to {list(held)}: no machine bought for its builds could "
                         f"pass — add {' or '.join(held)} to the list, remove it, or remove the platform from "
                         "rented.capabilities"
+                    )
+                if own is not None and not rented_platforms(runs_on, self.rented.capabilities,
+                                                            policy.accelerators, own):
+                    # Each list allows one of the profile's platforms, but not the same one.
+                    raise ValueError(
+                        f"rented.{where}.accelerators is {list(policy.accelerators)}, and {mine} is {list(own)}: "
+                        "together they leave the profile's machines no platform its builds run on — make them "
+                        "share one, or remove one of them"
                     )
 
     def _searches(self) -> dict[str, "OfferPolicy"]:
@@ -3481,27 +3659,41 @@ class PoolConfig(BaseModel):
         cards it was not taken to be built for, so the file is refused: the pool starts its own image
         for that platform only where it chooses the image itself (the release it follows, `latest`,
         or the version it ships). An engine that names no image apart for a platform runs the same
-        images there, pinned ones included, as D303 took every engine's to."""
+        images there, pinned ones included, as D303 took every engine's to.
+
+        Judged by the platform each kind of machine is searched for on first — a profile's own list
+        included (D-AMD-SEARCH). A platform searched only where the one before found nothing that
+        passes is not refused here: with an image pinned, it is not searched (the market view and
+        the plan say why), and the file that loaded before still loads."""
         if self.rented is None:
             return
         from .engines import EngineNotFound, get_engine
 
-        for engine in self._engines_a_machine_may_be_rented_for():
+        for profile, engine in self._rental_subjects():
             if engine == CONTAINER_ENGINE:
-                continue  # its machines start from the builds' own images, which say no platform
+                continue  # its machines start from the builds' own images, which say their platform
             try:
                 found = get_engine(engine)
             except EngineNotFound:
                 continue
             first = engine_accelerators(found)[:1]
+            own = self.rented.profile_accelerators.get(profile) if profile is not None else None
             for where, policy in self._searches().items():
-                searched = rented_accelerators_of(found, self.rented.capabilities, policy.accelerators)[:1]
+                # A profile's machines by its own list, and by what its builds require.
+                searched = (self.profile_platforms(profile, policy) if profile is not None
+                            else rented_platforms(engine_accelerators(found), self.rented.capabilities,
+                                                  policy.accelerators))[:1]
                 if not searched or searched == first or platform_image_suffix(found, searched[0]) == "":
                     continue
                 held = [c for c in self.rented.capabilities if c in OFFER_ACCELERATORS]
                 by = ([f"rented.{where}.accelerators"] if policy.accelerators and first[0] not in policy.accelerators
-                      else []) + (["rented.capabilities"] if held and first[0] not in held else [])
-                said = f"machines for the {engine} engine are searched for on {searched[0]} ({', '.join(by)})"
+                      else []) + (["rented.capabilities"] if held and first[0] not in held else []) + (
+                    [f"rented.profile_accelerators.{profile}"] if own and first[0] not in own else [])
+                if not by and profile is not None:
+                    by = [f"rented.model_profiles.{profile}'s builds require it"]  # no list moved it there
+                machines = (f"machines for the {engine} engine" if profile is None
+                            else f"machines of rented.model_profiles.{profile} (the {engine} engine)")
+                said = f"{machines} are searched for on {searched[0]} ({', '.join(by)})"
                 setup = self.rented_setup(engine)
                 if not setup.tracks_latest:
                     pinned = ", ".join(i.image for i in setup.images) or setup.image
@@ -3521,12 +3713,18 @@ class PoolConfig(BaseModel):
         profile's, since any may be put in force: the pool follows each such platform's image as a
         line of its own (D177, D316), a release taken for it only where its image for it is listed.
         Empty for a pool that never searches for another platform, which follows the engine's
-        releases for its first alone."""
+        releases for its first alone. Every platform a machine of the engine may be searched for on
+        counts (D-AMD-SEARCH): a profile's own list's, and one searched only where the one before
+        found nothing that passes — its machines start from that platform's image too."""
+        engine = engine or self.rented_engine()
         found = self._rented_engine_class(engine)
         if self.rented is None or found is None:
             return ()
-        platforms = {a for policy in self._searches().values()
-                     for a in rented_accelerators_of(found, self.rented.capabilities, policy.accelerators)[:1]}
+        owns = [self.rented.profile_accelerators.get(profile) if profile is not None else None
+                for profile, runs in self._rental_subjects() if runs == engine]
+        platforms = {a for own in owns for policy in self._searches().values()
+                     for a in rented_platforms(engine_accelerators(found), self.rented.capabilities,
+                                               policy.accelerators, own)}
         return tuple(sorted({s for p in platforms if (s := platform_image_suffix(found, p))}))
 
     def _profile_variant(self, model: str, build: str) -> Optional[Variant]:

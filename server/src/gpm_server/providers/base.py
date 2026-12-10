@@ -180,6 +180,12 @@ class ProviderCapabilities:
     #: only with its own key — `rented.ssh_key`, whose public half the start-up script installs
     #: (D210). With it, the connection is refused, and never searched, while the pool has none.
     needs_pool_ssh_key: bool = False
+    #: The accelerator platforms whose machines it rents, in an offer's words — `cuda` (NVIDIA's
+    #: cards), `rocm` (AMD's) (D-AMD-SEARCH). A search for a machine of a platform it names none of
+    #: is not sent to it — it could only answer nothing, and its search may be counted against a
+    #: quota (D121) — and the market view says why. None: not said, and it is asked for any platform,
+    #: as every provider was before.
+    accelerators: Optional[tuple[str, ...]] = None
 
 
 @dataclasses.dataclass(frozen=True)

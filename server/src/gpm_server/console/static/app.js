@@ -4718,7 +4718,11 @@ const marketPanel = (market) => {
   // Rejections with a column per provider, where more than one was asked.
   const askedNames = Object.entries(market.by_connection || {}).filter(([, l]) => l.asked && !l.error).map(([n]) => n);
   const perProvider = askedNames.length > 1;
-  return el("div", {}, unaskedNote, notAskedNote, avoidedNote, marketLines(market), el("div", { class: "grid" },
+  // Which accelerator platforms the next machine was searched for on, and why, where it could be
+  // of more than one (D-AMD-SEARCH): the offers below are those of the last searched.
+  const platformsNote = market.platforms_said ? el("p", { class: "muted" },
+    `Platforms: ${market.platforms_said} — the offers below are for ${market.platform} machines.`) : null;
+  return el("div", {}, unaskedNote, notAskedNote, avoidedNote, platformsNote, marketLines(market), el("div", { class: "grid" },
     el("div", { class: "panel" },
       el("div", { class: "stat" }, `${market.passed} pass · ${market.rejected} rejected`),
       el("div", { class: "muted" }, `${market.seen} offers seen through your policy`),
