@@ -10,8 +10,13 @@ the runtime reads it from, by the rules of its own source (ROCm's `libhsakmt`, `
 - The kernel's compute driver lists its nodes — each processor, each card, and each partition of a
   partitioned card — under `/sys/class/kfd/kfd/topology/nodes/<n>`, taken in the order of `n`.
 - A node whose `gpu_id` is 0 is a processor's. A card's node is left out before anything is
-  numbered where its render node, `/dev/dri/renderD<drm_render_minor>`, is not there: a container
-  holds only the render nodes of the cards it was given.
+  numbered where its render node, `/dev/dri/renderD<drm_render_minor>`, is not there — a container
+  holds only the render nodes of the cards it was given — or where opening it is refused with
+  `EPERM`, as a container's device rules refuse a card it was not given; any other failure to open
+  it fails the runtime's whole list, and here makes the numbering unknown.
+- A processor's node with compute units of its own — a processor's graphics the firmware lists
+  with no driver bound — is one the runtime's rules are not read here as certain about: its
+  presence makes the numbering unknown, rather than a guess that may move every number by one.
 - Of the nodes left, each whose `simd_count` is not 0 is the runtime's next device: 0, 1, 2, …
 - A device's UUID is `GPU-` and its node's `unique_id` in 16 hex digits — none where that is 0.
 
@@ -26,9 +31,10 @@ card's number.
 
 from __future__ import annotations
 
+import errno
 import os
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from .facts import Probes
 
@@ -100,7 +106,15 @@ def _place(address: str) -> Optional[tuple[int, int]]:
         return None
 
 
-def numbered(probes: Probes, addresses: Sequence[str]) -> tuple[list[RocmCard], Optional[str]]:
+def _open_render_node(path: str) -> None:
+    """Open a card's render node, read-only, and close it at once: what the runtime does to take a
+    card, short of using it. Raises `OSError` where it cannot be opened."""
+    os.close(os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)))
+
+
+def numbered(
+    probes: Probes, addresses: Sequence[str], *, open_node: Callable[[str], None] = _open_render_node,
+) -> tuple[list[RocmCard], Optional[str]]:
     """The cards at `addresses` — AMD's cards the facts list (D302) — that ROCm's runtime computes
     on, as it numbers them and in its order; or nothing, and why the numbering cannot be told."""
     root = os.path.join(probes.sysfs, *NODES)
@@ -115,16 +129,29 @@ def numbered(probes: Probes, addresses: Sequence[str]) -> tuple[list[RocmCard], 
         gpu_id = _number(_text(os.path.join(node, "gpu_id")))
         if gpu_id is None:
             return [], f"compute node {name}'s gpu_id could not be read"
-        if gpu_id == 0:
-            continue  # a processor
         properties = _properties(_text(os.path.join(node, "properties")))
         if properties is None:
             return [], f"compute node {name}'s properties could not be read"
-        minor, simds = properties.get("drm_render_minor"), properties.get("simd_count")
-        if not minor or simds is None:
-            return [], f"compute node {name} names no render node or no count of its compute units"
-        if not os.path.exists(os.path.join(probes.dev, "dri", f"renderD{minor}")):
+        simds = properties.get("simd_count")
+        if simds is None:
+            return [], f"compute node {name} gives no count of its compute units"
+        if gpu_id == 0:
+            if simds:
+                return [], (f"compute node {name} is a processor's with compute units of its own, which the "
+                            "runtime may number")
+            continue  # a processor
+        minor = properties.get("drm_render_minor")
+        if not minor:
+            return [], f"compute node {name} names no render node"
+        render = os.path.join(probes.dev, "dri", f"renderD{minor}")
+        if not os.path.exists(render):
             continue  # a card this agent was not given: the runtime leaves it out before numbering
+        try:
+            open_node(render)
+        except OSError as exc:
+            if exc.errno == errno.EPERM:
+                continue  # refused, as a container's device rules refuse a card: the runtime leaves it out
+            return [], f"compute node {name}'s render node {render} could not be opened ({exc.strerror or exc})"
         if simds == 0:
             continue
         address = wanted.get((properties.get("domain"), properties.get("location_id")))

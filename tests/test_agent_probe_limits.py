@@ -11,6 +11,8 @@ test holds for the rest. No card, no GPU.
 from __future__ import annotations
 
 import asyncio
+import io
+import os
 import subprocess
 import sys
 import threading
@@ -28,13 +30,15 @@ from test_agent import AGENT_KEY
 
 
 def ran(source: str, **limits):
-    """What `_run` makes of this interpreter running `source` — and the process it started."""
+    """What `_run` makes of this interpreter running `source` — and the process it started. Each
+    with runs of its own (`ToolRuns`): one stopped here holds back no other test's."""
     made: list[subprocess.Popen] = []
 
     def popen(*args, **kwargs):
         made.append(subprocess.Popen(*args, **kwargs))
         return made[-1]
 
+    limits.setdefault("tools", agent_facts.ToolRuns())
     began = time.monotonic()
     said = agent_facts._run([sys.executable, "-c", source], popen=popen, **limits)
     return said, made[0], time.monotonic() - began
@@ -75,6 +79,111 @@ def test_a_program_that_fails_said_nothing_whatever_it_printed():
 def test_what_a_program_prints_on_its_error_stream_is_never_read_nor_holds_it_up():
     said, _, _ = ran("import sys; sys.stderr.write('e' * (3 * 1024 * 1024)); print('ok')")
     assert said == "ok\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a process group is POSIX's")
+def test_what_a_program_started_is_killed_with_it_and_holds_up_nothing(tmp_path):
+    """A program that started another, which holds its output open: both are killed — the whole
+    group — and the answer comes at the time limit, not when the other lets the pipe go."""
+    pid_file = tmp_path / "pid"
+    source = ("import subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+              f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+              "time.sleep(120)")
+    said, process, took = ran(source, timeout_s=1.0)
+    assert said is None and took < 10 and process.poll() is not None
+    other = int(pid_file.read_text())
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.kill(other, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, "what the program started was killed with it"
+        time.sleep(0.05)
+
+
+class Unkillable:
+    """A program stuck in the kernel — `nvidia-smi` once its card has fallen off the bus: it prints
+    nothing, its output stays open, and no signal ends it. Stubbed: no real process is involved."""
+
+    made: list["Unkillable"] = []
+
+    def __init__(self, argv, **options):
+        self.made.append(self)
+        read, self._held_open = os.pipe()
+        self.stdout = os.fdopen(read, "rb", buffering=0)
+        self.pid, self.returncode, self.alive, self.killed = -1, None, True, 0
+
+    def kill(self):
+        self.killed += 1
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def wait(self, timeout=None):
+        if self.alive:
+            raise subprocess.TimeoutExpired("nvidia-smi", timeout)
+        return 0
+
+    def die(self):
+        self.alive = False
+        os.close(self._held_open)
+
+
+class Answers:
+    """`nvidia-smi` once it works again."""
+
+    made: list["Answers"] = []
+
+    def __init__(self, argv, **options):
+        self.made.append(self)
+        self.stdout, self.returncode, self.pid = io.BytesIO(b"NVIDIA L4, 23034\n"), 0, -1
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_a_tool_that_cannot_be_killed_is_never_started_twice_and_is_held_back_after(monkeypatch):
+    Unkillable.made, Answers.made = [], []
+    clock = Clock()
+    tools = agent_facts.ToolRuns(clock=clock)
+    threads = {thread.ident for thread in threading.enumerate()}
+
+    def run(popen):
+        # "Windows": the stub is killed as a process, never as a group of real processes.
+        return agent_facts._run(agent_facts.NVIDIA_CARDS, system=lambda: "Windows", which=lambda name: name,
+                                popen=popen, timeout_s=0.3, tools=tools)
+
+    assert run(Unkillable) is None
+    (stuck,) = Unkillable.made
+    assert stuck.killed == 1 and stuck.stdout.closed, "its output closed here, whatever it does"
+    assert {thread.ident for thread in threading.enumerate()} <= threads, "no thread left reading it"
+    with tools.noting() as withheld:
+        assert run(Unkillable) is None
+    assert len(Unkillable.made) == 1, "never a second copy while the first lives"
+    assert withheld == ["nvidia-smi, stopped before, is still running"]
+    stuck.die()
+    with tools.noting() as withheld:
+        assert run(Answers) is None and Answers.made == []
+    assert withheld and "not run again for 60s" in withheld[0], "held back a while after it had to be stopped"
+    clock.now += 61
+    assert run(Answers) == "NVIDIA L4, 23034\n"
+    assert run(Answers) == "NVIDIA L4, 23034\n", "and run at once again after a run that ended by itself"
+
+
+def test_a_tool_stopped_again_and_again_is_held_back_twice_as_long_each_time_up_to_an_hour():
+    clock = Clock()
+    tools = agent_facts.ToolRuns(clock=clock)
+    waits = []
+    for _ in range(9):
+        process = Unkillable([])
+        process.die()
+        tools.started(process)
+        tools.ended("nvidia-smi", process, stopped=True)
+        waits.append(tools._held["nvidia-smi"][1])
+        clock.now += 4000
+    assert waits == [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]
 
 
 def test_a_program_that_is_not_there_is_not_run():
@@ -260,3 +369,65 @@ async def test_the_agent_begins_its_first_look_as_it_starts_and_waits_for_one_un
     asyncio.get_running_loop().call_later(0.2, box.free.set)
     await reader.aclose()
     assert looking.done() and reader.last is not None
+
+
+async def test_the_age_is_how_long_ago_the_look_ended_by_a_real_clock(agent, box):
+    agent.state.cards.clock = time.monotonic
+    box.free.clear()
+    asyncio.get_running_loop().call_later(0.8, box.free.set)
+    first = await facts_of(agent)
+    assert first["cards_read_age_s"] <= 0.2, "a look that ended as the call answered: its own length is no age"
+    await asyncio.sleep(0.6)
+    box.free.clear()
+    held = await facts_of(agent)
+    assert held["cards_read_age_s"] >= 0.7, "the last look, ended before the sleep and this call's wait"
+    box.free.set()
+    await agent.state.cards.aclose()
+
+
+async def test_a_look_that_could_not_run_a_tool_answers_with_the_last_whole_look(box, caplog):
+    tools = agent_facts.ToolRuns()
+    reader = agent_app.CardReader(box.probes, wait_s=0.1, tools=tools)
+    first = await reader.latest()
+    assert first.accelerators[0]["name"] == "NVIDIA L4"
+    plain = box.run
+
+    def withheld(command):
+        if list(command) == agent_facts.NVIDIA_CARDS:
+            tools.note_withheld("nvidia-smi", "nvidia-smi, stopped before, is still running")
+            return None
+        return plain(command)
+
+    box.probes.run = withheld
+    for _ in range(3):
+        assert await reader.latest() is first, "not a look that read no card"
+    said = [record for record in caplog.records if "still running" in record.getMessage()]
+    assert len(said) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a process group is POSIX's")
+async def test_the_agent_stopping_kills_the_tool_a_look_runs_and_starts_no_other(box):
+    tools = agent_facts.ToolRuns()
+    hung = [sys.executable, "-c", "import time; time.sleep(120)"]
+    started = []
+
+    def run(command):
+        if list(command) == agent_facts.NVIDIA_CARDS:
+            started.append(command)
+            return agent_facts._run(hung, timeout_s=60, tools=tools)
+        return None
+
+    box.probes.run = run
+    reader = agent_app.CardReader(box.probes, tools=tools)
+    looking = reader.begin()
+    deadline = time.monotonic() + 10
+    while not tools._running:
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.05)
+    (process,) = tools._running
+    began = time.monotonic()
+    await reader.aclose()
+    assert looking.done() and time.monotonic() - began < 5
+    assert process.poll() is not None, "killed, not waited for"
+    assert agent_facts._run([sys.executable, "-c", "print('again')"], tools=tools) == "again\n", \
+        "and the probes run again once the look has ended"

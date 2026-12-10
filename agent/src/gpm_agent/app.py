@@ -326,31 +326,35 @@ def _here_and_unread(
 #: whole one: well inside the four seconds the pool waits for the whole answer, so a card tool that
 #: is slow or hangs — each is given five — never costs the pool its answer.
 CARDS_WAIT_S = 2.0
-#: How long the agent, stopping, waits for a look at the cards under way — longer than one tool's five seconds.
-CARDS_CLOSE_WAIT_S = 10.0
+#: How long the agent, stopping, waits for a look at the cards under way once the tools it runs
+#: are killed: a look whose tool is killed ends at once, and one whose tool does not die gives it
+#: up two seconds after (`facts._stop`). Asyncio's own shutdown waits for the look's thread anyway.
+CARDS_CLOSE_WAIT_S = 5.0
 
 
 @dataclasses.dataclass(frozen=True)
 class CardReading:
     """One whole look at the machine's cards: the accelerators found (`facts.accelerators` —
     `nvidia-smi`, AMD's kernel files and tools, Apple silicon's), whether each make's driver is here
-    while that look read none of its cards, judged with it (`_here_and_unread`), and when it began,
-    by the reader's clock."""
+    while that look read none of its cards, judged with it (`_here_and_unread`), and when it ended,
+    by the reader's clock — and why any tool it would have asked was not run (`facts.ToolRuns`)."""
 
     accelerators: Optional[list[dict[str, Any]]]
     here_and_unread: dict[str, bool]
     at: float
+    withheld: tuple[str, ...] = ()
 
 
 def read_cards(
     probes: Probes, which: Optional[Callable[[str], Optional[str]]] = None,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.monotonic, tools: Optional[facts_module.ToolRuns] = None,
 ) -> CardReading:
     """One look at the machine's cards — the only part of the facts that runs the card tools.
     `which` finds a program on the PATH: `shutil.which`, as it is when the look is made."""
-    at = clock()
-    found = facts_module.accelerators(probes)
-    return CardReading(found, _here_and_unread(probes, {"accelerators": found}, which or shutil.which), at)
+    with (tools or facts_module.TOOLS).noting() as withheld:
+        found = facts_module.accelerators(probes)
+        unread = _here_and_unread(probes, {"accelerators": found}, which or shutil.which)
+    return CardReading(found, unread, clock(), tuple(withheld))
 
 
 class CardReader:
@@ -359,25 +363,39 @@ class CardReader:
     A look is begun as the agent starts, and by every facts call that finds none under way — so
     the cards are read as often as they were, once a call, and never by two looks at once. The call
     waits for the look at most `CARDS_WAIT_S`, and past that answers with the last whole look,
-    saying how old it is: no tool that is slow or hangs holds the answer, or the agent's other
-    verbs, which shared the one thread the facts were read in. The look goes on, and the next call
-    takes it. Only the first look, with none before it to answer with, is waited for to its end: an
+    saying how long ago it ended: no tool that is slow or hangs holds the answer, or the agent's
+    other verbs, which shared the one thread the facts were read in. The look goes on, and the next
+    call takes it. A look that could not run a tool — one stopped before and still alive, or held
+    back after it had to be stopped (`facts.ToolRuns`) — leaves the last whole look standing, said
+    once in the log. Only the first look, with none before it to answer with, is waited for to its end: an
     answer that could not tell its cards would have the pool resolve the machine's set without them,
     and its agent delete the builds that need them (D289)."""
 
     def __init__(
         self, probes: Probes, *, which: Optional[Callable[[str], Optional[str]]] = None,
         wait_s: float = CARDS_WAIT_S, clock: Callable[[], float] = time.monotonic,
+        tools: Optional[facts_module.ToolRuns] = None,
     ) -> None:
         self.probes, self.which, self.wait_s, self.clock = probes, which, wait_s, clock
+        self.tools = tools or facts_module.TOOLS
         #: The last whole look — set by the thread that made it.
         self.last: Optional[CardReading] = None
         self._looking: Optional[asyncio.Future[CardReading]] = None
         #: Whether a look's failure has been said, so a tool failing at every look is said once.
         self._failure_said = False
+        #: Likewise a tool withheld at every look.
+        self._withheld_said = False
 
     def _look(self) -> CardReading:
-        reading = read_cards(self.probes, self.which, self.clock)
+        reading = read_cards(self.probes, self.which, self.clock, self.tools)
+        if reading.withheld and self.last is not None:
+            # A tool not run — one stopped before and still alive, or held back after it had to be
+            # stopped — is not a look that read no card: the last whole look stands, its age growing.
+            if not self._withheld_said:
+                self._withheld_said = True
+                log.warning("answering with the last whole look at the cards: %s", "; ".join(reading.withheld))
+            return self.last
+        self._withheld_said = False
         self.last = reading
         return reading
 
@@ -412,11 +430,17 @@ class CardReader:
             return self.last
 
     async def aclose(self) -> None:
-        """Wait a while for a look under way to end, as the agent stops: its thread cannot be
-        stopped, and the agent's loop is what it reports to."""
+        """As the agent stops: kill the tools a look under way runs, start no other, and wait a
+        while for the look to end — its thread cannot be stopped, and the agent's loop is what it
+        reports to."""
         looking = self._looking
-        if looking is not None and not looking.done():
+        if looking is None or looking.done():
+            return
+        self.tools.stop_all()
+        try:
             await asyncio.wait({looking}, timeout=CARDS_CLOSE_WAIT_S)
+        finally:
+            self.tools.reopen()
 
 
 def _patient(probes: Probes) -> Probes:
@@ -594,6 +618,9 @@ class EngineUnit:
             if self.hand_over is not None and not await self.hand_over.settle():
                 return
             await installer.ensure_running()
+            look_at_cards = getattr(installer.server, "look_at_cards", None)
+            if look_at_cards is not None:
+                await look_at_cards()  # off the loop: `nvidia-smi`, and AMD's kernel files (D-PROBE-LIMIT)
             wants_restart = getattr(installer.server, "wants_restart", None)
             if wants_restart is not None and wants_restart():
                 with contextlib.suppress(Refused):  # busy, or not installed yet: the next look
@@ -879,7 +906,7 @@ def create_app(
             "cards_unread": any(unread.values()),
             "cards_unread_by_kind": unread,
             # How long ago, in seconds, the look these cards — and the two flags above — come from
-            # began (D-PROBE-LIMIT): a look whose tools were slow is answered with the last whole one.
+            # ended (D-PROBE-LIMIT): a look whose tools were slow is answered with the last whole one.
             "cards_read_age_s": round(max(0.0, cards.clock() - reading.at), 1),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.

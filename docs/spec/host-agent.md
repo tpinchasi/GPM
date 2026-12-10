@@ -1365,8 +1365,10 @@ loopback port — the engine port plus one, plus two, and so on — with the rou
   where its `unique_id` is 0, by its place in the ROCm runtime's own numbering — read from the
   kernel's compute nodes (`/sys/class/kfd/kfd/topology/nodes/<n>`, in the order of `n`) as the
   runtime reads it: processor nodes (`gpu_id` 0) left out; a card whose render node
-  (`/dev/dri/renderD<drm_render_minor>`) the agent was not given left out before anything is
-  numbered; each node left with compute units numbered 0, 1, …, in that order; and each matched to
+  (`/dev/dri/renderD<drm_render_minor>`) the agent was not given — not there, or its opening
+  refused with `EPERM`, as a container's device rules refuse it; the agent opens it read-only and
+  closes it at once — left out before anything is numbered; each node left with compute units
+  numbered 0, 1, …, in that order; and each matched to
   a card of the facts by its `domain` and `location_id` (bus, slot and function packed as
   `bus << 8 | slot << 3 | function`). The servers are started in that order; a listed card with no
   compute node is one ROCm does not compute on, and gets none. A machine with any NVIDIA card is
@@ -1381,7 +1383,8 @@ loopback port — the engine port plus one, plus two, and so on — with the rou
     per card would undo the owner's choice;
   - where the numbering cannot be told for certain: a compute node at no listed card's address (a
     partition of a card after the first, whose address the kernel offsets by its number), a card
-    with two nodes, a node's files unread.
+    with two nodes, a node's files unread, a render node that cannot be opened for any reason but
+    `EPERM`, a processor's node with compute units of its own.
 - None where neither maker's card is listed — an Apple-silicon Mac, the processor alone — and then,
   as on one card or more than 16, the one server as before.
 - **Only where the models fit one card** (D191): the models held — the pool's set, on a machine the
@@ -1450,10 +1453,14 @@ CUDA library's own line where it gave one), and nothing until it has said — a 
 can find no card it runs on.
 
 **What a probe reads** (D-PROBE-LIMIT): every program a probe runs — `nvidia-smi`, AMD's tools,
-`sysctl` — is a literal command with no input, given its time limit (five seconds); at most 1 MiB
-of what it prints is read, as it comes, and a program past that is stopped and its answer is none,
-as for a program that fails or is slow (a list cut short is not the list); its error stream is not
-read. A system file a probe reads is none where it is longer than 1 MiB or not text.
+`sysctl` — is a literal command with no input, started leading a process group of its own and
+given its time limit (five seconds); at most 1 MiB of what it prints is read, as it comes and
+without blocking, and a program past that or past its time is killed with everything it started,
+its output closed, and its answer is none, as for a program that fails (a list cut short is not
+the list); its error stream is not read. A program that had to be stopped is not started again
+while it is still alive — one stuck in the kernel does not die of a kill — nor for a minute after,
+then twice as long after each run stopped in a row, up to an hour; a run that ends by itself lifts
+that. A system file a probe reads is none where it is longer than 1 MiB or not text.
 
 **The cards are looked at off the facts call** (D-PROBE-LIMIT). One look at the cards —
 `accelerators`, and whether each maker's driver is here while that look read none of its cards
@@ -1462,11 +1469,14 @@ facts call that finds no look under way, never two at once. A facts call waits f
 2 s, then answers with the last whole look; the look goes on and a later call takes it. So a card
 tool that is slow or hangs never costs the pool its answer, nor holds up the agent's other verbs.
 An answer's cards and its flags always come from one look, judged together, however old:
-`cards_read_age_s` says how long ago, in seconds to a tenth, that look began — 0 for one made for
-this call. The agent's first look is waited for to its end, so no answer says it could not tell
-the cards for want of time; a first look that fails fails the call, and a later one that fails
-leaves the last whole look standing, said once in the agent's log. The rest of the facts — memory,
-disk, each engine's part — is read at the call, the engines' while the cards are looked at.
+`cards_read_age_s` says how long ago, in seconds to a tenth, that look ended — about 0 for one that
+ended while this call waited for it. The agent's first look is waited for to its end, so no answer
+says it could not tell the cards for want of time; a first look that fails fails the call, and a
+later one that fails, or could not run a tool (above), leaves the last whole look standing, said
+once in the agent's log. The rest of the facts — memory, disk, each engine's part — is read at the
+call, the engines' while the cards are looked at. Ollama's runner looks at the cards for its layout
+(§2.4) in a thread as well. As the agent stops, the tools a look runs are killed and no other is
+started.
 
 **AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
 under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —

@@ -12,6 +12,7 @@ means "could not tell", and the pool does not derive a capability from silence.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import hashlib
@@ -20,11 +21,13 @@ import json
 import os
 import platform
 import re
+import selectors
 import shutil
+import signal
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from .platform import CREATE_NO_WINDOW, program_environment
 
@@ -46,29 +49,161 @@ SYSFS = "/sys"
 DEV = "/dev"
 
 
-def _stop(process: Any) -> None:
-    """Stop a program a probe started, and reap it — never waiting long."""
+class ToolRuns:
+    """The programs the probes run, by name, while they run and after one had to be stopped
+    (D-PROBE-LIMIT).
+
+    A run that does not end in time, or prints past the limit, has its whole process group
+    killed. A program that does not die even then — `nvidia-smi` stuck in the kernel once a card
+    has fallen off the bus — is kept here until it does: no second copy of it is started while it
+    lives, so a machine with a dead card does not pile them up, look after look. And a program
+    that had to be stopped is not run again for a while — a minute, then twice as long after each
+    run stopped in a row, up to an hour, as AMD's tools are asked again (D302) — and runs at once
+    again after a run that ended by itself. A run so withheld is no answer, and is noted for the
+    thread that asked (`noting`), so a look at the cards can answer with the look before it."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._lock = threading.Lock()
+        #: A program whose stopped run is still alive, by name.
+        self._stuck: dict[str, Any] = {}
+        #: When a program may run again after a run that had to be stopped, and how long it waited.
+        self._held: dict[str, tuple[float, float]] = {}
+        #: Every run under way — stopped all at once as the agent stops (`stop_all`).
+        self._running: set[Any] = set()
+        self._closing = False
+        self._noted = threading.local()
+
+    def withheld(self, name: str) -> Optional[str]:
+        """Why `name` is not to be run now, or None."""
+        with self._lock:
+            if self._closing:
+                return "the agent is stopping"
+            stuck = self._stuck.get(name)
+            if stuck is not None:
+                if stuck.poll() is None:
+                    return f"{name}, stopped before, is still running"
+                del self._stuck[name]
+            held = self._held.get(name)
+            if held is not None and self.clock() < held[0]:
+                return f"{name} had to be stopped, and is not run again for {held[1]:.0f}s"
+            return None
+
+    def note_withheld(self, name: str, why: str) -> None:
+        noted = getattr(self._noted, "said", None)
+        if noted is not None:
+            noted.append(why)
+
+    def started(self, process: Any) -> bool:
+        """Count a run under way — or False where the agent began stopping meanwhile."""
+        with self._lock:
+            if self._closing:
+                return False
+            self._running.add(process)
+            return True
+
+    def ended(self, name: str, process: Any, *, stopped: bool) -> None:
+        """A run is over: ended by itself, or stopped — and perhaps not dead even so."""
+        with self._lock:
+            self._running.discard(process)
+            if not stopped:
+                self._held.pop(name, None)
+                return
+            if process.poll() is None:
+                self._stuck[name] = process
+            wait = HELD_FIRST_S if name not in self._held else min(HELD_MOST_S, self._held[name][1] * 2)
+            self._held[name] = (self.clock() + wait, wait)
+
+    def stop_all(self) -> None:
+        """Stop every run under way, and start no other until `reopen`: the agent is stopping."""
+        with self._lock:
+            self._closing = True
+            running = list(self._running)
+        for process in running:
+            _kill(process)
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._closing = False
+
+    @contextlib.contextmanager
+    def noting(self) -> Iterator[list[str]]:
+        """What runs this thread asked for were withheld, while the block runs."""
+        said: list[str] = []
+        before = getattr(self._noted, "said", None)
+        self._noted.said = said
+        try:
+            yield said
+        finally:
+            self._noted.said = before
+
+
+#: How long a program that had to be stopped is not run again — first, and at most.
+HELD_FIRST_S = 60.0
+HELD_MOST_S = 3600.0
+#: The probes' own runs.
+TOOLS = ToolRuns()
+
+
+def _kill(process: Any) -> None:
+    """Kill a program a probe started and everything it started: its process group, on a POSIX
+    system, where it was started leading one of its own."""
+    group = getattr(process, "gpm_group", False)
     try:
-        process.kill()
-    except OSError:
+        if group:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except (OSError, AttributeError):
         pass
+
+
+def _stop(process: Any) -> None:
+    """Kill a program a probe started, and reap it — never waiting long. It may outlive this, in
+    the kernel's hands (`ToolRuns`)."""
+    _kill(process)
     try:
         process.wait(timeout=_REAP_S)
     except (OSError, subprocess.TimeoutExpired):
         pass
 
 
-def _output(process: Any, timeout_s: float, limit_bytes: int) -> Optional[bytes]:
-    """What `process` printed, once it has ended within `timeout_s` — or None, with the program
-    stopped, where it printed more than `limit_bytes` or did not end in time. Read as it comes, by
-    a thread of its own, so a program that prints without end is stopped as soon as it passes the
-    limit, not at its time limit with everything it printed held in memory."""
+def _read_ready(fd: int, timeout_s: float, limit_bytes: int) -> Optional[bytes]:
+    """What a pipe gave until its end, waiting for each part at most until `timeout_s` from now —
+    or None, past the limit or the time. The pipe is read without blocking, so no reader is ever
+    left waiting on it however long the program, or a program it started, holds its other end."""
+    deadline = time.monotonic() + timeout_s
+    chunks: list[bytes] = []
+    taken = 0
+    os.set_blocking(fd, False)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            if not selector.select(remaining):
+                continue
+            try:
+                chunk = os.read(fd, _CHUNK_BYTES)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return b"".join(chunks)
+            taken += len(chunk)
+            if taken > limit_bytes:
+                return None
+            chunks.append(chunk)
+
+
+def _read_by_thread(stream: Any, timeout_s: float, limit_bytes: int) -> Optional[bytes]:
+    """The same, where a pipe cannot be waited on without blocking (Windows): read by a thread of
+    its own, which ends once the program — killed, with what it started — closes its end."""
     chunks: list[bytes] = []
     over = threading.Event()
 
     def read() -> None:
         taken = 0
-        stream = process.stdout
         try:
             while True:
                 chunk = stream.read1(_CHUNK_BYTES)
@@ -81,25 +216,38 @@ def _output(process: Any, timeout_s: float, limit_bytes: int) -> Optional[bytes]
                 chunks.append(chunk)
         except (OSError, ValueError):
             over.set()  # the pipe broke: what was read is not the whole answer
-        finally:
-            try:
-                stream.close()
-            except OSError:
-                pass
 
-    deadline = time.monotonic() + timeout_s
     reader = threading.Thread(target=read, name="gpm-agent:probe-output", daemon=True)
     reader.start()
     reader.join(timeout_s)
-    if reader.is_alive() or over.is_set():
+    return None if reader.is_alive() or over.is_set() else b"".join(chunks)
+
+
+def _output(process: Any, timeout_s: float, limit_bytes: int) -> tuple[Optional[bytes], bool]:
+    """What `process` printed, once it has ended within `timeout_s`, and whether it had to be
+    stopped — None, and stopped, where it printed more than `limit_bytes` or did not end in time.
+    Its output is closed here whatever happened."""
+    deadline = time.monotonic() + timeout_s
+    stream = process.stdout
+    try:
+        try:
+            fd = stream.fileno() if os.name != "nt" else None
+        except (OSError, ValueError, AttributeError):
+            fd = None
+        output = (_read_ready(fd, timeout_s, limit_bytes) if fd is not None
+                  else _read_by_thread(stream, timeout_s, limit_bytes))
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            stream.close()
+    if output is None:
         _stop(process)
-        return None
+        return None, True
     try:
         process.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         _stop(process)  # it closed its output and went on running
-        return None
-    return b"".join(chunks)
+        return None, True
+    return output, False
 
 
 def _run(
@@ -110,30 +258,49 @@ def _run(
     popen: Callable[..., Any] = subprocess.Popen,
     timeout_s: float = _TIMEOUT_S,
     limit_bytes: int = OUTPUT_LIMIT_BYTES,
+    tools: Optional[ToolRuns] = None,
 ) -> Optional[str]:
     """Output of a fixed, argument-list command, or None. Never a shell, never input from
     the pool: every command this module runs is a literal written here. `timeout_s` is longer only
     where an agent of `auto` asks again, as it starts, about cards it could not read (`app`).
 
-    At most `limit_bytes` of what it prints is read (D-PROBE-LIMIT): past that the program is
-    stopped and the answer is none — a list of cards cut short is not a list of the cards. What it
-    prints on its error stream is not read at all. The output is read as text in the system's own
-    encoding, as Python reads a program's text, so output that is not text raises `ValueError`
-    as it did (AMD's tools are asked through `_asked`, which takes that for no answer).
+    At most `limit_bytes` of what it prints is read (D-PROBE-LIMIT): past that, or past its time,
+    the program and everything it started are killed and the answer is none — a list of cards cut
+    short is not a list of the cards. A program that had to be stopped is not run again while it
+    lives, nor for a while after (`ToolRuns`). What it prints on its error stream is not read at
+    all. The output is read as text in the system's own encoding, as Python reads a program's
+    text, so output that is not text raises `ValueError` as it did (AMD's tools are asked through
+    `_asked`, which takes that for no answer).
 
     On Windows with no console window: the agent started at logon runs under `pythonw.exe`, which
     has none, so each console program it starts — `nvidia-smi`, on every facts call — would open
     a window of its own on the owner's screen."""
+    tools = tools or TOOLS
     if which(command[0]) is None:
         return None
-    options: dict[str, Any] = {"creationflags": CREATE_NO_WINDOW} if system() == "Windows" else {}
+    name = os.path.basename(command[0])
+    why = tools.withheld(name)
+    if why is not None:
+        tools.note_withheld(name, why)
+        return None
+    windows = system() == "Windows"
+    options: dict[str, Any] = {"creationflags": CREATE_NO_WINDOW} if windows else {"start_new_session": True}
     try:
         process = popen(
             list(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **options
         )
     except OSError:
         return None
-    output = _output(process, timeout_s, limit_bytes)
+    process.gpm_group = not windows and hasattr(os, "killpg")
+    if not tools.started(process):
+        _stop(process)
+        tools.ended(name, process, stopped=True)
+        return None
+    stopped = True
+    try:
+        output, stopped = _output(process, timeout_s, limit_bytes)
+    finally:
+        tools.ended(name, process, stopped=stopped)
     if output is None or process.returncode != 0:
         return None
     # As `subprocess` reads a program's text: the locale's encoding, every line ending as "\n".

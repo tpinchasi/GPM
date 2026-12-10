@@ -13,6 +13,7 @@ driver and no ROCm.
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -57,11 +58,11 @@ class Machine(KernelFiles):
         self.compute = self.root / "class" / "kfd" / "kfd" / "topology" / "nodes"
         self.compute.mkdir(parents=True)
 
-    def processor(self, number: int) -> None:
+    def processor(self, number: int, *, simds: int = 0) -> None:
         node = self.compute / str(number)
         node.mkdir()
         (node / "gpu_id").write_text("0\n")
-        (node / "properties").write_text("cpu_cores_count 64\nsimd_count 0\nlocation_id 0\ndomain 0\n")
+        (node / "properties").write_text(f"cpu_cores_count 64\nsimd_count {simds}\nlocation_id 0\ndomain 0\n")
 
     def card_node(self, number: int, address: str, *, unique: int = 0, simds: int = 1216, offset: int = 0,
                   minor=None) -> None:
@@ -176,6 +177,50 @@ def test_a_compute_node_that_cannot_be_read_numbers_nothing(box, damage):
         (node / "properties").write_text("simd_count 1216\nlocation_id 768\ndomain 0\n")
     cards, problem = rocm_devices.numbered(probes_of(box), ["0000:03:00.0", "0000:c1:00.0"])
     assert cards == [] and problem
+
+
+def test_a_render_node_the_container_is_refused_is_left_out_as_rocm_leaves_it(box):
+    """A container whose device rules let it see a card's node but not open it: ROCm, refused with
+    `EPERM`, leaves the card out before numbering — so does the agent."""
+    two_instincts(box, unique=(0, 0))
+    refused = str(box.dev / "dri" / box.nodes["0000:c1:00.0"])
+
+    def open_node(path):
+        if path == refused:
+            raise PermissionError(errno.EPERM, "Operation not permitted", path)
+
+    cards, problem = rocm_devices.numbered(probes_of(box), ["0000:03:00.0", "0000:c1:00.0"], open_node=open_node)
+    assert problem is None and [(card.pci_address, card.index) for card in cards] == [("0000:03:00.0", 0)]
+
+
+@pytest.mark.parametrize("failure", [errno.EACCES, errno.EIO, errno.ENXIO])
+def test_a_render_node_that_cannot_be_opened_for_another_reason_numbers_nothing(box, failure):
+    """ROCm fails its whole list then: no card is numbered, and the machine runs one server."""
+    two_instincts(box)
+
+    def open_node(path):
+        raise OSError(failure, os.strerror(failure), path)
+
+    cards, problem = rocm_devices.numbered(probes_of(box), ["0000:03:00.0", "0000:c1:00.0"], open_node=open_node)
+    assert cards == [] and "could not be opened" in problem
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="the superuser opens a file whatever its mode")
+def test_the_render_node_is_really_opened(box):
+    two_instincts(box)
+    (box.dev / "dri" / box.nodes["0000:03:00.0"]).chmod(0)
+    cards, problem = rocm_devices.numbered(probes_of(box), ["0000:03:00.0", "0000:c1:00.0"])
+    assert cards == [] and "could not be opened" in problem
+
+
+def test_a_processors_node_with_compute_units_of_its_own_numbers_nothing(box):
+    """The runtime may count such a node as a device, and every number after it would be off by one."""
+    two_instincts(box)
+    box.processor(5, simds=8)
+    cards, problem = rocm_devices.numbered(probes_of(box), ["0000:03:00.0", "0000:c1:00.0"])
+    assert cards == [] and "compute node 5 is a processor's with compute units" in problem
+    found = ollama_cards.amd_cards({}, probes_of(box))
+    assert "ROCm's numbering could not be told" in found.why_not
 
 
 # --- which cards get a server ---

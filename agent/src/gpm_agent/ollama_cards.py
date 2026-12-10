@@ -461,20 +461,31 @@ class OllamaCards:
 
     # --- the machine, and the plan ---
 
+    def _look_now(self) -> Cards:
+        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory. A machine
+        with an NVIDIA card is planned on NVIDIA's alone, as it always was. Runs `nvidia-smi` and
+        reads the kernel's files: never on the agent's event loop but the first time (`look_at_cards`)."""
+        nvidia = tuple(self._cards())
+        if nvidia:
+            return Cards(nvidia, NVIDIA_PIN, self._card_bytes() if len(nvidia) > 1 else None)
+        return self._amd()
+
     def machine(self) -> Cards:
-        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory, looked
-        at again once the last look is old. A machine with an NVIDIA card is planned on NVIDIA's
-        alone, as it always was."""
+        """The last look at the cards (`look_at_cards`), or one made now where none has been."""
+        if self._looked is None:
+            self._looked = (self.clock(), self._look_now())
+        return self._looked[1]
+
+    async def look_at_cards(self) -> Cards:
+        """Look at the cards again, in a thread, once the last look is old — so a slow `nvidia-smi`
+        never holds up the agent's other work (D-PROBE-LIMIT). Called before each start and each
+        check of the layout (`wants_restart`)."""
         now = self.clock()
         if self._looked is not None:
             at, looked = self._looked
             if now - at < (CARDS_KEPT_S if looked.pins else NO_CARDS_KEPT_S):
                 return looked
-        nvidia = tuple(self._cards())
-        if nvidia:
-            looked = Cards(nvidia, NVIDIA_PIN, self._card_bytes() if len(nvidia) > 1 else None)
-        else:
-            looked = self._amd()
+        looked = await asyncio.to_thread(self._look_now)
         self._looked = (now, looked)
         return looked
 
@@ -637,6 +648,7 @@ class OllamaCards:
             await self.stop()  # whatever of a layout still runs: a card's server that died leaves the rest
         except OSError as exc:
             return f"what ran before could not be stopped: {exc}"
+        await self.look_at_cards()
         layout, key = self._plan()
         several = len(self.machine().pins) > 1  # a choice was made against them, and is said
         if layout.cards and self._failed != key:
@@ -743,6 +755,7 @@ async def _launch(verb: str, args: argparse.Namespace) -> int:
         cards = OllamaCards(state_dir(models, args.port) / SINGLE_DIR, engine_url=f"http://127.0.0.1:{args.port}",
                             models_path=models, client=client, environment=lambda: dict(environment))
         cards.held = lambda: tags_on_disk(models)
+        await cards.look_at_cards()
         try:
             await cards.stop()
         except OSError as exc:
