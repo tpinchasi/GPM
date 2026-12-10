@@ -282,7 +282,9 @@ build that takes it — where a model has a distilled and a guided build, to the
 every build of the model the pool could hold is said to draw without it, or every ready machine's
 build is and none the pool could rent would take it, the job is `400 input_not_accepted` when it is
 asked for, nothing written, its detail naming `guidance (a `guidance` over 1, or a `negative_prompt`:
-a build distilled to draw without guidance takes neither)`. Send a guidance of 1 or none, and no
+a build distilled to draw without guidance takes neither)`. A job accepted before its machines said so
+(or before a change to the catalog) is `failed` with `input_not_accepted` once they have, rather than
+waiting out `videos.max_queued_s` — as is one carrying a picture. Send a guidance of 1 or none, and no
 negative prompt, to have it drawn there. Where a host's agent says nothing of it (one older than the
 release that says it), the job is sent as before and a distilled build's engine refuses it, the job
 `failed` with `engine_refused`. **Steps**: a job that names no `steps` is drawn at the steps the
@@ -296,7 +298,7 @@ completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
 message}` (`host_lost` after `videos.max_attempts` runs lost with their machine or the router
-running them, `engine_refused`,
+running them, `engine_refused`, `input_not_accepted` — see above,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,

@@ -512,7 +512,9 @@ machine serves `503 machine_starting` while a shared lease that may rent is open
 model would serve the request: its path's engine, its kind, what it carries, a schema or runtime
 class asked for — and logs it with that reason. Each pass the supervisor counts, per model, those
 refusals in the last minute and the clip jobs `queued` — a job only where every such machine makes
-clips; a model asked for
+clips and, by its build's catalog entry, takes what the job carries (a picture, guidance: D143,
+D-UNGUIDED; what a job carries is read only for a model one of whose builds refuses some of it);
+a model asked for
 that no ready rented machine of the shared workload serves is rented for. Nothing passes between
 the two processes but those rows.
 

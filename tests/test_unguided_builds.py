@@ -14,6 +14,7 @@ agent answered in-process. No model, no download, no network, no cloud account.
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import time
 import zlib
@@ -62,7 +63,12 @@ class Agent:
             {"tag": tag, "on_disk": True, "loaded": True, **extra} for tag, extra in self.said.items()]})
 
 
-def clip_pool(monkeypatch, builds, **videos_settings):
+#: Renting `pytorch` machines for the clip model too — never asked to here: nothing opens a lease.
+RENTS_CLIPS = {"provider": "fake", "engine": "pytorch", "workers": 1, "models": ["clips"],
+               "bidding": {"premium": 0.02}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}}
+
+
+def clip_pool(monkeypatch, builds, rented=None, **videos_settings):
     monkeypatch.setenv("CLIP_AGENT_KEY", "test-agent-key")
     return pool_harness(
         [EngineSpec(id="mac", resident={b["tag"] for b in builds}, engine="pytorch"),
@@ -71,6 +77,7 @@ def clip_pool(monkeypatch, builds, **videos_settings):
         pool_settings={"models_per_host": "declared", "videos": {"poll_s": 0.05, **videos_settings}},
         host_overrides={"mac": {"models": ["clips"], "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "CLIP_AGENT_KEY"}},
                         "box": {"models": ["llama"]}},
+        **({"rented": rented} if rented else {}),
     )
 
 
@@ -85,7 +92,7 @@ def ready(pool, agent, host_id="mac"):
                 h.host_id == host_id and h.state.value == "ready" for h in pool.state.hosts):
             return
         time.sleep(0.05)
-    raise AssertionError(f"{host_id} never ready: {rows}")
+    raise AssertionError(f"{host_id} never ready: {rows}: {pool.supervisor.hosts[host_id].last_error}")
 
 
 def start(pool, **fields):
@@ -252,6 +259,69 @@ def test_a_job_with_a_picture_and_guidance_is_refused_naming_both(monkeypatch):
         assert "both a picture to start a clip from and guidance" in detail, detail
 
 
+def test_a_job_accepted_before_its_machine_said_its_build_draws_without_guidance_fails_once_it_has(monkeypatch):
+    """From review: where the pool may also rent a machine for the model, a guided job was taken —
+    a rented machine might take it — though such a machine would hold the very build the ready one
+    says draws without guidance, and it then waited out its queue time asking for one. The agent
+    reads that from the build's own files, so it holds on a rented machine too: such a job is refused
+    when it is created, and one accepted before the machine said so fails when next looked at,
+    asking for no machine."""
+    with clip_pool(monkeypatch, [GUIDED], rented=RENTS_CLIPS) as pool:
+        assert any(holder.host_id is None for holder in pool.state._holders_of("clips")), \
+            "a machine the pool could rent would hold the build"
+        early = start(pool, guidance=5)  # its machine has said nothing yet: not even that it is up
+        assert early.status_code == 202, early.text
+        ready(pool, Agent({"clipper": {"inputs": [], "unguided": True}}))
+        failed = finished(pool, early.json()["id"])
+        assert failed["status"] == "failed" and failed["error"]["code"] == "input_not_accepted", failed
+        assert "guidance (a `guidance` over 1" in failed["error"]["message"]
+        assert pool.engines["mac"].fake.video_asked == 0, "never sent to a build that would refuse it"
+        assert pool.supervisor._asked_unserved(frozenset({"clips"})) == {}, "it asks for no machine"
+        refused = start(pool, negative_prompt="fog")
+        assert (refused.status_code, refused.json()["reason"]) == (400, "input_not_accepted"), refused.text
+        plain = start(pool)
+        assert finished(pool, plain.json()["id"])["status"] == "completed", "one asking no guidance runs there"
+
+
+def rents_clips(*builds):
+    """A pool of no machine of its own, renting `pytorch` machines for the clip model's builds."""
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": ["clips"], "models_per_host": "declared"},
+        "auth": {"app_keys": [APP_KEY]},
+        "catalog": {"clips": {"variants": list(builds)}},
+        "hosts": [],
+        "rented": RENTS_CLIPS,
+    })
+
+
+def test_a_queued_job_asks_for_a_machine_only_where_its_build_would_take_what_it_carries(tmp_path):
+    """From review: the supervisor counted every queued job as asking the shared lease for a machine
+    (D315), so a job carrying guidance for a model whose every rented build draws without it would
+    have a machine rented, given up unused, and rented again. It counts only those the builds' entries
+    would take; what a job carries is read only where some build refuses some of it."""
+    from types import SimpleNamespace
+
+    from gpm_server.db import Database
+    from gpm_server.supervisor.service import Supervisor
+
+    database = Database(tmp_path / "jobs.sqlite3")
+    now = time.time()
+    for n, asked in enumerate(({"guidance": 5}, {"negative_prompt": "fog"}, {"guidance": 1}, {})):
+        database.execute(
+            "INSERT INTO video_jobs (id, owner, model, status, seconds, size, request, public_key, created_at, "
+            "queued_at) VALUES (?, ?, 'clips', 'queued', 1, '480x832', ?, ?, ?, ?)",
+            (f"video_{n:032d}", "owner", json.dumps({"prompt": "a kite", **asked}), b"\0" * 32, now, now))
+    try:
+        for builds, counted in (([{**GUIDED, "unguided": True}], {"clips": (0, 2)}),
+                                ([GUIDED], {"clips": (0, 4)}),
+                                ([{**DISTILLED, "unguided": True}, GUIDED], {"clips": (0, 4)})):
+            supervisor = SimpleNamespace(config=rents_clips(*builds), db=database,
+                                         MACHINE_ASKED_WINDOW_S=Supervisor.MACHINE_ASKED_WINDOW_S)
+            assert Supervisor._asked_unserved(supervisor, frozenset({"clips"})) == counted, builds
+    finally:
+        database.close()
+
+
 # --- a build's own steps (D-STEPS-DEFAULT) ---
 
 
@@ -272,6 +342,34 @@ def test_a_job_naming_no_steps_is_drawn_at_its_builds_own(monkeypatch):
         assert sent(pool)[0] == "clipper" and "steps" not in sent(pool)[1], "its pipeline's own default"
         row = dict(pool.database.query("SELECT * FROM video_jobs WHERE id = ?", (job.json()["id"],))[0])
         assert row["status"] == "completed", "what the app sees of its job is unchanged"
+
+
+def test_a_job_run_again_on_another_build_is_drawn_at_that_builds_steps(monkeypatch):
+    """A job lost with its machine is queued again, and the steps are read as it is sent — so where
+    it next runs on another build it is drawn at that build's own, never the first one's. Here the
+    distilled build, listed first, takes the guided job until its agent says it draws without
+    guidance; the job, lost meanwhile, next runs on the guided build."""
+    monkeypatch.setattr(videos, "RETRY_AFTER_LOST_S", 0.2)
+    with clip_pool(monkeypatch, [{**DISTILLED, "steps": 10}, {**GUIDED, "steps": 30}], max_attempts=20) as pool:
+        agent = Agent({"clipper-fast": {"inputs": []}, "clipper": {"inputs": []}})
+        ready(pool, agent)
+        engine = pool.engines["mac"].fake
+        engine.video_mode = "drop"
+        job = start(pool, guidance=5)
+        assert job.status_code == 202, job.text
+        deadline = time.monotonic() + 10
+        while engine.video_asked < 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        agent.said["clipper-fast"] = {"inputs": [], "unguided": True}
+        while time.monotonic() < deadline:
+            pool.reprobe()
+            if any(UNGUIDED in host.observed_inputs.get("clipper-fast", ()) for host in pool.state.hosts):
+                break
+        engine.video_mode = "ok"
+        assert finished(pool, job.json()["id"], timeout=20)["status"] == "completed"
+        asked = [(body["model"], body["inputs"].get("steps")) for _, body in engine.received]
+        assert asked[0] == ("clipper-fast", 10) and set(asked[:-1]) == {("clipper-fast", 10)}, asked
+        assert asked[-1] == ("clipper", 30), "the build it ran on's own steps"
 
 
 # --- pictures ---
@@ -335,6 +433,46 @@ def test_a_picture_with_a_negative_prompt_goes_to_a_build_that_takes_guidance(mo
         theirs = picture(pool, negative_prompt="blur")
         assert theirs.status_code == 200, theirs.text
         assert theirs.headers["x-gpm-host"] == "provider" and fake.seen[-1]["body"]["model"] == "provider-picture"
+
+
+class ByPort:
+    """Each host's agent, by the port its URL names."""
+
+    def __init__(self, agents):
+        self.transport = httpx.MockTransport(lambda request: agents[request.url.port].answer(request))
+
+
+def test_a_picture_tried_again_on_another_build_is_drawn_at_that_builds_steps(monkeypatch):
+    """Two machines, each holding its own build of the model with its own steps: the first tried
+    fails before answering, and the picture is drawn on the other at that build's steps — the
+    translation is made for each build it is sent to."""
+    monkeypatch.setenv("DRAW_AGENT_KEY", "test-agent-key")
+    other = {**DRAWER, "tag": "drawer-two", "weights": {"hub": "owner/drawing-model-two", "revision": COMMIT},
+             "steps": 12}
+
+    def agent(port):
+        return {"url": f"http://127.0.0.1:{port}", "bearer_env": "DRAW_AGENT_KEY"}
+
+    with pool_harness(
+            [EngineSpec(id="mac", resident={"drawer"}, engine="pytorch", capabilities=["first-card"]),
+             EngineSpec(id="mac2", resident={"drawer-two"}, engine="pytorch", priority=5),
+             EngineSpec(id="box", resident={"llama:7b"})],
+            model_set=["drawing", "llama"],
+            catalog={"drawing": {"variants": [{**DRAWER, "steps": 4, "requires": ["first-card"]}, other]},
+                     "llama": {"variants": [{"tag": "llama:7b", "engine": "ollama"}]}},
+            pool_settings={"models_per_host": "declared"},
+            host_overrides={"mac": {"models": ["drawing"], "agent": agent(8099)},
+                            "mac2": {"models": ["drawing"], "agent": agent(8098)},
+                            "box": {"models": ["llama"]}}) as pool:
+        agents = ByPort({8099: Agent({"drawer": {}}), 8098: Agent({"drawer-two": {}})})
+        ready(pool, agents, "mac")
+        ready(pool, agents, "mac2")
+        pool.stop_engine("mac")  # the router still reads it as ready: tried first, it fails before answering
+        drawn = picture(pool)
+        assert drawn.status_code == 200, drawn.text
+        assert (drawn.headers["x-gpm-host"], drawn.headers["x-gpm-attempts"]) == ("mac2", "2")
+        _, body = pool.engines["mac2"].fake.received[-1]
+        assert (body["model"], body["inputs"]["steps"]) == ("drawer-two", 12)
 
 
 def test_a_pictures_translation_asks_its_builds_steps_only_where_the_request_names_none():

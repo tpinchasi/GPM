@@ -19,7 +19,7 @@ from . import picture_links, run_limits, voices, whole_answer
 from .catalog import carried_words, for_engine, select_variant, takes
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
-from .engines import Engine, get_engine, kinds_of
+from .engines import GUIDANCE, UNGUIDED, Engine, get_engine, kinds_of
 from .models import Host, HostState
 from .router.affinity import Affinity
 from .router.answers import AnswerCache, catalog_build
@@ -561,7 +561,8 @@ class RouterState:
         change that (D143) — so `400 input_not_accepted` rather than `503 no_eligible_host`.
 
         Only when ready hosts would serve it without its picture, no host the pool could rent
-        would take it, and every configured host that could hold a build taking it is ready and
+        would take it (guidance not, by a build a ready host's engine says draws without it:
+        D-UNGUIDED), and every configured host that could hold a build taking it is ready and
         either does not hold that build or reports, through its engine, that the build does not
         take it. A host that is not ready may come back holding one that does; a host this
         request already failed on may have been the one that would. Either is a `503`, which an
@@ -581,6 +582,8 @@ class RouterState:
             if need.kind not in holder.kinds or takes(need.inputs, holder.accepts, holder.unguided) is False:
                 continue
             if holder.host_id is None:
+                if GUIDANCE in need.inputs and self._said_unguided(holder.tag):
+                    continue  # its build draws without guidance on any machine, a rented one too
                 return False
             if not reaches_shared:
                 continue
@@ -597,6 +600,15 @@ class RouterState:
             if seen is None or takes(need.inputs, holder.accepts, holder.unguided, seen) is not False:
                 return False
         return True
+
+    def _said_unguided(self, tag: str) -> bool:
+        """Whether a ready host's engine says this build draws without guidance (D-UNGUIDED). Its
+        agent reads that from the build's own files at its pinned commit (D297), so it holds
+        wherever the build runs — on a machine the pool would rent for it as well. Only that word
+        is carried over: what else an engine says a build takes (D143) can depend on the engine's
+        own version, and is that host's alone."""
+        return any(host.state is HostState.READY and UNGUIDED in host.observed_inputs.get(tag, frozenset())
+                   for host in self.registry.by_id.values())
 
     def take_request_bytes(self, size: int) -> bool:
         """Hold a request's bytes, unless that would pass `pool.max_held_request_mb` (D144)."""

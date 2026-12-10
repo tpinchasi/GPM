@@ -98,6 +98,10 @@ class VideoRequest:
         return carried(self.inputs)
 
 
+#: Everything a job may carry besides text, as `carried` names it.
+CARRIED = frozenset({"image", "reference_images", GUIDANCE})
+
+
 def carried(inputs: dict[str, Any]) -> frozenset[str]:
     """What a job's inputs, as its engine is sent them, carry besides text (D143): `image`, a picture
     to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284);

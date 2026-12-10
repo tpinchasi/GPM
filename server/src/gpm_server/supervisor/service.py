@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 import logging
 import os
 import socket
@@ -24,7 +25,7 @@ from typing import Any, Optional
 
 import httpx
 
-from .. import hosted_credentials, strategies, voices, whole_answer
+from .. import hosted_credentials, strategies, video_jobs, voices, whole_answer
 from ..catalog import ResolvedVariant, literal_variants_for_host, variants_for_host
 from ..config import (
     AUTO_ENGINE,
@@ -55,6 +56,15 @@ log = logging.getLogger("gpm.supervisor")
 REQUESTS_PER_LOOK = 4
 #: How often the voices whose key reaches nothing any more are removed, and stray files swept (S24).
 VOICES_SWEEP_S = 30.0
+
+
+def _job_inputs(request: Any) -> dict[str, Any]:
+    """A queued job's inputs, as the router wrote them; nothing where they cannot be read."""
+    try:
+        inputs = json.loads(request or "{}")
+    except ValueError:
+        return {}
+    return inputs if isinstance(inputs, dict) else {}
 
 
 def _size_words(size: int) -> str:
@@ -1273,8 +1283,20 @@ class Supervisor:
                 # Only where every machine the lease could rent for it makes clips — as the router
                 # tells a request only where every one would serve it — so no machine is rented,
                 # given up and rented again for a job it can never run.
-                if self.config.every_rented_machine_does(model, VIDEO, row["model"]):
-                    asked.setdefault(model, [0, 0])[1] += int(row["n"])
+                if not self.config.every_rented_machine_does(model, VIDEO, row["model"]):
+                    continue
+                n = int(row["n"])
+                if not self.config.every_rented_machine_does(model, VIDEO, row["model"], video_jobs.CARRIED):
+                    # And takes what each job carries, where a build's entry says it refuses some of
+                    # it (D143, D-UNGUIDED): a job its machine would only refuse asks for none. What
+                    # the jobs carry is read only for such a model; any other takes all a job may.
+                    n = sum(
+                        1 for job in self.db.query(
+                            "SELECT request FROM video_jobs WHERE status = 'queued' AND model = ?", (row["model"],))
+                        if self.config.every_rented_machine_does(
+                            model, VIDEO, row["model"], video_jobs.carried(_job_inputs(job["request"]))))
+                if n:
+                    asked.setdefault(model, [0, 0])[1] += n
         return {model: (counts[0], counts[1]) for model, counts in asked.items()}
 
     def _pressure(self, workload: Optional[str] = None, group: Optional[tuple] = None) -> bool:

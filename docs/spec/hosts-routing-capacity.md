@@ -729,7 +729,13 @@ whose agent reports `inputs` and nothing of guidance, an agent older than the re
 whose engine then refuses a guided job as before. A request or job carrying guidance goes to a build
 that takes it — on a host holding a distilled and a guided build of one model, to the guided one — and
 where no build would, it is refused `400 input_not_accepted` as a picture is, its detail naming the
-guidance. `/v1/predict` reads no inputs, so guidance there is the build's own server's to refuse.
+guidance. A ready host's engine's word that a build draws without guidance is read as true of that
+build on any machine — the agent reads it from the build's own files at its pinned commit — so a
+machine the pool could rent for it is not counted as one that would take guidance; nothing else an
+engine says is carried to another machine. `/v1/predict` reads no inputs, so nothing there is routed
+by guidance: a clip's build's own server refuses it where its plan draws without guidance (D297),
+while the catalog's `unguided` on a picture's build is a routing filter on the picture paths only —
+its server has no such word, and draws a `negative_prompt` sent on `/v1/predict` as before.
 
 ```yaml
 catalog:
@@ -932,7 +938,9 @@ catalog:
   `text-to-image` or `text-to-video`, and two entries naming one build must say the same. The agent
   says the same of a text-to-video build from its plan, so the entry is needed for a picture's build,
   or to have the pool know it before the build's host reports. It changes nothing the build draws: it
-  is not sent to the agent, and the pool adds no `guidance` to a request.
+  is not sent to the agent, and the pool adds no `guidance` to a request — a picture's build said
+  `unguided` still draws at its pipeline's own default guidance, guided where that default is over
+  1; the entry only keeps negative prompts away from it.
 
   ```yaml
   - tag: clips-distilled
@@ -1197,9 +1205,13 @@ router's process, looks every `videos.poll_s`, and while it runs fewer than `vid
    (§5): the shared workload's ready machines whose build makes clips, never a hosted API, waiting at
    most 30 s at a time. None free, the job goes back to the queue untried and is looked at again in a
    while; one that has waited `videos.max_queued_s` since it last went into the queue fails
-   `no_capacity`. A job queued for a model only a machine the pool rents could serve asks the
+   `no_capacity`. Where no machine takes it, the rule its creation was held to (§4.4) is asked
+   again: a job whose every build the catalog says refuses what it carries, or which every ready
+   machine holding a build of its model says it does not take and none the pool could rent would,
+   fails `input_not_accepted` at once — one accepted before its machines said so does not wait
+   out its queue time asking for a machine (D-UNGUIDED). A job queued for a model only a machine the pool rents could serve asks the
    shared lease for a machine for it, as a refused request does, where every machine it could rent
-   for the model makes clips (D315, [supervisor.md](supervisor.md)
+   for the model makes clips and takes what the job carries, by its build's entry (D315, D-UNGUIDED, [supervisor.md](supervisor.md)
    §5.2).
 2. **Runs** it as one `predict` on that build's engine, its step events read as they come
    (host-agent.md §2.1), and holds the worker until the clip is back — minutes, or hours on a Mac.

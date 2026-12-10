@@ -138,14 +138,13 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
-    if asked.carries and state.refused_for_inputs_alone(
-            Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)), frozenset()):
+    if asked.carries and (refused := refused_now(
+            state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
         # from (D143, D282), or no reference pictures (D284), or draws without guidance (D-UNGUIDED),
         # and none the pool could rent would take what it carries: waiting cannot help, so it is
         # refused now rather than queued until `videos.max_queued_s`.
-        return _error(400, "bad_request", "input_not_accepted",
-                      f"no build of {asked.model!r} on this pool's ready machines takes {_carried_words(asked.carries)}")
+        return _error(400, "bad_request", "input_not_accepted", refused)
     job_id = video_jobs.new_id()
     dropped = _dropped_header(asked.dropped)
 
@@ -163,6 +162,22 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if dropped:
         answer.headers["X-GPM-Dropped"] = dropped
     return answer
+
+
+def refused_now(state: Any, need: Need) -> Optional[str]:
+    """Why no machine will ever run a job for what it carries, or None (D143): every build of its
+    model the pool could hold refuses it by its catalog entry, or every ready machine holding one
+    says its build does not take it and none the pool could rent would. Asked when a job is created
+    and again whenever no machine can take it, so one accepted before its machines (or a change to
+    the catalog) said so fails then, rather than waiting out its queue time asking for a machine."""
+    if not need.inputs:
+        return None
+    refusal = state.refusal_for(need.model, VIDEO, need.inputs)
+    if refusal is not None and refusal[0] == "input_not_accepted":
+        return refusal[1]
+    if not state.refused_for_inputs_alone(need, frozenset()):
+        return None
+    return f"no build of {need.model!r} on this pool's ready machines takes {_carried_words(need.inputs)}"
 
 
 #: What a job may carry besides text, in words (D143, D-UNGUIDED).
@@ -412,7 +427,17 @@ class VideoRunner:
             assignment = await state.dispatcher.acquire(
                 need, request_id=job_id, deadline=time.monotonic() + min(WAIT_FOR_WORKER_S, state.config.pool.queue_timeout_s),
                 exclude=frozenset())
-        except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent):
+        except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent) as nothing:
+            refused = refused_now(state, need) if isinstance(nothing, (NoReadyHost, NoEligibleHost)) else None
+            if refused is not None:
+                # Nothing will run it for what it carries — its builds' entries say so, or every ready
+                # machine holding one does and none the pool could rent would take it: the rule its
+                # creation was held to, asked again now that they have said (D143, D-UNGUIDED). It
+                # fails at once rather than waiting out `videos.max_queued_s` asking for a machine.
+                log.info("video %s: %s", job_id, refused)
+                await asyncio.to_thread(self.jobs.fail, job_id, self.router, "input_not_accepted", refused,
+                                        self.settings)
+                return
             # No machine could take it now: back to the queue, untried, looked at again in a while.
             await asyncio.to_thread(self.jobs.unclaim, job_id, self.router, time.time() + RETRY_AFTER_NO_MACHINE_S)
             return

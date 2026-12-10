@@ -2850,14 +2850,23 @@ class PoolConfig(BaseModel):
         engine = self.rented_engine()
         return [(engine, variants_for_host([model], self.catalog, self.rented_capabilities(engine), engine)[model])]
 
-    def every_rented_machine_does(self, model: str, kind: str, named: Optional[str] = None) -> bool:
+    def every_rented_machine_does(self, model: str, kind: str, named: Optional[str] = None,
+                                  inputs: frozenset[str] = frozenset()) -> bool:
         """Whether every machine the shared lease could rent for this model holds a build of it
-        that does this kind — the build a job named by its tag, where it named one (D315)."""
+        that does this kind — the build a job named by its tag, where it named one (D315) — and
+        takes what the job carries (`inputs`), where its catalog entry says (D143, D-UNGUIDED): a
+        build its entry says refuses it does not count."""
+        from .catalog import takes
+
         machines = self.rented_machines_for(model)
         traits = self.build_traits()
+
+        def does(tag: str) -> bool:
+            kinds, accepts, unguided = traits.get(tag, (frozenset(), None, False))
+            return kind in kinds and takes(inputs, accepts, unguided) is not False
+
         return bool(machines) and all(
-            any(kind in traits.get(build.tag, (frozenset(), None))[0]
-                for build in builds if named in (None, model) or build.tag == named)
+            any(does(build.tag) for build in builds if named in (None, model) or build.tag == named)
             for _engine, builds in machines
         )
 
