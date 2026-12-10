@@ -25,7 +25,13 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Optional, Union
 import httpx
 
 from .config import env_api_key, env_url, pool_root
-from .errors import PoolError, PoolOptionNotHonoured, PoolRequestError, PoolUnavailable, VideoWaitTimedOut
+from .errors import (
+    PoolError,
+    PoolOptionNotHonoured,
+    PoolRequestError,
+    PoolUnavailable,
+    VideoWaitTimedOut,
+)
 from .localcache import LocalAnswers
 from .retry import RetryPolicy
 from .transport import (
