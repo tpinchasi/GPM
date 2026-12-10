@@ -16,7 +16,7 @@
 > Mac test is approved** as described below; hosted Gemini Omni behind the same path; a short capped
 > rental check after the Mac test; an unfetched clip is kept **24 hours**.
 >
-> **Build stage 7 built** (2026-12-10, against fakes; D-VIDEO-SDK-CONSOLE): the SDK's video calls on
+> **Build stage 7 built** (2026-12-10, against fakes; D325): the SDK's video calls on
 > both clients — `create_video`, `video_status`, `list_videos`, `video_content`, `delete_video` and a
 > `wait_for_video` that looks less often while nothing changes — the console's **Videos** screen (every
 > job and the clip store, a job removed), and **Try a model** making a clip as an app, followed to its
@@ -216,7 +216,7 @@ built once the test says video is worth keeping.
    after the Mac test).
 5. The rental check, under a capped lease, and the supervisor reading the job table.
 6. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.
-7. **Built** (D-VIDEO-SDK-CONSOLE, 2026-12-10): the SDK's video calls, the console's jobs and
+7. **Built** (D325, 2026-12-10): the SDK's video calls, the console's jobs and
    storage, and Try a model. The SDK's start, look, fetch and removal, sync and async, with
    `wait_for_video` (2 s after a change, half as long again while nothing changes, up to 30 s; a
    deadline; a progress callback; `VideoFailed` and `VideoWaitTimedOut`); the Videos screen on

@@ -28,7 +28,7 @@ ONCE = "gpm_once"
 
 #: A request's extension bounding the whole of it — its waits, its retries and each attempt's own
 #: time — to this many seconds from when it is handed over: a look at a video job never outlasts
-#: the deadline its caller gave by more than one short attempt (D-VIDEO-SDK-CONSOLE).
+#: the deadline its caller gave by more than one short attempt (D325).
 WITHIN = "gpm_within_s"
 
 #: The least time an attempt under `WITHIN` is given — the one made as the bound runs out included,
@@ -37,7 +37,7 @@ ATTEMPT_FLOOR_S = 2.0
 
 #: A request's extension asking it be sent again only where it never reached the pool — its
 #: connection refused or never made — or the pool answered `503`, which takes nothing: one that
-#: leaves something behind, a video job's start (D-VIDEO-SDK-CONSOLE), must never be done twice.
+#: leaves something behind, a video job's start (D325), must never be done twice.
 UNSENT_ONLY = "gpm_resend_unsent_only"
 
 #: Transport errors raised before any of a request was written: it never reached the pool.

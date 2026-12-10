@@ -1,4 +1,4 @@
-"""Video as a job, from the SDK (S25; D256 to D259 in the pool, D-VIDEO-SDK-CONSOLE here).
+"""Video as a job, from the SDK (S25; D256 to D259 in the pool, D325 here).
 
 A clip takes minutes, sometimes hours, so it is not one call: `create_video()` starts a job on the
 pool's `POST /v1/videos` and returns at once; `video_status()` says how it is going;

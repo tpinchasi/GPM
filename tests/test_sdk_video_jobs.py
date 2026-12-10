@@ -1,4 +1,4 @@
-"""The SDK's video calls (S25 stage 7; D-VIDEO-SDK-CONSOLE): a clip started, waited for politely,
+"""The SDK's video calls (S25 stage 7; D325): a clip started, waited for politely,
 fetched with the key it is sealed to, and removed — sync and async, against a running pool whose
 engine is the fake predict server standing in for the `pytorch` server's `text-to-video` task, and
 the waiting itself against a scripted pool. No model, no network, no cloud account.

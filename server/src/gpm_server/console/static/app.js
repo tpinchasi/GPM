@@ -7460,7 +7460,7 @@ screens.voices = async () => {
   ];
 };
 
-// --- video jobs and the clips kept for them (S25, D259, D-VIDEO-SDK-CONSOLE) ---
+// --- video jobs and the clips kept for them (S25, D259, D325) ---
 //
 // What the operator may know of a job: whose it is, the length and size it asked for, where it ran
 // and how far it got, how often it was tried, why it failed, and what its clip takes in the store

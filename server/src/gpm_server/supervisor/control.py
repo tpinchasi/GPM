@@ -1059,7 +1059,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                            "workloads": list(supervisor.config.pool.voices.workloads)},
                 # What a video job not naming its length or size is asked at, the most it may ask
                 # (D256), and how long a finished one is kept: what "Try a model" fills in and says
-                # for a clip (D-VIDEO-SDK-CONSOLE).
+                # for a clip (D325).
                 "videos": {"default_seconds": supervisor.config.pool.videos.default_seconds,
                            "default_size": supervisor.config.pool.videos.default_size,
                            "max_seconds": supervisor.config.pool.videos.max_seconds,
@@ -3159,7 +3159,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         return JSONResponse({"jobs": [{**row, "claimed": bool(row["claimed"])} for row in rows],
                              "store": {"bytes": stored, "max_bytes": int(settings.store_max_mb * 1_000_000)},
                              # The limits a job is held to, for the console to say beside the jobs
-                             # (D-VIDEO-SDK-CONSOLE): how long a clip is kept, how often a job is
+                             # (D325): how long a clip is kept, how often a job is
                              # tried, what one key may hold, what one router runs at once.
                              "settings": {"keep_s": settings.keep_s, "max_attempts": settings.max_attempts,
                                           "max_jobs_per_key": settings.max_jobs_per_key,

@@ -1,4 +1,4 @@
-"""The console's video jobs (S25 stage 7; D-VIDEO-SDK-CONSOLE): the operator's Videos screen — every
+"""The console's video jobs (S25 stage 7; D325): the operator's Videos screen — every
 job and the clip store's use, over the control API with the admin key, never a prompt or a clip — and
 "Try a model" making a clip as an app, with a typed app key, followed to its end and played.
 

@@ -468,7 +468,7 @@ pool.wait_until_ready()                     # optional pre-flight for a batch dr
 (D277): a request for one still being fetched there is answered `503 no_eligible_host`, which the
 SDK waits out like any other.
 
-**Video, as a job** (S25, D-VIDEO-SDK-CONSOLE; an addition — the contract version is unchanged).
+**Video, as a job** (S25, D325; an addition — the contract version is unchanged).
 `create_video(model, prompt, seconds=, size=, input_reference=, reference_images=, seed=,
 negative_prompt=, steps=, guidance=)` starts one on `POST /v1/videos` as JSON — each picture a path,
 bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
