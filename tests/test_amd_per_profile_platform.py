@@ -13,6 +13,7 @@ The fake provider and fake engines only; nothing here spends money or needs a ca
 """
 
 import dataclasses
+import time
 
 import pytest
 from gpm_server.config import PoolConfig, Variant, builds_accelerators, rented_platforms
@@ -23,6 +24,7 @@ from gpm_server.providers import FakeProvider
 from gpm_server.supervisor import Supervisor
 from gpm_server.supervisor.renting import Fleet, platform_not_sold_why, platforms_said
 from gpm_server.supervisor.workloads import ModelTarget, WorkloadRequest
+from gpm_server.workload_store import Workload, WorkloadStore
 from test_rented_maker_match import (
     ADMIN_KEY,
     BUILDS,
@@ -170,7 +172,7 @@ async def test_amds_cards_are_searched_in_the_same_pass_where_no_nvidia_machine_
     assert (host.offer.offer_id, host.platform) == ("amd", "rocm") and host.image.endswith("-rocm")
     assert [q.accelerators for q in fleet.provider.queries] == [("cuda",), ("rocm",)]
     (rented,) = fleet.events.recent(kind="rented")
-    said = ("searched for cuda machines (2 seen, none passed), then for rocm machines, as none of those passed "
+    said = ("searched for cuda machines (2 seen, none passed), then for rocm machines, as no cuda offer passed "
             "(2 seen, 1 passed)")
     assert [line["platform"] for line in rented["numbers"]["platforms"]] == ["cuda", "rocm"]
     assert said in rented["numbers"]["reasons"]
@@ -196,6 +198,19 @@ async def test_an_offer_the_operator_names_is_looked_for_on_its_own_platform(mak
     assert host.platform == "cuda" and len(named.provider.queries) == 1, "found on the first: no second search"
     held = make_fleet(config("ollama"), mixed())
     assert await held.rent_one(open_lease(held), [], offer_id="amd") is None, "no list names AMD's: never searched"
+    # Why the second platform was searched is said as it was: the offer named was not among the
+    # first's, though NVIDIA's offers passed there.
+    (rented,) = fleet.events.recent(kind="rented")
+    assert ("searched for cuda machines (3 seen, 1 passed), then for rocm machines, as offer amd was not among "
+            "the cuda offers (3 seen, 1 passed)") in rented["numbers"]["reasons"]
+
+
+async def test_a_named_offer_on_a_connection_the_lease_is_too_long_for_is_said_so_after_one_search(make_fleet):
+    fleet = make_fleet(config("ollama", policy=BOTH), mixed())
+    fleet.provider.capabilities = dataclasses.replace(fleet.provider.capabilities, self_terminate=False)
+    assert await fleet.rent_one(open_lease(fleet), [], offer_id="nvidia") is None
+    assert "cannot arm a dead-man timer" in fleet.last_refusal
+    assert [q.accelerators for q in fleet.provider.queries] == [("cuda",)], "found where it was: no second search"
 
 
 async def test_a_pinned_image_beside_both_platforms_says_why_amds_is_left_out_without_naming_it_on_each_rental(
@@ -217,14 +232,65 @@ async def test_where_neither_passes_the_pause_names_both_searches(make_fleet):
     fleet = make_fleet(config("ollama", policy=BOTH), [card("unsaid", None)])
     lease = open_lease(fleet)
     assert await fleet.rent_one(lease, []) is None
-    said = ("searched for cuda machines (1 seen, none passed), then for rocm machines, as none of those passed "
+    said = ("searched for cuda machines (1 seen, none passed), then for rocm machines, as no cuda offer passed "
             "(1 seen, none passed)")
     assert said in fleet.last_refusal
     (no_offer,) = fleet.events.recent(kind="no_offer")
     assert said in no_offer["summary"] and len(no_offer["numbers"]["platforms"]) == 2
+    # Each platform's refusals are kept, never the last's alone; the offer is counted once.
+    assert no_offer["summary"].startswith("1 offers seen, none passed the policy")
+    by_platform = no_offer["numbers"]["rejected_by_platform"]
+    assert set(by_platform) == {"cuda", "rocm"}
+    assert by_platform["cuda"]["unsaid"] == [
+        "accelerator: this machine does not say who made its cards, and cuda is required"]
+    assert set(no_offer["numbers"]["rejected"]["unsaid"]) == {
+        "accelerator: this machine does not say who made its cards, and cuda is required",
+        "accelerator: this machine does not say who made its cards, and rocm is required"}
     # The same answer again is not news: written once.
     assert await fleet.rent_one(lease, []) is None
     assert len(fleet.events.recent(kind="no_offer")) == 1
+
+
+async def test_passes_within_the_reuse_window_ask_each_platform_once(make_fleet):
+    """D206's reuse holds for each platform apart: three passes that search both within 30 s ask
+    the provider twice — once for NVIDIA's machines, once for AMD's."""
+    fleet = make_fleet(config("ollama", policy=BOTH), [card("unsaid", None)])
+    lease = open_lease(fleet)
+    for _ in range(3):
+        assert await fleet.rent_one(lease, []) is None
+    assert [q.accelerators for q in fleet.provider.queries] == [("cuda",), ("rocm",)]
+
+
+async def test_a_workloads_rental_takes_no_second_platform(make_fleet):
+    """Its plan priced NVIDIA's machines: with no NVIDIA machine passing, nothing is rented for it,
+    though AMD's passes and the pool's list names both."""
+    fleet = make_fleet(config("ollama", policy=BOTH), amd_only())
+    lease = fleet.leases.open(workers=1, max_hours=4, max_spend=20.0, allow_rent=True, workload="research")
+    now = time.time()
+    workload = Workload(
+        name="research", model=MODEL, builds={MODEL: "chat:7b"}, latency_s=30.0, parallel=1, kind="interruptible",
+        lease_id=lease.lease_id, state="preparing", workers_per_host=1, hosts_at_start=1, plan={},
+        created_at=now, updated_at=now, ends_at=now + 4 * 3600,
+    )
+    WorkloadStore(fleet.leases.db).create(workload)
+    await fleet.pass_once(ready_workers_higher_tiers=0, idle_seconds={}, workloads=[workload], loads={})
+    assert fleet.hosts_of("research") == [] and fleet.provider.instances == {}
+    assert {q.accelerators for q in fleet.provider.queries} == {("cuda",)}
+
+
+def test_a_profiles_list_that_leaves_its_builds_no_platform_is_refused_when_the_file_loads():
+    catalog = {MODEL: {"variants": [{"tag": "chat:cuda", "requires": ["cuda"], "size_gb": 5.0}]}}
+    with pytest.raises(ValueError, match=r"rented.profile_accelerators.chat is \['rocm'\], which leave "
+                                         r"rented.model_profiles.chat's machines \['rocm'\]; its build 'chat:cuda' "
+                                         r"of 'chat' requires \['cuda'\]: no machine bought for the profile could "
+                                         "hold it"):
+        config("ollama", catalog=catalog, models=None, model_profiles={"chat": {MODEL: "chat:cuda"}},
+               rent_profiles=["chat"], profile_accelerators={"chat": ["rocm"]})
+    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], which leave"):
+        config("ollama", catalog=catalog, models=None, model_profiles={"chat": {MODEL: "chat:cuda"}},
+               rent_profiles=["chat"], policy={"accelerators": ["rocm"]})
+    assert config("ollama", catalog=catalog, models=None, model_profiles={"chat": {MODEL: "chat:cuda"}},
+                  rent_profiles=["chat"], policy=BOTH).profile_platforms("chat") == ("cuda",)
 
 
 async def test_a_provider_that_rents_no_amd_machine_is_not_asked_for_one(make_fleet):

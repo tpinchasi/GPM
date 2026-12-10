@@ -3644,6 +3644,37 @@ class PoolConfig(BaseModel):
                         "together they leave the profile's machines no platform its builds run on — make them "
                         "share one, or remove one of them"
                     )
+            if profile is not None:
+                self._profile_lists_leave_its_builds_a_platform(profile, runs_on, own)
+
+    def _profile_lists_leave_its_builds_a_platform(self, profile: str, runs_on: Sequence[str],
+                                                   own: Optional[list[str]]) -> None:
+        """A profile's machines are searched for only on a platform its named builds' `requires`
+        allow (D-AMD-SEARCH): where the lists leave its engine platforms but none such — a build that
+        requires `cuda` in a profile whose own list is `[rocm]` — no machine is ever rented for it,
+        so the file is refused naming the lists and the build. Where no list names a platform, the
+        check of the builds a rented host can serve says it (`rented hosts cannot serve`)."""
+        assert self.rented is not None
+        held = [c for c in self.rented.capabilities if c in OFFER_ACCELERATORS]
+        for where, policy in self._searches().items():
+            if own is None and policy.accelerators is None and not held:
+                continue
+            left = rented_platforms(runs_on, self.rented.capabilities, policy.accelerators, own)
+            if not left or self.profile_platforms(profile, policy):
+                continue  # none left is refused above, in the lists' own words
+            said = ([f"rented.capabilities holds rented machines to {held}"] if held else []) + (
+                [f"rented.{where}.accelerators is {list(policy.accelerators)}"] if policy.accelerators is not None
+                else []) + ([f"rented.profile_accelerators.{profile} is {list(own)}"] if own is not None else [])
+            for model, build in _profile_mapping(self.rented.model_profiles.get(profile) or {}).items():
+                variant = self._profile_variant(model, build)
+                required = sorted({c for c in (variant.requires if variant else []) if c in PLATFORM_CAPABILITIES})
+                if required and not any(set(required) <= {p} for p in left):
+                    raise ValueError(
+                        f"{', and '.join(said)}, which leave rented.model_profiles.{profile}'s machines {list(left)}; "
+                        f"its build {build!r} of {model!r} requires {required}: no machine bought for the profile "
+                        f"could hold it (D-AMD-SEARCH) — name {' or '.join(required)} in the list, or choose a build "
+                        "of the platform the list names"
+                    )
 
     def _searches(self) -> dict[str, "OfferPolicy"]:
         """Every search a machine may be rented under, by where it is written: the offer policy and

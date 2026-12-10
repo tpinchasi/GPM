@@ -385,6 +385,41 @@ def test_a_build_nobody_added_is_refused_in_words(pool):
     assert path.read_text() == before
 
 
+PROFILES_WITH_PLATFORMS = f"""
+  model_profiles:
+    chat: {{ "{BIG}": "{BIG_FP4}" }}
+    embed: {{ "{EMBED}": "{EMBED_REPO}" }}
+  rent_profiles: [chat, embed]
+  profile_accelerators: {{ chat: [cuda], embed: [cuda] }}
+"""
+
+
+def test_a_profile_removed_or_renamed_takes_its_own_platforms_with_it(tmp_path):
+    """A profile's own list of platforms (D-AMD-SEARCH) names a profile that must exist: saved
+    without the profile, its list goes with it, as its split does, rather than refuse the save."""
+    config_path = tmp_path / "pool.yaml"
+    config_path.write_text(POOL_YAML + PROFILES_WITH_PLATFORMS + f"request_log: {tmp_path / 'gpm.sqlite3'}\n")
+    loop = BackgroundLoop()
+    database = Database(tmp_path / "gpm.sqlite3")
+    supervisor = Supervisor(load_config(config_path), database, config_path=str(config_path))
+    server = ServerHandle(create_control_app(supervisor, supervisor.config), loop)
+    try:
+        assert supervisor.config.rented.profile_accelerators == {"chat": ["cuda"], "embed": ["cuda"]}
+        renamed = {"profiles": {"chat": {BIG: BIG_FP4}, "embeddings": {EMBED: EMBED_REPO}},
+                   "rent": ["chat", "embeddings"]}
+        answer = put(server.base_url, renamed)
+        assert answer.status_code == 200, answer.text
+        assert yaml.safe_load(config_path.read_text())["rented"]["profile_accelerators"] == {"chat": ["cuda"]}
+        assert supervisor.config.rented.profile_accelerators == {"chat": ["cuda"]}
+        answer = put(server.base_url, renamed)
+        assert answer.status_code == 200, answer.text
+        assert supervisor.config.rented.profile_accelerators == {"chat": ["cuda"]}, "kept for a profile still there"
+    finally:
+        server.stop()
+        loop.stop()
+        database.close()
+
+
 def test_renting_as_no_profile_is_refused(pool):
     supervisor, url, path = pool
     answer = put(url, {"profiles": {"chat": {BIG: BIG_FP4}}, "rent": []})

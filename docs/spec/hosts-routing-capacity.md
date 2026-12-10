@@ -467,8 +467,10 @@ rented:
   (supervisor.md §6.1) — so one profile's machines may be AMD's while another's are NVIDIA's. A
   platform one of its builds' `requires` rules out is left out for it. The file refuses a list
   for a profile not defined, an empty one, one that leaves the profile no platform its builds run
-  on, and one that leaves none together with the pool's list. A workload renting as the profile
-  is searched for on the platform its plan priced, not by this list.
+  on, one that leaves none together with the pool's list, and lists that leave it only platforms
+  one of its builds' `requires` rules out. The console's profile save keeps each profile's list,
+  and drops a removed or renamed profile's. A workload renting as the profile is searched for on
+  the platform its plan priced, not by this list.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
   2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
   engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding

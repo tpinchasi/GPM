@@ -2060,6 +2060,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         }
         if split or config.rented.split_across_cards:
             rented["split_across_cards"] = split
+        # Each profile's own platforms (D-AMD-SEARCH), likewise: kept for the profiles still here, and
+        # taken away with a profile removed or renamed.
+        platforms = {name: list(said) for name, said in config.rented.profile_accelerators.items() if name in profiles}
+        if platforms != config.rented.profile_accelerators:
+            rented["profile_accelerators"] = platforms
         # One way to say what rented hosts hold (D111); the router in front of several engine
         # processes follows each profile's size, not a switch for the whole pool.
         if config.rented.models is not None:

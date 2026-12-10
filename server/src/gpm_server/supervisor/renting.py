@@ -534,6 +534,14 @@ class PlatformSearch:
     extra: Any = None
 
 
+def offers_passed(done: PlatformSearch) -> tuple[bool, str]:
+    """Whether a search for a machine of one platform ends its pass (D-AMD-SEARCH): it does where an
+    offer of it passed; where none did, the next platform is searched — and why, in words."""
+    if done.ranked:
+        return True, f"{len(done.ranked)} {done.platform} offer(s) passed"
+    return False, f"no {done.platform} offer passed"
+
+
 def platforms_said(by_platform: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """Which platforms a machine was searched for on, and why, in an operator's words
     (D-AMD-SEARCH) — None where one alone was searched and no other was left out for a reason of
@@ -551,7 +559,7 @@ def platforms_said(by_platform: Sequence[Mapping[str, Any]]) -> Optional[str]:
     said = []
     if searched:
         said.append(f"searched for {searched[0]['platform']} machines ({counts(searched[0])})" + "".join(
-            f", then for {line['platform']} machines, as none of those passed ({counts(line)})"
+            f", then for {line['platform']} machines, as {line['why']} ({counts(line)})"
             for line in searched[1:]))
     said += [f"not for {line['platform']} machines: {line['why']}" for line in left_out]
     return "; ".join(said)
@@ -614,9 +622,14 @@ class SearchState:
     refusal: Optional[str] = None
     #: Why its last search came back empty, when it was not the market's doing.
     error: Optional[str] = None
-    #: The last search that answered: when, what was asked, and what came back (D206). The same
-    #: question within `OFFER_REUSE_S` is answered from it, not asked again.
-    kept: Optional[tuple[float, OfferQuery, list[Offer]]] = None
+    #: The last search that answered, for each accelerator platform asked for (`OfferQuery.accelerators`,
+    #: None for a search naming none): when, what was asked, and what came back (D206). The same
+    #: question within `OFFER_REUSE_S` is answered from it, not asked again — each platform's apart, so
+    #: a pass that searches a second platform (D-AMD-SEARCH) does not put the first's out of memory.
+    kept: dict[Optional[tuple[str, ...]], tuple[float, OfferQuery, list[Offer]]]
+
+    def __init__(self) -> None:
+        self.kept = {}
 
 
 class ConnectionEvents:
@@ -6580,6 +6593,8 @@ class Fleet:
             reasons.append(self.last_refusal)
             return None
 
+        every: list[PlatformSearch] = []  # each platform searched in this pass, in order
+
         async def search(platform: str) -> PlatformSearch:
             policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy, profile=profile,
                                      platform=platform)
@@ -6603,15 +6618,18 @@ class Fleet:
                 history=self.machine_history(),
                 history_cfg=self.rented.history,
             )
-            return PlatformSearch(platform, policy, found, offers, ranked, rejected, too_long)
+            done = PlatformSearch(platform, policy, found, offers, ranked, rejected, too_long)
+            every.append(done)
+            return done
 
-        def named_offer_found(done: PlatformSearch) -> Optional[str]:
+        def named_offer_found(done: PlatformSearch) -> tuple[bool, str]:
             """An offer the operator named is looked for on the platform it is of (D55): the pass ends
-            where it passed, or where it was seen as of the platform searched and refused."""
+            where it was found as of the platform searched — passed, refused, or on a connection the
+            lease is too long for, each said in its own words below."""
             if any(o.offer_id == offer_id and connection in (None, o.connection) and o.accelerator == done.platform
-                   for o in done.offers):
-                return f"offer {offer_id} was found among the {done.platform} offers"
-            return None
+                   for o in done.found):
+                return True, f"offer {offer_id} was found among the {done.platform} offers"
+            return False, f"offer {offer_id} was not among the {done.platform} offers"
 
         searched, by_platform = await self.search_platforms(
             platforms, skipped, search, affordable if len(affordable) < len(searchable) else None,
@@ -6668,6 +6686,15 @@ class Fleet:
             besides += f"; {platforms_line}" if platforms_line else ""
             if error and not_asked and len(failed) == 1 and not error.startswith(f"{failed[0]}: "):
                 error = f"{failed[0]}: {error}"  # beside one named as not asked, the one that failed is named too
+            # Every platform searched in this pass is said, never the last alone (D-AMD-SEARCH): each
+            # offer seen counted once, and why each was refused on each platform.
+            if len(every) > 1:
+                offers = list({(o.connection, o.offer_id): o for done in every for o in done.offers}.values())
+                by_platform_rejected = {done.platform: done.rejected for done in every}
+                rejected = {}
+                for done in every:
+                    for offer, reasons in done.rejected.items():
+                        rejected[offer] = list(dict.fromkeys([*rejected.get(offer, []), *reasons]))
             self.last_refusal = (
                 f"{len(offers)} offers seen, none passed the policy" if offers
                 else error or ("nothing was searched" if none_asked else "the market returned no offers")
@@ -6688,6 +6715,8 @@ class Fleet:
                            "not_asked": not_asked}
                 if platforms_line:
                     numbers["platforms"] = by_platform
+                if len(every) > 1:
+                    numbers["rejected_by_platform"] = by_platform_rejected
                 self.events.record(
                     "no_offer",
                     (f"{len(offers)} offers seen, none passed the policy; staying paused rather "
@@ -7812,7 +7841,7 @@ class Fleet:
         self, platforms: Sequence[str], skipped: Mapping[str, str],
         search: Callable[[str], Awaitable["PlatformSearch"]],
         connections: Optional[Sequence[str]] = None,
-        settled: Optional[Callable[["PlatformSearch"], Optional[str]]] = None,
+        settled: Optional[Callable[["PlatformSearch"], tuple[bool, str]]] = None,
     ) -> tuple[Optional["PlatformSearch"], list[dict[str, Any]]]:
         """Search the market for a machine of each platform in turn, within one pass (D-AMD-SEARCH):
         the first, and each next only where the search before found no offer that passes — and was
@@ -7821,19 +7850,21 @@ class Fleet:
         the first found nothing, and a provider that rents none of a platform is not asked for it
         (`platform_not_sold`): where none of those searched (`connections`, else every one the pool
         searches) rents one, a next platform is not searched at all, and the search before stays
-        the one said. `settled`: why a search ends the pass, or None where the next platform is
-        searched — by default, an offer of it passed. Returns the last search, and a line per
-        platform — searched or not, and why — for the market view, the plan and the events."""
+        the one said. `settled`: whether a search ends the pass, and why it does or does not — by
+        default, whether an offer of it passed (`offers_passed`); the why becomes the next
+        platform's. Returns the last search, and a line per platform — searched or not, and why —
+        for the market view, the plan and the events."""
         lines: list[dict[str, Any]] = []
         last: Optional[PlatformSearch] = None
         names = list(connections) if connections is not None else self.searchable()
-        settled = settled or (lambda done: f"{len(done.ranked)} {done.platform} offer(s) passed" if done.ranked
-                              else None)
+        settled = settled or offers_passed
+        why = "the first its builds run on that the lists leave"
         for platform in platforms:
-            ended = settled(last) if last is not None else None
-            if ended is not None:
-                lines.append({"platform": platform, "searched": False, "after_a_pass": True, "why": ended})
-                continue
+            if last is not None:
+                ends, why = settled(last)
+                if ends:
+                    lines.append({"platform": platform, "searched": False, "after_a_pass": True, "why": why})
+                    continue
             error = getattr(last.found, "error", None) if last is not None else None
             if last is not None and error:
                 lines.append({"platform": platform, "searched": False,
@@ -7842,10 +7873,8 @@ class Fleet:
             unsold = {name: self.platform_not_sold(name, [platform]) for name in names}
             if last is not None and names and all(unsold.values()):
                 lines.append({"platform": platform, "searched": False,
-                              "why": "; ".join(f"{name} {why}" for name, why in unsold.items())})
+                              "why": "; ".join(f"{name} {said}" for name, said in unsold.items())})
                 continue
-            why = ("the first its builds run on that the lists leave" if last is None
-                   else f"no {last.platform} offer passed")
             last = await search(platform)
             lines.append({"platform": platform, "searched": True, "why": why,
                           "asked": bool(getattr(last.found, "asked", False)),
@@ -7999,7 +8028,8 @@ class Fleet:
             # Not asked: whatever it offers could not be reached (D210). Said where a provider's
             # error is, and nothing it answered before is handed out once a key is set.
             state = self.searching.setdefault(name, SearchState())
-            state.error, state.kept = blocked, None
+            state.error = blocked
+            state.kept.clear()
         query = self.query_for(policy, bids, fixed)
         filters = describe_query(query)
         self.last_query_filters = filters
@@ -8027,8 +8057,9 @@ class Fleet:
                           asked: Optional[list[str]] = None) -> list[Offer]:
         state = self.searching.setdefault(name, SearchState())
         now = time.monotonic()
-        if not fresh and state.kept is not None:
-            at, question, answer = state.kept
+        platform = tuple(query.accelerators) if query.accelerators is not None else None
+        if not fresh and platform in state.kept:
+            at, question, answer = state.kept[platform]
             if question == query and now - at < self.offer_reuse_s:
                 if asked is not None:
                     asked.append(name)  # the market's own answer, from a moment ago (D206)
@@ -8038,9 +8069,10 @@ class Fleet:
             # this produced "… — not asking again for 60s — not asking again for 44s" live.
             state.error = f"{state.refusal or 'the provider refused'} — not asking again for {state.retry_at - now:.0f}s"
             return []
-        # Asked again: whatever this search answers — or fails with — replaces what was kept, so a
-        # kept answer is never handed out beside the error of a later search.
-        state.kept = None
+        # Asked again: whatever this search answers replaces what was kept for its platform — and a
+        # failure, everything kept, so a kept answer is never handed out beside the error of a later
+        # search.
+        state.kept.pop(platform, None)
         if asked is not None:
             asked.append(name)
         try:
@@ -8054,17 +8086,21 @@ class Fleet:
             log.warning("%s's offer search rate limited; not asking again for %.0fs", name, state.backoff_s)
             state.refusal = str(exc)
             state.error = f"{exc} — not asking again for {state.backoff_s:.0f}s"
+            state.kept.clear()
             return []
         except ProviderError as exc:
             log.warning("%s's offer search failed: %s", name, exc)
             state.error = str(exc)
+            state.kept.clear()
             return []
         except Exception as exc:  # noqa: BLE001 - a plug-in's bug must not take the other providers' offers with it
             log.exception("%s's offer search raised", name)
             state.error = f"the provider plug-in failed: {type(exc).__name__}: {exc}"
+            state.kept.clear()
             return []
         state.backoff_s, state.retry_at, state.error = 0.0, 0.0, None
-        state.kept = (now, query, list(offers)) if self.offer_reuse_s > 0 else None
+        if self.offer_reuse_s > 0:
+            state.kept[platform] = (now, query, list(offers))
         return offers
 
     def forget_offers(self, name: str) -> None:
@@ -8072,7 +8108,7 @@ class Fleet:
         there, so the offer it took — or found gone — is not offered again from memory."""
         state = self.searching.get(name)
         if state is not None:
-            state.kept = None
+            state.kept.clear()  # every platform's: the offer was one of them
 
     def _lease_view(self, lease: Optional[Lease]) -> Optional[LeaseView]:
         if lease is None:

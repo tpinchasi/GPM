@@ -569,8 +569,9 @@ changes, its figures aside — not for a machine already on its way, nor with no
    *looks* empty teaches an operator nothing. A search for a machine already held asks broadly.
    A provider billed by the row returns only the best few by its own throughput per dollar —
    Vast 25 per listing, `offers_per_listing` in its settings — and the same question asked of
-   the same connection within 30 seconds is answered from the last search (D206). A rental tried
-   on a connection forgets its last answer there; winning back or restarting a machine already
+   the same connection within 30 seconds is answered from the last search for that accelerator
+   platform (D206; each platform searched keeps its own, D-AMD-SEARCH). A rental tried on a
+   connection forgets its last answers there; winning back or restarting a machine already
    held asks the market fresh.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)
@@ -731,21 +732,26 @@ changes, its figures aside — not for a machine already on its way, nor with no
    can run, or where the engine names that platform's image apart and the operator pinned an
    image (taken for the engine's first). A provider that rents none of a platform is not asked
    for it (providers §6), and where none of those searched rents the next platform, it is not
-   searched. A workload's machine is searched for on the first alone — the one its plan priced
-   it on. An offer an operator names is looked for on the platform it is of: the pass ends where
-   it is found among the offers of the platform searched. An operator's list names one platform at least, and one that leaves a kind of machine
+   searched. Each platform's search keeps its own answer for D206's reuse, so a second platform
+   searched in every pass does not put the first's out of memory. A workload's machine is searched
+   for on the first alone — the one its plan priced it on. An offer an operator names is looked
+   for on the platform it is of: the pass ends where it is found among the offers of the platform
+   searched. An operator's list names one platform at least, and one that leaves a kind of machine
    no platform its builds run on — the shared pool's engine or any profile's, a workload's
    included (`rented.offer_policy`, every search profile, since any may be put in force, and each
    profile's own list) — is refused at load, naming the list and the engine, the container build
-   or the profile; two lists together leaving none is refused naming both. **A profile's own list
+   or the profile; two lists together leaving none is refused naming both, and lists that leave
+   a profile only platforms its builds' `requires` rule out are refused naming the lists and the
+   build. **A profile's own list
    is how one profile's machines are put on AMD's cards beside another's on NVIDIA's**: a
    pool-wide `[rocm]` is refused where another profile's engine runs on NVIDIA's alone, naming
    that profile. **Which platforms were searched, and why** — where a machine could be of more
    than one — is said by the market view (`platform`, `platforms`, `platforms_said`), the plan's
    acquire step (`platforms`), the rental's refusal and the `no_offer` event (*searched for cuda
-   machines (3 seen, none passed), then for rocm machines, as none of those passed (2 seen, none
-   passed)*, with `numbers.platforms`), and the reasons and `numbers.platforms` of the `rented`
-   event of a machine rented after more than one search. So for every engine,
+   machines (3 seen, none passed), then for rocm machines, as no cuda offer passed (2 seen, none
+   passed)*, with `numbers.platforms`; the offers seen are counted once across the platforms, and
+   each platform's refusals are kept, `numbers.rejected_by_platform`), and the reasons and
+   `numbers.platforms` of the `rented` event of a machine rented after more than one search. So for every engine,
    and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
    driver, a container build's own), an offer of another maker's card is refused by the list
    applied — *accelerator: rocm, not cuda* — and so is one whose provider does not say who made
