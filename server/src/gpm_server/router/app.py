@@ -37,6 +37,7 @@ from .. import (
     voices,
     whole_answer,
 )
+from ..catalog import carried_words
 from ..config import Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
@@ -2399,8 +2400,8 @@ def create_app(
                     await record("rejected", status_code=400, reason="input_not_accepted")
                     return _error(
                         400, "bad_request", "input_not_accepted",
-                        f"no host that holds {requested!r} takes {sorted(need.inputs)}, by the catalog or by what "
-                        "its engine reports, and none the pool could add would",
+                        f"no host that holds {requested!r} takes {carried_words(need.inputs)}, by the catalog or by "
+                        "what its engine reports, and none the pool could add would",
                     )
                 no_lease = await _no_lease(need)
                 if no_lease is not None:
@@ -2492,6 +2493,10 @@ def create_app(
                 if voice is not None:
                     # The opened sample, handed to the speech build's translation alone (D269).
                     translation.speaks_in(voice.sample, voice.transcript)
+                if isinstance(translation, translate.Translation):
+                    # The steps the build's entry draws at where the request names none (D327):
+                    # this build's own, so a request sent again to another build draws at that one's.
+                    translation.default_steps = state.steps_of(assignment.variant.tag)
                 source = body
                 if own is not None and state.thinking_of(assignment.variant.tag) == "off":
                     # The build's default, said in the app's format where the app said nothing

@@ -18,6 +18,7 @@ from . import multipart
 from .base import (
     CHAT,
     EMBED,
+    GUIDANCE,
     IMAGE,
     RERANK,
     SPEECH,
@@ -336,9 +337,10 @@ def pictures_sent_in(fields: dict[str, Any]) -> int:
 # --- pictures and speech (S21): what their worst case is held from ---
 
 #: The fields the pool reads from a picture request, each once and in lower case (D141): every
-#: one of them sets what the request may cost, or what it carries.
+#: one of them sets what the request may cost, or what it carries — `negative_prompt` that it asks
+#: for guidance (D326).
 IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "partial_images", "images", "mask",
-                          "response_format"})
+                          "response_format", "negative_prompt"})
 #: The fields the pool reads from a speech request — and those a speech build's translation
 #: carries (D269): the voice, above all, is read once, so no two readers hear different ones. And
 #: `read_as` (D280), the pool's own: whether the answer is the speech or how its text is read.
@@ -409,8 +411,12 @@ def image_facts(path: str, body: bytes) -> RequestFacts:
     partials = fields.get("partial_images")
     partials = _whole_number(partials, "partial_images", 0, MOST_PARTIALS) if partials is not None else 0
     prompt = fields.get("prompt")
+    # A negative prompt asks for guidance, which a build distilled to draw without it refuses
+    # (D326). Only it, on this path: a build here is never sent a `guidance` (D228).
+    guided = isinstance(fields.get("negative_prompt"), str)
     return RequestFacts(
-        model=model, kind=IMAGE, inputs=frozenset({"image"}) if pictures_in else frozenset(),
+        model=model, kind=IMAGE,
+        inputs=frozenset(({"image"} if pictures_in else set()) | ({GUIDANCE} if guided else set())),
         stream=fields.get("stream") is True, pictures=pictures, pictures_in=pictures_in, partials=partials,
         characters=len(prompt) if isinstance(prompt, str) else 0,
     )

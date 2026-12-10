@@ -1380,6 +1380,17 @@ def test_a_build_distilled_to_draw_without_guidance_draws_at_one_and_is_refused_
     assert made.builds["clip"].by_clip == {}
 
 
+def test_a_build_that_draws_without_guidance_says_so_beside_what_it_takes():
+    """D326: the server says on the build's row of its `/v1/models` that it draws without
+    guidance, beside its `inputs`, from the plan it applied — so the pool sends it no job asking for
+    guidance. A build that draws with guidance says nothing of it."""
+    made, _ = server()
+    made.apply_plan(plan(sound=kandinsky_entry(pinned=False), clip=clip_entry("clip", pinned=False)))
+    rows = {row["id"]: row for row in made.describe()["data"]}
+    assert rows["sound"]["inputs"] == ["image"] and rows["sound"]["unguided"] is True
+    assert rows["clip"]["inputs"] == [] and "unguided" not in rows["clip"]
+
+
 @pytest.mark.parametrize("entry", [clip_entry("c", unguided=False), clip_entry("c", unguided="yes"),
                                    picture_entry("p", unguided=True)])
 def test_only_a_clips_build_says_it_draws_without_guidance_and_only_as_true(entry):

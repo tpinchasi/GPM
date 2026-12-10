@@ -116,10 +116,11 @@ def test_serves_and_inputs_are_three_valued_and_speech_hears():
         pool={"models_per_host": "declared"},
     )
     traits = pool.build_traits()
-    assert traits["v:said"] == (frozenset({"chat", "embed"}), frozenset({"image"}))
+    # The third: whether its entry says it draws without guidance (D326) — none of these.
+    assert traits["v:said"] == (frozenset({"chat", "embed"}), frozenset({"image"}), False)
     assert traits["v:text"][1] == frozenset()
     assert traits["v:unsaid"][1] is None
-    assert traits["owner/whisper"] == (frozenset({"transcribe"}), frozenset({"audio"}))
+    assert traits["owner/whisper"] == (frozenset({"transcribe"}), frozenset({"audio"}), False)
 
 
 def test_speech_on_rented_vllm_needs_an_image_said_to_decode_audio():

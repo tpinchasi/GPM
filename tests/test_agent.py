@@ -750,12 +750,17 @@ async def test_what_an_engine_says_a_build_takes_besides_text_is_in_the_agents_r
         async def describe(self, client):
             return {"answers": True, "models_loaded": ["clip"],
                     "models_on_disk": [{"tag": "clip", "size_bytes": 1, "inputs": ["image"]},
-                                       {"tag": "words", "size_bytes": 1, "inputs": []}]}
+                                       {"tag": "words", "size_bytes": 1, "inputs": []},
+                                       {"tag": "distilled", "size_bytes": 1, "inputs": [], "unguided": True},
+                                       {"tag": "unsaid", "size_bytes": 1, "unguided": True}]}
 
     work = ModelWork(Engine(), None, free_disk_bytes=lambda: None, min_free_disk_gb=0, allow_delete=False)
-    work.desired = dataclasses.replace(work.desired, tags=("clip", "words"))
+    work.desired = dataclasses.replace(work.desired, tags=("clip", "words", "distilled", "unsaid"))
     said = {m["tag"]: m for m in (await work.snapshot())["models"]}
     assert said["clip"]["inputs"] == ["image"] and said["words"]["inputs"] == []
+    # And that a build draws without guidance (D326) — only beside what it takes.
+    assert said["distilled"]["unguided"] is True and "unguided" not in said["clip"]
+    assert "unguided" not in said["unsaid"] and "inputs" not in said["unsaid"]
 
 
 # --- deletion: the owner's choice, inside three bounds (D40) ---

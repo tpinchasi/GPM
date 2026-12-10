@@ -91,7 +91,7 @@ the kinds it can, and a pool may run several engines (D93):
 | transcription | `/v1/audio/transcriptions`, `/v1/audio/translations` — a `multipart/form-data` upload | vLLM; whisper.cpp transcribes only (its server answers no translation path) |
 | ranking | `/v1/rerank` | vLLM |
 | prediction | `/v1/predict` — a trained model's own inputs and outputs (D178) | `onnx`, `container`; `pytorch` (D216), on a configured host's Mac |
-| pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`; `gemini-api` by translation, D231 — generations and JSON edits, one picture each); a `pytorch` text-to-image build, translated to its `predict` (D228): generations, and JSON edits where its pipeline is one that draws from pictures — one to four, each a `data:` address in `images`, PNG, JPEG or WebP of at most 4 MB and 16 megapixels, scaled down to a megapixel; a form, a link, a `mask` or a picture in any other field is refused, never dropped (D242) |
+| pictures | `/v1/images/generations`, `/v1/images/edits` (JSON, or a form with `image[]` and `mask`) (D224) | hosted APIs (`openai-api`; `gemini-api` by translation, D231 — generations and JSON edits, one picture each); a `pytorch` text-to-image build, translated to its `predict` (D228): generations, and JSON edits where its pipeline is one that draws from pictures — one to four, each a `data:` address in `images`, PNG, JPEG or WebP of at most 4 MB and 16 megapixels, scaled down to a megapixel; a form, a link, a `mask` or a picture in any other field is refused, never dropped (D242); a `negative_prompt` goes only to a build that takes guidance (D326), and a request naming no `steps` is drawn at those its build's catalog entry states, if any (D327) |
 | chat, by a picture model's own reader | `/v1/chat/completions` (D243) | a `pytorch` text-to-image build that says `serves: [predict, image, chat]`, where its pipeline holds a model that answers in words: the conversation, with pictures as `data:` addresses in a user's message, answered whole and without sampling, with its usage. At most 32 messages, 16,000 characters and 16 pictures, their pixels together held to four of 1 MP — scaled down alike where they pass it, so a video's frames go as they are (D249); a limit the app does not name is the build's own (512 tokens), one above 2,048 is carried as 2,048. A stream, tools, a link and any role but `system`, `user`, `assistant` are refused; sampling settings are refused by name or dropped where the app allows. OpenAI's chat path alone: the build's own `predict` carries the same request as `ask: answer` wherever the build is served |
 | speech | `/v1/audio/speech` — text spoken, answered as the audio's own bytes (D224) | hosted APIs (`openai-api`), in their own voices by name — a `voice` object is always the pool's (D269); a `pytorch` text-to-speech build on the pool's own machines, by translation (D269; below) — the only one that speaks in a voice the app registered or sends (D319) |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
@@ -275,11 +275,22 @@ machine's build takes is `400 input_not_accepted`, as a picture to start from is
 references need not take a picture to start from too. Where a host's agent says nothing of what its
 builds take (one older than gpm-agent 0.49.0), the job is sent as before and its engine refuses it,
 the job `failed` with `engine_refused`. **A build distilled to draw without guidance** (D297) refuses
-a `guidance` over 1 and any `negative_prompt`, and the pool does not know which builds are distilled
-— only the machine's engine does: such a job is accepted, `202`, queued, and then `failed` with
-`engine_refused` and the engine's reason; it is not run again on another build, even where the
-model also has one drawn with guidance that would have served it. A field the pool reads, named in another letter case, is `400
-ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
+a `guidance` over 1 and any `negative_prompt` (an empty one too), and the pool knows which builds those
+are (D326; an addition — the contract version is unchanged): the host's agent says so, or the
+operator's catalog does. Guidance is then carried as a picture is: a job asking for it goes only to a
+build that takes it — where a model has a distilled and a guided build, to the guided one — and where
+every build of the model the pool could hold is said to draw without it, or every ready machine's
+build is and none the pool could rent would take it, the job is `400 input_not_accepted` when it is
+asked for, nothing written, its detail naming `guidance (a `guidance` over 1, or a `negative_prompt`:
+a build distilled to draw without guidance takes neither)`. A job accepted before its machines said so
+(or before a change to the catalog) is `failed` with `input_not_accepted` once they have, rather than
+waiting out `videos.max_queued_s` — as is one carrying a picture. Send a guidance of 1 or none, and no
+negative prompt, to have it drawn there. Where a host's agent says nothing of it (one older than the
+release that says it), the job is sent as before and a distilled build's engine refuses it, the job
+`failed` with `engine_refused`. **Steps**: a job that names no `steps` is drawn at the steps the
+catalog entry of the build that runs it states, where it states some (D327) — a distilled
+build's own, say — else at its pipeline's own default; the job's own `steps` always win. A field the
+pool reads, named in another letter case, is `400 ambiguous_field` in a form as in JSON. Each reference is placed whole on a white
 canvas of the clip's `size`, so nothing of it is cropped. Accepted, the job is answered at once,
 `202`, as OpenAI's video object: `{id, object: "video", model, status, progress, created_at,
 completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how it is going —
@@ -287,7 +298,7 @@ completed_at, expires_at, seconds, size, error}`. `GET /v1/videos/{id}` says how
 machine the pool rents could serve, the queued job is what asks the shared lease for one, D315), `in_progress` with
 `progress` from 0 to 100 as the engine's steps go, `completed`, or `failed` with `error: {code,
 message}` (`host_lost` after `videos.max_attempts` runs lost with their machine or the router
-running them, `engine_refused`,
+running them, `engine_refused`, `input_not_accepted` — see above,
 `engine_failed`, `bad_output`, `deadline`, `no_capacity`, `store_full`). `GET
 /v1/videos/{id}/content` is the clip (`video/mp4`, or `video/webm` where the engine makes that) once
 `completed` — `409 video_not_ready` before — fetched as often as the app likes until `expires_at`,
@@ -331,9 +342,9 @@ It is served from a cached copy, never by asking a third party while the app wai
 | engine's own | — | Passed through | returned |
 | `401` | — | Missing or wrong app key | raise `PoolAuthError`, never retried |
 | `400` | `model_missing` | The body names no model, or is not one JSON object in UTF-8 | raise `PoolRequestError` |
-| `400` | `ambiguous_field` | The body names `model`, `stream`, `response_format` or `format` — or a field that carries pictures and sound: `messages`, `input`, `query`, `documents`, a message's `content` or `images` — more than once, or in another letter case: an engine could read a different value than the pool checked (D141, D143). On the picture and speech paths, so are the fields their cost is held from: `prompt`, `n`, `size`, `quality`, `partial_images`, `images`, `mask`; `input`, `speed`, `stream_format` (D224) | raise `PoolRequestError` |
+| `400` | `ambiguous_field` | The body names `model`, `stream`, `response_format` or `format` — or a field that carries pictures and sound: `messages`, `input`, `query`, `documents`, a message's `content` or `images` — more than once, or in another letter case: an engine could read a different value than the pool checked (D141, D143). On the picture and speech paths, so are the fields their cost is held from: `prompt`, `n`, `size`, `quality`, `partial_images`, `images`, `mask`, and `negative_prompt`, which carries guidance (D326); `input`, `speed`, `stream_format` (D224) | raise `PoolRequestError` |
 | `400` | `kind_not_served` | No build of this model that the pool could hold does what the path asks — a transcription asked of a chat model, or ranking on a pool with no engine for it | raise `PoolRequestError` |
-| `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
+| `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound; guidance — a `guidance` over 1 or a `negative_prompt` — to a build distilled to draw without it, D326) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
 | `400` | `media_not_inline` | A picture or sound was given by link, or as a part type the pool does not accept; an edit's picture by link or `file_id` | raise `PoolRequestError` |
 | `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), speech's `speed` (0.25–4) or an `input` that is not text (D224) | raise `PoolRequestError` |
 | `400` | `bad_upload` | An upload the pool could not read as one clean form, one naming the model twice, or a request with more than one `Content-Type` header | raise `PoolRequestError` |

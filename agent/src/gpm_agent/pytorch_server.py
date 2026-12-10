@@ -4703,6 +4703,11 @@ class Server:
                     # reference pictures only to one that draws from them (D284).
                     row["inputs"] = ((["image"] if build.entry.get("start_picture") else [])
                                      + (["reference_images"] if build.entry.get("reference_pictures") else []))
+                    if _unguided(build.entry):
+                        # And that it draws without guidance (D297), so the pool sends it no job asking a
+                        # guidance over 1 or a negative prompt, and steers one to a build that takes it
+                        # (D326). Said beside `inputs`, of the same plan.
+                        row["unguided"] = True
                 rows.append(row)
             # Every request in the server, a build set aside by a new plan included (D281).
             busy = sum(build.busy for build in [*self.builds.values(), *self._retiring])

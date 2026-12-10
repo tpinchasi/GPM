@@ -10,6 +10,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Sequence
 
 from .config import HOSTED_ENGINE, TRAINED_ENGINES, CatalogEntry, Variant
+from .engines.base import GUIDANCE, UNGUIDED
 
 if TYPE_CHECKING:
     from .config import PoolConfig
@@ -103,11 +104,49 @@ def literal_variants_for_host(
     return literal
 
 
-#: What a build does and takes, as the router's configuration says: (kinds, accepts) by tag.
-Traits = Callable[[str], tuple[frozenset[str], Optional[frozenset[str]]]]
+#: What a build does and takes, as the router's configuration says: (kinds, accepts, unguided) by
+#: tag — `unguided` where its entry says it draws without guidance (D326).
+Traits = Callable[[str], tuple[frozenset[str], Optional[frozenset[str]], bool]]
 
 #: A build the catalog does not list: chat and embeddings, accepting what nobody has stated.
-_UNLISTED = (frozenset({"chat", "embed"}), None)
+_UNLISTED = (frozenset({"chat", "embed"}), None, False)
+
+
+def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: bool = False,
+          seen: Optional[frozenset[str]] = None) -> Optional[bool]:
+    """Whether a build takes what a request carries (D143): True where it is said to, None where
+    nothing is said of the media it carries — a build still usable, after those said to take them —
+    and False where its catalog entry or its engine says it does not.
+
+    `accepts` is what its entry says it takes besides text (None: nothing said); `seen`, where its
+    host's engine says, narrows it (D143, D282). **Guidance** (`GUIDANCE`: a `guidance` over 1 or a
+    negative prompt, D326) is taken by every build but one its entry (`unguided`) or its
+    engine (`UNGUIDED` among what it says it takes) says draws without it: an engine that says
+    nothing of it is read as taking it, so no build is refused guidance for what was not said."""
+    if seen is not None:
+        unguided = unguided or UNGUIDED in seen
+        said = seen - {UNGUIDED}
+        accepts = said if accepts is None else accepts & said
+    if GUIDANCE in inputs and unguided:
+        return False
+    media = inputs - {GUIDANCE}
+    if not media:
+        return True
+    if accepts is None:
+        return None
+    return media <= accepts
+
+
+#: Guidance, as a refusal names what a request carries (D326).
+GUIDANCE_WORDS = ("guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
+                  "guidance takes neither)")
+
+
+def carried_words(inputs: frozenset[str]) -> str:
+    """What a request carries besides text, as a refusal says it (D143): its media by name, and
+    guidance in words."""
+    media = sorted(inputs - {GUIDANCE})
+    return " and ".join(([str(media)] if media else []) + ([GUIDANCE_WORDS] if GUIDANCE in inputs else []))
 
 
 def select_variant(
@@ -130,8 +169,8 @@ def select_variant(
 
     The same rule holds for what a request carries (D143): a picture goes to a build that takes
     pictures, then to one nobody has said about, never to one that leaves them out — the
-    catalog's word narrowed by what the host's engine reports. And a build serves only the kinds
-    it is for (D142).
+    catalog's word narrowed by what the host's engine reports. Guidance goes to every build but
+    one said to draw without it (D326). And a build serves only the kinds it is for (D142).
     """
     usable = [
         variant
@@ -142,17 +181,15 @@ def select_variant(
     if traits is not None:
         usable = [variant for variant in usable if kind in traits(variant.tag)[0]]
         if inputs:
-            takes, unstated = [], []
+            said_to, unstated = [], []
             for variant in usable:
-                accepts = traits(variant.tag)[1]
-                seen = (observed or {}).get(variant.tag)
-                if seen is not None:
-                    accepts = seen if accepts is None else accepts & seen
-                if accepts is None:
+                trait = traits(variant.tag)
+                said = takes(inputs, trait[1], trait[2], (observed or {}).get(variant.tag))
+                if said is None:
                     unstated.append(variant)
-                elif inputs <= accepts:
-                    takes.append(variant)
-            usable = takes + unstated
+                elif said:
+                    said_to.append(variant)
+            usable = said_to + unstated
     if not wants_schema:
         return usable[0] if usable else None
     known = [v for v in usable if v.enforces_schema is True]

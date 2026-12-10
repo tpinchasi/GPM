@@ -442,8 +442,11 @@ class ModelWork:
     async def snapshot(self) -> dict[str, Any]:
         state = await self.engine.describe(self.client)
         on_disk = {m["tag"]: m.get("size_bytes") for m in state.get("models_on_disk", [])}
-        # What a build takes besides text, where its engine says from its files (D143, D282).
+        # What a build takes besides text, where its engine says from its files (D143, D282) — and,
+        # beside it, that it draws without guidance (D326).
         takes = {m["tag"]: list(m["inputs"]) for m in state.get("models_on_disk", []) if isinstance(m.get("inputs"), list)}
+        unguided = {m["tag"] for m in state.get("models_on_disk", [])
+                    if m.get("unguided") is True and m["tag"] in takes}
         loaded = set(state.get("models_loaded", []))
         failed = state.get("models_failed") or {}
         # Started and still on its way (vLLM's start takes minutes): not waiting for a start.
@@ -506,6 +509,7 @@ class ModelWork:
                     "attempts": self.errors[tag].attempts if tag in self.errors else 0,
                     "retry_in_s": self._retry_in(tag),
                     **({"inputs": takes[tag]} if tag in takes else {}),
+                    **({"unguided": True} if tag in unguided else {}),
                     # Whether this agent fetched it itself: deleted once the pool's set no longer
                     # names it, where `deletes_what_it_fetched` (D289).
                     **fetched(tag),

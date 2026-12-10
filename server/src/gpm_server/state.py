@@ -16,10 +16,10 @@ from typing import Any, Optional
 import httpx
 
 from . import picture_links, run_limits, voices, whole_answer
-from .catalog import for_engine, select_variant
+from .catalog import carried_words, for_engine, select_variant, takes
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
-from .engines import Engine, get_engine, kinds_of
+from .engines import GUIDANCE, UNGUIDED, Engine, get_engine, kinds_of
 from .models import Host, HostState
 from .router.affinity import Affinity
 from .router.answers import AnswerCache, catalog_build
@@ -28,7 +28,7 @@ from .router.dispatch import Dispatcher, Need
 from .router.registry import HostRegistry
 
 #: What a build the catalog does not list serves and takes: chat and embeddings, nothing stated.
-_UNLISTED: tuple[frozenset[str], Optional[frozenset[str]]] = (frozenset({"chat", "embed"}), None)
+_UNLISTED: tuple[frozenset[str], Optional[frozenset[str]], bool] = (frozenset({"chat", "embed"}), None, False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -39,6 +39,8 @@ class _Holder:
     tag: str
     kinds: frozenset[str]
     accepts: Optional[frozenset[str]]
+    #: Its catalog entry says it draws without guidance (D326).
+    unguided: bool = False
 
 
 def open_database(config: PoolConfig, path: Optional[str | Path] = None) -> Database:
@@ -275,6 +277,13 @@ class RouterState:
         variant = self._by_tag.get(tag)
         return variant.thinking if variant is not None else None
 
+    def steps_of(self, tag: str) -> Optional[int]:
+        """The steps a catalogued picture or clip build draws at where a request names none
+        (D327), or None for its pipeline's own. One tag under two names states one
+        (`_one_build_one_declaration`), so any copy says it."""
+        variant = self._by_tag.get(tag)
+        return variant.steps if variant is not None else None
+
     def _learn_builds(self, config: PoolConfig) -> None:
         """What each build does and takes, which builds of each name some host could hold, and
         what each engine serves — read from configuration and the engines already loaded, once
@@ -368,25 +377,25 @@ class RouterState:
             variant.kinds() & self._engine_kinds[engine]
         )
 
-    def _judge(self, name: str) -> tuple[tuple[frozenset[str], Optional[frozenset[str]]], ...]:
-        """(kinds, accepts) of every build of the name that some engine this pool runs could
-        serve — `PoolConfig.builds_reachable`'s rule, with the engines already loaded."""
+    def _judge(self, name: str) -> tuple[tuple[frozenset[str], Optional[frozenset[str]], bool], ...]:
+        """(kinds, accepts, unguided) of every build of the name that some engine this pool runs
+        could serve — `PoolConfig.builds_reachable`'s rule, with the engines already loaded."""
         return tuple(
-            (variant.kinds(), variant.accepts())
+            (variant.kinds(), variant.accepts(), variant.unguided is True)
             for variant in self._builds_of(name)
             if any(self._engine_takes(engine, variant) for engine in self._engine_kinds)
         )
 
     def _holders_of(self, name: str) -> tuple[_Holder, ...]:
         found = [
-            _Holder(host_id, variant.tag, variant.kinds(), variant.accepts())
+            _Holder(host_id, variant.tag, variant.kinds(), variant.accepts(), variant.unguided is True)
             for variant in self._builds_of(name)
             for host_id, tags in self._host_tags.items()
             if variant.tag in tags
         ]
         if self._rented_engines:
             found += [
-                _Holder(None, variant.tag, variant.kinds(), variant.accepts())
+                _Holder(None, variant.tag, variant.kinds(), variant.accepts(), variant.unguided is True)
                 for variant in self._builds_of(name)
                 if (self._rented_holds(name, variant.tag) if self._rented_pairs is not None
                     else any(self._engine_takes(engine, variant) for engine in self._rented_engines))
@@ -535,15 +544,15 @@ class RouterState:
         builds = self._judged.get(model)
         if builds is None:
             builds = self._judge(model)
-        doing = [accepts for kinds, accepts in builds if kind in kinds]
+        doing = [(accepts, unguided) for kinds, accepts, unguided in builds if kind in kinds]
         if not doing:
             return "kind_not_served", (
                 f"no build of {model!r} that this pool's hosts could hold serves {kind}; ask the operator "
                 "for a model that does"
             )
-        if inputs and not any(accepts is None or inputs <= accepts for accepts in doing):
+        if inputs and not any(takes(inputs, accepts, unguided) is not False for accepts, unguided in doing):
             return "input_not_accepted", (
-                f"no build of {model!r} that this pool's hosts could hold accepts {sorted(inputs)}"
+                f"no build of {model!r} that this pool's hosts could hold accepts {carried_words(inputs)}"
             )
         return None
 
@@ -552,7 +561,8 @@ class RouterState:
         change that (D143) — so `400 input_not_accepted` rather than `503 no_eligible_host`.
 
         Only when ready hosts would serve it without its picture, no host the pool could rent
-        would take it, and every configured host that could hold a build taking it is ready and
+        would take it (guidance not, by a build a ready host's engine says draws without it:
+        D326), and every configured host that could hold a build taking it is ready and
         either does not hold that build or reports, through its engine, that the build does not
         take it. A host that is not ready may come back holding one that does; a host this
         request already failed on may have been the one that would. Either is a `503`, which an
@@ -569,9 +579,11 @@ class RouterState:
         # them only while it may borrow (D115).
         reaches_shared = need.workload is None or need.may_borrow
         for holder in holders:
-            if need.kind not in holder.kinds or not (holder.accepts is None or need.inputs <= holder.accepts):
+            if need.kind not in holder.kinds or takes(need.inputs, holder.accepts, holder.unguided) is False:
                 continue
             if holder.host_id is None:
+                if GUIDANCE in need.inputs and self._said_unguided(holder.tag):
+                    continue  # its build draws without guidance on any machine, a rented one too
                 return False
             if not reaches_shared:
                 continue
@@ -583,9 +595,20 @@ class RouterState:
                     return False  # its build here is still coming, or failed (D277): it may take it once ready
                 continue  # not on this host, and nothing fetches it because a request asked (D39)
             seen = host.observed_inputs.get(holder.tag)
-            if seen is None or need.inputs <= (seen if holder.accepts is None else holder.accepts & seen):
+            # Its engine says nothing, or says it takes it — guidance too, unless it says otherwise
+            # (D326): it may be the one that takes it.
+            if seen is None or takes(need.inputs, holder.accepts, holder.unguided, seen) is not False:
                 return False
         return True
+
+    def _said_unguided(self, tag: str) -> bool:
+        """Whether a ready host's engine says this build draws without guidance (D326). Its
+        agent reads that from the build's own files at its pinned commit (D297), so it holds
+        wherever the build runs — on a machine the pool would rent for it as well. Only that word
+        is carried over: what else an engine says a build takes (D143) can depend on the engine's
+        own version, and is that host's alone."""
+        return any(host.state is HostState.READY and UNGUIDED in host.observed_inputs.get(tag, frozenset())
+                   for host in self.registry.by_id.values())
 
     def take_request_bytes(self, size: int) -> bool:
         """Hold a request's bytes, unless that would pass `pool.max_held_request_mb` (D144)."""

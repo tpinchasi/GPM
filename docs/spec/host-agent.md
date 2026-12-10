@@ -647,12 +647,16 @@ whose `model_index.json` names one `unguided: true`, and the server draws each o
 guidance of 1 — its warm-up too — answers `400` to a `guidance` over 1 (`this build is distilled to
 draw without guidance`) or a `negative_prompt` before it is loaded, and measures its clips though
 they run unguided. A plan saying `unguided` of anything but a clip's build, or as anything but true,
-is the build's fault. **The pool is not told**: `unguided` stays between the agent's plan and its
-server — the agent's report and the server's `/v1/models` say nothing of it — so the router neither
-refuses such a job when it is created nor steers it to another build of the model; a job asking a
-`guidance` over 1 or a `negative_prompt` of a distilled build is sent, refused here, and fails
-`engine_refused`, not run again (the engine's refusal the backstop, as for a picture sent to a build
-the catalog says nothing of, D143).
+is the build's fault. **The pool is told** (D326): the server's `/v1/models` says
+`unguided: true` on such a build's row, beside its `inputs` and from the same plan, and the agent puts
+it on the build's row of its models report, beside `inputs`; the pool reads it as the engine's word
+that the build takes no guidance, so the router refuses a job asking a `guidance` over 1 or a
+`negative_prompt` when it is created where no build of the model would take it, and steers it to one
+that would (hosts-routing-capacity §4.4). It is said only of a build whose row says `inputs`, and
+only as true; a row without it is read as taking guidance. A server or agent older than the release
+that says it says nothing, and such a job is sent, refused here, and fails `engine_refused`, not run
+again — the engine's refusal stays the backstop either way, as for a picture sent to a build the
+catalog says nothing of (D143).
 
 It runs to **its task's own deadline**, `deadline_s` in `pytorch_tasks.json` (24 hours for
 `text-to-video`, D293), never past the request's `deadline_s`; the router sends the shorter of

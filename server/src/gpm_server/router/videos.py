@@ -36,7 +36,7 @@ from .. import clip_store, pytorch_builds, run_limits, sealing, video_jobs
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
-from ..engines import VIDEO, kinds_of
+from ..engines import GUIDANCE, VIDEO, kinds_of
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
 log = logging.getLogger("gpm.router.videos")
@@ -138,13 +138,13 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
-    if asked.carries and state.refused_for_inputs_alone(
-            Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)), frozenset()):
+    if asked.carries and (refused := refused_now(
+            state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
-        # from (D143, D282), or no reference pictures (D284), and none the pool could rent would:
-        # waiting cannot help, so it is refused now rather than queued until `videos.max_queued_s`.
-        return _error(400, "bad_request", "input_not_accepted",
-                      f"no build of {asked.model!r} on this pool's ready machines takes {_carried_words(asked.carries)}")
+        # from (D143, D282), or no reference pictures (D284), or draws without guidance (D326),
+        # and none the pool could rent would take what it carries: waiting cannot help, so it is
+        # refused now rather than queued until `videos.max_queued_s`.
+        return _error(400, "bad_request", "input_not_accepted", refused)
     job_id = video_jobs.new_id()
     dropped = _dropped_header(asked.dropped)
 
@@ -164,13 +164,36 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     return answer
 
 
-#: What a job may carry besides text, in words (D143).
-_CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from"}
+def refused_now(state: Any, need: Need) -> Optional[str]:
+    """Why no machine will ever run a job for what it carries, or None (D143): every build of its
+    model the pool could hold refuses it by its catalog entry, or every ready machine holding one
+    says its build does not take it and none the pool could rent would. Asked when a job is created
+    and again whenever no machine can take it, so one accepted before its machines (or a change to
+    the catalog) said so fails then, rather than waiting out its queue time asking for a machine."""
+    if not need.inputs:
+        return None
+    refusal = state.refusal_for(need.model, VIDEO, need.inputs)
+    if refusal is not None and refusal[0] == "input_not_accepted":
+        return refusal[1]
+    if not state.refused_for_inputs_alone(need, frozenset()):
+        return None
+    return f"no build of {need.model!r} on this pool's ready machines takes {_carried_words(need.inputs)}"
+
+
+#: What a job may carry besides text, in words (D143, D326).
+_CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from",
+            GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
+                      "guidance takes neither)"}
 
 
 def _carried_words(carries: frozenset[str]) -> str:
-    said = [_CARRIED.get(name, name) for name in sorted(carries)]
-    return said[0] if len(said) == 1 else "both " + " and ".join(said)
+    # Guidance last, its words the longest.
+    said = [_CARRIED.get(name, name) for name in sorted(carries, key=lambda name: (name == GUIDANCE, name))]
+    if len(said) == 1:
+        return said[0]
+    if len(said) == 2:
+        return "both " + " and ".join(said)
+    return "all of " + ", ".join(said[:-1]) + " and " + said[-1]
 
 
 def _dropped_header(names: tuple[str, ...]) -> str:
@@ -397,14 +420,24 @@ class VideoRunner:
         sent = row.pop("request", None) or "{}"
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
-        # What it carries besides text — a picture to start from, reference pictures (D284) — so it
-        # goes only to a build that takes them (D143).
+        # What it carries besides text — a picture to start from, reference pictures (D284), guidance
+        # (D326) — so it goes only to a build that takes them (D143).
         need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
         try:
             assignment = await state.dispatcher.acquire(
                 need, request_id=job_id, deadline=time.monotonic() + min(WAIT_FOR_WORKER_S, state.config.pool.queue_timeout_s),
                 exclude=frozenset())
-        except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent):
+        except (NoReadyHost, NoEligibleHost, QueueTimeout, BudgetSpent) as nothing:
+            refused = refused_now(state, need) if isinstance(nothing, (NoReadyHost, NoEligibleHost)) else None
+            if refused is not None:
+                # Nothing will run it for what it carries — its builds' entries say so, or every ready
+                # machine holding one does and none the pool could rent would take it: the rule its
+                # creation was held to, asked again now that they have said (D143, D326). It
+                # fails at once rather than waiting out `videos.max_queued_s` asking for a machine.
+                log.info("video %s: %s", job_id, refused)
+                await asyncio.to_thread(self.jobs.fail, job_id, self.router, "input_not_accepted", refused,
+                                        self.settings)
+                return
             # No machine could take it now: back to the queue, untried, looked at again in a while.
             await asyncio.to_thread(self.jobs.unclaim, job_id, self.router, time.time() + RETRY_AFTER_NO_MACHINE_S)
             return
@@ -469,6 +502,11 @@ class VideoRunner:
         on_host = self.state.host_run_limit(assignment.host, tag)
         own = on_host if on_host is not None else self.state.shared_run_limit(model)
         run_s = run_seconds(assignment.variant, settings, own)
+        steps = self.state.steps_of(tag)
+        if steps is not None and inputs.get("steps") is None:
+            # The steps this build's entry draws at where the job named none (D327): the
+            # build's own, read as it is sent, so a job queued again onto another build draws at that one's.
+            inputs = {**inputs, "steps": steps}
         asked: dict[str, Any] = {"model": tag, "inputs": inputs, "progress": True}
         if run_s is not None:
             asked["deadline_s"] = run_s
