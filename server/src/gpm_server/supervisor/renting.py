@@ -108,6 +108,9 @@ log = logging.getLogger("gpm.renting")
 #: The most of a provider's own words kept with an event or a log line.
 PROVIDER_WORDS_MAX = 300
 
+#: The platforms whose cards the agent pins an Ollama server to one each (D190, D-AMD-CARDS), and by what.
+PIN_VARIABLES = {"cuda": "CUDA_VISIBLE_DEVICES", "rocm": "ROCR_VISIBLE_DEVICES"}
+
 
 def provider_words(status: InstanceStatus) -> Optional[str]:
     """What the provider said about an instance, made safe to keep: one line of printable text,
@@ -4683,9 +4686,12 @@ class Fleet:
 
         The cards counted are the host's platform's — its offer's, fixed at the rent (D303); NVIDIA's
         for a host rented before that was kept — as its agent lists them (D302): an AMD machine's
-        cards are counted as its own (D309), where only NVIDIA's were, and the machine's
-        card count from its offer stood in for them. One server per card pins NVIDIA's cards alone
-        (`CUDA_VISIBLE_DEVICES`), so a machine of another maker's cards runs the one server."""
+        cards are counted as its own (D309), and the machine's card count from its offer stands in
+        where its agent lists none. A server is pinned to each card — an NVIDIA card by
+        `CUDA_VISIBLE_DEVICES`, an AMD card by `ROCR_VISIBLE_DEVICES` (D-AMD-CARDS) — and to AMD's
+        only where they are all one product, by the device id its agent gives each — as its agent
+        judges them: it gives a processor's own graphics no server, and runs one server across cards
+        that differ or whose device id it could not read."""
         facts = host.agent_facts or {}
         platform = host.platform or "cuda"
         accelerators = facts.get("accelerators")
@@ -4694,10 +4700,15 @@ class Fleet:
         cards = len(own) if own else int(getattr(host.offer, "gpus", 1) or 1)
         if cards < 2:
             return False, None
-        if platform != "cuda":
-            maker = agents.CARD_MAKERS.get(platform, platform)
-            return False, (f"its {cards} cards are {maker}'s, and a server per card is pinned to an NVIDIA card "
-                           "(CUDA_VISIBLE_DEVICES, D190) — the agent pins no other maker's yet")
+        maker = agents.CARD_MAKERS.get(platform, platform)
+        if platform not in PIN_VARIABLES:
+            return False, (f"its {cards} cards are {maker}'s, and the agent pins a server to NVIDIA's and AMD's "
+                           "cards alone")
+        products = sorted({str(card.get("device_id") or "not read") for card in own})
+        if platform == "rocm" and own and (len(products) > 1 or "not read" in products):
+            return False, (f"its {cards} cards are {maker}'s, not all of one product its agent read (device ids "
+                           f"{', '.join(products)}), and its agent puts a server on each of AMD's cards only "
+                           "where they are all one")
         sizes = self.build_sizes(self.models_of(host), host.builds or None)
         unknown = sorted(model for model, size in sizes.items() if not size)
         if unknown or not sizes:

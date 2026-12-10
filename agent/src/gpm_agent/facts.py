@@ -15,18 +15,29 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .platform import CREATE_NO_WINDOW, program_environment
 
 _TIMEOUT_S = 5
+
+#: The most of a probe's output that is read — a program's, or one of the system's files (D-PROBE-LIMIT).
+#: Every answer a probe is asked for is a few lines, a card's or a file's; a program that prints
+#: without end — a tool caught in a loop — is stopped once it passes this, and its answer is none,
+#: so it can never grow the agent by more than this while it runs.
+OUTPUT_LIMIT_BYTES = 1024 * 1024
+#: How much of a program's output is taken at a time, and how long a stopped one is waited for.
+_CHUNK_BYTES = 65536
+_REAP_S = 2.0
 
 #: Where the kernel's files about this machine's devices are: always `/sys`, by the kernel's own
 #: rule for programs that read them. A test points a `Probes` at a tree of its own.
@@ -35,17 +46,80 @@ SYSFS = "/sys"
 DEV = "/dev"
 
 
+def _stop(process: Any) -> None:
+    """Stop a program a probe started, and reap it — never waiting long."""
+    try:
+        process.kill()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=_REAP_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _output(process: Any, timeout_s: float, limit_bytes: int) -> Optional[bytes]:
+    """What `process` printed, once it has ended within `timeout_s` — or None, with the program
+    stopped, where it printed more than `limit_bytes` or did not end in time. Read as it comes, by
+    a thread of its own, so a program that prints without end is stopped as soon as it passes the
+    limit, not at its time limit with everything it printed held in memory."""
+    chunks: list[bytes] = []
+    over = threading.Event()
+
+    def read() -> None:
+        taken = 0
+        stream = process.stdout
+        try:
+            while True:
+                chunk = stream.read1(_CHUNK_BYTES)
+                if not chunk:
+                    return
+                taken += len(chunk)
+                if taken > limit_bytes:
+                    over.set()
+                    return
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            over.set()  # the pipe broke: what was read is not the whole answer
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    deadline = time.monotonic() + timeout_s
+    reader = threading.Thread(target=read, name="gpm-agent:probe-output", daemon=True)
+    reader.start()
+    reader.join(timeout_s)
+    if reader.is_alive() or over.is_set():
+        _stop(process)
+        return None
+    try:
+        process.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        _stop(process)  # it closed its output and went on running
+        return None
+    return b"".join(chunks)
+
+
 def _run(
     command: Sequence[str],
     *,
     system: Callable[[], str] = platform.system,
     which: Callable[[str], Optional[str]] = shutil.which,
-    run: Callable[..., Any] = subprocess.run,
+    popen: Callable[..., Any] = subprocess.Popen,
     timeout_s: float = _TIMEOUT_S,
+    limit_bytes: int = OUTPUT_LIMIT_BYTES,
 ) -> Optional[str]:
     """Output of a fixed, argument-list command, or None. Never a shell, never input from
     the pool: every command this module runs is a literal written here. `timeout_s` is longer only
     where an agent of `auto` asks again, as it starts, about cards it could not read (`app`).
+
+    At most `limit_bytes` of what it prints is read (D-PROBE-LIMIT): past that the program is
+    stopped and the answer is none — a list of cards cut short is not a list of the cards. What it
+    prints on its error stream is not read at all. The output is read as text in the system's own
+    encoding, as Python reads a program's text, so output that is not text raises `ValueError`
+    as it did (AMD's tools are asked through `_asked`, which takes that for no answer).
 
     On Windows with no console window: the agent started at logon runs under `pythonw.exe`, which
     has none, so each console program it starts — `nvidia-smi`, on every facts call — would open
@@ -54,19 +128,28 @@ def _run(
         return None
     options: dict[str, Any] = {"creationflags": CREATE_NO_WINDOW} if system() == "Windows" else {}
     try:
-        done = run(
-            list(command), capture_output=True, text=True, timeout=timeout_s, check=False, **options
+        process = popen(
+            list(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **options
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return None
-    return done.stdout if done.returncode == 0 else None
+    output = _output(process, timeout_s, limit_bytes)
+    if output is None or process.returncode != 0:
+        return None
+    # As `subprocess` reads a program's text: the locale's encoding, every line ending as "\n".
+    return io.TextIOWrapper(io.BytesIO(output)).read()
 
 
 def _read(path: str) -> Optional[str]:
+    """One of the system's files, whole — or None where it cannot be read, or is longer than any
+    such file is (`OUTPUT_LIMIT_BYTES`), or is not text."""
     try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-    except OSError:
+        with open(path, "rb") as handle:
+            data = handle.read(OUTPUT_LIMIT_BYTES + 1)
+        if len(data) > OUTPUT_LIMIT_BYTES:
+            return None
+        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+    except (OSError, ValueError):
         return None
 
 
@@ -428,6 +511,15 @@ def _amd_cards_given(
             or any(os.path.exists(os.path.join(probes.dev, "dri", name)) for name in nodes[aside["home"]])]
 
 
+def amd_cards_given(probes: Probes) -> list[dict[str, Any]]:
+    """The AMD cards of this Linux machine as the kernel's files alone say them — the cards
+    `amd_cards` lists, in the same order, without asking AMD's tools for a name or a target: what
+    is to put an engine on each card needs only which cards, and their memory (D-AMD-CARDS)."""
+    if probes.system() != "Linux":
+        return []
+    return [card for card, _ in _amd_cards_given(probes, _amd_kernel_cards(probes.sysfs))]
+
+
 def _asked(probes: Probes, command: Sequence[str]) -> Optional[str]:
     """What one of AMD's tools printed, or None — also where what it printed is not text, which
     is raised as it is read."""
@@ -669,7 +761,12 @@ def machine_identity(probes: Probes) -> Optional[str]:
 
 def machine(probes: Probes) -> dict[str, Any]:
     """What the machine is, whatever engines it runs: its system, memory and accelerators."""
-    found = accelerators(probes)
+    return machine_with(probes, accelerators(probes))
+
+
+def machine_with(probes: Probes, found: Optional[list[dict[str, Any]]]) -> dict[str, Any]:
+    """What the machine is, with the accelerators a look already made found (`accelerators`) —
+    the agent's facts read the cards apart from the call that answers them (D-PROBE-LIMIT)."""
     return {
         "os": probes.system(),
         "arch": probes.machine(),

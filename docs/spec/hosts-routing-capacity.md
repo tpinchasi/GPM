@@ -242,10 +242,12 @@ only when an operator resizes that host (§2.3). With no match, a rented host ru
 **per card** — times the cards the offer lists, held at 64, like a profile that names the card
 (D107) — marked as the default wherever it is shown. The market preview shows what each offer
 would run. For vLLM the launcher runs a copy of every model on each card, so the number is real
-for every model. **For Ollama too** (D190): a machine with more than one NVIDIA card runs an Ollama
-server on each card behind the agent's router, each given its share of the host's workers, where
-the models it holds fit one card (D191 — on a rented host, as the pool judges from every model's known size); where
-they do not, one server spans every card, as Ollama always ran.
+for every model. **For Ollama too** (D190, D-AMD-CARDS): a machine with more than one NVIDIA card,
+or more than one AMD card of one product, runs an Ollama server on each card behind the agent's
+router, each given its share of the host's workers, where the models it holds fit one card (D191 —
+on a rented host, as the pool judges from every model's known size and the cards its agent counts
+for the host's platform); where they do not, or AMD's cards are of more than one product — a
+processor's own graphics among them — one server spans every card, as Ollama always ran.
 
 Worker counts are recomputed when the pool's model set or context length changes — never per
 request.

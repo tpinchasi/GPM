@@ -12,6 +12,7 @@ Each machine here is a tree of files in the test's own folder, laid out as the k
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sys
@@ -513,19 +514,25 @@ def test_a_tool_that_prints_what_is_not_text_said_nothing(kernel):
     kernel.device("0000:03:00.0", **RX_7900_XTX)
     ran = []
 
-    def subprocess_run(command, **options):
-        ran.append((command[0], options["text"], options["timeout"]))
-        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    class NotText:
+        """A program that printed bytes no text encoding of a Linux machine reads, and ended."""
+
+        def __init__(self, command, **options):
+            ran.append(command[0])
+            self.stdout, self.returncode = io.BytesIO(b"\xff\xfe\xfa not text"), 0
+
+        def wait(self, timeout=None):
+            return 0
 
     def run(command):
         return agent_facts._run(command, system=lambda: "Linux", which=lambda name: "/opt/rocm/bin/" + name,
-                                run=subprocess_run)
+                                popen=NotText)
 
     probes = agent_facts.Probes(system=lambda: "Linux", machine=lambda: "x86_64", run=run, read=lambda path: None,
                                 sysfs=str(kernel.root), dev=str(kernel.dev))
     (card,) = agent_facts.amd_cards(probes)
     assert (card["name"], card["memory_bytes"]) == ("AMD card 1002:744c", 24560 * MIB) and "target" not in card
-    assert ran == [("amd-smi", True, 5), ("rocm-smi", True, 5)], "each run with the probes' own time limit"
+    assert ran == ["amd-smi", "rocm-smi"]
 
 
 def test_rocm_smi_names_a_card_amd_smi_did_not_by_its_product_never_by_its_row(kernel):

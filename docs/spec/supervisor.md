@@ -785,10 +785,12 @@ changes, its figures aside — not for a machine already on its way, nor with no
    own image on the platforms it says it is built for** (`accelerators: [rocm]`, any of them;
    unset, `cuda`), read for rented machines alone; one that requires `rocm` without saying its
    image is built for it has no rented machine (refused when the file loads). A platform per
-   pinned image is not built. **A machine of AMD's cards for Ollama runs one server across its
-   cards**: a server per card (D190) is pinned to an NVIDIA card, so the per-card choice (D191)
-   counts the cards of the host's platform from its agent's facts and, on two or more of AMD's,
-   says once in the log (`engine_one_server`) that it stays one server.
+   pinned image is not built. **A machine of AMD's cards for Ollama runs a server per card as
+   NVIDIA's does** (D190, D-AMD-CARDS): the per-card choice (D191) counts the cards of the host's
+   platform from its agent's facts — an NVIDIA machine's or an AMD machine's own — and sizes the
+   set against the smallest; where AMD's cards are not all one product (their `device_id`s differ,
+   a processor's graphics among them, or one was not read), it says once in the log (`engine_one_server`) that
+   the host stays one server, as its agent would run it.
 
    **A rented host's platform is its offer's (D303).** The platform its offer said its cards run
    is fixed at the rent — kept with the host's record (`platform`, beside its engine), read back

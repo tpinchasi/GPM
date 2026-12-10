@@ -5,10 +5,11 @@ cards is given work for all of them (D107), so with mostly one model the extra w
 one card while the others idle. vLLM runs a copy of each model on each card behind the agent's
 router; this does the same for Ollama:
 
-- **A server per card.** `ollama serve` once per NVIDIA card, each pinned to its card with
-  `CUDA_VISIBLE_DEVICES`, each on its own loopback port — the ports just above the engine's — and
-  the router (`proxy --engine ollama`) on the engine's port in front of them. Each is given its
-  share of the host's workers (`OLLAMA_NUM_PARALLEL` divided by the servers, rounded up).
+- **A server per card.** `ollama serve` once per card, each pinned to its card — an NVIDIA card with
+  `CUDA_VISIBLE_DEVICES`, an AMD card with `ROCR_VISIBLE_DEVICES` (D-AMD-CARDS) — each on its own
+  loopback port — the ports just above the engine's — and the router (`proxy --engine ollama`) on
+  the engine's port in front of them. Each is given its share of the host's workers
+  (`OLLAMA_NUM_PARALLEL` divided by the servers, rounded up).
 - **One store.** Every server reads the same models directory (`OLLAMA_MODELS`), so a model is
   pulled once — through the first server — and loaded by each. Only the first prunes the store as
   it starts (`OLLAMA_NOPRUNE` on the rest), so a server started again while the first pulls never
@@ -17,8 +18,13 @@ router; this does the same for Ollama:
   must fit the smallest card, by the vLLM launcher's own arithmetic (D104): weights and a tenth,
   and 3 GiB for each model's cache, within nine tenths of the card. Otherwise one server spans every
   card, as Ollama always ran: it spreads a model too large for one card across them itself.
-- **Unchanged elsewhere.** A machine with one card, or none Ollama runs on through NVIDIA's driver —
-  an Apple-silicon Mac, an AMD card, the processor alone — runs the one server it always did.
+- **AMD's cards** (D-AMD-CARDS): on Linux, where no NVIDIA card is listed, the AMD cards the
+  agent's facts list (D302), each pinned by its ROCm UUID — else its place in ROCm's own numbering,
+  read from the kernel's files (`rocm_devices`) — and only where they are all one product, so a
+  processor's own graphics is never given a server of its own; and never where the machine's
+  environment already limits which AMD cards a program sees.
+- **Unchanged elsewhere.** A machine with one card, or none — an Apple-silicon Mac, the processor
+  alone — runs the one server it always did.
 
 Two run it. On a machine whose owner lets the agent install engines, the agent's own runner
 (`OllamaCards`, the installer's server) starts them and starts them again. On a machine the pool
@@ -48,6 +54,7 @@ import httpx
 
 from . import facts as machine_facts
 from . import platform as host_platform
+from . import rocm_devices
 from .ollama_server import RECORD_FILE, OllamaServer
 from .vllm_state import state_dir_for
 
@@ -85,6 +92,16 @@ START_TIMEOUT_S = 30.0
 
 #: The most cards given a server each; a machine with more runs the one server, saying so.
 MOST_CARDS = 16
+
+#: What pins a server to one card: CUDA's own variable for an NVIDIA card (D190); for an AMD card
+#: the ROCm runtime's, the one Ollama's ROCm runner is pinned by on Linux (D-AMD-CARDS).
+NVIDIA_PIN = "CUDA_VISIBLE_DEVICES"
+AMD_PIN = "ROCR_VISIBLE_DEVICES"
+#: What limits the AMD cards a program sees, as ROCm reads it: the runtime's own list, then HIP's
+#: and the compute layer's lists of what that leaves, and CUDA's name for HIP's. One set by the
+#: machine's owner or its provider is kept whole: a server per card pinned by the runtime's list
+#: would put a card the owner left out back in, or be narrowed by the others to no card at all.
+AMD_LIMITS = ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL", "CUDA_VISIBLE_DEVICES")
 
 #: Never given to an engine the launcher starts (D184): the hub's read token the agent may carry.
 WITHHELD = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_ENDPOINT")
@@ -174,7 +191,8 @@ def _smi(field: str, run: Runner) -> list[str]:
 def nvidia_cards(env: Mapping[str, str], run: Runner = machine_facts._run) -> list[str]:
     """The NVIDIA cards to put a server on: those the machine's environment limits it to
     (`CUDA_VISIBLE_DEVICES`), or every card the driver lists — and none where the driver lists
-    none, so a machine without an NVIDIA card (an AMD card, a Mac) is unchanged (D190)."""
+    none: a machine without an NVIDIA card (a Mac, the processor alone) is unchanged (D190), and
+    one of AMD's cards is asked about apart (`amd_cards`)."""
     listed = [index for index in _smi("index", run) if index.isdigit()]
     if not listed:
         return []
@@ -188,6 +206,60 @@ def smallest_card_bytes(run: Runner = machine_facts._run) -> Optional[int]:
     """The smallest card's memory, from the driver — or None where it cannot be asked."""
     sizes = [int(line) for line in _smi("memory.total", run) if line.isdigit()]
     return min(sizes) * 1024 * 1024 if sizes else None
+
+
+@dataclass(frozen=True)
+class Cards:
+    """The cards a server each would be put on: what pins each (`variable`), the smallest one's
+    memory, and — where there are several and a server each is not to be — why not."""
+
+    pins: tuple[str, ...] = ()
+    variable: str = NVIDIA_PIN
+    smallest_bytes: Optional[int] = None
+    why_not: Optional[str] = None
+
+
+def amd_cards(env: Mapping[str, str], probes: Optional[machine_facts.Probes] = None) -> Cards:
+    """The AMD cards to put a server on (D-AMD-CARDS): on Linux, those the agent's facts list (D302)
+    that ROCm's runtime computes on, in the runtime's order, each pinned by its UUID — else by its
+    place in the runtime's numbering (`rocm_devices`) — and the smallest one's memory. A listed card
+    with no compute node is one the runtime does not compute on, and gets no server.
+
+    Where there are several, `why_not` says why a server is not put on each:
+
+    - `env`, what the servers would run with, already limits which AMD cards a program sees
+      (`AMD_LIMITS`);
+    - the cards listed are not all one product by their PCI device id, or one's id was not read: a
+      processor's own graphics is listed as a card (D302), and a server of its own would serve from
+      the processor, as Ollama leaves most such graphics out. The pool judges the same
+      (`per_card_fits`);
+    - the runtime's numbering cannot be told for certain."""
+    probes = probes or machine_facts.Probes()
+    listed = machine_facts.amd_cards_given(probes)
+    if len(listed) < 2:
+        return Cards(tuple(card["pci_address"] for card in listed), AMD_PIN)
+    every = tuple(card["pci_address"] for card in listed)
+    limits = [f"{name}={env[name]}" for name in AMD_LIMITS if env.get(name, "").strip()]
+    if limits:
+        return Cards(every, AMD_PIN, why_not=(
+            f"this machine's environment already limits the AMD cards a program sees ({', '.join(limits)}), "
+            "which a server pinned to each card would undo, so one server spans them"))
+    products = sorted({str(card.get("device_id") or "not read") for card in listed})
+    if len(products) > 1 or "not read" in products:
+        return Cards(every, AMD_PIN, why_not=(
+            f"AMD's cards here are not all of one product this agent read (device ids {', '.join(products)}) — "
+            "a processor's own graphics is never given a server of its own — so one server spans them"))
+    numbered, problem = rocm_devices.numbered(probes, every)
+    if problem is not None:
+        return Cards(every, AMD_PIN, why_not=(
+            f"which of AMD's cards is which in ROCm's numbering could not be told ({problem}), so one server "
+            "spans them"))
+    by_address = {card["pci_address"]: card for card in listed}
+    cards = [by_address[card.pci_address] for card in numbered]
+    pins = tuple(card.pin for card in numbered)
+    sizes = [card.get("memory_bytes") for card in cards]
+    smallest = min(sizes) if sizes and all(isinstance(size, int) and size > 0 for size in sizes) else None
+    return Cards(pins, AMD_PIN, smallest)
 
 
 # --- what is on disk ---
@@ -280,14 +352,22 @@ class Layout:
     #: A server on each of these cards, behind the router; empty for one server across every card.
     cards: tuple[str, ...]
     why: str
+    #: What pins each server to its card (`NVIDIA_PIN`, `AMD_PIN`).
+    variable: str = NVIDIA_PIN
 
 
-def plan(cards: Sequence[str], sizes: Mapping[str, Optional[int]], card_bytes: Optional[int]) -> Layout:
-    """A server per card where the machine has more than one NVIDIA card and the models held fit
-    the smallest (D191); otherwise one server across every card. A model not on disk yet is counted
-    once it is: the layout is looked at again as models land."""
+def plan(
+    cards: Sequence[str], sizes: Mapping[str, Optional[int]], card_bytes: Optional[int], *,
+    variable: str = NVIDIA_PIN, why_not: Optional[str] = None,
+) -> Layout:
+    """A server per card where the machine has more than one card — NVIDIA's, else AMD's — and the
+    models held fit the smallest (D191); otherwise one server across every card, as where the cards
+    are not to be split at all (`why_not`, D-AMD-CARDS). A model not on disk yet is counted once it
+    is: the layout is looked at again as models land."""
     if len(cards) < 2:
-        return Layout((), "one card" if cards else "no NVIDIA card")
+        return Layout((), "one card" if cards else "no card to put a server on")
+    if why_not:
+        return Layout((), why_not)
     if len(cards) > MOST_CARDS:
         return Layout((), f"{len(cards)} cards, more than the {MOST_CARDS} given a server each, so one server spans them")
     if card_bytes is None:
@@ -301,7 +381,7 @@ def plan(cards: Sequence[str], sizes: Mapping[str, Optional[int]], card_bytes: O
             f"3 GiB cache reserve each — more than nine tenths of the smallest card's "
             f"{card_bytes / 1024**3:.1f} GiB — so one server spans every card"
         ))
-    return Layout(tuple(cards), f"{len(cards)} cards, an Ollama server on each")
+    return Layout(tuple(cards), f"{len(cards)} cards, an Ollama server on each", variable)
 
 
 def agent_command() -> list[str]:
@@ -334,6 +414,7 @@ class OllamaCards:
         environment: Optional[Callable[[], dict[str, str]]] = None,
         cards: Optional[Callable[[], list[str]]] = None,
         card_bytes: Optional[Callable[[], Optional[int]]] = None,
+        amd: Optional[Callable[[], Cards]] = None,
         command: Optional[Sequence[str]] = None,
         copy_ports: Optional[Callable[[int], list[int]]] = None,
         clock: Callable[[], float] = time.monotonic,
@@ -347,8 +428,11 @@ class OllamaCards:
         self.os_name = os_name
         self.state = state_dir(models_path, self.port)
         self.foreign_reason = self.single.foreign_reason
+        #: NVIDIA's cards and the smallest one's memory; AMD's, asked only where no NVIDIA card is
+        #: listed, judged against the environment the servers run with (D-AMD-CARDS).
         self._cards = cards or (lambda: nvidia_cards(os.environ))
         self._card_bytes = card_bytes or smallest_card_bytes
+        self._amd = amd or (lambda: amd_cards(self.environment()))
         self._command = list(command) if command else agent_command()
         self._copy_ports = copy_ports or (lambda count: [self.port + 1 + i for i in range(count)])
         self.clock = clock
@@ -357,7 +441,7 @@ class OllamaCards:
         self.held: Callable[[], Optional[Sequence[str]]] = lambda: None
         #: Why the last start ran the layout it did.
         self.why: Optional[str] = None
-        self._looked: Optional[tuple[float, list[str], Optional[int]]] = None
+        self._looked: Optional[tuple[float, Cards]] = None
         #: The plan whose servers did not start: not tried again until the plan changes (a card, a
         #: model), so a machine where they cannot start is not restarted every pass.
         self._failed: Optional[tuple[Any, ...]] = None
@@ -377,33 +461,40 @@ class OllamaCards:
 
     # --- the machine, and the plan ---
 
-    def machine(self) -> tuple[list[str], Optional[int]]:
-        """The cards and the smallest card's memory, looked at again once the last look is old."""
+    def machine(self) -> Cards:
+        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory, looked
+        at again once the last look is old. A machine with an NVIDIA card is planned on NVIDIA's
+        alone, as it always was."""
         now = self.clock()
         if self._looked is not None:
-            at, cards, size = self._looked
-            if now - at < (CARDS_KEPT_S if cards else NO_CARDS_KEPT_S):
-                return cards, size
-        cards = list(self._cards())
-        size = self._card_bytes() if len(cards) > 1 else None
-        self._looked = (now, cards, size)
-        return cards, size
+            at, looked = self._looked
+            if now - at < (CARDS_KEPT_S if looked.pins else NO_CARDS_KEPT_S):
+                return looked
+        nvidia = tuple(self._cards())
+        if nvidia:
+            looked = Cards(nvidia, NVIDIA_PIN, self._card_bytes() if len(nvidia) > 1 else None)
+        else:
+            looked = self._amd()
+        self._looked = (now, looked)
+        return looked
 
     def _plan(self) -> tuple[Layout, tuple[Any, ...]]:
         """The plan for the models held — or, before the pool has said which (an agent just
         started), for every model in the store, as a machine the pool rents is planned; and with
         nothing in the store either, one server until it is told: a set that does not fit one card
         must never be split on a guess and pinned partly on the processor (D191)."""
-        cards, size = self.machine()
+        looked = self.machine()
+        cards = list(looked.pins)
         held = self.held()
         told = held is not None
         tags = list(held) if told else tags_on_disk(self.models_path)
         sizes = {tag: size_on_disk(self.models_path, tag) for tag in tags}
-        key = (tuple(cards), told, tuple(sorted((tag, value or 0) for tag, value in sizes.items())))
+        key = (tuple(cards), looked.variable, looked.why_not, told,
+               tuple(sorted((tag, value or 0) for tag, value in sizes.items())))
         if not told and not tags and len(cards) > 1:
             return Layout((), "the models this machine holds are not known yet, so one server spans every card "
                               "until the pool says which"), key
-        return plan(cards, sizes, size), key
+        return plan(cards, sizes, looked.smallest_bytes, variable=looked.variable, why_not=looked.why_not), key
 
     def plan(self) -> Layout:
         return self._plan()[0]
@@ -517,10 +608,12 @@ class OllamaCards:
     def _forget(self) -> None:
         (self.state / COPIES_FILE).unlink(missing_ok=True)
 
-    def _copy_environment(self, base: Mapping[str, str], index: int, card: str, port: int, count: int) -> dict[str, str]:
+    def _copy_environment(self, base: Mapping[str, str], index: int, card: str, port: int, count: int,
+                          variable: str = NVIDIA_PIN) -> dict[str, str]:
         environment = dict(base)
         environment["OLLAMA_HOST"] = f"127.0.0.1:{port}"
-        environment["CUDA_VISIBLE_DEVICES"] = card
+        # Pinned to its card: by CUDA's variable for an NVIDIA card, ROCm's runtime's for an AMD one.
+        environment[variable] = card
         workers = environment.get("OLLAMA_NUM_PARALLEL", "")
         if workers.isdigit() and int(workers) > 0:
             # The host's workers, shared between its servers — rounded up, as vLLM's copies (D107).
@@ -545,7 +638,7 @@ class OllamaCards:
         except OSError as exc:
             return f"what ran before could not be stopped: {exc}"
         layout, key = self._plan()
-        several = len(self.machine()[0]) > 1  # a choice was made against them, and is said
+        several = len(self.machine().pins) > 1  # a choice was made against them, and is said
         if layout.cards and self._failed != key:
             problem = await self._start_copies(program, version, layout, deadline)
             if problem is None:
@@ -572,7 +665,8 @@ class OllamaCards:
         base = self.single.environment()
         copies = [
             self._member(self.state / f"{CARD_DIR}{index}", port=port, what=f"ollama serve on card {card}",
-                         environment=(lambda e=self._copy_environment(base, index, card, port, len(ports)): e))
+                         environment=(lambda e=self._copy_environment(base, index, card, port, len(ports),
+                                                                     layout.variable): e))
             for index, (card, port) in enumerate(zip(layout.cards, ports, strict=True))
         ]
         try:
@@ -663,7 +757,7 @@ async def _launch(verb: str, args: argparse.Namespace) -> int:
             return 1
         if await cards.listening():
             # Never over something it did not start: the image's own server, say. It goes on serving.
-            if len(cards.machine()[0]) > 1:
+            if len(cards.machine().pins) > 1:
                 cards._write(Layout((), f"port {args.port} is held by an Ollama this launcher did not start, "
                                         "so one server spans every card"))
             print(f"gpm-agent {verb}: {cards.foreign_reason}", file=sys.stderr)

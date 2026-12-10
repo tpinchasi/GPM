@@ -37,7 +37,7 @@ VERSION = "0.40.11"
 FAKE_OLLAMA = r'''
 import http.server, json, os, sys
 host, port = os.environ["OLLAMA_HOST"].rsplit(":", 1)
-watched = ["OLLAMA_HOST", "CUDA_VISIBLE_DEVICES", "OLLAMA_NUM_PARALLEL", "OLLAMA_NOPRUNE", "OLLAMA_MODELS",
+watched = ["OLLAMA_HOST", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "OLLAMA_NUM_PARALLEL", "OLLAMA_NOPRUNE", "OLLAMA_MODELS",
            "OLLAMA_KEEP_ALIVE", "OLLAMA_NO_CLOUD", "HF_TOKEN"]
 with open(os.environ.get("FAKE_STARTS") or os.path.join(os.path.dirname(sys.argv[0]), "starts.jsonl"), "a") as f:
     f.write(json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "env": {k: os.environ.get(k) for k in watched}}) + "\n")
@@ -727,6 +727,8 @@ def test_the_pools_start_runs_the_launcher_on_several_cards_and_the_one_server_o
     start = get_engine("ollama").default_start_command(port=11434, models_dir="/m", agent_archive="/a.pyz", proxy=False)
     head, single = start.split(" else ")
     assert head.startswith("if [ -f /a.pyz ] && ") and "nvidia-smi -L" in head and "-gt 1" in head
+    # Or AMD's cards as a container is given them: ROCm's compute node and their render nodes (D-AMD-CARDS).
+    assert "[ -e /dev/kfd ]" in head and "'^renderD'" in head
     assert "python3 /a.pyz ollama-start --port 11434 --pinned; then :;" in head
     # The one server where the launcher does not run — or could start nothing.
     assert 'OLLAMA_HOST="${OLLAMA_HOST:-127.0.0.1:11434}" nohup ollama serve' in single and single.endswith("& fi")
@@ -1001,19 +1003,39 @@ async def test_the_agents_card_memory_wins_over_the_offers(ollama_fleet):
     assert asked == []
 
 
-async def test_a_machine_of_amds_cards_stays_one_server_and_its_cards_are_counted_as_amds(ollama_fleet):
-    """D309: an Ollama machine rented on AMD's cards counts its platform's cards — never
-    NVIDIA's — and runs the one server across them: a server per card is pinned to an NVIDIA card
-    (`CUDA_VISIBLE_DEVICES`, D190), and the agent pins no AMD card yet. Said once, in the log."""
+async def test_a_machine_of_amds_cards_gets_a_server_per_card_and_its_cards_are_counted_as_amds(ollama_fleet):
+    """D309, then D-AMD-CARDS: an Ollama machine rented on AMD's cards counts its platform's cards
+    — never NVIDIA's — and is asked for a server per card as an NVIDIA machine is, its agent
+    pinning each by `ROCR_VISIBLE_DEVICES`. AMD's cards of more than one product stay one server,
+    said once in the log: the agent's launcher splits AMD's only where they are all one."""
     fleet = ollama_fleet(capabilities=[], image="latest", offer_policy={
         "min_disk_gb": 10, "max_all_in_hourly": 2.0, "accelerators": ["rocm"]})
     asked = agent_answering(fleet)
-    amd = [{"kind": "rocm", "memory_bytes": 192 * GIB}] * 2
+    amd = [{"kind": "rocm", "memory_bytes": 192 * GIB, "device_id": "0x74a1"}] * 2
     host = rented_host(facts={"accelerators": amd, "engine": {"name": "ollama", "answers": True}})
     host.platform = "rocm"
-    assert fleet.per_card_fits(host) == (False, "its 2 cards are AMD's, and a server per card is pinned to an NVIDIA "
-                                                "card (CUDA_VISIBLE_DEVICES, D190) — the agent pins no other maker's yet")
+    assert fleet.per_card_fits(host) == (True, None)
     await fleet.start_per_card(host)
+    assert asked == [("/agent/v1/engine", {"settings": {"workers": 12, "models_held": 1, "context": 8192}})]
+    # Too small a card for the set is judged as on NVIDIA's.
+    small = rented_host(facts={"accelerators": [{"kind": "rocm", "memory_bytes": 4 * GIB, "device_id": "0x744c"}] * 2,
+                               "engine": {"name": "ollama"}})
+    small.platform = "rocm"
+    assert fleet.per_card_fits(small)[0] is False and "its smallest has 4 GB" in fleet.per_card_fits(small)[1]
+
+    mixed = rented_host(facts={"accelerators": [{"kind": "rocm", "memory_bytes": 192 * GIB, "device_id": "0x74a1"},
+                                                {"kind": "rocm", "memory_bytes": 64 * GIB, "device_id": "0x740f"}],
+                               "engine": {"name": "ollama", "answers": True}})
+    mixed.platform = "rocm"
+    fits, why = fleet.per_card_fits(mixed)
+    assert not fits and "not all of one product its agent read (device ids 0x740f, 0x74a1)" in why
+    unread = rented_host(facts={"accelerators": [{"kind": "rocm", "memory_bytes": 192 * GIB, "device_id": "0x74a1"},
+                                                 {"kind": "rocm", "memory_bytes": 192 * GIB}],
+                                "engine": {"name": "ollama"}})
+    unread.platform = "rocm"
+    assert "(device ids 0x74a1, not read)" in fleet.per_card_fits(unread)[1], "as its agent judges a card it cannot name"
+    asked.clear()
+    await fleet.start_per_card(mixed)
     assert asked == []
     said = [event for event in fleet.events.recent(limit=20) if event["kind"] == "engine_one_server"]
     assert len(said) == 1 and "AMD's" in said[0]["summary"]
