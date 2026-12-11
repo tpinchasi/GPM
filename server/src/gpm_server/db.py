@@ -536,6 +536,21 @@ CREATE TABLE IF NOT EXISTS whole_answer_runs (
     PRIMARY KEY (tag, host_id)
 );
 
+-- Container images a rented machine could not pull or serve from (D331), by the build's
+-- image by digest and, where it failed on the build's example input, that example's hash (`example`;
+-- '' where it failed whatever the example): no machine is rented for it again until the build names
+-- another digest (or example), a machine serves it, or an operator clears it. Written and read by
+-- the supervisor alone.
+CREATE TABLE IF NOT EXISTS failed_images (
+    image      TEXT NOT NULL,
+    example    TEXT NOT NULL DEFAULT '',
+    why        TEXT NOT NULL,
+    host_id    TEXT,
+    lease_id   TEXT,
+    failed_at  REAL NOT NULL,
+    PRIMARY KEY (image, example)
+);
+
 -- One row per pool. Exactly one supervisor runs at a time (supervisor.md §1).
 CREATE TABLE IF NOT EXISTS supervisor_lock (
     pool       TEXT PRIMARY KEY,

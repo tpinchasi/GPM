@@ -797,6 +797,8 @@ catalog:
         # Optional (D328): the accelerator platforms the image is built for, any of them —
         # what a rented machine for it is searched for on. Unset: [cuda].
         accelerators: [rocm]
+        # Optional (D331): one input a rented machine answers before it is ready.
+        example: { image: "<base64 of a small JPEG>" }
 ```
 
 A container build's `accelerators` say what its own image is built for — `cuda` (NVIDIA's cards),
@@ -811,6 +813,13 @@ matched against each file's whole path in it (`*` crosses folders); unset, the a
 usual choice (everything but documentation, one weight format). A pattern matching nothing is
 refused. Large weights belong here rather than in an image: a provider's Docker pulls each layer in
 one request, and a registry's signed link can expire before a large layer arrives (seen live).
+
+A container build's `example` (D331) is one JSON object, the `inputs` of a predict request,
+at most 64 KB written as JSON; it is a container build's only, refused on another engine. A rented
+machine of the build is ready only once its server has answered it with `outputs` (supervisor §8);
+it is never sent to an owned machine, nor to the host's agent. The image itself is checked against
+its registry at the console's Test and Add, and in `gpm config validate` and `plan`
+([console-and-control-api.md](console-and-control-api.md), `POST /pool/models/test`).
 
 **A `pytorch` build** (D216) is a hub model Ollama and vLLM do not serve, run by the agent's own
 PyTorch server for one task from the engine's closed list. Its tag is a name of the operator's

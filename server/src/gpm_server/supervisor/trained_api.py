@@ -4,14 +4,18 @@ against it, and add it to the pool in one validated, planned write.
 - `POST /pool/models/inspect` — an ONNX file's inputs and outputs, read from an upload or a hub file
   without loading it (`onnxfile`), for the form to fill in;
 - `POST /pool/models/test` — the build as the configuration reads it, and, for an ONNX build, where
-  its declarations and its file disagree; spends nothing and runs nothing. The machine's own check —
-  one made-up input run as the build loads — comes before the host serves it;
+  its declarations and its file disagree; for a container build, what its image's registry says of
+  it (D331). Spends nothing and runs nothing. The machine's own check — one made-up input
+  run as the build loads — comes before the host serves it;
 - `POST /pool/models/trained` — the catalog entry, the model set, the hosts that hold it and, where
-  rented machines are to run it, its own model profile (D211).
+  rented machines are to run it, its own model profile (D211). A container build whose registry
+  refuses its image, or whose image rented machines could not run, is refused in words; one whose
+  registry could not be reached is added, and said not checked.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 from typing import Any, Callable, Optional
@@ -115,9 +119,17 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         except ValueError as exc:
             return error(400, "bad_build", str(exc))
         problems: list[str] = []
+        warnings: list[str] = []
         found: dict[str, Any] = {}
         if build.engine == CONTAINER_ENGINE and not supervisor.config.containers.enabled:
             problems.append("containers are off: turn them on before adding a container build (D180)")
+        if build.engine == CONTAINER_ENGINE:
+            # Its image, asked of its registry with the pool's login for it (D331): `rented`
+            # where the form will give it a profile, so what rented machines cannot run is a problem.
+            check = await supervisor.check_container_image(build, rented=bool(body.get("rented")))
+            found["image"] = check.as_dict()
+            problems += [f"the image: {p}" for p in check.problems]
+            warnings += [w for w in [check.warning()] if w]
         if build.engine == CONTAINER_ENGINE and build.weights is not None:
             # What the agent will fetch, found the way it will find it (D208): a pattern that
             # matches nothing is said here, not on a machine that is already billing.
@@ -137,7 +149,7 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
                 problems.append(f"the file could not be read: {exc}")
             else:
                 problems += onnxfile.problems(found, build.spec.model_dump(by_alias=True) if build.spec else {})
-        return JSONResponse({"ok": not problems, "problems": problems, **found})
+        return JSONResponse({"ok": not problems, "problems": problems, "warnings": warnings, **found})
 
     def profile_of(body: dict, build: Variant) -> tuple[Optional[tuple[str, bool]], Optional[JSONResponse]]:
         """The model profile rented machines are to run the model as (D211) — `profile: {name, rent}`
@@ -198,6 +210,15 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         profile, refused = profile_of(body, build)
         if refused is not None:
             return refused
+        warnings: list[str] = []
+        if build.engine == CONTAINER_ENGINE:
+            # Before money is spent on it (D331): a registry that refuses the image, or an
+            # image the machines it is meant for could not run, refuses the Add; a registry that
+            # could not be reached does not — the image is added, and said not checked.
+            check = await supervisor.check_container_image(build, rented=profile is not None)
+            if check.problems:
+                return error(400, "image_refused", "the image cannot be added: " + "; ".join(check.problems))
+            warnings += [w for w in [check.warning()] if w]
         written = build.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
         written["tag"], written["engine"] = build.tag, build.engine
         text, version = supervisor.store.read()
@@ -215,8 +236,16 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         except CannotEdit as exc:
             return error(409, "cannot_edit", str(exc))
         if body.get("plan_only"):
-            return plan_only(text, version)
-        return validate_plan_apply(text, version, body)
+            return with_warnings(plan_only(text, version), warnings)
+        return with_warnings(validate_plan_apply(text, version, body), warnings)
+
+    def with_warnings(answer: JSONResponse, warnings: list[str]) -> JSONResponse:
+        """The answer, with what was not checked said beside it (D331)."""
+        if not warnings or answer.status_code != 200:
+            return answer
+        said = json.loads(answer.body)
+        said["warnings"] = [*said.get("warnings", []), *warnings]
+        return JSONResponse(said, status_code=answer.status_code)
 
     def with_profile(text: str, model: str, profile: str, rent: bool) -> str:
         """`text` with a profile of the model alone, in the list shorthand (D211), added after the

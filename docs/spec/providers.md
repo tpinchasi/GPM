@@ -550,7 +550,11 @@ hosted` host and catalog builds.
 - **A container build** rents with `rented.engine: container` and its one model in `rented.models`
   (D183): the machine is the build's image, started by the build's `start` (an argument list) after
   the dead-man timer, on the build's `port`; no agent is put on it, and it is ready when
-  `GET /health` answers. `rented.image`, `engine_start`, `engine_port` and `engine_options` are
+  `GET /health` answers, `GET /v1/models` lists a model and, where the build gives an `example`,
+  one `/v1/predict` with it answers (D331). A plug-in's status words that say the
+  machine's Docker was refused the image (a manifest unknown, pull access denied, no linux/amd64
+  manifest) end the machine and remember the image as failed (supervisor §8); a plug-in that
+  relays no such words leaves it to the start-up limit. `rented.image`, `engine_start`, `engine_port` and `engine_options` are
   refused beside it. A **private image**'s registry login — saved by registry in the supervisor's
   credential store — goes only into the create call of a plug-in declaring
   `capabilities.private_images` (`registry_login=`); an offer from any other is refused for that

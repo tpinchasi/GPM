@@ -343,6 +343,11 @@ class Supervisor:
         self._send_after: dict[tuple[str, str], tuple[float, float, str]] = {}
         #: How the model hub is reached for relayed uploads (D182) — only ever replaced by a test.
         self._hub_transport: Optional[httpx.AsyncBaseTransport] = None
+        #: How a container image's registry is reached for its check (D331) — only ever
+        #: replaced by a test.
+        self._registry_transport: Optional[httpx.AsyncBaseTransport] = None
+        #: Each rented container machine's check that it serves, in flight, by host id (D331).
+        self._serving_checks: dict[str, asyncio.Task] = {}
         #: Stats kept, and the raw logs pruned (D194, D195): folded here, never in the router — on
         #: a connection of their own, so a long read in their thread never holds the one the passes
         #: and the control API use.
@@ -779,7 +784,7 @@ class Supervisor:
             await host.client.aclose()
             if host.restart_task is not None:
                 host.restart_task.cancel()  # the agent carries the restart on; only the wait ends
-        for task in self._preparing.values():
+        for task in [*self._preparing.values(), *self._serving_checks.values()]:
             task.cancel()
         for client in self._rented_clients.values():
             await client.aclose()
@@ -1523,6 +1528,64 @@ class Supervisor:
         which stops renting rather than renting a private image without its login (D183)."""
         return self.registry_logins().for_image(image)
 
+    async def check_container_image(self, build: Any, *, rented: bool, timeout_s: Optional[float] = None) -> Any:
+        """A container build's image, checked against its registry with the login the pool keeps for
+        it (D331): `image_check.check_image`, kept by image where the registry answered.
+        `rented`: the build is to run on rented machines, so what they could not run is a problem."""
+        from .. import image_check
+        from ..config import CONTAINER_ENGINE
+        from ..engines import get_engine
+
+        try:
+            login = self.registry_login_for(build.tag)
+        except Exception as exc:  # noqa: BLE001 — a store that cannot be read is said, never a traceback
+            return image_check.ImageCheck(
+                image=build.tag, why_not=f"the pool's registry logins could not be read ({exc.__class__.__name__})")
+        try:
+            check = await image_check.check_image(
+                build.tag, login=login, rented=rented,
+                accelerator=image_check.rented_accelerator(build, get_engine(CONTAINER_ENGINE)),
+                needs_card=bool(build.needs is not None and build.needs.card), transport=self._registry_transport,
+                timeout_s=timeout_s or image_check.TIMEOUT_S)
+            image_check.remember(self.db, check)
+        except Exception as exc:  # noqa: BLE001 — a check that broke only warns: its kind is said
+            return image_check.ImageCheck(image=build.tag, why_not=f"the check failed ({exc.__class__.__name__})")
+        return check
+
+    async def image_check_warnings(self, candidate: Any) -> list[str]:
+        """What `gpm config validate` and `plan` say of a file's container images (D331): each
+        not yet checked is checked — briefly, all at once — and one that could not be reached is said
+        not checked; one whose registry refuses it, or that rented machines could not run, is said
+        with why. Never a refusal: the file is the operator's last word. An image checked before and
+        found good is not asked again — a digest's bytes do not change."""
+        from .. import image_check
+        from ..config import CONTAINER_ENGINE
+
+        rented_tags = candidate.rented_container_tags()
+        builds = {v.tag: v for entry in candidate.catalog.values() for v in entry.variants
+                  if v.engine == CONTAINER_ENGINE}
+        if not builds or not candidate.containers.enabled:
+            return []
+        asked = {}
+        for tag, build in builds.items():
+            kept = image_check.remembered(self.db, tag)
+            if kept is not None and kept.get("ok") and (kept.get("rented") or tag not in rented_tags):
+                continue
+            asked[tag] = build
+        answers = await asyncio.gather(*(self.check_container_image(b, rented=t in rented_tags, timeout_s=8.0)
+                                         for t, b in asked.items()), return_exceptions=True)
+        # A check that broke is that image not checked, never the validate or plan failing (D317).
+        checks = [answer if isinstance(answer, image_check.ImageCheck) else image_check.ImageCheck(
+                      image=tag, why_not=f"the check failed ({answer.__class__.__name__})")
+                  for tag, answer in zip(asked, answers, strict=True)]
+        said = []
+        for check in checks:
+            if not check.checked:
+                said.append(check.warning())
+            for problem in check.problems:
+                said.append(f"{check.image}: {problem}")
+        return said
+
     def hub_read_token(self) -> Optional[str]:
         """The hub's read-only token the operator saved (D182), for a rented machine (D184): only the
         one saved as read-only, only for the hub it was saved for — never the write token."""
@@ -1925,6 +1988,8 @@ class Supervisor:
         and only when the pool's whole model set is resident."""
         if self.fleet is None:
             return
+        for host_id in [h for h in self._serving_checks if h not in self.fleet.hosts]:
+            self._serving_checks.pop(host_id).cancel()  # its machine is gone: nothing to check
         for host_id, host in list(self.fleet.hosts.items()):
             if host.released or not host.dial_url:
                 continue
@@ -2030,6 +2095,12 @@ class Supervisor:
                 # workers (D67). Cleared when the count is changed on the strength of it.
                 host.lost_a_model = True
             host.resident = resident
+            if required <= resident and host.state != "ready" and not await self._serves_as_built(host_id, host, client):
+                # Its server answers and holds its build, and has not yet shown it serves it
+                # (D331): asked off the pass, and asked again until its preparing limit.
+                if not host.released:
+                    host.mark_preparing()
+                continue
             if required <= resident:
                 if host.state != "ready":
                     host.ready_at = time.time()
@@ -2061,6 +2132,68 @@ class Supervisor:
 
     #: How long between agent install attempts on a host whose engine cannot answer yet (D97).
     AGENT_SPACING_S = 30.0
+    #: How long between checks that a rented container machine serves, while it has not yet (D331).
+    SERVING_SPACING_S = 15.0
+
+    async def _serves_as_built(self, host_id: str, host: Any, client: httpx.AsyncClient) -> bool:
+        """Whether a rented container machine, its server answering `/health`, has shown it serves
+        its build (D331): `/v1/models` lists a model, and its build's example input, where it
+        gives one, is answered with outputs — asked off the pass, since a model's first answer may take
+        minutes. A server that answers what the predict contract does not is its image's fault, the
+        same on every machine: the machine is given up and the image remembered, by digest — and by
+        the example, where it failed on that — as not to be rented for again. A server error answering
+        the example may be the machine's: that machine is given up and avoided, and only a second,
+        other machine saying it remembers the image. A machine that serves clears what was remembered
+        of its image. A machine of another engine, or one that served before (adopted after a restart),
+        is not asked."""
+        from ..engines.trained import EXAMPLE_FAILED, FAILED, SERVES, SUSPECT
+
+        engine = self.engine_for(host)
+        if host.serving_proven or host.ready_recorded or not hasattr(engine, "serves"):
+            return True
+        task = self._serving_checks.get(host_id)
+        if task is not None:
+            if not task.done():
+                return False
+            self._serving_checks.pop(host_id, None)
+            try:
+                verdict, words, example = task.result()
+            except Exception as exc:  # noqa: BLE001 — a check that broke is asked again, never a crash
+                verdict, words, example = "not_yet", f"the check could not be made ({exc.__class__.__name__})", None
+            host.serving_said = words
+            if verdict == SERVES:
+                host.serving_proven = True
+                host.stage = ""
+                self.fleet.image_served(host)
+                return True
+            if verdict in (FAILED, EXAMPLE_FAILED):
+                self.fleet.image_failed(host, f"did not serve: {words}",
+                                        example=example if verdict == EXAMPLE_FAILED else None)
+                await self.fleet.destroy(host, f"its image did not serve: {words}", failed_preparing=words)
+                return False
+            if verdict == SUSPECT:
+                remembered = self.fleet.image_suspected(host, words, example)
+                await self.fleet.destroy(
+                    host, f"its {'image' if remembered else 'server'} answered its example input with a server error: "
+                          f"{words}", failed_preparing=words)
+                return False
+            host.stage = f"checking it serves: {words}"
+            return False
+        now = time.time()
+        if host.serving_asked_at is not None and now - host.serving_asked_at < self.SERVING_SPACING_S:
+            return False
+        host.serving_asked_at = now
+        container = self.fleet.container_build_for(host.builds or None)
+        tag = self.fleet.image_of(host) or (container.tag if container is not None else "")
+        example = container.example if container is not None else None
+        host.stage = "checking it serves: /v1/models" + (", then its example input" if example is not None else "")
+
+        async def ask() -> tuple[str, str, Any]:
+            verdict, words = await engine.serves(client, tag, example)
+            return verdict, words, example  # judged by the example it was asked with
+
+        self._serving_checks[host_id] = asyncio.create_task(ask(), name=f"serves:{host_id}")
+        return False
 
     async def _bring_up_through_its_agent(self, host_id: str, host: Any, client: httpx.AsyncClient) -> None:
         """Prepare a host whose engine cannot answer until its models are on disk (D97).

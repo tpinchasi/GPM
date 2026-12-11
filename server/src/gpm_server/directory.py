@@ -57,6 +57,9 @@ HUB_SIZE = "hub-size"
 #: One Ollama model's tags page, read for the sizes of the pool's own builds (D207) — kept apart
 #: from the refresh's copy of the library, which a refresh replaces whole.
 OLLAMA_TAGS = "ollama-tags"
+#: A container image's check against its registry, by image (D331) — `image_check`'s own:
+#: its size is what a rented machine downloads, never a build's size (`Fleet.download_sizes`).
+REGISTRY_IMAGE = "registry-image"
 #: How long a build whose size could not be read waits before it is asked again.
 SIZE_RETRY_S = 6 * 3600
 #: How often the supervisor checks whether any of the pool's builds has no size.

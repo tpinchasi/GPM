@@ -1048,6 +1048,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 "model_set": list(supervisor.config.pool.model_set),
                 # Whether container builds may run (D180), for the console's Add model.
                 "containers_enabled": supervisor.config.containers.enabled,
+                # Container images no machine is rented for, having failed on one (D331).
+                "failed_images": supervisor.fleet.failed_images() if supervisor.fleet is not None else [],
                 # Models only workloads serve (D115): offered for a workload, never shared.
                 "workload_models": sorted(
                     name for name, entry in supervisor.config.catalog.items() if entry.workloads_only
@@ -1415,9 +1417,12 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return _error(400, "no_config_file", "this pool was not started from a file")
         text = (await request.json()).get("text", "")
         errors = store().validate(text)
-        # What loads but will not work as meant is said beside it, never refused (D317).
-        warning = None if errors else supervisor.accounts.rents_nothing(store().parse(text))
-        return JSONResponse({"ok": not errors, "errors": errors, "warnings": [warning] if warning else []})
+        # What loads but will not work as meant is said beside it, never refused (D317) — and a
+        # container image its registry refuses, or that could not be checked (D331).
+        candidate = None if errors else store().parse(text)
+        warning = None if candidate is None else supervisor.accounts.rents_nothing(candidate)
+        images = [] if candidate is None else await supervisor.image_check_warnings(candidate)
+        return JSONResponse({"ok": not errors, "errors": errors, "warnings": ([warning] if warning else []) + images})
 
     @app.post("/pool/config/plan")
     async def plan_config(request: Request) -> JSONResponse:
@@ -1431,10 +1436,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         candidate = store().parse(text)
         changes = planned(candidate)
         # What the file, as it stands, will not do as meant — whether or not this change made it
-        # so; never a refusal (D317).
+        # so; never a refusal (D317); and its container images, checked (D331).
         warning = supervisor.accounts.rents_nothing(candidate)
+        images = await supervisor.image_check_warnings(candidate)
         return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes],
-                             "warnings": [warning] if warning else []})
+                             "warnings": ([warning] if warning else []) + images})
 
     @app.put("/pool/config")
     async def put_config(request: Request) -> JSONResponse:
@@ -1650,6 +1656,20 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return _error(404, "not_found", f"no login is saved for {registry}")
         supervisor.events.record("registry_login_removed", f"the login for {registry.strip().lower()} was removed")
         return JSONResponse({"removed": registry.strip().lower()})
+
+    @app.get("/pool/containers/failed-images")
+    async def list_failed_images() -> JSONResponse:
+        """Container images no machine is rented for, each having failed on a rented machine — not
+        pulled, or not serving as the predict contract asks — with why, where and when (D331)."""
+        return JSONResponse({"images": supervisor.fleet.failed_images() if supervisor.fleet is not None else []})
+
+    @app.delete("/pool/containers/failed-images")
+    async def clear_failed_image(image: str = "") -> JSONResponse:
+        """The operator's word that an image may be rented for again (D331): `image`, the
+        build's image by digest, in the query. A build that names another digest needs none."""
+        if supervisor.fleet is None or not supervisor.fleet.clear_failed_image(image):
+            return _error(404, "not_found", f"{image or 'no image'} is not among the images not rented for")
+        return JSONResponse({"cleared": image})
 
     @app.patch("/pool/config/rented")
     async def set_rented_search(request: Request) -> JSONResponse:

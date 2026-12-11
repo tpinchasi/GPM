@@ -45,13 +45,28 @@ class FakePredictServer:
         #: Set: every predict is refused with this status and body (D261), as an engine refuses one
         #: that does not fit.
         self.refuse_with: Optional[tuple[int, dict[str, Any]]] = None
+        #: The models it was started with, which `GET /v1/models` lists (D331); set
+        #: `models_answer` to a status and body to answer it otherwise.
+        self.models: list[str] = []
+        self.models_answer: Optional[tuple[int, Any]] = None
+        #: How long each predict takes before it is answered, in seconds.
+        self.predict_delay_s = 0.0
         self.app = Starlette(routes=[
             Route("/health", self._health, methods=["GET"]),
+            Route("/v1/models", self._models, methods=["GET"]),
             Route("/v1/predict", self._predict, methods=["POST"]),
         ])
 
     def start(self, models: Iterable[str]) -> None:
-        self.running = bool(set(models))
+        self.models = sorted(set(models))
+        self.running = bool(self.models)
+
+    async def _models(self, request: Request) -> Response:
+        if self.models_answer is not None:
+            return JSONResponse(self.models_answer[1], status_code=self.models_answer[0])
+        if not self.running:
+            return JSONResponse({"error": "not started"}, status_code=503)
+        return JSONResponse({"object": "list", "data": [{"id": model} for model in self.models]})
 
     async def _health(self, request: Request) -> Response:
         if not self.running:
@@ -111,6 +126,8 @@ class FakePredictServer:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
         self.headers_seen.append(dict(request.headers))
+        if self.predict_delay_s:
+            await asyncio.sleep(self.predict_delay_s)
         if self.refuse_with is not None:
             return JSONResponse(self.refuse_with[1], status_code=self.refuse_with[0])
         inputs = body.get("inputs") or {}

@@ -143,9 +143,11 @@ screens do not cover.
      Machines already rented keep what they were bought with.
 5. **The container build, when only rented machines will run it.** *Models → Add a trained
    model*, *Comes as* `container`: the image by digest, its port, *Start on a rented machine*, its
-   *Weights from the hub*, then **Test**: it checks the image is named by digest and lists the hub
-   files, and their size, that your weights patterns fetch. It does not contact the image's
-   registry. Name the model (*Apps ask for it as*: `flux-schnell`), leave *Held by* empty, and tick
+   *Weights from the hub*, then **Test**: it checks the image is named by digest, asks the image's
+   registry that it is there, that the pool's login for it may pull it, that it offers
+   `linux/amd64` and what it downloads, and lists the hub files, and their size, that your weights
+   patterns fetch. An image the registry refuses is refused at **Add**; a registry the pool cannot
+   reach is said, and does not stop it. Name the model (*Apps ask for it as*: `flux-schnell`), leave *Held by* empty, and tick
    **Rented machines: as profile** with its name (it starts as the model's; type `images` to
    match section 1). **Add** shows what the change does and, confirmed, writes in one change the
    model's catalog entry, its name in `pool.model_set`, `rented.model_profiles.images:
