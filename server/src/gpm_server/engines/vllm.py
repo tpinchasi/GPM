@@ -72,9 +72,20 @@ class VllmEngine:
     #: The image a rented host starts from when the configuration names none: the project's own
     #: build, pinned (T10). It leaves out the audio extra; images that carry it say so (D146).
     default_image: ClassVar[str] = "vllm/vllm-openai:v0.33.0"
-    #: The accelerator platforms a rented machine's cards may run (D303): the image above and both
-    #: release lines the pool follows (D177) are built for CUDA.
-    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+    #: The accelerator platforms a rented machine's cards may run (D303, D332): NVIDIA's first
+    #: — the image above and both release lines the pool follows (D177) are built for CUDA — and
+    #: AMD's, from vLLM's own ROCm image of the same release. A machine of AMD's is searched for only
+    #: where the operator's lists name `rocm`: alone (D309), or after `cuda`, in a pass where no
+    #: NVIDIA offer passes (D328).
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")
+    #: vLLM publishes its build for AMD's cards in a repository of its own, under the same release
+    #: tags (`vllm/vllm-openai-rocm:v0.33.0`), for x86-64 alone: followed as a line of its own,
+    #: judged by AMD's machines alone (D316, D332).
+    image_repository: ClassVar[dict[str, str]] = {"rocm": "vllm/vllm-openai-rocm"}
+    #: The launcher pins a copy of each model to a card by `CUDA_VISIBLE_DEVICES`, counting the cards
+    #: with `nvidia-smi` (D107): on AMD's cards it starts one copy, so a machine of AMD's is rented
+    #: with one card and no build is split across cards there (D332).
+    single_card_platforms: ClassVar[tuple[str, ...]] = ("rocm",)
     #: What an image must carry for a kind (D146): speech needs vLLM's `audio` extra, which this
     #: engine's own image leaves out. Rented hosts holding such a build start only from an image
     #: whose `capabilities` name it.

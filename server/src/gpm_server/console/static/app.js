@@ -3008,8 +3008,9 @@ function engineSection(status) {
 
 // Which image new rented machines start from (D177): the engine's newest release, on trial until
 // a machine from it serves, or the image the file names. Where machines may be of another
-// platform whose image the engine publishes apart (AMD's cards: -rocm), that platform's release is
-// a line of its own, judged by its own machines (D316) — so the two may differ, and it says so.
+// platform whose image the engine publishes apart (AMD's cards: Ollama's -rocm tag, vLLM's own ROCm
+// repository), that platform's release is a line of its own, judged by its own machines (D316,
+// D332) — so the two may differ, and it says so.
 function imagePanel(images) {
   if (!images) return null;
   if (!images.tracked) {
@@ -3035,7 +3036,7 @@ function imagePanel(images) {
       l.previous ? el("span", { class: "muted" }, ` · before: ${l.previous}`) : null,
       l.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${l.dropped.join(", ")}`) : null);
     return [own, ...others.map((p) => el("li", {},
-      p.image ? [el("span", { class: "mono" }, p.image), " ", judged(p.on_trial, p.platform)] : shippedAs(`${images.shipped}${p.suffix}`),
+      p.image ? [el("span", { class: "mono" }, p.image), " ", judged(p.on_trial, p.platform)] : shippedAs(p.shipped || `${images.shipped}${p.suffix}`),
       el("span", { class: "muted" }, ` · ${p.platform} machines`),
       p.previous ? el("span", { class: "muted" }, ` · before: ${p.previous}`) : null,
       p.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${p.dropped.join(", ")}`) : null,

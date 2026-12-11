@@ -682,6 +682,33 @@ def _amd_cards_given(
             or any(os.path.exists(os.path.join(probes.dev, "dri", name)) for name in nodes[aside["home"]])]
 
 
+#: NVIDIA's PCI vendor id, and the file its driver's kernel module writes: what says the machine has
+#: something of NVIDIA's where `nvidia-smi` does not answer.
+NVIDIA_VENDOR = 0x10DE
+NVIDIA_DRIVER_FILE = "/proc/driver/nvidia/version"
+
+
+def nvidia_here(probes: Probes) -> bool:
+    """Whether this Linux machine has something of NVIDIA's: its driver's own file, or a card of
+    NVIDIA's on the PCI bus (a display or processing device, whichever driver holds it, or none).
+    Where it has, an AMD card beside it — a processor's own graphics — is not taken for the card
+    vLLM runs on, nor the machine for one of AMD's cards alone (D332)."""
+    if probes.read(NVIDIA_DRIVER_FILE) is not None:
+        return True
+    devices = os.path.join(probes.sysfs, "bus", "pci", "devices")
+    try:
+        addresses = [name for name in os.listdir(devices) if _PCI_ADDRESS.fullmatch(name)]
+    except OSError:
+        return False
+    for address in addresses:
+        device = os.path.join(devices, address)
+        kind = _hex(_said(os.path.join(device, "class")))
+        if (_hex(_said(os.path.join(device, "vendor"))) == NVIDIA_VENDOR and kind is not None
+                and (kind >> 16) in CARD_CLASSES):
+            return True
+    return False
+
+
 def amd_cards_given(probes: Probes) -> list[dict[str, Any]]:
     """The AMD cards of this Linux machine as the kernel's files alone say them — the cards
     `amd_cards` lists, in the same order, without asking AMD's tools for a name or a target: what

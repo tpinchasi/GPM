@@ -27,7 +27,9 @@ What keeps an install inside the agent's bounds (T35):
 - **Refused before anything is fetched** where the machine cannot run it: not Linux, a processor
   or Python with no set (a free-threaded Python among them), a C library older than the set's
   wheels need, no NVIDIA card of compute capability 7.5 or higher, or a driver below the set's
-  floor — and where the engines' volume has no room for it above the owner's floor.
+  floor — and where the engines' volume has no room for it above the owner's floor. A machine
+  whose cards are AMD's alone is refused in words of its own (`ROCM_NOT_INSTALLED`, D332):
+  vLLM's ROCm build cannot be locked into a set.
 - **Kept only if it runs**: the version's own `vllm --version` must answer with the version, and
   its first lines must name the interpreter of the environment where the version will live.
 """
@@ -65,6 +67,17 @@ PLATFORMS = ("x86_64", "aarch64")
 
 #: The sets GPM's release generated, one JSON file each (`LockedSet`).
 SETS_DIR = Path(__file__).parent / "vllm_sets"
+
+#: Why a machine whose cards are AMD's alone gets no vLLM from the agent (D332). vLLM puts
+#: its ROCm build on PyPI for no machine: it publishes it on an index of its own, one wheel per
+#: card family, whose listing states no sha256 — and a set is locked only by the digests an index
+#: states (D158), never by fetching wheels of gigabytes to hash them.
+ROCM_NOT_INSTALLED = (
+    "its cards are AMD's, and the agent installs vLLM for NVIDIA's alone: vLLM publishes its ROCm "
+    "build only on an index of its own, with no digest a locked set could check its files by "
+    "(D332) — run vLLM's ROCm build yourself and give the agent its address "
+    "(`install_engines` off), or rent AMD machines, which start from vLLM's own ROCm image"
+)
 
 
 def program_in(version_dir: Path) -> Path:
@@ -120,18 +133,28 @@ def machine_can_run(
     arch: str,
     minimum: tuple[int, int] = MIN_CAPABILITY,
     driver_floor: Optional[str] = None,
+    nvidia: Optional[bool] = None,
 ) -> list[str]:
     """Every reason this machine cannot run vLLM, in words — none where it can.
 
     `accelerators` are the facts' (`kind`, `name`, `compute_capability`, `driver`); `minimum` is
     vLLM's floor, or `AUTO_MIN_CAPABILITY` where `auto` chooses; `driver_floor` the locked set's.
+    A machine with AMD's cards and nothing of NVIDIA's — no NVIDIA card listed, and `nvidia`
+    (None: asked of this machine, `nvidia_here`) false — is told why the agent installs no vLLM
+    for them (`ROCM_NOT_INSTALLED`): an AMD card beside an NVIDIA one whose driver did not answer is
+    a processor's own graphics, not a machine of AMD's cards.
     """
+    accelerators = list(accelerators)
     reasons: list[str] = []
     if os_name != "Linux":
         reasons.append(f"vLLM runs on Linux only, and this machine runs {os_name}")
     if arch not in PLATFORMS:
         reasons.append(f"vLLM publishes no build for the {arch or 'unknown'} processor")
-    return reasons + card_reasons(accelerators, minimum=minimum, driver_floor=driver_floor)
+    reasons += card_reasons(accelerators, minimum=minimum, driver_floor=driver_floor)
+    kinds = {a.get("kind") for a in accelerators}
+    if "rocm" in kinds and "cuda" not in kinds and not (nvidia_here() if nvidia is None else nvidia):
+        reasons.append(ROCM_NOT_INSTALLED)
+    return reasons
 
 
 def card_reasons(
@@ -301,6 +324,23 @@ def nvidia_cards() -> Optional[list[dict[str, Any]]]:
     return facts.nvidia_cards(facts.Probes())
 
 
+def amd_cards_alone() -> list[dict[str, Any]]:
+    """This machine's AMD cards as the facts read them from the kernel's files, no tool asked —
+    empty where there are none (D302), and where it has anything of NVIDIA's (`nvidia_here`)."""
+    from . import facts
+
+    probes = facts.Probes()
+    return [] if facts.nvidia_here(probes) else facts.amd_cards_given(probes)
+
+
+def nvidia_here() -> bool:
+    """Whether this machine has anything of NVIDIA's — its driver's file, or a card of NVIDIA's on
+    its PCI bus — whether or not `nvidia-smi` answered (`facts.nvidia_here`)."""
+    from . import facts
+
+    return facts.nvidia_here(facts.Probes())
+
+
 def index_arguments(environ: Mapping[str, str]) -> list[str]:
     """Where pip fetches the wheels from: PyPI, or what the owner's environment names instead."""
     named = (environ.get(INDEX_ENV) or "").strip() or DEFAULT_INDEX
@@ -456,6 +496,7 @@ class VllmSource:
         run: Optional[AsyncRunner] = None,
         interpreter: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
+        amd: Optional[Callable[[], list[dict[str, Any]]]] = None,
     ) -> None:
         self.target = target
         #: The Python minor version and processor a set must be for: the agent's own interpreter
@@ -465,6 +506,9 @@ class VllmSource:
         #: The sets to choose from — None: the ones the agent carries (`SETS_DIR`), read when asked.
         self.sets = sets
         self.cards = cards or nvidia_cards
+        #: The AMD cards here, asked only where `nvidia-smi` does not answer: to say why such a
+        #: machine gets no vLLM, rather than send its owner after NVIDIA's driver.
+        self.amd = amd or amd_cards_alone
         self.glibc = glibc or machine_glibc
         self.run = run or host_platform.run_command
         self.interpreter = interpreter or sys.executable
@@ -555,7 +599,9 @@ class VllmSource:
                 reasons.append(f"its wheels need glibc {locked.glibc} or later, and this machine has {have}")
         cards = await asyncio.to_thread(self.cards)
         if cards is None:
-            reasons.append("nvidia-smi does not answer here: no NVIDIA card, or no driver for one")
+            amd = await asyncio.to_thread(self.amd)
+            reasons.append(ROCM_NOT_INSTALLED if amd
+                           else "nvidia-smi does not answer here: no NVIDIA card, or no driver for one")
         else:
             reasons += machine_can_run(
                 cards, os_name="Linux", arch=self.processor or "", minimum=MIN_CAPABILITY,
@@ -573,9 +619,11 @@ class VllmSource:
         locked = self._set_for(version)
         reasons = await self.reasons_against(locked)
         if reasons:
+            # `gpm-agent prerequisites` names NVIDIA's driver and cards: no help on AMD's.
             raise refused(
-                f"vLLM {version} is not installed here: {'; '.join(reasons)} — `gpm-agent prerequisites` "
-                "at a terminal here says what the machine needs"
+                f"vLLM {version} is not installed here: {'; '.join(reasons)}"
+                + ("" if ROCM_NOT_INSTALLED in reasons
+                   else " — `gpm-agent prerequisites` at a terminal here says what the machine needs")
             )
         index = index_arguments(os.environ if self.environ is None else self.environ)
 

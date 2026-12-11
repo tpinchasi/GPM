@@ -350,7 +350,7 @@ def facts_of(os_name="Linux", arch="x86_64", accelerators=None) -> dict:
     (facts_of(accelerators=[card("Tesla T4", "7.5")]), "3.12", "ollama",
      ["Tesla T4 has compute capability 7.5; this needs 8.0 or higher"]),
     (facts_of(accelerators=[{"kind": "rocm", "name": "AMD Radeon PRO W7900", "memory_bytes": None, "unified": False}]),
-     "3.12", "ollama", ["no NVIDIA card (found: rocm)"]),
+     "3.12", "ollama", ["no NVIDIA card (found: rocm)", vllm_install.ROCM_NOT_INSTALLED]),
     (facts_of("Darwin", "arm64", [{"kind": "apple-silicon", "name": "Apple M4 Max", "memory_bytes": 1, "unified": True}]),
      "3.12", "ollama", ["vLLM runs on Linux only, and this machine runs Darwin",
                         "vLLM publishes no build for the arm64 processor", "no NVIDIA card (found: apple-silicon)"]),
@@ -361,7 +361,9 @@ def facts_of(os_name="Linux", arch="x86_64", accelerators=None) -> dict:
      ["NVIDIA RTX A6000's driver 550.54.15 is older than 575.51.03, which vLLM's CUDA needs"]),
     (facts_of(accelerators=[]), "3.12", "ollama", ["no NVIDIA card"]),
 ])
-def test_auto_chooses_vllm_only_where_the_machine_runs_its_builds_and_says_why_not(machine_facts, python, engine, reasons):
+def test_auto_chooses_vllm_only_where_the_machine_runs_its_builds_and_says_why_not(machine_facts, python, engine, reasons,
+                                                                                  monkeypatch):
+    monkeypatch.setattr(vllm_install, "nvidia_here", lambda: False)  # nothing of NVIDIA's but what the facts list
     assert choose_engine(machine_facts, python=python, sets=[SET]) == {"engine": engine, "reasons": reasons}
 
 

@@ -244,7 +244,12 @@ whole preparation in, and folding them into one number would hide it (D97):
   (never over the protocol) — or, on a machine whose agent installs vLLM, by the agent itself
   (§2.3, D159): one vLLM process on the engine port, or, with the router, one per
   model on the ports above it with the card's memory split by weight size (floored at a tenth,
-  so a small model can still start) and the router on the engine port. It stops what it started
+  so a small model can still start) and the router on the engine port. The card's memory is
+  `nvidia-smi`'s, the smallest card's; where it does not answer and the machine has nothing of
+  NVIDIA's (its driver's file, a card of NVIDIA's on the PCI bus), the smallest of the AMD cards
+  this machine was given, from the kernel's files as the facts read them (D302, D332: vLLM's
+  ROCm image on a rented AMD machine), so each model there gets its weights and a cache reserve
+  as on NVIDIA's; neither saying, the split by weight size above. It stops what it started
   last time first, so starting again is a restart. **The models on one card start one after
   another** (D155): the launcher starts the first on each card and hands the rest, on its
   standard input, to `gpm-agent vllm-in-turn`, which starts each once the one before answers
@@ -1183,7 +1188,14 @@ while it installs them, beside the environment they make and the `.pyc` it compi
 times at vLLM 0.32.0. A work directory left by an install stopped half-way is removed before the
 room is asked for. It is refused, saying why, before anything is fetched, on anything but Linux on
 x86_64 or aarch64 with the set's glibc, an NVIDIA card of compute capability 7.5 or higher and the
-set's driver. **The agent runs it** (D159): `gpm-agent vllm-start` with `--vllm` naming that
+set's driver. **vLLM for AMD's cards is not installed** (D332): vLLM publishes its ROCm build
+only on an index of its own, for one Python and with each card family's PyTorch in a package of its
+own, and that index states no digest a locked set could check a file by. A machine whose cards are
+AMD's alone — read from the kernel's files where `nvidia-smi` does not answer, with nothing of
+NVIDIA's there: no driver's file, no card of NVIDIA's on the PCI bus — is refused in words
+of its own, saying what serves its cards instead (vLLM's ROCm build run by its owner, with
+`install_engines` off; or AMD machines rented, which start from vLLM's own ROCm image), and with
+no pointer to `gpm-agent prerequisites`, whose needs are NVIDIA's. **The agent runs it** (D159): `gpm-agent vllm-start` with `--vllm` naming that
 version's program — accepted only as an absolute path to a file named `vllm` inside the agent's
 engines directory, links followed, which `--engines-dir` names — run as a program of its own
 (`python -m gpm_agent.cli`), never imported by the agent that answers the pool (D63): the agent's
@@ -1244,7 +1256,8 @@ vLLM on Linux on x86_64 or aarch64 with an NVIDIA card of compute capability 8.0
 onward, where the BF16, FP8 and FP4 builds catalogs carry for vLLM run) the locked set's driver, a
 glibc at least the newest set's (RHEL 8's 2.28 is below vLLM 0.34.0's 2.31), and an interpreter the
 agent carries a set for, named as the installer names it (a free-threaded `3.13t` has none); Ollama
-anywhere else, a Turing card included. Where an NVIDIA driver is installed (`nvidia-smi` on the
+anywhere else, a Turing card included — on a machine of AMD's cards alone, saying why the agent
+installs no vLLM for them (D332). Where an NVIDIA driver is installed (`nvidia-smi` on the
 PATH, or `/proc/driver/nvidia/version`) and its cards could not be read as the agent started — none
 listed, or one without its compute capability or driver's version — it asks again, for up to 60
 seconds in all; still unread, it keeps the engine recorded in `choice.json` at its last start, and

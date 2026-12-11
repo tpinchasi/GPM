@@ -254,19 +254,45 @@ def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
     return suffix if isinstance(suffix, str) else None
 
 
+def platform_image_repository(engine: Any, platform: str) -> Optional[str]:
+    """The repository the engine publishes its image for `platform` in, where it is one of its own
+    (`image_repository`: vLLM's `vllm/vllm-openai-rocm`, D332) — None where the platform's
+    image is in the first platform's repository, or the engine does not run on it."""
+    runs_on = engine_accelerators(engine)
+    if platform not in runs_on[1:]:
+        return None
+    repository = (getattr(engine, "image_repository", None) or {}).get(platform)
+    return repository if isinstance(repository, str) and repository else None
+
+
+def platform_image_apart(engine: Any, platform: str) -> bool:
+    """Whether the engine publishes its image for `platform` apart from its first platform's — the
+    same release's tag with a suffix added (Ollama's `-rocm`, D309), or in a repository of its own
+    (vLLM's, D332). Such a machine starts only from the engine's own image for it, never one
+    the operator pins, and that image's releases are followed as a line of their own (D316)."""
+    return bool(platform_image_suffix(engine, platform)) or platform_image_repository(engine, platform) is not None
+
+
 def engine_platform_image(engine: Any, image: str, platform: str) -> Optional[str]:
     """The engine's image for a machine of `platform`, from `image` — its image for its first
-    platform, as it is followed or shipped (D309): the same where the engine names no
-    suffix for the platform, and otherwise the same version's tag with the suffix added. None for a
-    platform the engine does not run on, or where `image` carries no tag to add to (one named by
-    its digest)."""
+    platform, as it is followed or shipped (D309): the same where the engine names nothing apart
+    for the platform; the same version's tag in the platform's own repository where the engine
+    names one (D332), and only for an image of the engine's own repository (its
+    `default_image`'s), whose tags that one repeats; else the same version's tag with the suffix
+    added. None for a platform the engine does not run on, or where `image` carries no tag to add
+    to (one named by its digest)."""
     suffix = platform_image_suffix(engine, platform)
     if suffix is None:
         return None
-    if not suffix:
+    repository = platform_image_repository(engine, platform)
+    if not suffix and repository is None:
         return image
     if "@" in image or ":" not in image.rsplit("/", 1)[-1]:
         return None
+    named, tag = image.rsplit(":", 1)
+    if repository is not None:
+        own = str(getattr(engine, "default_image", "") or "").rsplit(":", 1)[0]
+        return f"{repository}:{tag}" if named == own else None
     return f"{image}{suffix}"
 
 
@@ -2003,7 +2029,7 @@ class OfferPolicy(BaseModel):
     #: the one platform the machine's engine and builds run on (`PoolConfig.rented_accelerators`,
     #: `Fleet.accelerators_for`) — the first, in the engine's own order, of those its engine runs
     #: on that this list (the search in force's) allows: so `[rocm]` rents AMD's cards for an
-    #: engine that runs on both (Ollama), `[cuda, rocm]` NVIDIA's, as no list does (D309).
+    #: engine that runs on both (Ollama, vLLM), `[cuda, rocm]` NVIDIA's, as no list does (D309).
     #: It narrows, never widens. None: no narrowing of the operator's own; an empty list is refused.
     accelerators: Optional[list[Literal["cuda", "rocm"]]] = Field(default=None, min_length=1)
     #: Whole cards only, never a slice of one (NVIDIA's MIG) (D301). Set for a machine bought for
@@ -2825,6 +2851,7 @@ class PoolConfig(BaseModel):
         self._images_are_built_for_this_engine()
         self._engine_options_are_the_engines()
         self._splits_are_the_engines()
+        self._no_split_where_machines_hold_one_card()
         self._copy_fits_the_preparing_window()
         self._builds_serve_what_their_engine_can()
         self._agent_managed_engines_are_well_placed()
@@ -3700,58 +3727,53 @@ class PoolConfig(BaseModel):
 
     def _a_pinned_image_is_for_the_platform_searched(self) -> None:
         """An image the operator pins says no platform (D303 (4)): it is taken for its engine's first
-        — Ollama's `cuda`. Where a search would rent another of the engine's platforms whose image
-        the engine names apart (`image_tag_suffix`, D309), a pinned image would start on
-        cards it was not taken to be built for, so the file is refused: the pool starts its own image
-        for that platform only where it chooses the image itself (the release it follows, `latest`,
-        or the version it ships). An engine that names no image apart for a platform runs the same
-        images there, pinned ones included, as D303 took every engine's to.
+        — Ollama's and vLLM's `cuda`. Where a search would rent another of the engine's platforms
+        whose image the engine names apart (`image_tag_suffix`, D309; `image_repository`,
+        D332), a pinned image would start on cards it was not taken to be built for, so the
+        file is refused: the pool starts its own image for that platform only where it chooses the
+        image itself (the release it follows, `latest`, or the version it ships). A build that needs
+        something of the image (D146: speech on vLLM needs its audio extra, which only a pinned image
+        can say it carries) has no image on such a platform, and is refused in those words first. An
+        engine that names no image apart for a platform runs the same images there, pinned ones
+        included, as D303 took every engine's to.
 
         Judged by the platform each kind of machine is searched for on first — a profile's own list
         included (D328). A platform searched only where the one before found nothing that
-        passes is not refused here: with an image pinned, it is not searched (the market view and
-        the plan say why), and the file that loaded before still loads."""
+        passes is not refused here: with an image pinned, or a build that needs something of it, it
+        is not searched (the market view and the plan say why), and the file that loaded before
+        still loads."""
         if self.rented is None:
             return
-        from .engines import EngineNotFound, get_engine
-
-        for profile, engine in self._rental_subjects():
-            if engine == CONTAINER_ENGINE:
-                continue  # its machines start from the builds' own images, which say their platform
-            try:
-                found = get_engine(engine)
-            except EngineNotFound:
-                continue
+        for profile, engine, found, where, platform in self._platforms_searched_first():
             first = engine_accelerators(found)[:1]
-            own = self.rented.profile_accelerators.get(profile) if profile is not None else None
-            for where, policy in self._searches().items():
-                # A profile's machines by its own list, and by what its builds require.
-                searched = (self.profile_platforms(profile, policy) if profile is not None
-                            else rented_platforms(engine_accelerators(found), self.rented.capabilities,
-                                                  policy.accelerators))[:1]
-                if not searched or searched == first or platform_image_suffix(found, searched[0]) == "":
-                    continue
-                held = [c for c in self.rented.capabilities if c in OFFER_ACCELERATORS]
-                by = ([f"rented.{where}.accelerators"] if policy.accelerators and first[0] not in policy.accelerators
-                      else []) + (["rented.capabilities"] if held and first[0] not in held else []) + (
-                    [f"rented.profile_accelerators.{profile}"] if own and first[0] not in own else [])
-                if not by and profile is not None:
-                    by = [f"rented.model_profiles.{profile}'s builds require it"]  # no list moved it there
-                machines = (f"machines for the {engine} engine" if profile is None
-                            else f"machines of rented.model_profiles.{profile} (the {engine} engine)")
-                said = f"{machines} are searched for on {searched[0]} ({', '.join(by)})"
-                setup = self.rented_setup(engine)
-                if not setup.tracks_latest:
-                    pinned = ", ".join(i.image for i in setup.images) or setup.image
-                    raise ValueError(
-                        f"{said}, and {self._setup_named(engine)} pins {pinned}: a pinned image says no platform and "
-                        f"is taken for the engine's first, {first[0] if first else 'cuda'} — remove it (or write "
-                        f"`latest`) so the pool starts the engine's own {searched[0]} image, or search for "
-                        f"{first[0] if first else 'cuda'} machines (D309)"
-                    )
-                if platform_image_suffix(found, searched[0]) is None:
-                    raise ValueError(f"{said}, and the {engine} engine names no image tag for {searched[0]} it can "
-                                     "be read by: no machine rented for it could start one (D309)")
+            if [platform] == first:
+                continue
+            said = (f"{self._machines_said(profile, engine)} are searched for on {platform} "
+                    f"({self._what_moves_the_search(found, where, profile)})")
+            if platform_image_suffix(found, platform) is None:
+                # A plug-in whose suffix for the platform is not text: its image cannot be named.
+                raise ValueError(f"{said}, and the {engine} engine names no image tag for {platform} it can "
+                                 "be read by: no machine rented for it could start one (D309)")
+            if not platform_image_apart(found, platform):
+                continue
+            needing = self._builds_needing_of_the_image(profile, engine)
+            if needing:
+                name, needs = needing[0]
+                raise ValueError(
+                    f"{said}, and they may hold {name!r}, which {engine} serves only from an image carrying "
+                    f"{sorted(needs)} (D146): the engine's own {platform} image is not known to carry it, and "
+                    f"an image pinned says no platform — search for {first[0] if first else 'cuda'} machines, or "
+                    f"leave {name!r} out of what they hold (D332)"
+                )
+            setup = self.rented_setup(engine)
+            if not setup.tracks_latest:
+                pinned = ", ".join(i.image for i in setup.images) or setup.image
+                raise ValueError(
+                    f"{said}, and {self._setup_named(engine)} pins {pinned}: a pinned image says no platform and "
+                    f"is taken for the engine's first, {first[0] if first else 'cuda'} — remove it (or write "
+                    f"`latest`) so the pool starts the engine's own {platform} image, or search for "
+                    f"{first[0] if first else 'cuda'} machines (D309)"
+                )
 
     def rented_image_suffixes(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """What the engine's image tags add for the platforms after its first that any search may
@@ -3764,14 +3786,137 @@ class PoolConfig(BaseModel):
         found nothing that passes — its machines start from that platform's image too."""
         engine = engine or self.rented_engine()
         found = self._rented_engine_class(engine)
+        if found is None:
+            return ()
+        # A platform whose image is in a repository of its own is followed as that repository's
+        # line (D332), never by a suffix.
+        return tuple(sorted({s for p in self.rented_platforms_apart(engine)
+                             if platform_image_repository(found, p) is None and (s := platform_image_suffix(found, p))}))
+
+    def rented_platforms_apart(self, engine: Optional[str] = None) -> tuple[str, ...]:
+        """The platforms after the engine's first that any search may rent its machines on, and
+        whose image the engine publishes apart (`platform_image_apart`: a suffix, D309, or a
+        repository of its own, D332) — the offer policy's or any search profile's, since any
+        may be put in force — for any kind of machine of the engine, by a profile's own list too,
+        and one searched only where the one before found nothing that passes (D328). Each such
+        platform's image is followed as a line of its own (D316). Empty for a pool that never
+        searches for another platform."""
+        found = self._rented_engine_class(engine)
         if self.rented is None or found is None:
             return ()
+        engine = engine or self.rented_engine()
         owns = [self.rented.profile_accelerators.get(profile) if profile is not None else None
                 for profile, runs in self._rental_subjects() if runs == engine]
         platforms = {a for own in owns for policy in self._searches().values()
                      for a in rented_platforms(engine_accelerators(found), self.rented.capabilities,
                                                policy.accelerators, own)}
-        return tuple(sorted({s for p in platforms if (s := platform_image_suffix(found, p))}))
+        return tuple(sorted(p for p in platforms if platform_image_apart(found, p)))
+
+    def _platforms_searched_first(self) -> list[tuple[Optional[str], str, Any, str, str]]:
+        """Each kind of machine the pool may rent (`_rental_subjects`: its profile, its engine)
+        under each search it may be rented under, with the platform it is searched for on first
+        (D303, D328) — a profile's by its own list and by what its builds require — as (profile,
+        engine, the engine's plug-in, where the search is written, platform): what the checks of a
+        platform's machines read. A container build's machines, and an engine not installed, are
+        left out: the first start from the builds' own images, the second is refused by its own
+        check."""
+        if self.rented is None:
+            return []
+        from .engines import EngineNotFound, get_engine
+
+        out = []
+        for profile, engine in self._rental_subjects():
+            if engine == CONTAINER_ENGINE:
+                continue
+            try:
+                found = get_engine(engine)
+            except EngineNotFound:
+                continue
+            for where, policy in self._searches().items():
+                searched = (self.profile_platforms(profile, policy) if profile is not None
+                            else rented_platforms(engine_accelerators(found), self.rented.capabilities,
+                                                  policy.accelerators))[:1]
+                if searched:
+                    out.append((profile, engine, found, where, searched[0]))
+        return out
+
+    @staticmethod
+    def _machines_said(profile: Optional[str], engine: str) -> str:
+        """A kind of machine, as a refusal names it: a profile's, or the engine's (D328)."""
+        return (f"machines for the {engine} engine" if profile is None
+                else f"machines of rented.model_profiles.{profile} (the {engine} engine)")
+
+    def _what_moves_the_search(self, engine: Any, where: str, profile: Optional[str] = None) -> str:
+        """The settings that move a kind of machine's search off its engine's first platform, as a
+        refusal names them: the search's own `accelerators` where it leaves the first out,
+        `rented.capabilities` where it holds the machines to another, a profile's own list
+        (`rented.profile_accelerators`, D328) — or, where none does, the profile's builds, which
+        require the platform."""
+        assert self.rented is not None
+        first = engine_accelerators(engine)[0]
+        policy = self._searches()[where]
+        held = [c for c in self.rented.capabilities if c in OFFER_ACCELERATORS]
+        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
+        by = ([f"rented.{where}.accelerators"] if policy.accelerators and first not in policy.accelerators else []) \
+            + (["rented.capabilities"] if held and first not in held else []) \
+            + ([f"rented.profile_accelerators.{profile}"] if own and first not in own else [])
+        if not by and profile is not None:
+            by = [f"rented.model_profiles.{profile}'s builds require it"]  # no list moved it there
+        return ", ".join(by)
+
+    def _no_split_where_machines_hold_one_card(self) -> None:
+        """On a platform where an engine's machine is held to one card (`single_card_platforms`:
+        vLLM on AMD's cards, D332), a profile split across cards, or a search for whole groups
+        of cards, would leave no machine to rent — or one paid for a card it never uses. Refused
+        where it is written, naming the kind of machine and the search that rents it on such a
+        platform first (D328); a platform searched only after the first found nothing that passes
+        is not searched for such a machine (the market view and the plan say why)."""
+        if self.rented is None:
+            return
+        for profile, engine, found, where, platform in self._platforms_searched_first():
+            if platform not in (getattr(found, "single_card_platforms", ()) or ()):
+                continue
+            first = engine_accelerators(found)[0]
+            said = (f"{self._machines_said(profile, engine)} are searched for on {platform} "
+                    f"({self._what_moves_the_search(found, where, profile)}), and there a machine runs one copy "
+                    f"of each model, on one card: its start places copies on {first} cards alone (D332)")
+            cards = self.rented.cards_per_copy(profile)
+            if cards > 1:
+                raise ValueError(f"{said} — rented.split_across_cards.{profile} is {cards}; remove the split, or "
+                                 f"search for {first} machines")
+            multiple = self._searches()[where].gpus_multiple_of
+            if multiple > 1:
+                raise ValueError(f"{said} — rented.{where}.gpus_multiple_of is {multiple}; remove it, or search "
+                                 f"for {first} machines")
+
+    def _builds_needing_of_the_image(self, profile: Optional[str], engine: str) -> list[tuple[str, frozenset[str]]]:
+        """The models a kind of machine may hold whose builds need something of the image it starts
+        from (D146), with what: a profile's by the builds it names; a machine of no profile's by
+        every build for the engine of each model a rented host may hold."""
+        assert self.rented is not None
+        if profile is not None:
+            return [(name, needs) for name, build in _profile_mapping(self.rented.model_profiles[profile]).items()
+                    if (needs := self.image_needs([build], engine))]
+        return [(name, needs) for name in self._models_rented_hosts_may_hold()
+                if (needs := self._image_needs_of(name, engine))]
+
+    def _models_held_by_engine(self) -> dict[str, list[str]]:
+        """The models a machine rented for each engine may be asked to hold: `rented.engine`'s
+        whatever the pool rents for, and another engine's its own profiles' models (D211)."""
+        if self.rented is None:
+            return {}
+        held = {self.rented_engine(): self._models_rented_hosts_may_hold()}
+        for profile in self.rented.rent_profiles if self.rented.set_up else ():
+            engine = self.profile_engine(profile)
+            if engine != self.rented_engine():
+                held.setdefault(engine, []).extend(_profile_mapping(self.rented.model_profiles[profile]))
+        return {engine: list(dict.fromkeys(names)) for engine, names in held.items()}
+
+    def _image_needs_of(self, name: str, engine: str) -> frozenset[str]:
+        """What a model's builds for this engine need of the image it starts from (D146)."""
+        entry = self.catalog.get(name)
+        return self.image_needs([v.tag for v in (entry.variants if entry else []) if v.engine is None or v.engine == engine],
+                                engine)
 
     def _profile_variant(self, model: str, build: str) -> Optional[Variant]:
         """The catalog's variant a profile names, or None where the catalog does not list it."""
@@ -4444,18 +4589,11 @@ class PoolConfig(BaseModel):
             return
         # `rented.engine`'s machines hold whatever the pool rents for; another engine's hold its
         # own profiles' models (D211).
-        held = {self.rented_engine(): self._models_rented_hosts_may_hold()}
-        for profile in self.rented.rent_profiles if self.rented.set_up else ():
-            engine = self.profile_engine(profile)
-            if engine != self.rented_engine():
-                held.setdefault(engine, []).extend(_profile_mapping(self.rented.model_profiles[profile]))
-        for engine, names in held.items():
+        for engine, names in self._models_held_by_engine().items():
             setup, where = self.rented_setup(engine), self._setup_named(engine)
             carried = [frozenset(i.capabilities) for i in setup.images]  # `image:` alone carries nothing said
-            for name in dict.fromkeys(names):
-                entry = self.catalog.get(name)
-                tags = [v.tag for v in (entry.variants if entry else []) if v.engine is None or v.engine == engine]
-                needs = self.image_needs(tags, engine)
+            for name in names:
+                needs = self._image_needs_of(name, engine)
                 if needs and not any(needs <= image for image in carried):
                     listed = ", ".join(i.image for i in setup.images) or self.rented_image(engine)
                     raise ValueError(

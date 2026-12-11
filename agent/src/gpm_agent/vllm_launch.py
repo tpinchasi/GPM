@@ -290,15 +290,40 @@ def memory_shares(sizes: Sequence[int]) -> list[float]:
     return [round(TOTAL_MEMORY_SHARE * share / scale, 3) for share in floored]
 
 
-def card_memory_bytes(run: Callable[..., Any] = subprocess.run) -> Optional[int]:
-    """The accelerator's memory, from the driver — or None where it cannot be asked."""
+def amd_card_memory() -> list[int]:
+    """The memory of each AMD card this machine was given, in bytes, from the kernel's files
+    (D302) — as the agent's facts read it, with no program run. Empty where there is none, and on
+    a machine with anything of NVIDIA's (`facts.nvidia_here`): there an AMD card is a processor's
+    own graphics, not the card vLLM runs on, and an `nvidia-smi` that did not answer is no reason to
+    size the set by it."""
+    from . import facts
+
+    probes = facts.Probes()
+    if facts.nvidia_here(probes):
+        return []
+    return [size for card in facts.amd_cards_given(probes)
+            if isinstance(size := card.get("memory_bytes"), int) and size > 0]
+
+
+def card_memory_bytes(run: Callable[..., Any] = subprocess.run,
+                      amd: Callable[[], list[int]] = amd_card_memory) -> Optional[int]:
+    """The accelerator's memory — the smallest card's — from NVIDIA's driver; where it does not
+    answer, from the kernel's files for the AMD cards this machine was given, so a start on AMD's
+    cards (vLLM's ROCm image, D332) sizes each model's share as one on NVIDIA's does. None
+    where neither says."""
     try:
         out = run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
                   capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
+        out = ""
+    sizes = [int(line.strip()) for line in (out or "").splitlines() if line.strip().isdigit()]
+    if sizes:
+        return min(sizes) * 1024 * 1024
+    try:
+        found = amd()
+    except OSError:
         return None
-    sizes = [int(line.strip()) for line in out.splitlines() if line.strip().isdigit()]
-    return min(sizes) * 1024 * 1024 if sizes else None
+    return min(found) if found else None
 
 
 def card_devices(env: Mapping[str, str], run: Callable[..., Any] = subprocess.run) -> list[str]:

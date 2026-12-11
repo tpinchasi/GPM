@@ -822,10 +822,12 @@ class Supervisor:
         if not engines:
             return
         # The other platforms a search may rent the engine's machines on whose image it publishes
-        # apart (D309), each followed as a line of its own (D316): asked of the pool's file.
+        # apart (D309), each followed as a line of its own (D316) — by its tag's suffix, or as a
+        # line of its own repository (D332): asked of the pool's file.
         also = {e: self.config.rented_image_suffixes(e) for e in engines}
-        if fleet.image_tracker.due(engines, also):
-            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also),
+        platforms = {e: self.config.rented_platforms_apart(e) for e in engines}
+        if fleet.image_tracker.due(engines, also, platforms):
+            self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also, platforms),
                                                       name="gpm:engine-images")
 
     async def _pass(self) -> None:
