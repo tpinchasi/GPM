@@ -1,4 +1,4 @@
-"""Sound from words on the pool's own machines (S29 stage 1: D-SOUND-KIND, D-SOUND-TASK).
+"""Sound from words on the pool's own machines (S29 stage 1: D346, D347).
 
 Against the real router, control API and the agent's real PyTorch server, run here on loopback with
 a sound build loaded as a stand-in pipeline named as Stable Audio Open's is (`test_sound_engine`).
@@ -127,7 +127,7 @@ def facts_of(answer):
         return made.getnchannels(), made.getframerate(), made.getnframes()
 
 
-# --- the pool's sound request, answered by translation (D-SOUND-KIND) ---
+# --- the pool's sound request, answered by translation (D346) ---
 
 
 def test_a_sound_is_made_by_the_pools_own_build_and_said_in_headers(pool):
@@ -221,7 +221,7 @@ def test_a_length_the_pool_allows_and_the_model_does_not_is_refused_in_openais_s
     assert "seconds is at most 47.5" in refused.json()["error"]["message"]
 
 
-# --- the sound kind: its path alone (D-SOUND-KIND, D-SOUND-TASK) ---
+# --- the sound kind: its path alone (D346, D347) ---
 
 
 def test_a_sound_build_is_never_asked_on_predict_nor_on_speech(pool):

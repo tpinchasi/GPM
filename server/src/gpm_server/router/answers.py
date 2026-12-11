@@ -53,7 +53,7 @@ SAME_EVERY_TIME = frozenset({TRANSCRIBE, EMBED, RERANK, SPEECH})
 #: Request headers that change what is answered, or by what: part of what makes a request the same.
 DECIDING_HEADERS = ("x-gpm-runtime-class", "x-gpm-unsupported", "x-gpm-keep-on", "x-gpm-priority",
                     "anthropic-version", "anthropic-beta")
-#: Headers of an answer kept beside it and given again with it — what a sound is, among them (D-SOUND-KIND).
+#: Headers of an answer kept beside it and given again with it — what a sound is, among them (D346).
 KEPT_HEADERS = ("content-type", "content-encoding", "content-disposition", "x-gpm-translated", "x-gpm-dropped",
                 "x-gpm-seconds", "x-gpm-sample-rate", "x-gpm-channels", "x-gpm-seed")
 #: The folder, inside the directory the operator names, that is the cache's own.

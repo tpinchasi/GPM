@@ -1207,7 +1207,7 @@ class PytorchFacts:
                     "parts": list(pytorch_builds.parts_present(spec["task"], checked.files)),
                     "voices": package["voices"]})
             elif "sounds" in task:
-                # A sound build (D-SOUND-TASK): its sound shape and no predict shape, so the server's
+                # A sound build (D347): its sound shape and no predict shape, so the server's
                 # /v1/predict has nothing to take — it is asked on its sound path alone.
                 builds[tag].update({"sounds": task["sounds"]["inputs"], "deadline_s": task["sounds"]["deadline_s"]})
             else:

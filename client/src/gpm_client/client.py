@@ -248,7 +248,7 @@ class Speech:
 
 @dataclasses.dataclass
 class Sound:
-    """What `sound()` returns (S29, D-SOUND-KIND): a sound made from words — its bytes and type — and
+    """What `sound()` returns (S29, D346): a sound made from words — its bytes and type — and
     what the pool said of it: its length, rate and channels, and the seed it was drawn from where
     the call named none, so a sound liked can be asked again."""
 
@@ -1216,7 +1216,7 @@ class PoolClient:
               guidance: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
               keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None,
               **extra: Any) -> Sound:
-        """A sound that is not speech, made from words (S29, D-SOUND-KIND): `seconds` long — the
+        """A sound that is not speech, made from words (S29, D346): `seconds` long — the
         pool's default where None — in `format` (`wav`, `flac`, `mp3` or `opus`; `wav` where None),
         from `seed` where given. Answered whole, in the model's own channels; its length, rate,
         channels and seed are on the `Sound` returned."""

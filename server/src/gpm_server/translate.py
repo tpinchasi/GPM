@@ -1120,11 +1120,11 @@ def speech_unsupported(body: bytes) -> list[str]:
 
 
 # ====================================================================================
-# The pool's sound request -> a text-to-audio build's sound path (S29, D-SOUND-KIND)
+# The pool's sound request -> a text-to-audio build's sound path (S29, D346)
 # ====================================================================================
 
 #: The pool's own sound path, and the path a pytorch sound build is asked on: its own, never
-#: `/v1/predict`, which a sound build refuses (D-SOUND-TASK).
+#: `/v1/predict`, which a sound build refuses (D347).
 SOUND_PATH = "/v1/audio/generations"
 BUILD_SOUND_PATH = "/v1/sound"
 #: The formats a sound build encodes (its task's `format` input), each as the answer's type.
@@ -1141,7 +1141,7 @@ _SOUND_HARMLESS = frozenset({"user"})
 def sound_to_build_request(body: bytes, *, lenient: bool = False, default_seconds: float = 10.0,
                            steps: Optional[int] = None) -> tuple[bytes, list[str]]:
     """The pool's `{"model", "prompt", "seconds", "response_format", ...}` as a sound build's
-    `{"model", "inputs"}` (D-SOUND-KIND): its length always said — `default_seconds`, the pool's
+    `{"model", "inputs"}` (D346): its length always said — `default_seconds`, the pool's
     `sounds.default_seconds`, where the request names none — and its format (`wav` where it names
     none); `steps` is what the build's catalog entry makes it at, where the request names none
     (D327). A stream is refused whatever the app allows: a sound comes whole. Any field the build
@@ -1180,7 +1180,7 @@ def sound_to_build_request(body: bytes, *, lenient: bool = False, default_second
     return _dumps({"model": asked.get("model"), "inputs": inputs}), dropped
 
 
-#: What a sound build's answer says of the sound it made, said to the app in headers (D-SOUND-KIND).
+#: What a sound build's answer says of the sound it made, said to the app in headers (D346).
 SOUND_SAID = (("audio_seconds", "X-GPM-Seconds"), ("sample_rate", "X-GPM-Sample-Rate"), ("channels", "X-GPM-Channels"))
 
 
@@ -1207,7 +1207,7 @@ def _said_number(value: Any) -> Optional[str]:
 
 
 class SoundTranslation:
-    """One request on the pool's sound path carried to a sound build, and back (D-SOUND-KIND). The
+    """One request on the pool's sound path carried to a sound build, and back (D346). The
     router sets the length a request naming none is made at (`default_seconds`) and the steps the
     build's catalog entry makes it at (`default_steps`, D327); the answer is the sound's own bytes,
     typed by the format asked, and what the build says of it is said in `headers`: its length, rate

@@ -113,7 +113,7 @@ def describe(diffusers: Any, transformers: Any, text_to_image: Any,
     that module, `["stable_diffusion", "StableDiffusionSafetyChecker"]`) — each by what it is, not
     by its name. `text_to_audio` is diffusers' registry of text-to-audio pipelines (its classes),
     recorded as it is — `registry`, not `pipelines`: that task loads only the pipelines it names
-    itself, and a test holds each one the registry gains to a decision (D-SOUND-TASK). `renamed`
+    itself, and a test holds each one the registry gains to a decision (D347). `renamed`
     is diffusers' own table of older transformers names, each with the class diffusers loads in its
     place under the locked transformers (None where it loads none): an older name is taken where
     that class is. Each library's classes are given with what each is."""

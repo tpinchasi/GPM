@@ -996,7 +996,7 @@ is loaded for it — waiting for another load as any request does — only where
 step's model (Hebrew without marks, on a build with the step); any other text touches no device.
 `read_as` other than `true` or `false`, or `true` with `ask`, is `400`; on `/v1/predict` it is an
 input no task takes. Its sizes record names the task's packages' versions too (D265 (5)).
-**A sound build (D-SOUND-TASK) is asked on `POST /v1/sound` alone** and refused on `/v1/predict`
+**A sound build (D347) is asked on `POST /v1/sound` alone** and refused on `/v1/predict`
 before it is loaded, as a speech build is; a build of another task asked there is `400`. Its plan
 entry carries its task's sound shape (`sounds`) and `deadline_s` (600), and no predict shape; its
 pipeline is one the server makes sound with (`StableAudioPipeline`), loaded whole. It is given the

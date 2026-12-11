@@ -1,8 +1,8 @@
 # S29 — Sound: effects and cues from words, sound for a finished clip, and a recording made better
 
 > Status: **accepted** (2026-12-11): the owner answered "S29 yes to all", every recommendation
-> standing as written — recorded as D-SOUND-KIND (questions 2, 3, 6), D-SOUND-TASK (8, 14),
-> D-SOUND-PLAN (1, 4, 5, 9) and D-SOUND-RULES (7, 8, 10–13, 15). Under (b) the owner added: "since
+> standing as written — recorded as D346 (questions 2, 3, 6), D347 (8, 14),
+> D348 (1, 4, 5, 9) and D349 (7, 8, 10–13, 15). Under (b) the owner added: "since
 > we are not doing commercial, but home use, use the best for sound for a finished clip" — §6's
 > model, still being researched. **Stage 1 built** (2026-12-11, gpm-server 0.139.0, gpm-agent
 > 0.78.0, gpm-client 0.25.0): the `sound` kind and `POST /v1/audio/generations`, the `text-to-audio`

@@ -1254,7 +1254,7 @@ def test_the_tool_reads_each_class_by_what_it_is():
     assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9",
                                   "torchvision": tool.installed("torchvision")}
     assert found["tasks"].pop("text-to-audio") == {"registry": ["SoundPipeline", "SpeakingPipeline"]}, \
-        "D-SOUND-TASK: the text-to-audio registry recorded whole, as `registry` — never taken as `pipelines` — " \
+        "D347: the text-to-audio registry recorded whole, as `registry` — never taken as `pipelines` — " \
         "a generic loader left out"
     assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"], "modular": {
         "DrawModularPipeline": {"blocks": "DrawBlocks", "inputs": ["height", "prompt"], "made": ["scheduler"],
@@ -1622,7 +1622,7 @@ def test_the_json_files_read_together_are_bounded(tmp_path, monkeypatch):
         pytorch_builds.check_tree("text-to-image", tmp_path)
 
 
-# --- sound from words (S29, D-SOUND-TASK) ---
+# --- sound from words (S29, D347) ---
 
 
 SOUND_BUILD = {"tag": "sounder", "engine": "pytorch", "task": "text-to-audio", "dtype": "float32",
@@ -1665,7 +1665,7 @@ def stable_audio_pipeline():
 
 
 def test_the_sound_task_names_its_pipelines_and_its_registry_is_held_to_them():
-    """D-SOUND-TASK: diffusers' text-to-audio registry holds a pipeline that speaks and one under a
+    """D347: diffusers' text-to-audio registry holds a pipeline that speaks and one under a
     non-commercial licence, so the task names its own — Stable Audio Open's alone. Every pipeline the
     registry holds is either named or declined with its reason: a registry that gains one fails here,
     and the new one is a decision."""
@@ -1675,7 +1675,7 @@ def test_the_sound_task_names_its_pipelines_and_its_registry_is_held_to_them():
     assert set(task["declined"]) == {"AudioLDM2Pipeline", "StableAudio3Pipeline", "LongCatAudioDiTPipeline"}
     assert not set(task["pipelines"]) & set(task["declined"])
     assert set(shipped) == set(task["pipelines"]) | set(task["declined"]), \
-        "diffusers' text-to-audio registry changed: name or decline each pipeline it holds (D-SOUND-TASK)"
+        "diffusers' text-to-audio registry changed: name or decline each pipeline it holds (D347)"
     assert all(reason.strip() for reason in task["declined"].values())
     inputs = task["sounds"]["inputs"]
     assert set(inputs) == {"prompt", "negative_prompt", "seconds", "steps", "guidance", "seed", "format"}

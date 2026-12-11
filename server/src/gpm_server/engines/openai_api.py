@@ -51,7 +51,7 @@ GENERATE_PATH, EDIT_PATH = "/v1/images/generations", "/v1/images/edits"
 IMAGE_PATHS = frozenset({GENERATE_PATH, EDIT_PATH})
 SPEECH_PATH = "/v1/audio/speech"
 SPEECH_PATHS = frozenset({SPEECH_PATH})
-#: Sound that is not speech, made from words (S29, D-SOUND-KIND): the pool's own path — OpenAI has
+#: Sound that is not speech, made from words (S29, D346): the pool's own path — OpenAI has
 #: none — named as pictures' is, beside OpenAI's other audio paths.
 SOUND_PATH = "/v1/audio/generations"
 SOUND_PATHS = frozenset({SOUND_PATH})
@@ -361,11 +361,11 @@ IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "
 #: `read_as` (D280), the pool's own: whether the answer is the speech or how its text is read.
 SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format", "voice", "response_format", "seed",
                            "read_as"})
-#: The fields the pool reads from a sound request (D-SOUND-KIND): each once and in lower case, as
+#: The fields the pool reads from a sound request (D346): each once and in lower case, as
 #: each sets what is made — and what a sound build's translation carries.
 SOUND_FIELDS = frozenset({"model", "prompt", "seconds", "response_format", "seed", "n", "negative_prompt", "steps",
                           "guidance", "stream"})
-#: A sound request's bounds (D-SOUND-KIND): its words, its shortest length (its longest is the
+#: A sound request's bounds (D346): its words, its shortest length (its longest is the
 #: pool's `sounds.max_seconds`, held by the router), its formats, its seed, steps and guidance — the
 #: same as the `pytorch` engine's sound task holds them.
 SOUND_MOST_CHARACTERS = 2000
@@ -514,7 +514,7 @@ def _a_number(value: Any) -> bool:
 
 
 def sound_facts(body: bytes) -> RequestFacts:
-    """A sound from words (D-SOUND-KIND): its words, its length and how it is to be made, each held
+    """A sound from words (D346): its words, its length and how it is to be made, each held
     to its bounds and refused by name — `InvalidField` — before any host is chosen. One sound a
     request: `n` other than 1 is refused, as a picture build's is (D228). Its longest length is the
     pool's (`sounds.max_seconds`), held by the router."""
@@ -603,7 +603,7 @@ def is_streaming(path: str, body: bytes) -> bool:
     if path in SPEECH_PATHS:
         return decode(body).get("stream_format") == "sse"
     if path in SOUND_PATHS:
-        return False  # a sound comes whole (D-SOUND-KIND); a stream asked for is refused by its translation
+        return False  # a sound comes whole (D346); a stream asked for is refused by its translation
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 

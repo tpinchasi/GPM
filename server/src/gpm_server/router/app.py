@@ -268,7 +268,7 @@ class RunLimitPassed(Exception):
 _ANTHROPIC_READER = AnthropicHostedEngine()
 #: Who reads a picture, speech or sound request where no engine of the pool claims its path — a
 #: pool whose pictures come from its own text-to-image builds alone (S21), and every sound request:
-#: no hosted API serves the pool's sound path (D-SOUND-KIND).
+#: no hosted API serves the pool's sound path (D346).
 _OPENAI_MEDIA_READER = HostedOpenAIEngine()
 _MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS | openai_api.SOUND_PATHS
 
@@ -565,7 +565,7 @@ def _downstream_headers(
             headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
             headers["content-type"] = media_type
         for name, value in (getattr(translation, "headers", None) or {}).items():
-            # What a sound build says of the sound it made (D-SOUND-KIND): its length, rate and
+            # What a sound build says of the sound it made (D346): its length, rate and
             # channels, and the seed it was drawn from where the request named none.
             if upstream.status_code < 400:
                 headers[name] = value
@@ -1836,7 +1836,7 @@ def create_app(
 
         longest_sound = state.config.pool.sounds.max_seconds
         if facts.kind == SOUND and facts.seconds is not None and facts.seconds > longest_sound:
-            # The pool's own bound on a sound's length (D-SOUND-KIND), held before any host is
+            # The pool's own bound on a sound's length (D346), held before any host is
             # chosen; the model's own limit is held on its engine.
             await record("rejected", status_code=400, reason="invalid_field")
             return _error(400, "bad_request", "invalid_field",
@@ -2515,7 +2515,7 @@ def create_app(
                     # this build's own, so a request sent again to another build draws at that one's.
                     translation.default_steps = state.steps_of(assignment.variant.tag)
                 if isinstance(translation, translate.SoundTranslation):
-                    # The length a sound naming none is made at: the pool's (D-SOUND-KIND).
+                    # The length a sound naming none is made at: the pool's (D346).
                     translation.default_seconds = state.config.pool.sounds.default_seconds
                 source = body
                 if own is not None and state.thinking_of(assignment.variant.tag) == "off":
@@ -2728,7 +2728,7 @@ def create_app(
                 # its cost settled when it ends (D165).
                 delivery = "stream" if asks_stream else "buffered"
             if facts.kind == SOUND:
-                # A sound is held whole (D-SOUND-KIND): what its build says of it — its length,
+                # A sound is held whole (D346): what its build says of it — its length,
                 # rate and seed — is said in the answer's headers, which go before its bytes.
                 delivery = "buffered"
             if delivery != "buffered" or upstream.status_code >= 400:
@@ -2744,7 +2744,7 @@ def create_app(
 
             # A picture answer is held whole up to its own limit (S21): its pictures are counted
             # for its cost, and any given by link fetched into it. A sound is held to the same limit
-            # (D-SOUND-KIND): what its build says of it goes in headers, sent before its bytes.
+            # (D346): what its build says of it goes in headers, sent before its bytes.
             most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000) if facts.kind in (IMAGE, SOUND)
                          else max_buffer_bytes)
 
@@ -2814,7 +2814,7 @@ def create_app(
                 continue
 
             if overflowed and facts.kind == SOUND:
-                # A sound is answered whole or not at all (D-SOUND-KIND): streamed on, the app would
+                # A sound is answered whole or not at all (D346): streamed on, the app would
                 # be sent its build's own answer with none of what is said of the sound. Said, not run again.
                 with anyio.CancelScope(shield=True):
                     await upstream.aclose()

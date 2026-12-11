@@ -1447,7 +1447,7 @@ def read_speech_track(data: Any, name: str, rule: dict[str, Any]) -> SpeechTrack
 
 def channels_of(samples: Any) -> int:
     """How many channels samples hold: one for a flat array, else its second axis's length — samples
-    are held as soundfile holds them, `(frames, channels)` (D-SOUND-TASK). Samples held the other way,
+    are held as soundfile holds them, `(frames, channels)` (D347). Samples held the other way,
     `(channels, frames)` as a pipeline answers them, are refused: transpose them first."""
     import numpy
 
@@ -1461,7 +1461,7 @@ def channels_of(samples: Any) -> int:
 
 def wav_bytes(samples: Any, rate: int) -> bytes:
     """Samples from -1 to 1 as a WAV file, 16 bits a sample, in their own channels: one, or two held
-    `(frames, channels)` and written interleaved (D-SOUND-TASK)."""
+    `(frames, channels)` and written interleaved (D347)."""
     import wave
 
     out = io.BytesIO()
@@ -3413,7 +3413,7 @@ SPEECH_FORMATS = ("wav", "mp3", "opus", "flac", "pcm")
 PCM_RATE = 24_000
 #: soundfile's format and subtype for each kind it writes, in the samples' own channels.
 _WRITTEN_AS = {"mp3": ("MP3", "MPEG_LAYER_III"), "opus": ("OGG", "OPUS"), "flac": ("FLAC", "PCM_16")}
-#: The rate Opus is written at, its own: every Opus answer is at it (D-SOUND-TASK).
+#: The rate Opus is written at, its own: every Opus answer is at it (D347).
 OPUS_RATE = 48_000
 
 #: The most patches of speech VoxCPM2 generates for one request: 1 000 of 160 ms, 160 s — ample for
@@ -4177,7 +4177,7 @@ def stretch(samples: Any, speed: float) -> Any:
 def resample(samples: Any, rate: int, to: int) -> Any:
     """Samples at another rate, by torchaudio's own resampling on the processor, each channel along
     time: samples held `(frames, channels)` are resampled as `(channels, frames)`, which torchaudio
-    resamples along its last axis, and handed back as they came (D-SOUND-TASK)."""
+    resamples along its last axis, and handed back as they came (D347)."""
     import numpy
     import torch
     from torchaudio.functional import resample as again
@@ -4190,7 +4190,7 @@ def resample(samples: Any, rate: int, to: int) -> Any:
 
 def encode_speech(samples: Any, rate: int, kind: str) -> tuple[bytes, int]:
     """An answer's samples in the format asked, in their own channels — one, or two held `(frames,
-    channels)` — and the rate they are at (D269; two channels by D-SOUND-TASK). Opus is written at
+    channels)` — and the rate they are at (D269; two channels by D347). Opus is written at
     48 kHz, its own rate: samples at any other are resampled for it, each channel along time. `pcm`
     is speech's alone, one channel."""
     channels_of(samples)
@@ -4298,7 +4298,7 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
             "seconds": round(time.monotonic() - started, 3)}
 
 
-# --- sound from words, by a diffusers pipeline (S29: D-SOUND-KIND, D-SOUND-TASK) ---
+# --- sound from words, by a diffusers pipeline (S29: D346, D347) ---
 
 #: The task a sound build is of: served on `SOUND_PATH` alone, never on `/v1/predict`.
 SOUND_TASK = "text-to-audio"
@@ -4336,7 +4336,7 @@ def made_rate(pipeline: Any) -> int:
 
 
 def text_to_audio(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
-    """A sound from words, as the task's shape says (D-SOUND-TASK): of `seconds`, held to what its
+    """A sound from words, as the task's shape says (D347): of `seconds`, held to what its
     model makes (`sound_limit`) and refused by name past it; from a seed — the request's, else one
     drawn and said back, so a sound liked can be asked again; at the steps, guidance and negative
     prompt asked, each refused by name where the build's pipeline takes none. Stopped at each step
@@ -4393,7 +4393,7 @@ def text_to_audio(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
 
 
 #: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's,
-#: `text-to-audio` D-SOUND-TASK's.
+#: `text-to-audio` D347's.
 RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video,
                                                     SPEECH_TASK: text_to_speech, SOUND_TASK: text_to_audio}
 
@@ -4548,7 +4548,7 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     elif "speech" in entry or "parts" in entry or "voices" in entry:
         raise ModelFault(f"{tag}: only a speech build names a speech shape, parts or voices")
     if entry["task"] == SOUND_TASK:
-        # A sound build (D-SOUND-TASK): a pipeline this server makes sound with, loaded whole; a
+        # A sound build (D347): a pipeline this server makes sound with, loaded whole; a
         # sound shape and no predict shape, so `/v1/predict` has nothing to take.
         if name not in SOUND_PIPELINES or any(entry.get(k) for k in (
                 "modular", "turns", "answers", "reference_pictures", "quantized", "start_picture")):
@@ -5436,7 +5436,7 @@ class Server:
         pool's own word (D314) — takes its place. `speech` is a request on the speech path, which a
         speech build answers alone: `/v1/predict` is refused for it, so no app names its voice
         sample (D268). `sound` is a request on the sound path, which a sound build answers alone,
-        its bounds held on that one path (D-SOUND-TASK)."""
+        its bounds held on that one path (D347)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -5457,7 +5457,7 @@ class Server:
                                "for it (D268)")
             if sounds and not sound:
                 raise BadInput(f"a sound build answers the pool's sound path alone; {PREDICT_PATH} is refused "
-                               "for it (D-SOUND-TASK)")
+                               "for it (D347)")
             deadline = self.clock() + self._deadline_s(build, deadline_s, run_limit)
             answering = ask == ANSWER
             if answering and not build.entry.get("answers"):

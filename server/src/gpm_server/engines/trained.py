@@ -44,7 +44,7 @@ CHAT_PATH = "/v1/chat/completions"
 #: path, and nothing else (D268, D269).
 SPEECH_PATH = openai_api.SPEECH_PATH
 #: The pool's sound path: a `pytorch` text-to-audio build takes it by translation, to its own sound
-#: path, and nothing else (D-SOUND-KIND, D-SOUND-TASK).
+#: path, and nothing else (D346, D347).
 SOUND_PATH = openai_api.SOUND_PATH
 _COMPLETION_TOKENS = re.compile(rb'"completion_tokens"\s*:\s*(\d{1,9})\b')
 #: The fields the pool reads, each held to D141's once-and-in-one-spelling rule.
@@ -341,7 +341,7 @@ class PytorchEngine(TrainedModelEngine):
     #: And a text-to-speech build is asked on OpenAI's speech path, translated to its own speech
     #: path — never predict (S24, D268).
     #: And a text-to-audio build is asked on the pool's own sound path, translated to its own
-    #: sound path — never predict (S29, D-SOUND-KIND).
+    #: sound path — never predict (S29, D346).
     kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO, SPEECH, SOUND})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
@@ -402,7 +402,7 @@ class PytorchEngine(TrainedModelEngine):
             # Speech, to a speech build's own path: its voice set by the router (S24, D269).
             return translate.SpeechTranslation(lenient=lenient)
         if path == SOUND_PATH:
-            # A sound, to a sound build's own path: its length and steps set by the router (D-SOUND-KIND).
+            # A sound, to a sound build's own path: its length and steps set by the router (D346).
             return translate.SoundTranslation(lenient=lenient)
         if path != CHAT_PATH:
             # A picture path: the pool's own mapping to predict, as before this engine had one (S21).

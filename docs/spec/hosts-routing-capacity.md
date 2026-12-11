@@ -898,7 +898,7 @@ catalog:
   to the task's 300 s; what the build holds and what a request takes are measured per build (D233).
   A request asked with `"read_as": true` is answered with the text the build would hand its model
   and runs its Hebrew step alone, waiting on no generation (D280).
-- **`text-to-audio`** (S29, D-SOUND-TASK) makes sound that is not speech from words. **Its
+- **`text-to-audio`** (S29, D347) makes sound that is not speech from words. **Its
   pipelines are named on the task, each a decision** — a departure from D236's rule for this task:
   `StableAudioPipeline` alone. Every other pipeline diffusers registers for text-to-audio is listed
   under `declined` with its reason (`AudioLDM2Pipeline`: non-commercial weights;

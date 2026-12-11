@@ -1,4 +1,4 @@
-"""Sound from words on the `pytorch` engine's server (S29 stage 1: D-SOUND-KIND, D-SOUND-TASK).
+"""Sound from words on the `pytorch` engine's server (S29 stage 1: D346, D347).
 
 No PyTorch, no model, no soundfile, no network: the build's pipeline is a stand-in named as Stable
 Audio Open's is, taking what its call takes and answering a sound of the length asked, in two
@@ -172,7 +172,7 @@ def test_pcm_stays_one_channel_speech_and_a_sound_takes_no_pcm():
 
 
 def sound_entry(**extra):
-    """A sound build's plan entry as the agent writes it (D-SOUND-TASK)."""
+    """A sound build's plan entry as the agent writes it (D347)."""
     task = pytorch_builds.tasks()[TASK]
     entry = {"path": "/models/sounder", "task": TASK, "dtype": "float32", "variant": None,
              "pipeline": "StableAudioPipeline", "classes": {"pipelines": ["StableAudioPipeline"]},

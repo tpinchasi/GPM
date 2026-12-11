@@ -271,7 +271,7 @@ class EngineNotFound(Exception):
 #: trained model's own inputs and outputs (D178). `image`, `speech` and `realtime` are what hosted
 #: APIs sell besides text (S21): pictures made or edited, text spoken, and a live voice session.
 #: `video` is a clip made as a job (S25, D256): asked on its own paths, never on an engine's.
-#: `sound` is sound that is not speech, made from words (S29, D-SOUND-KIND): asked on the pool's
+#: `sound` is sound that is not speech, made from words (S29, D346): asked on the pool's
 #: own path, `/v1/audio/generations`; `speech` stays text spoken in a voice.
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
 IMAGE, SPEECH, REALTIME, VIDEO, SOUND = "image", "speech", "realtime", "video", "sound"
@@ -329,7 +329,7 @@ class RequestFacts:
     #: A speech request that asks how its text would be read aloud, not for the speech (`read_as`,
     #: a GPM field, D280): answered in JSON, by a build on the pool's own machines or by the pool.
     read_as: bool = False
-    #: A sound's length, as its request asks it (D-SOUND-KIND): None where it names none — the
+    #: A sound's length, as its request asks it (D346): None where it names none — the
     #: pool's `sounds.default_seconds` then.
     seconds: Optional[float] = None
 

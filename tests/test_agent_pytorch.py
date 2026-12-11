@@ -1528,7 +1528,7 @@ async def test_a_speech_builds_plan_is_its_speech_shape_its_parts_and_voices_and
 
 
 def sound_repository() -> dict[str, bytes]:
-    """A small pipeline shaped like Stable Audio Open's (D-SOUND-TASK): a T5 encoder and its
+    """A small pipeline shaped like Stable Audio Open's (D347): a T5 encoder and its
     projection, a DiT and an Oobleck decoder, and a pickle at the root that is never fetched."""
     return {
         "model_index.json": json.dumps({
@@ -1561,7 +1561,7 @@ async def test_a_sound_builds_plan_is_its_sound_shape_and_no_predict_shape(tmp_p
     engine._wanted = {TAG}
     build = engine._plan()["builds"][TAG]
     task = pytorch_builds.tasks()["text-to-audio"]
-    assert "inputs" not in build, "no predict shape: the server's /v1/predict has nothing to take (D-SOUND-TASK)"
+    assert "inputs" not in build, "no predict shape: the server's /v1/predict has nothing to take (D347)"
     assert build["sounds"] == task["sounds"]["inputs"] and build["deadline_s"] == task["sounds"]["deadline_s"]
     assert build["pipeline"] == "StableAudioPipeline" and "speech" not in build
 

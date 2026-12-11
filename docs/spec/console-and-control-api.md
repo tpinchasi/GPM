@@ -51,7 +51,7 @@
   by name, length and id. The answer plays in an audio player with a **Download** link named
   `speech.<format>`. A refusal is shown as the pool's narrower name for it (`reason`, else
   `error`; a format's own `code`, else `type`) and its words.
-  **A sound** (S29, D-SOUND-KIND): for a model whose builds serve `sound`, what to hear, the seconds
+  **A sound** (S29, D346): for a model whose builds serve `sound`, what to hear, the seconds
   (the pool's `sounds.default_seconds` where left empty; not sent then) and a format (`wav` — the
   default — `flac`, `mp3` or `opus`), sent as a JSON `POST /v1/audio/generations`. The answer plays
   in an audio player with a **Download** link named `sound.<format>`, the pool's `X-GPM-Seconds`,
