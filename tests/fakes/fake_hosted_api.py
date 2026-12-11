@@ -57,6 +57,8 @@ class FakeHostedApi:
         self.picture_usage: Any = {"input_tokens": 50, "input_tokens_details": {"text_tokens": 50, "image_tokens": 0},
                                    "output_tokens": 4000, "total_tokens": 4050}
         self.pictures_as = "b64"
+        #: Each picture of an inline answer, as base64 (b"ABC" unless a test gives a real picture).
+        self.picture_b64 = "QUJD"
         self.picture_link = "https://pictures.example/abc.png"
         self.speech_bytes = b"ID3-not-really-audio"
         #: Each answer's usage in a live session, as `response.done` carries it, and what the
@@ -117,7 +119,7 @@ class FakeHostedApi:
                     done = {"type": "image_generation.completed", "b64_json": "QUJD" * 2000, "usage": self.picture_usage}
                     yield b"event: image_generation.completed\ndata: " + json.dumps(done).encode() + b"\n\n"
                 return StreamingResponse(frames(), media_type="text/event-stream")
-        item = {"b64_json": "QUJD"} if self.pictures_as == "b64" else {"url": self.picture_link}
+        item = {"b64_json": self.picture_b64} if self.pictures_as == "b64" else {"url": self.picture_link}
         answer: dict[str, Any] = {"created": 1, "data": [dict(item) for _ in range(n)]}
         if self.picture_usage is not None:
             answer["usage"] = self.picture_usage

@@ -111,6 +111,14 @@ For a batch driver that should not start until there is somewhere to run:
 pool.wait_until_ready(timeout=600)     # raises PoolUnavailable if nothing becomes ready
 ```
 
+What the pool says of itself — the models it serves, its machines' states, the supervisor's, the
+options it honours and its limits — is `pool.status()` (gpm-client 0.24.0), the JSON of
+`GET /pool/status` as the pool sends it:
+
+```python
+pool.status()["model_set"]             # e.g. ["gemma4:26b", "whisper-he"]
+```
+
 ### 3. A workload of your own, created from code
 
 A **workload** is capacity reserved for one program: its own hosts, its own key, its own latency

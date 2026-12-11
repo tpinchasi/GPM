@@ -121,6 +121,7 @@ run, open leases, and read every decision the pool made with the numbers behind 
 | If you want to… | Read |
 |---|---|
 | Point an app at a pool | [spec/app-contract.md](spec/app-contract.md) |
+| Give an agent the pool's abilities as MCP tools | [spec/mcp-server.md](spec/mcp-server.md) |
 | Understand hosts, workers, routing and model resolution | [spec/hosts-routing-capacity.md](spec/hosts-routing-capacity.md) |
 | Understand leases, bidding, recovery and tear-down | [spec/supervisor.md](spec/supervisor.md) |
 | Add a provider, an engine or a strategy | [spec/plugin-interfaces.md](spec/plugin-interfaces.md) |

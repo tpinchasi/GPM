@@ -828,6 +828,16 @@ def _status_of(response: httpx.Response) -> Any:
         return None
 
 
+def _status_body(response: httpx.Response) -> dict[str, Any]:
+    """The pool's status, as `status()` returns it: one JSON object, or `PoolRequestError` saying
+    what came instead — an answer from something that is not a pool, say."""
+    data = _status_of(response)
+    if not isinstance(data, dict):
+        raise PoolRequestError(response.status_code, reason="not_a_status",
+                               detail="GET /pool/status did not answer with one JSON object")
+    return data
+
+
 #: A request's options and their values (S19, D201; app contract §2): what a call may send.
 OPTIONS = {"priority": ("interactive", "batch"), "keep_on": ("no_hosted", "owned", "any")}
 _OPTION_HEADERS = {"priority": "X-GPM-Priority", "keep_on": "X-GPM-Keep-On", "substitute": "X-GPM-Substitute"}
@@ -1291,6 +1301,15 @@ class PoolClient:
         wider = _wider_for(timeout or self._client.timeout, self._waits, model)
         return wider or timeout or httpx.USE_CLIENT_DEFAULT
 
+    def status(self) -> dict[str, Any]:
+        """The pool's status as it says it (`GET /pool/status`, app contract §3): the models it
+        serves (`model_set`), its machines and their states, the supervisor's, the request options
+        it honours, its limits and its hosted budget — for a workload's key, the workload's view.
+        Waited for as any call is; what it says of the pool's waits is used by the calls after it."""
+        data = _status_body(self._client.get("/pool/status"))
+        self._adopt(data)
+        return data
+
     def directory(self, query: Optional[str] = None) -> dict[str, Any]:
         """What this pool could serve, beyond its model set: the directory its operator keeps
         (app contract §2). Each entry's `in_pool` says whether a request may name it today."""
@@ -1634,6 +1653,12 @@ class AsyncPoolClient:
                         self._waits_read_at = time.monotonic()
         wider = _wider_for(timeout or self._client.timeout, self._waits, model)
         return wider or timeout or httpx.USE_CLIENT_DEFAULT
+
+    async def status(self) -> dict[str, Any]:
+        """See `PoolClient.status`."""
+        data = _status_body(await self._client.get("/pool/status"))
+        self._adopt(data)
+        return data
 
     async def directory(self, query: Optional[str] = None) -> dict[str, Any]:
         """See `PoolClient.directory`."""

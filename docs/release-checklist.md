@@ -187,7 +187,7 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       `pytorch` or `onnx` (`config.engine_accelerators`).
 
 - [ ] **Wheels with each GitHub release:** `uv build --package gpm-server --wheel`, and the same for
-      `gpm-client` and `gpm-agent`, into an empty `dist/`; attach the three wheels to the release with
+      `gpm-client`, `gpm-agent` and `gpm-mcp`, into an empty `dist/`; attach the four wheels to the release with
       a `SHA256SUMS` file. An installer that cannot build from source — an embeddable Python, whose
       isolated build cannot find `hatchling` — installs them as they are. Check each wheel holds
       what the package needs at run time: the console's static files, the agent's `vllm_sets/`, `onnx_sets/`,

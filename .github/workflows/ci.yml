@@ -40,7 +40,7 @@ jobs:
     # skip one that changes only Markdown files and what is under docs/; the secret scan still
     # runs, because a key pasted into a document is published too. A document something reads
     # counts as code: SECURITY.md and docs/quickstart-renting.md (tests/test_threat_model.py),
-    # and the two packages' READMEs (their pyproject's `readme`, read when they are built). A
+    # and the three packages' READMEs (their pyproject's `readme`, read when they are built). A
     # new test that reads a document must add it to the list below by hand. A move is read as a
     # deletion and an addition, so a file moved into docs/ still counts where it came from. The
     # weekly and on-request runs always test everything.
@@ -64,7 +64,7 @@ jobs:
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
-              SECURITY.md|docs/quickstart-renting.md|client/README.md|agent/README.md) code=true ;;
+              SECURITY.md|docs/quickstart-renting.md|client/README.md|agent/README.md|mcp-server/README.md) code=true ;;
               *.md|docs/*) ;;
               *) code=true ;;
             esac
@@ -150,7 +150,7 @@ jobs:
           git fetch -q origin "${{ github.base_ref }}"
           base="origin/${{ github.base_ref }}"
           missing=""
-          for package in client server agent; do
+          for package in client server agent mcp-server; do
             if git diff --quiet "$base"...HEAD -- "$package/src"; then continue; fi
             if git diff "$base"...HEAD -- "$package/pyproject.toml" | grep -q '^+version'; then
               echo "$package: source changed, version raised"
@@ -171,7 +171,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uvx ruff check client/src server/src agent/src tests
+      - run: uvx ruff check client/src server/src agent/src mcp-server/src tests
       # The console is never imported by Python, so only a JavaScript parser can tell us it
       # still parses. A syntax error there is total: the page draws nothing at all.
       - run: node --check server/src/gpm_server/console/static/app.js

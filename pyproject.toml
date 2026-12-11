@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["client", "server", "agent"]
+members = ["client", "server", "agent", "mcp-server"]
 
 [tool.uv]
 dev-dependencies = [

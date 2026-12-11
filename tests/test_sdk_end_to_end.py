@@ -57,6 +57,36 @@ def test_the_address_a_pool_hands_out_works_as_given(suffix):
     assert pool_root("https://pool.example/v10") == "https://pool.example/v10", "only a whole /v1 is taken off"
 
 
+async def test_the_pools_status_as_it_says_it_from_both_clients():
+    """`status()` (gpm-client 0.24.0): `GET /pool/status` as the pool sends it, and what it says of the
+    pool's waits used by the calls after it; a key the pool refuses is `PoolAuthError`."""
+    from gpm_client import AsyncPoolClient
+
+    with one_host() as pool:
+        with PoolClient(base_url=pool.url, api_key=APP_KEY, retry_policy=BOUNDED) as client:
+            said = client.status()
+            assert client._waits is not None, "its waits are adopted"
+        async with AsyncPoolClient(base_url=pool.url, api_key=APP_KEY, retry_policy=BOUNDED) as client:
+            said_async = await client.status()
+        with PoolClient(base_url=pool.url, api_key="gpma_wrong", retry_policy=BOUNDED) as client:
+            with pytest.raises(PoolAuthError):
+                client.status()
+    for status in (said, said_async):
+        assert status["model_set"] == [MODEL] and status["contract_version"] == "1"
+        assert status["capacity"]["hosts_ready"] == 1 and "keep_on" in status["options"]
+
+
+def test_status_refuses_an_answer_that_is_not_one_json_object():
+    def not_a_pool(request):
+        return httpx.Response(200, text="<html>a login page</html>")
+
+    with PoolClient(base_url="http://pool.test", api_key=APP_KEY,
+                    transport=httpx.MockTransport(not_a_pool)) as client:
+        with pytest.raises(PoolRequestError) as refused:
+            client.status()
+    assert refused.value.reason == "not_a_status"
+
+
 def test_embeddings():
     with one_host() as pool:
         with PoolClient(base_url=pool.url, api_key=APP_KEY, retry_policy=BOUNDED) as client:

@@ -544,6 +544,7 @@ job = pool.create_video("my-video-model", "a kite over the sea", seconds=4, size
 job = pool.wait_for_video(job, on_progress=lambda j: print(j.status, j.progress))
 pool.video_content(job).save("kite.mp4")    # opened for this key alone (D258)
 pool.wait_until_ready()                     # optional pre-flight for a batch driver
+pool.status()["model_set"]                  # GET /pool/status, as the pool says it
 ```
 
 `wait_until_ready` returns once any host is ready. A ready host need not serve every model yet
