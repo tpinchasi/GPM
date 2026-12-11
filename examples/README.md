@@ -21,6 +21,7 @@ export GPM_API_KEY=gpma_your_app_key  # an app key from the pool's operator — 
 | [`openai_client.py`](openai_client.py) | The same through the official OpenAI client, with the pool's waiting underneath and the client's own retries off |
 | [`pool-beyond-chat.yaml`](pool-beyond-chat.yaml) | For operators: the catalog and hosts these examples assume |
 | [`pool-two-engines.yaml`](pool-two-engines.yaml) | For operators: a pool that rents Ollama and container machines side by side ([docs/several-engines.md](../docs/several-engines.md)) |
+| [`hosts-from-inventory.py`](hosts-from-inventory.py) | For operators: the `hosts:` section of a pool's file written from a data center's inventory ([docs/on-prem.md](../docs/on-prem.md)) |
 
 ```sh
 python ask_about_a_picture.py receipt.jpg "What is the total?"

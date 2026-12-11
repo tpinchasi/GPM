@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
-from . import ports
+from . import ports, sources
 
 DEFAULT_PATH = "~/.config/gpm-agent/agent.json"
 KEY_PREFIX = "gpmg"
@@ -267,6 +267,18 @@ class Settings:
     #: the machine is given only `PATH` (D154). The owner's choice; the pool never names it, and
     #: the token is never put in any environment, log or answer. The machine's, for every engine.
     hub_token_file: Optional[str] = None
+    #: Where this machine fetches from, where it is not the public sources: the administrator's word,
+    #: asked at setup where those cannot be reached (`sources`, D333). A mirror of the
+    #: model hub; a package index or a directory of wheels; a mirror of GitHub's releases API; the CA
+    #: file its fetches trust; the proxy they go through. Each is put into the agent's environment as
+    #: it starts, under the name it stands for (`sources.ENVIRONMENT`), where that holds none — an
+    #: agent started with the machine is given only `PATH` (D154). The machine's, for every engine;
+    #: never the pool's.
+    hub_endpoint: Optional[str] = None
+    package_index: Optional[str] = None
+    releases_api: Optional[str] = None
+    ca_file: Optional[str] = None
+    https_proxy: Optional[str] = None
 
     # --- the engines it runs (D214 (1)) ---
 
@@ -442,6 +454,11 @@ class Settings:
                 "hub_token_file must be the absolute path of a file holding the hub's token on its first line "
                 "(~ is expanded); leave it unset to take the token only from HF_TOKEN in this agent's environment"
             )
+        for name in sources.FIELDS:
+            value = getattr(self, name)
+            wrong = sources.problem(name, value) if value is not None else None
+            if wrong:
+                raise SettingsError(f"{name} {wrong}; leave it unset for the public source (`gpm-agent sources`)")
         if WINDOWS:
             # What this agent runs: a program the owner named, and the engines it installs.
             for name, value in (("engine_binary", self.engine_binary), ("engines_path", self.engines_path)):
@@ -566,11 +583,11 @@ def save(settings: Settings, path: str | Path = DEFAULT_PATH) -> Path:
 
 def as_file(settings: Settings) -> dict[str, Any]:
     """What `save` writes: every setting, as today's shape always wrote — less what is unset of
-    the newer ones (`engines`, `models_root`, an `agent_id` not minted, `hub_token_file`), so a file
-    of today's shape keeps its shape; and, in a file that names its engines, less the one engine's
-    settings at the top level, which belong under `engines:`."""
+    the newer ones (`engines`, `models_root`, an `agent_id` not minted, `hub_token_file`, the
+    sources), so a file of today's shape keeps its shape; and, in a file that names its engines,
+    less the one engine's settings at the top level, which belong under `engines:`."""
     said = dataclasses.asdict(settings)
-    for name in ("engines", "models_root", "agent_id", "hub_token_file"):
+    for name in ("engines", "models_root", "agent_id", "hub_token_file", *sources.FIELDS):
         if said[name] is None:
             del said[name]
     if settings.engines is not None:

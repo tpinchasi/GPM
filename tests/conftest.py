@@ -86,6 +86,23 @@ def _no_hub_token_file(monkeypatch):
     monkeypatch.setattr(modelhub, "_token_file", modelhub.TokenFile())
 
 
+@pytest.fixture(autouse=True)
+def _no_public_sources(monkeypatch):
+    """Every test runs without the network (CLAUDE.md): an agent's setup that tries the public sources
+    (D333) finds each of them away — a port on this machine nothing listens on — and asks
+    nobody, even under `pytest -s` at a terminal. A test of setup points them, and the terminal, at
+    stand-ins of its own."""
+    from gpm_agent import sources
+
+    # Nor does the machine's own environment name a source, a CA file or a proxy for any test.
+    for name in (*sources.ENVIRONMENT.values(), "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    away = "https://127.0.0.1:9"
+    monkeypatch.setattr(sources, "PUBLIC", {field: f"{away}/{field}" for field in sources.PUBLIC})
+    monkeypatch.setattr(sources, "OLLAMA_REGISTRY", f"{away}/v2/")
+    monkeypatch.setattr(sources, "at_terminal", lambda: False)
+
+
 @pytest.fixture
 def allow_size_lookups():
     """Asked for by a test of the supervisor's own size lookups (D207), which points them at

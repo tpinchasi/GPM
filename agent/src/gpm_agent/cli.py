@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
 from typing import Any
 
 from . import platform as host_platform
-from . import prerequisites, startup, whisper_cpp
+from . import prerequisites, sources, startup, whisper_cpp
 from . import proxy as proxy_module
 from .settings import (
     AUTO,
@@ -63,6 +64,21 @@ def _init(args: argparse.Namespace) -> int:
             container_in_place=args.in_place,
         )
     rotated = path.exists()
+    settings.check()  # the rest of the settings first, so a wrong option is said before any question
+    # Where this machine fetches from (D333): what the command line names, checked on
+    # the spot; and, where asked — at a terminal setting up a new agent, or with --check-sources —
+    # the public sources its engines need, the internal ones asked for where those cannot be
+    # reached. Before anything is written, so a setup that cannot fetch leaves nothing behind.
+    given = {field: getattr(args, field) for field in sources.FIELDS}
+    check_public = args.check_sources or (not rotated and not args.no_check_sources and sources.at_terminal())
+    if check_public or any(value is not None for value in given.values()):
+        if check_public:
+            print("Checking where this agent fetches from:")
+        settled = sources.settle(settings, given, check_public=check_public, terminal=sources.at_terminal())
+        if settled is None:
+            return 1
+        settings = settled
+        print()
     settings.check()
     save(settings, path)
     print(f"Agent key (shown once; only its hash is stored in {path}):\n\n  {key}\n")
@@ -119,6 +135,10 @@ def _serve(args: argparse.Namespace) -> int:
         # First, so that settings that will not load say so where the owner will look.
         startup.send_output_to(args.log_file)
     settings = load(args.config)
+    # Where this agent fetches from, as its settings name it (D333): into its own
+    # environment, where every fetch looks — an agent started with the machine is given only PATH.
+    for words in sources.apply(settings):
+        logging.getLogger("gpm_agent").warning(words)
     if host_platform.elevated():
         # Said, not refused: an owner may mean it. But what it makes then belongs to the
         # Administrators group, and the same user, not elevated, may not read it afterwards.
@@ -169,6 +189,55 @@ LAUNCHER_VERBS = {
 }
 
 
+def _sources(args: argparse.Namespace) -> int:
+    """`gpm-agent sources`: where this agent fetches from — shown; checked with --check, asking at a
+    terminal for what cannot be reached; changed by the options that name each (D333)."""
+    path = Path(args.config).expanduser()
+    settings = load(path)
+    given = {field: getattr(args, field) for field in sources.FIELDS}
+    if not args.check and all(value is None for value in given.values()):
+        for field in sources.FIELDS:
+            value = getattr(settings, field)
+            default = sources.PUBLIC.get(field) or ("none" if field == "https_proxy" else "the public authorities")
+            print(f"{field:14} {sources.shown(value) if value else f'unset: {default}'}")
+            held = (os.environ.get("https_proxy") if field == "https_proxy" else None) \
+                or os.environ.get(sources.ENVIRONMENT[field])
+            if held:
+                print(f"{'':14} (an agent started from this shell takes {sources.ENVIRONMENT[field]}, "
+                      f"{sources.shown(held)}, before it)")
+        return 0
+    settled = sources.settle(settings, given, check_public=args.check, terminal=sources.at_terminal())
+    if settled is None:
+        return 1
+    if settled == settings:
+        print("Nothing to change.")
+        return 0
+    settled.check()
+    save(settled, path)
+    print(f"Written to {path}; the agent reads them when it starts.")
+    machine = startup.Machine.this()
+    absolute = str(path.absolute())
+    if startup.registered(machine, absolute):
+        return startup.restart(machine, absolute)
+    print("Start `gpm-agent serve` again wherever it runs, so it takes them.")
+    return 0
+
+
+def _source_options(parser: argparse.ArgumentParser) -> None:
+    """The options that name where this agent fetches from, each checked before it is written."""
+    parser.add_argument("--hub-endpoint", default=None,
+                        help="a mirror of the model hub (https://…), where this machine cannot reach huggingface.co")
+    parser.add_argument("--package-index", default=None,
+                        help="a package index (https://…/simple: Artifactory, Nexus, devpi) or the absolute path "
+                             "of a directory of wheels, where this machine cannot reach PyPI")
+    parser.add_argument("--releases-api", default=None,
+                        help="a mirror of GitHub's releases API (https://…), for the engines this agent installs")
+    parser.add_argument("--ca-file", default=None,
+                        help="the CA certificates (PEM) this agent's fetches trust, in place of the public ones")
+    parser.add_argument("--https-proxy", default=None,
+                        help="the proxy this agent's fetches go through (http://proxy.example:3128)")
+
+
 def _proxy(args: Any) -> int:
     proxy_module.serve(args.upstreams, host=args.host, port=args.port, engine=args.engine)
     return 0
@@ -209,7 +278,19 @@ def main(argv: list[str] | None = None) -> int:
                       help="install what the engine needs from the system's package manager (ffmpeg, a compiler)")
     init.add_argument("--admin", action="store_true",
                       help="on Linux, use sudo for lingering and packages (asks for the password); else print the commands")
+    _source_options(init)
+    init.add_argument("--check-sources", action="store_true",
+                      help="try the public sources this machine's engines need, and refuse — naming them — where "
+                           "one cannot be reached and no mirror is named (asked at a terminal by default)")
+    init.add_argument("--no-check-sources", action="store_true",
+                      help="do not try the public sources, even at a terminal")
     init.set_defaults(run=_init)
+
+    where = verbs.add_parser("sources", help="show, check or change where this agent fetches from")
+    _source_options(where)
+    where.add_argument("--check", action="store_true",
+                       help="try every source this machine's engines need; at a terminal, ask for what cannot be reached")
+    where.set_defaults(run=_sources)
 
     serve = verbs.add_parser("serve", help="answer the pool")
     serve.add_argument("--log-level", default="warning")

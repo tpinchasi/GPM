@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from . import platform as host_platform
+from . import sources
 
 if TYPE_CHECKING:  # the installer's types; the module itself is imported only where used (below)
     import httpx
@@ -219,7 +220,8 @@ def newest_driver_floor(python: str, platform: str, sets: Optional[Sequence[Lock
 # --- the installer's source for vLLM (D157, D158) ---
 
 #: PyPI's simple index, and where a test or a mirror points instead — the machine owner's
-#: environment, never the pool's word, as `GPM_GITHUB_API` is for GitHub. A value that is not an
+#: environment, or the agent's setting `package_index`, which stands for it (`sources`); never the
+#: pool's word, as `GPM_GITHUB_API` is for GitHub. A value that is not an
 #: http(s) address names a directory of wheels, read with no index at all (`--no-index
 #: --find-links`). Wherever the files come from, each must match the digest its set records.
 #: A directory must hold the set's own wheels and no other build of the same release: pip
@@ -342,7 +344,9 @@ def nvidia_here() -> bool:
 
 
 def index_arguments(environ: Mapping[str, str]) -> list[str]:
-    """Where pip fetches the wheels from: PyPI, or what the owner's environment names instead."""
+    """Where pip fetches the wheels from — PyPI, or what the owner's environment names instead — and
+    how it reaches an index: the CA file it verifies it with and the proxy it goes through, as the
+    agent's environment holds them (`sources.pip_arguments`)."""
     named = (environ.get(INDEX_ENV) or "").strip() or DEFAULT_INDEX
     netloc = urllib.parse.urlsplit(named).netloc
     if "@" in netloc:
@@ -354,7 +358,10 @@ def index_arguments(environ: Mapping[str, str]) -> list[str]:
             "text; name an index that needs none, such as a mirror on this machine or its network"
         )
     if named.startswith(("https://", "http://")):
-        return ["--index-url", named]
+        try:
+            return ["--index-url", named, *sources.pip_arguments(named, environ)]
+        except ValueError as refused:
+            raise _installs().InstallRefused(str(refused)) from None
     directory = Path(named)
     if not directory.is_absolute() or not directory.is_dir():
         raise _installs().InstallRefused(

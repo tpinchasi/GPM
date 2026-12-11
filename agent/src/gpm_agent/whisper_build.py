@@ -27,7 +27,9 @@ What keeps a build inside the agent's bounds:
   the models directory — removed. Its log stays, the last build's only.
 - **`cmake` from PyPI where the machine has none**: Kitware's official wheels, installed into a
   private environment under the engines directory (`installs.TOOLS`), pinned to one version and
-  to the digests PyPI publishes for its wheels, which pip checks (`--require-hashes`).
+  to the digests PyPI publishes for its wheels, which pip checks (`--require-hashes`) — from the
+  index or directory of wheels the machine's owner names instead, where one is named, as a
+  locked set's are.
 - **A compiler is the owner's to install** — Xcode's command-line tools on macOS, a C++ compiler
   and `make` on Linux. Without one a version is refused, naming `gpm-agent prerequisites`. Git is
   not needed.
@@ -48,11 +50,12 @@ import shutil
 import sys
 import tarfile
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 import httpx
 
 from . import platform as host_platform
+from . import sources
 from .installs import (
     DOWNLOADS,
     UNPACK_MARGIN,
@@ -72,6 +75,7 @@ from .installs import (
     unpack,
 )
 from .platform import LINUX, MACOS, WINDOWS
+from .vllm_install import DEFAULT_INDEX, INDEX_ENV, index_arguments
 from .whisper_cpp import program_runs
 
 #: How this module runs a command: `platform.run_command`, or a test's stand-in for it.
@@ -187,14 +191,30 @@ def venv_argv(python: str, venv: Path) -> list[str]:
     return [python, "-I", "-m", "venv", str(venv)]
 
 
-def pip_argv(venv: Path) -> list[str]:
+def pip_argv(venv: Path, index: Sequence[str] = ()) -> list[str]:
     """pip, in that environment, installing exactly the requirements file written here: wheels
-    only, nothing they depend on, every file checked against a listed digest."""
+    only, nothing they depend on, every file checked against a listed digest — from PyPI, or the
+    index or directory of wheels the machine's owner names, as a locked set is (`index`,
+    `vllm_install.index_arguments`)."""
     return [
         str(venv / "bin" / "python"), "-I", "-m", "pip", "install",
         "--require-hashes", "--only-binary=:all:", "--no-deps", "--no-input", "--disable-pip-version-check",
-        "-r", str(venv / REQUIREMENTS),
+        *index, "-r", str(venv / REQUIREMENTS),
     ]
+
+
+def cmake_index(environ: Mapping[str, str]) -> list[str]:
+    """Where pip takes cmake from: the index or directory of wheels the machine's owner names
+    (`GPM_PYPI_INDEX`, or the setting `package_index`), as for a locked set; else pip's own choice,
+    as before — PyPI, or the index the machine's pip configuration names — reached with the CA file
+    and through the proxy the agent's environment holds; a proxy carrying a password is not given
+    (pip's command is logged), and pip goes without one, as it did before."""
+    if (environ.get(INDEX_ENV) or "").strip():
+        return index_arguments(environ)
+    try:
+        return sources.pip_arguments(DEFAULT_INDEX, environ)
+    except ValueError:
+        return sources.pip_arguments(DEFAULT_INDEX, {"SSL_CERT_FILE": environ.get("SSL_CERT_FILE") or ""})
 
 
 def requirements_text() -> str:
@@ -449,7 +469,8 @@ class WhisperCppSource(GitHubReleases):
                 f"({_last_words(made)}): install cmake, or Python's venv module (python3-venv)"
             )
         (venv / REQUIREMENTS).write_text(requirements_text())
-        installed = await self.run(pip_argv(venv), env=environment, timeout_s=TOOL_TIMEOUT_S)
+        index = cmake_index(os.environ)
+        installed = await self.run(pip_argv(venv, index), env=environment, timeout_s=TOOL_TIMEOUT_S)
         if installed.code != 0:
             raise InstallRefused(f"installing cmake {CMAKE_VERSION} from PyPI failed ({_last_words(installed)})")
         checked = await self.run([str(cmake), "--version"], env=environment, timeout_s=LOOK_TIMEOUT_S)

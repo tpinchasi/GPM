@@ -91,7 +91,7 @@ without the pool's server package, so it cannot share the pool's adapters.
 
 | An engine's own — under its name | The machine's — at the top level, shared by every engine |
 |---|---|
-| `engine_url`, `models_path`, `restart_command`, `restart_timeout_s`, `engine_env_file`, `engine_binary`, `install_engines`; and, in the engines directory, the versions it installed | the key, the listener (`host`, `port`) and its TLS, `allow_insecure`, `min_free_disk_gb`, `allow_delete`, `heartbeat_file`, `engines_path`, `run_containers`, `docker_socket`, `reserve_memory_gb` (one reserve and one budget for the machine, D215), `models_root`, `agent_id`, `hub_token_file` (the hub's token for every engine, D307) |
+| `engine_url`, `models_path`, `restart_command`, `restart_timeout_s`, `engine_env_file`, `engine_binary`, `install_engines`; and, in the engines directory, the versions it installed | the key, the listener (`host`, `port`) and its TLS, `allow_insecure`, `min_free_disk_gb`, `allow_delete`, `heartbeat_file`, `engines_path`, `run_containers`, `docker_socket`, `reserve_memory_gb` (one reserve and one budget for the machine, D215), `models_root`, `agent_id`, `hub_token_file` (the hub's token for every engine, D307), the sources `hub_endpoint`, `package_index`, `releases_api`, `ca_file`, `https_proxy` (§2.3, D333) |
 
 An engine's setting written at the top level beside `engines:` is refused, as is a name not in the
 agent's own list (`ollama`, `vllm`, `whisper-cpp`, `onnx`, `container`, `pytorch`) or a machine's
@@ -1012,10 +1012,49 @@ audio extra — is given of the agent's own environment only `PATH`, `HOME`, `US
 settings — `CUDA_*`, `NVIDIA_*`, `HIP_*`, `ROCM_*`, `ROCR_*`, `HSA_*`, `GPU_*` — as the owner set them; then
 what the agent writes itself: the address, the models directory and the pool's numbers. So no
 credential the agent was started with — a provider's key, a token — reaches a program it
-downloaded, and no `OLLAMA_*` setting reaches Ollama but the ones the agent writes. A proxy in the
-environment does not reach pip either: cmake from PyPI on a machine behind one is installed by its
-owner. On Windows the commands the agent runs to manage its engine — `taskkill`, PowerShell, a
+downloaded, and no `OLLAMA_*` setting reaches Ollama but the ones the agent writes. The proxy and
+CA file the agent's own fetches use (below) are given only where a program fetches: to the Ollama
+server it runs, for its pulls, and to pip, as arguments. On Windows the commands the agent runs to manage its engine — `taskkill`, PowerShell, a
 build or a check — open no console window: at logon it runs under `pythonw.exe`, which has none.
+
+**Where it fetches from** (D333) is the machine administrator's word, never the
+pool's: five settings of the machine's, each standing for a name the agent reads from its
+environment — `hub_endpoint` (`HF_ENDPOINT`: every listing and file fetched from the hub),
+`package_index` (`GPM_PYPI_INDEX`: an index, or the absolute path of a directory of wheels, for the
+locked sets and whisper.cpp's cmake), `releases_api` (`GPM_GITHUB_API`: Ollama's and whisper.cpp's
+releases and whisper.cpp's source), `ca_file` (`SSL_CERT_FILE`: the CA certificates every fetch
+trusts, in place of the public authorities) and `https_proxy` (`HTTPS_PROXY`: the proxy every https
+fetch goes through, but those to this machine's own addresses). Unset, the public source is used
+and `as_file` leaves the setting out. A mirror and the index are https addresses — plain http only
+on loopback — the proxy an http(s) address alone; none may carry a user name or password or a
+query, and a CA file and a directory are absolute paths (`~` expanded), or the settings do not load.
+As `gpm-agent serve` starts, each setting is put into the agent's own environment under its name
+**where the environment holds none** — the environment wins, said in the log — and with a proxy,
+`NO_PROXY` is set to this machine's loopback names where the environment names none; a CA file that
+cannot be read as certificates stops the start. So the agent's own fetches (httpx) use them; pip is
+given `--cert` and `--proxy` (not for an index on loopback, a directory, or a host the environment's
+`NO_PROXY` exempts; a proxy address carrying a password is refused, since pip's command is logged);
+the Ollama server the agent runs is given `HTTPS_PROXY`, `NO_PROXY` and `SSL_CERT_FILE`, for its pulls;
+no other program it starts is given any, but the owner's `restart_command`, which runs with the
+agent's environment as it always did. The checks do not change: a locked set's wheels against the
+digests GPM's release recorded and the agent carries (`--require-hashes`), so an index can only
+fail to serve; an engine's files against the digests its release listing gives, and a hub file
+against the sizes and digests the hub's listing gives — listings the mirror serves, so a hub or
+releases mirror is trusted as the public source is, and is sent the hub's or GitHub's token where
+the agent has one. No verb carries a source. **At setup**, `gpm-agent init` checks every source named
+on its command line (`--hub-endpoint`, `--package-index`, `--releases-api`, `--ca-file`,
+`--https-proxy`) before anything is written: each answers over HTTP below 500, its certificate
+verified against the CA file named (a mirror checked before a proxy or CA file was asked for is
+checked again with it) — reached as an agent given only its settings would, never
+through the shell's own environment. For a new agent at a terminal, or with `--check-sources`, it
+also tries the public sources its engines need (the hub for every engine whose agent fetches
+weights; the index and the releases for the engines it installs) and, where one cannot be reached,
+asks at a terminal for a proxy and a CA file, tries again, then asks for the mirror, checking each
+answer; without a terminal it refuses, naming what it could not reach and the options, and writes
+nothing. It says, where Ollama's registry cannot be reached, that Ollama's models are placed on the
+disk (no mirror is named for them). `gpm-agent sources` shows, checks (`--check`) and changes them
+for an agent already set up (`""` unsets one), and starts again an agent that starts with the
+machine. The guide is [docs/on-prem.md](../on-prem.md).
 
 **The hub's token** (D307) is the machine owner's, never the pool's: `HF_TOKEN` (or
 `HUGGING_FACE_HUB_TOKEN`) in the agent's environment, else the first line, stripped, of the file
@@ -1173,8 +1212,8 @@ wheels are published for, and the least NVIDIA driver the set's CUDA needs (`too
 by GPM's release). It is installed with `pip install --require-hashes --only-binary :all: --no-deps
 --isolated --no-cache-dir` from PyPI, at low priority, with `PIP_CONFIG_FILE` naming the null
 device — `--isolated` still reads the machine's `pip.conf` and the environment's own — so no source
-distribution is built and no file differs from the one recorded; `GPM_PYPI_INDEX` names another
-index, or a directory of wheels, for tests. An address with a user name or password in it is
+distribution is built and no file differs from the one recorded; `GPM_PYPI_INDEX` — or the
+setting `package_index`, which stands for it (above) — names another index, or a directory of wheels. An address with a user name or password in it is
 refused, since pip's arguments are written to the install log. A directory must hold only the set's
 own wheels: pip chooses among a directory's files by their tags before it checks a digest (from an
 index, only among the files whose digest a pin names). `latest` is the newest vLLM the agent has a
@@ -1272,8 +1311,8 @@ complete, so neither reads the other's files.
 
 The **first** version is started as soon as it is staged — nothing runs to drain. A version that
 fails to start is switched away from at once and not staged again by `latest` until a newer one is
-released; one named explicitly is refused. Files come through the repository's API (`GPM_GITHUB_API`
-names another for tests; a `GITHUB_TOKEN` in the machine's environment is sent only to it), and a
+released; one named explicitly is refused. Files come through the repository's API (`GPM_GITHUB_API`, or the
+setting `releases_api`, names another; a `GITHUB_TOKEN` in the machine's environment is sent only to it), and a
 cut download resumes. Linux's `.tar.zst` archives need Python 3.14 or the `zstandard` package.
 `install_engines` excludes `restart_command` and `engine_env_file` — the agent runs the engine — and
 needs a loopback engine URL with a port; `engines_path` moves the engines directory, and
@@ -1300,7 +1339,8 @@ own environment, where the engines it starts and the programs it reads facts wit
 are given no console window. **An agent started with the machine is given only `PATH`** by the
 definition written for it on macOS and Linux — so no credential of the owner's is ever written
 there — and on Windows no variable a shell's profile sets: no `HF_TOKEN` exported in a shell
-reaches it. A gated repository then needs `hub_token_file` in its settings (D307, above) — for
+reaches it, nor an `HF_ENDPOINT` or a proxy: its sources are named in its settings (above). A
+gated repository then needs `hub_token_file` in its settings (D307, above) — for
 example the hub CLI's own token file, `~/.cache/huggingface/token` by default, which
 `hf auth login` writes owner-only:
 

@@ -41,7 +41,8 @@ from .volume import Expected
 log = logging.getLogger("gpm_agent")
 
 #: The hub this fetches from. Settable for a mirror or an air-gapped copy, by the machine's
-#: owner in the machine's own environment — never by the pool.
+#: owner — `HF_ENDPOINT` in the machine's own environment, or the agent's setting `hub_endpoint`,
+#: which stands for it (`sources`) — never by the pool.
 DEFAULT_ENDPOINT = "https://huggingface.co"
 
 #: A repository id: `owner/name`, in the character set the hub allows. Checked because it

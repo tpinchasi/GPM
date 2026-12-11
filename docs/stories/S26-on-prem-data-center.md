@@ -1,8 +1,10 @@
 # S26 — A pool over an on-premises data center: many owned GPU servers, several teams, no internet
 
 > Status: **proposed** (2026-12-10); **the owner answered its open questions on 2026-12-11** (see
-> [The owner's answers](#the-owners-answers-2026-12-11)). Nothing in it is specification until its
-> decisions are recorded. Part of the [feature list](README.md). Builds on S9 and S10 (the agent
+> [The owner's answers](#the-owners-answers-2026-12-11)). **Stage 1 built** (2026-12-11,
+> D333): the guide, [docs/on-prem.md](../on-prem.md), and the agent's sources in its
+> settings, asked at setup — its live check still to run. Nothing else in it is specification until
+> its decisions are recorded. Part of the [feature list](README.md). Builds on S9 and S10 (the agent
 > installs and runs engines on the operator's own machines), S17 (one Ollama per card), D214 (one
 > agent, several engines), D302, D303 and D309 (AMD's cards), D115, D117 and D193 (workloads,
 > provisioning keys, named app keys), D199 and D201 (a plan's sources and `X-GPM-Keep-On`), and
@@ -628,8 +630,17 @@ request says.
   forwards. Never measured beyond a handful of hosts.
 - **Ollama pulling from a self-hosted registry** by host name, and the format it expects (community
   reports only).
-- Whether the agent's downloads (httpx) and pip trust an internal CA given as a file, and whether
-  Ollama honours a proxy and a CA given in its environment.
+- Whether Ollama honours a proxy and a CA given in its environment (`HTTPS_PROXY`, `SSL_CERT_FILE`),
+  which stage 1 gives the Ollama server the agent runs — on macOS, Go may use the system's trust
+  store instead. (The agent's downloads and pip trusting an internal CA file, and going through a
+  proxy, were checked against fakes on loopback, stage 1.)
+- A repository manager's proxy of the hub (Nexus, Artifactory) answering the agent's listing
+  (`/api/models/<repo>/tree/<revision>?recursive=true`) with sizes and digests as the hub does; a
+  mirror of GitHub's API answering every path the installer asks, each asset with its `digest`.
+- Stage 1's live check: an agent fetching a build from a local hub mirror and installing a locked
+  set from a directory of wheels, on a real machine.
+- A proxy that needs a password: refused by stage 1 (it would sit in the settings, the environment
+  and pip's logged command); whether data centers need one is unknown.
 - **MIG**: how `nvidia-smi` lists instances and their memory to the agent; vLLM and Ollama each
   pinned to one instance by its identifier (D295 already lists the memory read on a MIG card as
   unverified). **AMD partitions**: a CPX partition as its own render node and card (D302's list).
@@ -681,7 +692,8 @@ any live check that rents waits for the owner's word and cap. The first stage is
 cut: it lets a data center without internet run the agents it can already run.
 
 1. **A guide, and the agent's sources in its settings** (section 4), **asked at setup where the
-   public sources cannot be reached**: `docs/on-prem.md` — what works
+   public sources cannot be reached** — *built 2026-12-11 (D333); the live check not yet
+   run*: `docs/on-prem.md` — what works
    today, an example script writing `hosts:` from an inventory, the supervisor's lookups turned
    off; then `hub_endpoint`, `package_index`, `releases_api`, `ca_file` and `https_proxy` in the
    agent's settings, passed to the engines' own fetches. *Tests*: the agent against a fake hub,
