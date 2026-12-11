@@ -132,14 +132,19 @@ def tasks() -> dict[str, dict[str, Any]]:
     from what its libraries ship (D236), the pipelines and classes it accepts and the files it
     fetches: its own patterns and the files the libraries' tokenizers read. A task its library
     registers no pipelines for (`text-to-video`: diffusers keeps no registry of video pipelines)
-    names its own, each a decision (D262); a name the library does not ship loads nothing."""
+    names its own, each a decision (D262); a name the library does not ship loads nothing. Its
+    modular pipelines are the library's — narrowed, where the task names its own (`speech_driven`,
+    D-TALK-ENGINE), to those it names."""
     shipped = library()
     found = {}
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
         registry = shipped["tasks"].get(name, {})
-        pipelines = registry.get("pipelines") if name in shipped["tasks"] else spec.get("pipelines", ())
+        pipelines = registry["pipelines"] if "pipelines" in registry else spec.get("pipelines", ())
+        modular = dict(registry.get("modular", {}))
+        if "speech_driven" in spec:
+            modular = {key: value for key, value in modular.items() if key in spec["speech_driven"]["pipelines"]}
         found[name] = {**spec, "pipelines": list(pipelines or ()),
-                       "modular": dict(registry.get("modular", {})),
+                       "modular": modular,
                        "classes": {lib: list(names) for lib, names in shipped["classes"].items()},
                        "files": [*spec["files"], *shipped["tokenizer_files"]]}
     return found
@@ -421,6 +426,14 @@ def check_quantized(quantized: Optional[str], layouts: Mapping[str, Optional[int
                       "not be checked")
     if not unread and not eight_bit:
         raise Refused("its catalog entry says `quantized: int8`, and none of its files holds an 8-bit weight")
+
+
+def speech_driven(task: str, class_name: str) -> Optional[dict[str, Any]]:
+    """What the task says of a pipeline whose clip follows a speech track (D-TALK-ENGINE) — its
+    rate and the frames it draws at a time — or None for any other."""
+    spec = (tasks().get(task) or {}).get("speech_driven") or {}
+    found = (spec.get("pipelines") or {}).get(class_name)
+    return dict(found) if isinstance(found, dict) else None
 
 
 #: Files a machine writes beside a build's own and never reads as part of it: the agent's markers.

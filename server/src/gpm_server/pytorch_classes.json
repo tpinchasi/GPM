@@ -4800,6 +4800,220 @@
     "ZImageOmniPipeline",
     "ZImagePipeline"
    ]
+  },
+  "text-to-video": {
+   "modular": {
+    "KandinskyS2VDistilledModularPipeline": {
+     "blocks": "KandinskyS2VDistilledAutoBlocks",
+     "inputs": [
+      "audio",
+      "fps",
+      "generator",
+      "height",
+      "image",
+      "num_chunks",
+      "num_inference_steps",
+      "num_latent_frames",
+      "output_type",
+      "prompt",
+      "scale_factor",
+      "width"
+     ],
+     "made": [
+      "video_processor"
+     ],
+     "required": [
+      "audio",
+      "image"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "audio_embeds",
+        "num_chunks",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "track_seconds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "audio_embeds",
+        "image",
+        "num_chunks",
+        "track_seconds"
+       ]
+      },
+      {
+       "components": [
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "reference_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "audio",
+        "reference_latents"
+       ]
+      },
+      {
+       "components": [
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "audio_chunks",
+        "latent_chunks",
+        "latent_height",
+        "latent_width",
+        "memory",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "reference_hidden_states",
+        "reference_rope_pos",
+        "text_rope_pos",
+        "visual_rope_pos"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio",
+        "image",
+        "latent_chunks"
+       ]
+      },
+      {
+       "components": [
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "audio",
+        "image"
+       ]
+      }
+     ]
+    },
+    "KandinskyS2VModularPipeline": {
+     "blocks": "KandinskyS2VAutoBlocks",
+     "inputs": [
+      "audio",
+      "fps",
+      "generator",
+      "height",
+      "image",
+      "negative_prompt",
+      "num_chunks",
+      "num_inference_steps",
+      "num_latent_frames",
+      "output_type",
+      "prompt",
+      "scale_factor",
+      "width"
+     ],
+     "made": [
+      "guider",
+      "video_processor"
+     ],
+     "required": [
+      "audio",
+      "image"
+     ],
+     "steps": [
+      {
+       "components": [
+        "text_encoder",
+        "text_encoder_2",
+        "tokenizer",
+        "tokenizer_2"
+       ],
+       "gives": [
+        "audio_embeds",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "num_chunks",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "track_seconds"
+       ],
+       "name": "text_encoder",
+       "requires_without": [
+        "audio_embeds",
+        "image",
+        "num_chunks",
+        "track_seconds"
+       ]
+      },
+      {
+       "components": [
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "reference_latents"
+       ],
+       "name": "vae_encoder",
+       "requires_without": [
+        "audio",
+        "reference_latents"
+       ]
+      },
+      {
+       "components": [
+        "guider",
+        "scheduler",
+        "transformer"
+       ],
+       "gives": [
+        "audio_chunks",
+        "latent_chunks",
+        "latent_height",
+        "latent_width",
+        "memory",
+        "negative_pooled_prompt_embeds",
+        "negative_prompt_embeds",
+        "negative_text_rope_pos",
+        "pooled_prompt_embeds",
+        "prompt_embeds",
+        "reference_hidden_states",
+        "reference_rope_pos",
+        "text_rope_pos",
+        "visual_rope_pos"
+       ],
+       "name": "denoise",
+       "requires_without": [
+        "audio",
+        "image",
+        "latent_chunks"
+       ]
+      },
+      {
+       "components": [
+        "vae",
+        "video_processor"
+       ],
+       "gives": [
+        "videos"
+       ],
+       "name": "decode",
+       "requires_without": [
+        "audio",
+        "image"
+       ]
+      }
+     ]
+    }
+   }
   }
  },
  "tokenizer_files": [

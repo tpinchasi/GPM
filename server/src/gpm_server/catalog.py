@@ -10,7 +10,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Sequence
 
 from .config import HOSTED_ENGINE, TRAINED_ENGINES, CatalogEntry, Variant
-from .engines.base import GUIDANCE, SAID_ONLY_INPUTS, UNGUIDED
+from .engines.base import ENGINE_SAID_INPUTS, GUIDANCE, SAID_ONLY_INPUTS, UNGUIDED
 
 if TYPE_CHECKING:
     from .config import PoolConfig
@@ -126,9 +126,23 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
 
     What is sent only to a build said to take it (`SAID_ONLY_INPUTS`: a clip read as video,
     D334) needs its entry's word, and — where the engine's word is read (`engine_read`:
-    `seen` None then means it said nothing) — its engine's too: without either, False."""
+    `seen` None then means it said nothing) — its engine's too: without either, False.
+
+    What only a build's engine may say it takes (`ENGINE_SAID_INPUTS`: a speech track, D-TALK-AUDIO)
+    is never judged by a catalog entry: where the engine's word is read it needs it (False without),
+    and where it is not, nothing is said of it (None, unless the rest is refused)."""
     if inputs & SAID_ONLY_INPUTS and (accepts is None or (engine_read and seen is None)):
         return False
+    engine_only = inputs & ENGINE_SAID_INPUTS
+    if engine_only:
+        if engine_read:
+            if seen is None or not engine_only <= seen:
+                return False
+            # Its engine takes it: the rest is judged as ever, by the catalog's word and the engine's.
+            return takes(inputs - engine_only, accepts, unguided, seen - engine_only, engine_read=True)
+        else:
+            rest = takes(inputs - engine_only, accepts, unguided, seen)
+            return False if rest is False else None
     if seen is not None:
         unguided = unguided or UNGUIDED in seen
         said = seen - {UNGUIDED}

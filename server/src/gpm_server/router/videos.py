@@ -36,7 +36,7 @@ from .. import clip_store, pytorch_builds, run_limits, sealing, video_jobs
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
-from ..engines import GUIDANCE, VIDEO, kinds_of
+from ..engines import GUIDANCE, SPEECH_TRACK, VIDEO, kinds_of
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
 log = logging.getLogger("gpm.router.videos")
@@ -131,7 +131,9 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
         asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient,
                                         fps_of=state.config.video_fps)
     except video_jobs.VideoRefused as refused:
-        return _error(refused.status, "bad_request", refused.reason, refused.detail)
+        # A speech track where the operator has not turned them on is this key's to be refused (403).
+        return _error(refused.status, "forbidden" if refused.status == 403 else "bad_request", refused.reason,
+                      refused.detail)
     if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
         return _error(404, "model_not_in_pool", "model_not_in_pool",
                       f"{asked.model!r} is not in this pool's model set; it will not be loaded on demand")
@@ -183,7 +185,8 @@ def refused_now(state: Any, need: Need) -> Optional[str]:
 #: What a job may carry besides text, in words (D143, D326).
 _CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from",
             GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
-                      "guidance takes neither)"}
+                      "guidance takes neither)",
+            SPEECH_TRACK: "a speech track for its clip to follow"}
 
 
 def _carried_words(carries: frozenset[str]) -> str:

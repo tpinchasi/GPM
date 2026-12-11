@@ -115,6 +115,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import numbers
 import os
 import random
@@ -134,7 +135,7 @@ log = logging.getLogger("gpm-pytorch-server")
 
 #: The most a request body may hold: a prompt, a few numbers, and the reference pictures a request
 #: may send (D242) — four of 4 MB each, as base64 — under the pool's own default for a request.
-MAX_BODY = 24 * 1024 * 1024
+MAX_BODY = 72 * 1024 * 1024
 #: Text an input's shape leaves unbounded is held to this.
 MAX_TEXT = 4000
 #: Reference pictures (D242). How many one request may send and the bytes of each, where the
@@ -1375,6 +1376,14 @@ def read_voice_sample(data: Any, name: str, rule: dict[str, Any]) -> Any:
     shortest, longest = float(rule.get("min_seconds") or 1), float(rule.get("max_seconds") or 60)
     if not shortest <= seconds <= longest:
         raise BadInput(f"{name} is {shortest:g} to {longest:g} seconds of speech")
+    mono = decoded_audio(raw, name, kind, seconds, rate, channels).mean(axis=1)
+    return types.SimpleNamespace(wav=wav_bytes(mono, rate), rate=rate, seconds=len(mono) / rate, kind=kind)
+
+
+def decoded_audio(raw: bytes, name: str, kind: str, seconds: float, rate: int, channels: int) -> Any:
+    """A recording whose header was read (`audio_facts`), decoded by soundfile (libsndfile) as the
+    kind its header says and nothing else — what it opened must be that kind, at that rate and those
+    channels, and no more audio than the header said is ever read: samples × channels, float32."""
     # What the header said, and a frame's grace for an MP3 decoder's own padding: never more.
     limit = int(seconds * rate) + 2304
     try:
@@ -1392,8 +1401,48 @@ def read_voice_sample(data: Any, name: str, rule: dict[str, Any]) -> Any:
         raise BadInput(f"{name} holds more audio than its header says")
     if len(samples) + (MP3_SHORTFALL if kind == "mp3" else 2304) < int(seconds * rate):
         raise BadInput(f"{name} holds less audio than its header says")
-    mono = samples.mean(axis=1)
-    return types.SimpleNamespace(wav=wav_bytes(mono, rate), rate=rate, seconds=len(mono) / rate, kind=kind)
+    return samples
+
+
+class SpeechTrack:
+    """A speech track a clip follows (D-TALK-ENGINE), as `checked_inputs` reads it: its bytes, and
+    what its header says — its kind, length, rate and channels — never decoded until its clip's
+    memory is counted and its build's own limit held (`decode`)."""
+
+    def __init__(self, raw: bytes, name: str, kind: str, seconds: float, rate: int, channels: int) -> None:
+        self.raw, self.name, self.kind = raw, name, kind
+        self.seconds, self.rate, self.channels = seconds, rate, channels
+
+    @property
+    def decoded_bytes(self) -> int:
+        """What it takes decoded, at most, in float32 — counted with its frames (D263): its samples
+        and a frame's grace, read and turned channel-first (two copies), and beside them one channel
+        mixed, then at the model's rate, clipped and cast — each at most twice as many samples, the
+        model's 16 kHz from a track's 8."""
+        return (int(self.seconds * self.rate) + 2304) * 4 * (2 * self.channels + 7)
+
+    def decode(self) -> tuple[Any, int]:
+        """Its samples as channels × samples, float32, and its rate."""
+        samples = decoded_audio(self.raw, self.name, self.kind, self.seconds, self.rate, self.channels)
+        return samples.T.copy(), self.rate
+
+
+def read_speech_track(data: Any, name: str, rule: dict[str, Any]) -> SpeechTrack:
+    """A speech track (D-TALK-ENGINE): its length held before it is decoded from base64, its kind,
+    length, rate and channels read from its header and held to the shape's bounds — the voice
+    sample's reader (D268 (2)) — and nothing decoded here."""
+    most = int(rule.get("max_bytes") or VOICE_BYTES)
+    if not isinstance(data, str) or not data or len(data) > (most + 2) // 3 * 4:
+        raise BadInput(f"{name} is a WAV, FLAC or MP3 file as base64, of at most {most / 1_000_000:g} MB")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError:
+        raise BadInput(f"{name} is a WAV, FLAC or MP3 file as base64") from None
+    kind, seconds, rate, channels = audio_facts(raw, name)
+    shortest, longest = float(rule.get("min_seconds") or 1), float(rule.get("max_seconds") or 60)
+    if not shortest <= seconds <= longest:
+        raise BadInput(f"{name} is {shortest:g} to {longest:g} seconds of speech")
+    return SpeechTrack(raw, name, kind, seconds, rate, channels)
 
 
 def wav_bytes(samples: Any, rate: int) -> bytes:
@@ -1462,7 +1511,9 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
         raise BadInput(f"inputs this task does not take: {', '.join(str(u)[:40] for u in unknown[:10])}")
     for name, rule in shape.items():
         if name not in inputs or inputs[name] is None:
-            if rule.get("required"):
+            # Required, unless the input it is required without is sent (a speech track brings a
+            # prompt of its pipeline's own, D-TALK-ENGINE).
+            if rule.get("required") and not (rule.get("unless") and inputs.get(rule["unless"]) is not None):
                 raise BadInput(f"input {name!r} is missing")
             continue
         value, kind = inputs[name], rule.get("type")
@@ -1475,6 +1526,8 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
             if isinstance(value, bool) or not ok or value != value:
                 raise BadInput(f"{name} is {'a whole number' if kind == 'integer' else 'a number'}")
             low, high = rule.get("min"), rule.get("max")
+            if rule.get("max_unless") and inputs.get(rule["max_unless"]) is not None:
+                high = None  # bounded by what it goes with instead: a clip's frames by its track's length
             if (low is not None and value < low) or (high is not None and value > high):
                 raise BadInput(f"{name} is from {low} to {high}")
             step = rule.get("multiple_of")
@@ -1489,6 +1542,9 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
             later.append((name, value, rule))
         elif kind == "picture":
             later.append((name, value, rule))
+        elif kind == "track":
+            # A speech track a clip follows (D-TALK-ENGINE): read from its header, decoded later.
+            read[name] = read_speech_track(value, name, rule)
         elif kind == "audio":
             if not speaking:
                 raise ModelFault(f"the task's predict shape declares {name!r} as audio, which only the speech path reads")
@@ -2215,7 +2271,21 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
     pipeline.to(runtime.device)
     if hasattr(pipeline, "set_progress_bar_config"):
         pipeline.set_progress_bar_config(disable=True)
+    if "vae" not in leave_out:
+        decode_in_tiles(entry, getattr(pipeline, "vae", None))
     return pipeline
+
+
+def decode_in_tiles(entry: dict[str, Any], vae: Any) -> None:
+    """A clip's decoder set to decode in tiles where its build says so (D-TALK-ENGINE): a lower peak
+    for its pass, at the cost of faint seams. A build that says so and whose decoder cannot is the
+    build's fault, never decoded whole instead."""
+    if not entry.get("decode_in_tiles"):
+        return
+    tile = getattr(vae, "enable_tiling", None)
+    if not callable(tile):
+        raise ModelFault("the build says its decoder decodes in tiles (decode_in_tiles), and its decoder cannot")
+    tile()
 
 
 
@@ -2354,6 +2424,17 @@ PICTURE_OR_NONE: dict[str, int] = {"Kandinsky6TI2VAPipeline": 4}
 #: makes. (LTX-2's pipelines say another rate than their vocoder makes — `audio_sampling_rate` is its
 #: audio VAE's — which is why the attribute is each pipeline's own decision.)
 CLIP_SOUND: dict[str, str] = {"Kandinsky6TI2VAPipeline": "audio_sample_rate"}
+#: Modular pipelines whose clip follows a speech track (D-TALK-ENGINE), as the text-to-video task's
+#: `speech_driven` list names them (held equal by a test): the rate a track is handed to the
+#: pipeline at, one channel of floats from -1 to 1, and the frames it draws at a time — each chunk
+#: on the card, the whole clip's frames handed back beside it.
+SPEECH_DRIVEN: dict[str, dict[str, int]] = {
+    "KandinskyS2VModularPipeline": {"rate": 16000, "chunk_frames": 125},
+    "KandinskyS2VDistilledModularPipeline": {"rate": 16000, "chunk_frames": 125},
+}
+#: Where a speech-driven build's processor says the longest track its speech encoder hears: its
+#: feature extractor's samples at its rate, in this file of its tokenizer's folder.
+SPEECH_LIMIT_FILE = "processor_config.json"
 
 def _unguided(entry: dict[str, Any]) -> bool:
     """Whether a clip's build is distilled to draw without guidance, as its plan says (D297): its
@@ -2712,6 +2793,14 @@ def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
     pipeline class — without the steps that need another repository's components, and given its
     own components, each loaded here from its folder by its own class, from the local directory,
     safetensors only, no code."""
+    blocks, pipeline, components = _modular_loaded(entry, runtime)
+    inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
+    return ModularDrawing(pipeline, inputs, components)
+
+
+def _modular_loaded(entry: dict[str, Any], runtime: Any) -> tuple[Any, Any, dict[str, Any]]:
+    """A modular pipeline's blocks, the pipeline built from them on the device, and its components
+    by name (D239) — `load_modular`'s work, shared with a speech-driven clip's (D-TALK-ENGINE)."""
     import diffusers
     import transformers
     from diffusers.modular_pipelines import ModularPipelineBlocks
@@ -2757,15 +2846,74 @@ def load_modular(entry: dict[str, Any], runtime: Any) -> ModularDrawing:
             components[key] = model_class.from_pretrained(where, local_files_only=True, trust_remote_code=False)
     pipeline.update_components(**components)
     pipeline.to(runtime.device)
+    return blocks, pipeline, components
+
+
+class SpeechClip:
+    """A speech-driven clip's build, loaded (D-TALK-ENGINE): its modular pipeline, called with a
+    picture and a speech track — one channel at its `rate` — and drawn `chunk_frames` at a time;
+    and the longest track its speech encoder hears.
+    Its blocks call back after no step, so a request is checked at its scheduler's step (D310)."""
+
+    def __init__(self, pipeline: Any, inputs: dict[str, Any], components: dict[str, Any],
+                 most_seconds: float, rate: int, chunk_frames: int) -> None:
+        self.pipeline, self.inputs, self.components = pipeline, inputs, components
+        self.most_seconds = most_seconds
+        self.rate, self.chunk_frames = rate, chunk_frames
+        steps = inputs.get("num_inference_steps")
+        #: The steps it draws each chunk in when a request names none: its blocks' own default.
+        self.default_steps: Optional[int] = steps if isinstance(steps, int) and not isinstance(steps, bool) else None
+
+    def chunks(self, seconds: float, fps: int) -> int:
+        """The chunks a track of `seconds` is drawn in at `fps`, as its pipeline plans them."""
+        return max(1, math.ceil(round(seconds * fps / self.chunk_frames, 6)))
+
+    def __call__(self, audio: Any, image: Any, check: Optional[Callable[[int, Any], None]] = None,
+                 **asked: Any) -> Any:
+        given = {name: value for name, value in asked.items() if value is not None}
+        for name in given:
+            if name not in self.inputs:
+                raise BadInput(f"this build takes no {name}")
+        with _checked_steps(self.pipeline, check):
+            return self.pipeline(audio=audio, image=image, output="videos", output_type="np", **given)
+
+
+def speech_limit(entry: dict[str, Any]) -> float:
+    """The longest track a speech-driven build's speech encoder hears, in seconds, from its own
+    processor's settings (D-TALK-ENGINE): its feature extractor's samples at its rate. A build that
+    does not say is the build's fault: a longer track would be cut by its encoder, unsaid."""
+    folder = (entry["modular"]["components"].get("tokenizer") or [None, None, None])[2]
+    try:
+        with open(os.path.join(entry["path"], str(folder), SPEECH_LIMIT_FILE), encoding="utf-8") as handle:
+            said = json.load(handle).get("feature_extractor") or {}
+        samples, rate = said.get("n_samples"), said.get("sampling_rate")
+    except (OSError, ValueError, AttributeError, TypeError):
+        samples = rate = None
+    if type(samples) is not int or type(rate) is not int or samples <= 0 or rate <= 0:
+        raise ModelFault(f"the build's processor does not say the longest track it hears ({SPEECH_LIMIT_FILE}'s "
+                         "feature_extractor n_samples and sampling_rate)")
+    return samples / rate
+
+
+def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
+    """A speech-driven clip's build (D-TALK-ENGINE): its modular pipeline loaded as a picture's is
+    (D239), its decoder in tiles where it says so, and its speech encoder's limit read. Its clip's
+    sound is never marked (the owner, 2026-12-11): speech the pool made carries its own mark (D266)."""
+    driven = SPEECH_DRIVEN[entry["pipeline"]]
+    most_seconds = speech_limit(entry)
+    blocks, pipeline, components = _modular_loaded(entry, runtime)
+    decode_in_tiles(entry, components.get("vae"))
     inputs = {i.name: getattr(i, "default", None) for i in blocks.inputs if i.name}
-    return ModularDrawing(pipeline, inputs, components)
+    return SpeechClip(pipeline, inputs, components, most_seconds, driven["rate"], driven["chunk_frames"])
 
 
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
-    """A build as its plan says: a modular pipeline (D239), in turns where the agent planned it so
-    (D235), else whole."""
+    """A build as its plan says: a modular pipeline (D239) — a speech-driven clip's among them
+    (D-TALK-ENGINE) — in turns where the agent planned it so (D235), else whole."""
     if entry.get("task") == SPEECH_TASK:
         return load_speech(entry, runtime)
+    if entry.get("speech_driven"):
+        return load_speech_clip(entry, runtime)
     if entry.get("modular"):
         return load_modular(entry, runtime)
     if entry.get("turns"):
@@ -3063,6 +3211,67 @@ def _drawing(pipeline: Any) -> Any:
     return pipeline
 
 
+def speech_to_video(clip: SpeechClip, inputs: dict[str, Any], runtime: Any,
+                    step: Callable[..., None]) -> dict[str, Any]:
+    """A clip whose picture speaks a track (D-TALK-ENGINE): the track held to its build's own limit
+    before it is decoded — the longest its speech encoder hears, at the chunks it is drawn in — and
+    to the frames asked; then decoded, one channel of it at the model's rate handed to the
+    pipeline, and the track itself, at its own rate and channels and never marked, made the clip's
+    sound, cut with its frames. `step(done, total)` is told each step of each chunk — its scheduler's
+    step — and each frame encoded, and raises `Cancelled` to stop there."""
+    import numpy
+
+    track = inputs.get("audio")
+    if not isinstance(track, SpeechTrack):
+        raise BadInput("this build makes a picture speak: send `audio`, a speech track")
+    if inputs.get("image") is None:
+        raise BadInput("this build makes a picture speak: send `image`, the picture")
+    fps = int(inputs.get("fps") or CLIP_FPS)
+    chunks = clip.chunks(track.seconds, fps)
+    if chunks * clip.chunk_frames / fps > clip.most_seconds + 1e-6:
+        raise BadInput(f"audio is {track.seconds:.1f} s, drawn in {chunks} chunks of {clip.chunk_frames / fps:g} s; "
+                       f"this build's speech encoder hears at most {clip.most_seconds:g} s")
+    expected = math.ceil(round(track.seconds * fps, 6))
+    if abs(int(inputs["frames"]) - expected) > 1:
+        raise BadInput(f"frames is the speech track's length at {fps} frames a second: {expected}")
+    guidance = inputs.get("guidance")
+    if isinstance(guidance, (int, float)) and guidance > 1:
+        raise BadInput("this build draws with its own guidance: send none")
+    samples, rate = track.decode()
+    mono = samples.mean(axis=0)
+    heard = numpy.clip(mono if rate == clip.rate else resample(mono, rate, clip.rate), -1.0, 1.0).astype(numpy.float32)
+    del mono
+    # The clip's sound is the track as sent, never the model's, and never marked here (the owner,
+    # 2026-12-11): speech the pool made carries its own mark (D266); an app's recording is its own.
+    seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
+    steps = inputs.get("steps") or clip.default_steps
+    total = steps * chunks if isinstance(steps, int) and steps > 0 else None
+    asked = {"prompt": inputs.get("prompt"), "negative_prompt": inputs.get("negative_prompt"),
+             "num_inference_steps": inputs.get("steps"), "width": inputs.get("width"), "height": inputs.get("height"),
+             "fps": fps, "generator": runtime.generator(seed)}
+    wait, done = _device_waiter(runtime), [0]
+
+    def check(index: int, timestep: Any) -> None:
+        wait()  # the step's work queued on the device: waited for, then checked (D311)
+        done[0] += 1
+        step(done[0], total)
+
+    step(0, total)
+    started = time.monotonic()
+    videos = clip(heard, inputs["image"], check=check, **asked)
+    del heard
+    frames = videos[0]
+    del videos
+    made, container_format, count, width, height = encode_clip(frames, fps, step, sound=(samples, rate))
+    del frames
+    answer = {"video": base64.b64encode(made).decode("ascii"), "format": container_format, "frames": count,
+              "fps": fps, "width": width, "height": height, "seed": seed, "steps": steps,
+              "seconds": round(time.monotonic() - started, 3),
+              "audio_rate": sound_rate(CLIP_ENCODERS[CLIP_CODEC]["audio"], rate),
+              "audio_channels": int(samples.shape[0])}
+    return answer
+
+
 def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None],
                   sound: Optional[str] = None) -> dict[str, Any]:
     """One clip, as the task's shape says (D262): `step(done, total)` is called after every step —
@@ -3071,7 +3280,12 @@ def text_to_video(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
     stopped. The frames are let go once encoded, before the clip is put in its answer. A build
     that makes sound — `sound` names its pipeline's attribute saying the rate (`CLIP_SOUND`) — is
     given the clip's frame rate, and its sound goes in the clip (D297); any other's `audio` is never
-    read."""
+    read. A speech-driven build's clip is `speech_to_video`'s (D-TALK-ENGINE); a speech track sent
+    to any other is refused."""
+    if isinstance(pipeline, SpeechClip):
+        return speech_to_video(pipeline, inputs, runtime, step)
+    if inputs.get("audio") is not None:
+        raise BadInput("this build takes no speech track")
     accepts = inspect.signature(pipeline.__call__).parameters
     seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
     fps = int(inputs.get("fps") or CLIP_FPS)
@@ -3157,6 +3371,15 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
         from PIL import Image
 
         inputs = {**inputs, "images": [Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))]}
+    if entry.get("speech_driven"):
+        # A speech-driven build (D-TALK-ENGINE): a second of silence, at the model's own rate, as its
+        # track — one chunk drawn, its sound encoded, as every clip of it is.
+        import numpy
+
+        rate = SPEECH_DRIVEN[entry["pipeline"]]["rate"]
+        silence = SpeechTrack(wav_bytes(numpy.zeros(rate, dtype=numpy.float32), rate), "audio", "wav", 1.0, rate, 1)
+        inputs = {**inputs, "audio": silence, "frames": inputs["fps"]}
+        inputs.pop("prompt", None)  # its pipeline's own
     return inputs
 
 
@@ -4257,6 +4480,16 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         # set does not carry (D284): every prompt of such a build goes through its text half.
         raise ModelFault(f"{tag}: a build of {name} is served in turns only — its own prompt encoding needs a "
                          "library the engine's set does not carry")
+    driven = entry.get("speech_driven")
+    if driven is not None and (driven is not True or entry["task"] != TEXT_TO_VIDEO or name not in SPEECH_DRIVEN
+                               or not entry.get("modular") or entry.get("turns")):
+        # Said only of a clip's build of a speech-driven modular pipeline this server knows, loaded
+        # whole, and only as true (D-TALK-ENGINE).
+        raise ModelFault(f"{tag}: not a speech-driven pipeline this server makes a picture speak with")
+    if entry["task"] == TEXT_TO_VIDEO and entry.get("modular") and not driven:
+        raise ModelFault(f"{tag}: the only modular pipelines this server makes clips with are speech-driven")
+    if "decode_in_tiles" in entry and (entry["decode_in_tiles"] is not True or entry["task"] != TEXT_TO_VIDEO):
+        raise ModelFault(f"{tag}: only a clip's build decodes in tiles, and it says so as true")
     if entry["task"] == TEXT_TO_VIDEO:
         missing = encoder_missing()
         if missing:
@@ -5262,6 +5495,12 @@ class Server:
         references = len(checked.get("images") or ())
         if references and not (build.entry.get("reference_pictures") and build.entry["pipeline"] in CLIP_REFERENCES):
             raise BadInput("this build takes no reference pictures")
+        speech = SPEECH_DRIVEN.get(build.entry["pipeline"]) if build.entry.get("speech_driven") else None
+        track = checked.get("audio")
+        if speech is None and track is not None:
+            raise BadInput("this build takes no speech track")
+        if speech is not None and track is None:
+            raise BadInput("this build makes a picture speak: send `audio`, a speech track")
         unguided = _unguided(build.entry)
         if unguided:
             # Distilled to draw without guidance: drawn at 1, as it always is, never at more (D297).
@@ -5277,6 +5516,16 @@ class Server:
         drawn = frames + references * CLIP_REFERENCES.get(build.entry["pipeline"], 0)
         if checked.get("image") is not None:
             drawn += PICTURE_OR_NONE.get(build.entry["pipeline"], 0)
+        beside = 0
+        if speech is not None:
+            # Drawn a chunk at a time, each remembering the last (D-TALK-ENGINE). Its decoder's pass
+            # decodes the whole clip's frames at the end, so only a decoder in tiles — in time as in
+            # space — keeps the card's work to one chunk's, counted and measured by it; otherwise
+            # the clip's whole frames. The frames handed back and the track decoded are the server's
+            # own memory beside it either way.
+            if build.entry.get("decode_in_tiles"):
+                drawn = min(frames, speech["chunk_frames"])
+            beside = track.decoded_bytes
         while True:
             # A clip waits — its caller there, up to its deadline — for another build's clip running
             # alone to end, rather than be refused its load meanwhile (D263 (3)).
@@ -5290,7 +5539,7 @@ class Server:
         try:
             build.last_used = self.clock()
             step = self._stepper(deadline, gone, progress)
-            began, alone = self._start_clip(build, gone, deadline, pixels, frames, drawn)
+            began, alone = self._start_clip(build, gone, deadline, pixels, frames, drawn, beside)
             before, answered = None, False
             try:
                 if isinstance(build.pipeline, InTurns):
@@ -5337,7 +5586,7 @@ class Server:
             self.sleep(SETTLE_POLL_S)
 
     def _start_clip(self, build: Build, gone: Callable[[], bool], deadline: float, pixels: int,
-                    frames: int, drawn: Optional[int] = None) -> tuple[tuple[bool, int], bool]:
+                    frames: int, drawn: Optional[int] = None, beside: int = 0) -> tuple[tuple[bool, int], bool]:
         """Before a clip runs (D263): what it takes on the GPU — a size measured, or one below a
         size measured — and its frames' own memory must fit what the machine has beyond the reserve
         and other builds' running requests, as a picture's must (D220, D222). A size never measured
@@ -5350,7 +5599,8 @@ class Server:
         # The GPU's share by the frames drawn — reference pictures' among them (D284); the server's own
         # by the frames handed back.
         drawn = frames if drawn is None else drawn
-        cpu = clip_frames_bytes(pixels, frames)
+        # And what the request holds beside its frames: a speech track, decoded (D-TALK-ENGINE).
+        cpu = clip_frames_bytes(pixels, frames) + beside
         claimed = waited = False
         try:
             while True:
@@ -5405,8 +5655,8 @@ class Server:
                     if settle_until > now:
                         build.short_until = self.clock() + SETTLED_SHORT_S
                     counted = "the build's whole figure, a size not measured here" if alone else "what its size takes"
-                    beside = f" (and {drawn - frames} more drawn for its reference pictures)" if drawn > frames else ""
-                    clip = f"does_not_fit: a clip of {frames} frames{beside} of {pixels / 1e6:.2f} megapixels on {build.tag}"
+                    more = f" (and {drawn - frames} more drawn for its reference pictures)" if drawn > frames else ""
+                    clip = f"does_not_fit: a clip of {frames} frames{more} of {pixels / 1e6:.2f} megapixels on {build.tag}"
                     if not on_device:
                         running = f", {gb(others)} kept for requests running in other builds" if others else ""
                         where, frames_said = (("the card has", "") if self.own_memory
@@ -5549,7 +5799,9 @@ class Server:
                     # pool sends a clip with a picture only to a build that takes one — and with
                     # reference pictures only to one that draws from them (D284).
                     row["inputs"] = ((["image"] if build.entry.get("start_picture") else [])
-                                     + (["reference_images"] if build.entry.get("reference_pictures") else []))
+                                     + (["reference_images"] if build.entry.get("reference_pictures") else [])
+                                     # And a speech track its clip follows (D-TALK-ENGINE).
+                                     + (["speech_track"] if build.entry.get("speech_driven") else []))
                     if _unguided(build.entry):
                         # And that it draws without guidance (D297), so the pool sends it no job asking a
                         # guidance over 1 or a negative prompt, and steers one to a build that takes it

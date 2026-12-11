@@ -151,7 +151,7 @@ def default_reserve(total_bytes: Optional[int]) -> int:
 
 
 _SPEC_KEYS = {"engine", "task", "dtype", "variant", "quantized", "weights", "needs", "memory_bytes",
-              "memory_in_turns_bytes"}
+              "memory_in_turns_bytes", "decode_in_tiles"}
 _WEIGHT_KEYS = {"hub", "revision", "include", "role"}
 
 
@@ -223,8 +223,8 @@ def _draws_unguided(task: dict[str, Any], checked: pytorch_builds.Checked) -> bo
     """Whether a build is distilled to draw without guidance: its model_index.json names a scheduler
     on its task's `unguided` list (D297)."""
     schedulers = (task.get("unguided") or {}).get("schedulers") or ()
-    return checked.modular is None and any(library == "diffusers" and name in schedulers
-                                           for library, name in checked.components)
+    # A modular pipeline's kept components too (D-TALK-ENGINE): its scheduler is among them.
+    return any(library == "diffusers" and name in schedulers for library, name in checked.components)
 
 
 def _always_in_turns(task: dict[str, Any]) -> bool:
@@ -291,6 +291,10 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
         raise ValueError(f"{tag}: weights.revision is the repository's commit, all 40 hex digits")
     if (repository.get("role") or "main") not in tasks[task]["roles"]:
         raise ValueError(f"{tag}: the role is not one {task} takes")
+    tiles = said.get("decode_in_tiles")
+    if tiles is not None and (tiles is not True or task != "text-to-video"):
+        # A clip's decoder decoding in tiles (D-TALK-ENGINE): said as true, of a clip's build only.
+        raise ValueError(f"{tag}: decode_in_tiles is true, or unset, and only a text-to-video build's")
     include = repository.get("include")
     if include is not None and (
         not isinstance(include, list) or not 1 <= len(include) <= MOST_PATTERNS
@@ -315,7 +319,7 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
         raise ValueError(f"{tag}: needs are `card` and `memory_gb`")
     return {"task": task, "dtype": said["dtype"], "variant": variant, "quantized": quantized, "hub": hub,
             "revision": revision, "include": list(include) if include is not None else None, "memory_bytes": memory,
-            "memory_in_turns_bytes": in_turns}
+            "memory_in_turns_bytes": in_turns, "decode_in_tiles": tiles is True}
 
 
 def measurement_key(directory: str, dtype: str) -> str:
@@ -1214,11 +1218,20 @@ class PytorchFacts:
                 builds[tag]["start_picture"] = _takes_a_picture(task, checked)
                 if checked.picture_pipeline is not None and not _requires_a_picture(task, checked):
                     builds[tag]["picture_pipeline"] = checked.picture_pipeline
-            if _draws_unguided(task, checked):
-                # Distilled to draw without guidance (D297): its scheduler on the task's list.
+            if _draws_unguided(task, checked) or pytorch_builds.speech_driven(spec["task"], checked.class_name):
+                # Distilled to draw without guidance (D297): its scheduler on the task's list. A
+                # speech-driven build too (D-TALK-ENGINE): its blocks take no guidance — a guided one
+                # draws at its guider's own — so the pool is told, and sends it none (D326).
                 builds[tag]["unguided"] = True
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
+            if pytorch_builds.speech_driven(spec["task"], checked.class_name) is not None:
+                # Its clip follows a speech track (D-TALK-ENGINE): the server's own list says how it
+                # is told one. Its sound is the track as sent, unmarked (the owner, 2026-12-11).
+                builds[tag]["speech_driven"] = True
+            if spec.get("decode_in_tiles"):
+                # Its decoder decodes the clip in tiles, as its catalog entry says (D-TALK-ENGINE).
+                builds[tag]["decode_in_tiles"] = True
             if spec.get("quantized"):
                 # Its diffusers models' 8-bit linear layers, loaded by the server's own code (D292).
                 builds[tag]["quantized"] = spec["quantized"]
