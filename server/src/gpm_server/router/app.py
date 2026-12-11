@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Mapping, Optional
+from typing import Any, AsyncIterator, Callable, Mapping, Optional
 
 import anyio
 import httpx
@@ -986,6 +986,8 @@ def create_app(
                 "options": {**{option: list(values) for option, values in OPTIONS.items()}, "substitute": ["never"]},
                 "engine": state.engine.name,
                 "model_set": state.config.pool.model_set,
+                # What each model does, and the operator's best per operation (D345, D350).
+                **_what_models_do(None, list(state.config.pool.model_set), _shared_serves_now),
                 "limits": {
                     "queue_timeout_s": state.config.pool.queue_timeout_s,
                     "client_time_to_first_byte_s": state.config.pool.client_time_to_first_byte_s,
@@ -1018,6 +1020,45 @@ def create_app(
             },
             headers={"X-GPM-Contract": CONTRACT_VERSION},
         )
+
+    def _shared_serves_now(model: str) -> bool:
+        """Whether a ready machine or hosted API of the shared workload's may take a request for
+        the model now."""
+        return any(h.workload is None and h.state is HostState.READY and h.serves(model) for h in state.hosts)
+
+    def _what_models_do(workload: Optional[str], models: list[str], ready: Callable[[str], bool]) -> dict[str, Any]:
+        """`models` and `best` for a key's view of the pool (D345, D350, D351).
+
+        `models`: each of the key's models, what its builds serve (`kinds`), what they take besides
+        text (`inputs`), the languages their input is in where the catalog says (`languages`),
+        whether it may be served now (`ready`) and, for a best one, what it is best for
+        (`best_for: {kind: [language or "default"]}`) — never which host holds it.
+        `best`: each operation the key's best models cover, by `default` and `by_language`, each
+        with what its model takes and whether it is ready, and no model's name: an app that knows
+        only what it wants done reads this; one that sends the request finds the name in `models`."""
+        config = state.config
+        described: dict[str, dict[str, Any]] = {}
+        for model in models:
+            kinds, inputs, languages = config.model_traits(model)
+            entry: dict[str, Any] = {"kinds": sorted(kinds), "inputs": sorted(inputs), "ready": ready(model)}
+            if languages is not None:
+                entry["languages"] = sorted(languages)
+            described[model] = entry
+        best: dict[str, Any] = {}
+        for kind, chosen in sorted(config.best_for(workload, models).items()):
+            for language, model in chosen.items():
+                described[model].setdefault("best_for", {}).setdefault(kind, []).append(language)
+
+            def said(model: str) -> dict[str, Any]:
+                return {"inputs": described[model]["inputs"], "input_languages": described[model].get("languages"),
+                        "ready": described[model]["ready"]}
+
+            best[kind] = {
+                "default": said(chosen["default"]) if "default" in chosen else None,
+                "by_language": {language: said(model) for language, model in sorted(chosen.items())
+                                if language != "default"},
+            }
+        return {"models": described, "best": best}
 
     def _workload_now(name: str) -> tuple[str, tuple[str, ...]]:
         """(state, models) as the router sees it now: `ending` from the lease's end time, whether
@@ -1348,6 +1389,16 @@ def create_app(
                 workload_state == "preparing" and bool(waiting_for) and state.config.workloads.borrow_share > 0
                 and bool(plan.get("may_borrow", True))
             )
+        # A host is ready while any of its models is (D277): each model asks its own.
+        own = {m for m in models if any(h.workload == name and h.state is HostState.READY and h.serves(m)
+                                         for h in state.hosts)}
+        lent = set(waiting_for if borrowing else []) | {m for m in models if _hosted_alone(name, m)}
+
+        def serves_now(model: str) -> bool:
+            # Its own ready machine holds it; or, while it borrows or a hosted API alone serves it,
+            # a ready one of the shared workload's may take it.
+            return model in own or (model in lent and _shared_serves_now(model))
+
         return JSONResponse(
             {
                 "pool": state.config.pool.name,
@@ -1357,6 +1408,8 @@ def create_app(
                 # The request options this pool honours (S19, D201); an SDK sends no other.
                 "options": {**{option: list(values) for option, values in OPTIONS.items()}, "substitute": ["never"]},
                 "model_set": list(models),
+                # What each of its models does, and its best per operation (D345, D350).
+                **_what_models_do(name, list(models), serves_now),
                 "borrowing": borrowing,
                 "borrowing_models": waiting_for if borrowing else [],
                 "limits": {

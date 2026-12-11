@@ -4,6 +4,7 @@ real router seldom gives is read."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 from typing import Any, Iterator
@@ -18,6 +19,13 @@ from .harness import BackgroundLoop, ServerHandle
 #: The picture it draws: a PNG by its first bytes, 520 bytes long.
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 2
 
+#: What it says its models do (D345), each the best for its operation (D350).
+MODELS = {
+    "talker": {"kinds": ["chat"], "inputs": ["image"], "ready": True, "best_for": {"chat": ["default"]}},
+    "drawer": {"kinds": ["image"], "inputs": [], "ready": True, "best_for": {"image": ["default"]}},
+    "listener": {"kinds": ["transcribe"], "inputs": ["audio"], "ready": True, "best_for": {"transcribe": ["default"]}},
+}
+
 
 class CountingPool:
     def __init__(self) -> None:
@@ -25,17 +33,22 @@ class CountingPool:
         self.asked: list[dict[str, Any]] = []
         #: What a path answers instead, in turn: (status, JSON); the last one repeats.
         self.answers: dict[str, list[tuple[int, Any]]] = {}
+        #: How long a path keeps its caller waiting before it answers, in seconds.
+        self.delays: dict[str, float] = {}
         self.app = Starlette(routes=[Route("/{path:path}", self._any, methods=["GET", "POST"])])
 
     async def _any(self, request: Request) -> Response:
         body = await request.body()
         self.asked.append({"path": request.url.path, "headers": dict(request.headers), "body": body})
+        if request.url.path in self.delays:
+            await asyncio.sleep(self.delays[request.url.path])
         queue = self.answers.get(request.url.path)
         if queue:
             status, payload = queue.pop(0) if len(queue) > 1 else queue[0]
             return JSONResponse(payload, status_code=status)
         if request.url.path == "/pool/status":
-            return JSONResponse({"pool": "stand-in", "contract_version": "1", "model_set": ["chat"],
+            return JSONResponse({"pool": "stand-in", "contract_version": "1", "model_set": list(MODELS),
+                                 "models": MODELS,
                                  "options": {"priority": ["interactive", "batch"],
                                              "keep_on": ["no_hosted", "owned", "any"], "substitute": ["never"]},
                                  "limits": {}, "capacity": {"hosts_ready": 1}, "supervisor": {"running": True}})

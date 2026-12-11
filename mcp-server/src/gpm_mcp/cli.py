@@ -12,7 +12,7 @@ import sys
 from typing import Optional, Sequence
 
 from . import __version__
-from .settings import Settings, SettingsError
+from .settings import RETIRED, Settings, SettingsError
 
 
 def _log_to_stderr() -> None:
@@ -42,6 +42,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except SettingsError as exc:
         print(f"gpm-mcp: not started: {exc}", file=sys.stderr)
         return 2
+    retired = [name for name in RETIRED if os.environ.get(name)]
+    if retired:
+        logging.getLogger("gpm_mcp").warning(
+            f"{', '.join(retired)} {'is' if len(retired) == 1 else 'are'} no longer read: the pool's operator chooses "
+            "the model for each operation (pool.best), and this server uses it")
 
     from .server import build_server
 

@@ -18,20 +18,18 @@ from urllib.parse import urlsplit
 from gpm_client.config import pool_root
 
 #: Keys of the pool's other roles, by the prefix the pool mints them with: refused at start, named
-#: by their role (never shown), as the agent refuses other roles' keys by name (D40).
+#: by their role (never shown), as the agent refuses other roles' keys by name (D40). A workload's
+#: key (`gpmw_`) is taken: its workload decides the models, and the best one per operation
+#: (D353).
 OTHER_ROLES = {
     "gpmx_": "the admin key",
     "gpmp_": "a provisioning key",
-    "gpmw_": "a workload's key",
     "gpmg_": "an agent's key",
 }
 
-#: The tools whose model may be named in the settings, and the setting that names it.
-MODEL_SETTINGS = {
-    "ask": "GPM_MCP_MODEL_ASK",
-    "draw_picture": "GPM_MCP_MODEL_PICTURE",
-    "transcribe": "GPM_MCP_MODEL_TRANSCRIBE",
-}
+#: Settings gpm-mcp 0.1.0 read and 0.2.0 does not: the pool's operator chooses each operation's model
+#: (D352). Said once on stderr where still set, never refused.
+RETIRED = ("GPM_MCP_MODEL_ASK", "GPM_MCP_MODEL_PICTURE", "GPM_MCP_MODEL_TRANSCRIBE")
 
 #: The longest a key file may be: a key is a line, never a document.
 _KEY_FILE_MOST = 4096
@@ -45,7 +43,7 @@ class SettingsError(Exception):
 @dataclasses.dataclass(frozen=True)
 class Settings:
     url: str
-    #: The app key. Never in a repr, a log line, a result or a progress message.
+    #: The app key, or a workload's key. Never in a repr, a log line, a result or a progress message.
     key: str = dataclasses.field(repr=False)
     #: The folders inputs may be read from, each resolved (links followed) once, at start; the
     #: output folder is readable too, besides these.
@@ -58,7 +56,6 @@ class Settings:
     inline_picture_bytes: int = 1024 * 1024
     max_wait_s: float = 600.0
     keep_on: Optional[str] = None
-    models: Mapping[str, str] = dataclasses.field(default_factory=dict)
     #: The person's home folder, which a path given as `~/…` is read from.
     home: Path = Path("~").expanduser()
 
@@ -75,13 +72,12 @@ class Settings:
         keep_on = env.get("GPM_MCP_KEEP_ON") or None
         if keep_on is not None and keep_on not in ("owned", "no_hosted"):
             raise SettingsError(f"GPM_MCP_KEEP_ON is owned or no_hosted, not {keep_on!r}")
-        models = {tool: env[name].strip() for tool, name in MODEL_SETTINGS.items() if env.get(name, "").strip()}
         return cls(
             url=url, key=key, folders=folders, no_folders_because=why, output=output,
             max_file_bytes=int(_number(env, "GPM_MCP_MAX_FILE_MB", 24, least=0.001) * 1024 * 1024),
             inline_picture_bytes=int(_number(env, "GPM_MCP_INLINE_PICTURE_KB", 1024, least=0) * 1024),
             max_wait_s=_number(env, "GPM_MCP_MAX_WAIT_S", 600, least=0),
-            keep_on=keep_on, models=models, home=home_dir,
+            keep_on=keep_on, home=home_dir,
         )
 
 
@@ -137,13 +133,13 @@ def _key(env: Mapping[str, str]) -> str:
     elif given:
         key = given.strip()
     else:
-        raise SettingsError("no app key: set GPM_API_KEY, or GPM_API_KEY_FILE to an owner-only file holding it")
+        raise SettingsError("no key: set GPM_API_KEY, or GPM_API_KEY_FILE to an owner-only file holding it")
     if not key or any(c.isspace() for c in key) or not key.isprintable():
-        raise SettingsError("the app key is empty, or holds spaces or characters a key never has")
+        raise SettingsError("the key is empty, or holds spaces or characters a key never has")
     for prefix, role in OTHER_ROLES.items():
         if key.startswith(prefix):
-            raise SettingsError(f"the key given is {role}, not an app key: this server uses an app key alone "
-                                "(gpm app create <name> makes a named one)")
+            raise SettingsError(f"the key given is {role}: this server uses an app key (gpm app create <name> makes "
+                                "a named one) or a workload's key")
     return key
 
 

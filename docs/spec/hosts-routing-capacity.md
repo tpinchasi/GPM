@@ -582,6 +582,49 @@ A build whose kind the rented engine cannot serve — Whisper on Ollama hosts �
 and saving is refused by the configuration's own check (D147). Each vLLM image has a *decodes
 audio* box (`audio-decoding`), and a profile holding speech with no image ticked says so.
 
+### 3.2 The best model per operation and language (D350, D351)
+
+The operator may name, for each operation, the model an app should use — **advice, never a
+substitution**: a request still names its model, and the router serves the one it names.
+
+```yaml
+pool:
+  model_set: [chat-model, picture-model, voice-model, voice-model-he, listener, listener-he]
+  best:                                  # the shared workload's: app keys read it
+    chat: chat-model                     # one model for every language
+    image: picture-model                 # its build says `languages: [en]`
+    speech: { default: voice-model, he: voice-model-he }
+    transcribe: { he: listener-he, default: listener }
+workloads:
+  best:                                  # by workload name: that workload's key reads it
+    research: { chat: research-chat }
+```
+
+- **The operations** are the kinds a build may serve (`serves`, §4.4): `chat`, `embed`,
+  `transcribe`, `rerank`, `predict`, `image`, `speech`, `realtime`, `video`, and any added there.
+  Each names a model's name — the same for every language — or a table by language: ISO 639-1
+  codes, lower case (`he`, `en`, `ar`, …), and `default` for every language without its own.
+  A table without `default` serves only the languages it names.
+- **Checked when the file loads**, each entry refused with its place, model, operation and
+  workload named: an operation that is not a kind; a language that is not an ISO 639-1 code; for
+  `pool.best`, a model not in `model_set`; for `workloads.best`, a model neither in the set nor a
+  `workloads_only` entry, or a name that is not a workload's; a model none of whose builds this
+  pool could hold serves the operation; and a model named for a language its builds do not take,
+  where every build says which it takes (`languages`, §4.1).
+- **A workload's own entry** replaces the pool's whole entry for each operation it names — every
+  language with it; an operation it does not name keeps the pool's, where the workload serves that
+  model. Its models are known only once it exists, so **creating a workload whose name has an entry
+  naming a model it would not serve is refused**, naming the model, the operation and the
+  workload. A best model the key cannot use (the file changed under a running workload) is left
+  out of what its key is told.
+- **A model leaving the shared set** through the console takes its `pool.best` entries, and the
+  `workloads.best` entries naming it, with it in the same write, as its run limit (D314); a
+  workloads-only model never was in the set, and keeps its.
+- **What a key is told** (app contract §3): `GET /pool/status`'s `models` gives each of the key's
+  models `best_for: {operation: [language or "default"]}`, and `best` says per operation which
+  languages have a model of their own and whether a default does — what each takes and whether it
+  is ready, never its name.
+
 ## 4. Model resolution
 
 ### 4.1 Logical names and the catalog
@@ -645,6 +688,12 @@ left untouched — it names the tag that really ran — and the router adds `X-G
   accepted by Ollama whatever the build; a hosted model that takes no `reasoning_effort` refuses
   it, and `on` is refused by a build that cannot think — set it where the build is known to take
   it.
+- **A build may say the languages its input is in** (D351), `languages: [en]` — a
+  picture model prompted in English alone, a speech-to-text model trained on one language — as
+  ISO 639-1 codes, lower case, each once. Optional; unset says nothing. Nothing is refused for it at
+  request time: an app reads it in `GET /pool/status` (a model's `languages`, where every build of
+  it says, and a best entry's `input_languages`) and writes its request accordingly; a best model
+  named for a language its builds do not take is refused when the file loads (§3.2).
 
 **A hosted build carries its price** (D164): `price: {input, cached_input, output}` in dollars per
 million tokens, `per_minute` for transcription — and, for what its kind is held at (D225): a picture

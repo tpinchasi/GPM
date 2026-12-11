@@ -67,8 +67,7 @@ def from_error(exc: BaseException, *, url: str, max_wait_s: float, keep_on: Opti
         reason = exc.reason or "unavailable"
         if reason in OPERATOR_503:
             return refusal(503, reason, exc.detail or reason,
-                           "Waiting cannot help: an operator must act (the detail names what). Try another model "
-                           "(list_models), or tell the person.")
+                           "Waiting cannot help: an operator must act (the detail names what). Tell the person.")
         if reason == "transport_error":
             return refusal(503, "pool_unreachable", f"the pool at {url} did not answer within {max_wait_s:g} s",
                            "Try later; if it goes on, tell the person the pool may be down.")
@@ -93,8 +92,7 @@ def from_error(exc: BaseException, *, url: str, max_wait_s: float, keep_on: Opti
         elif status == 403 and reason in OPERATOR_403:
             todo = "An operator must act: the detail names the setting."
         else:
-            todo = ("The call is wrong: change it — another model (list_models), another value, or a smaller "
-                    "file.")
+            todo = "The call is wrong: change it — another value, or a smaller file."
         return refusal(status, reason, detail, todo, **extra)
     if isinstance(exc, PoolError):
         return refusal(None, "pool_error", str(exc) or type(exc).__name__, "Try again, or tell the person.")

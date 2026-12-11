@@ -1000,8 +1000,19 @@ def _as_yaml(value: Any) -> str:
     if isinstance(value, Mapping):
         # Flow style, on one line: a section the operator never wrote is added whole rather
         # than guessed at line by line, and `_set_in_flow` can edit it again afterwards.
-        return "{ " + ", ".join(f"{key}: {_as_yaml(item)}" for key, item in value.items()) + " }"
+        return "{ " + ", ".join(f"{_yaml_key(key)}: {_as_yaml(item)}" for key, item in value.items()) + " }"
     return json.dumps(str(value))
+
+
+def _yaml_key(key: Any) -> str:
+    """A mapping's key as written: bare where YAML reads it back as itself, quoted where it would
+    not — `no` (Norwegian's code, D351) is YAML 1.1's false."""
+    written = str(key)
+    try:
+        same = yaml.safe_load(f"{{{written}: 0}}") == {written: 0}
+    except yaml.YAMLError:
+        same = False
+    return written if same else json.dumps(written)
 
 
 def _block_of(lines: list[str], key: str, start: int, end: int, indent: Optional[int]) -> tuple[int, int, int]:
@@ -1305,13 +1316,32 @@ def _set_in_flow(line: str, values: Mapping[str, Any], name: str) -> str:
 
 
 def without_run_limits(text: str, config: PoolConfig, model_set: Sequence[str]) -> str:
-    """`text` with `pool.max_run_s` keeping only the models of `model_set` (D314): a model that
-    leaves the shared set takes its limit with it, in the same write — a limit for a model the set
-    does not hold does not load."""
+    """`text` with `pool.max_run_s`, `pool.best` and `workloads.best` keeping only the models of
+    `model_set` (D314, D350) — and, in a workload's, its workloads-only models: a model that
+    leaves the shared set takes its limit and its place as a best model with it, in the same write —
+    either, for a model the set does not hold, does not load."""
     kept = {m: v for m, v in config.pool.max_run_s.items() if m in model_set}
-    if kept == config.pool.max_run_s:
-        return text
-    return set_values(text, ("pool",), {"max_run_s": kept})
+    if kept != config.pool.max_run_s:
+        text = set_values(text, ("pool",), {"max_run_s": kept})
+    # So does its place as a best model (D350): a best model the set does not hold does not load.
+    best = _best_keeping(config.pool.best, set(model_set))
+    if best != config.pool.best:
+        text = set_values(text, ("pool",), {"best": best})
+    # A workload's too, but for a model only workloads serve, which was never in the set.
+    workloads_only = {name for name, entry in config.catalog.items() if entry.workloads_only}
+    theirs = {name: _best_keeping(table, set(model_set) | workloads_only)
+              for name, table in config.workloads.best.items()}
+    theirs = {name: table for name, table in theirs.items() if table}
+    if theirs != config.workloads.best:
+        text = set_values(text, ("workloads",), {"best": theirs})
+    return text
+
+
+def _best_keeping(table: dict[str, dict[str, str]], models: set[str]) -> dict[str, dict[str, str]]:
+    """A best-model table with only the entries naming one of `models`."""
+    kept = {kind: {language: model for language, model in entry.items() if model in models}
+            for kind, entry in table.items()}
+    return {kind: entry for kind, entry in kept.items() if entry}
 
 
 def remove_key(text: str, path: Sequence[str], key: str) -> str:

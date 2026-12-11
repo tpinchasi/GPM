@@ -349,6 +349,16 @@ class Workloads:
             raise WorkloadRefused(f"a workload serves at most {most} models, not {len(targets)}")
         if len({t.model for t in targets}) != len(targets):
             raise WorkloadRefused("each model is named once")
+        # The operator's best models for this workload (D350) are among its own: a best model
+        # its key could not ask for would be advice no request could follow.
+        for kind, entry in self.config.workloads.best.get(req.name, {}).items():
+            for language, model in entry.items():
+                if model not in {t.model for t in targets}:
+                    where = "" if language == "default" else f" in {language}"
+                    raise WorkloadRefused(
+                        f"workloads.best.{req.name} names {model!r} as its best model for {kind}{where}, and "
+                        f"workload {req.name!r} would not serve it: add it to the workload's models, or change "
+                        "that entry in the pool's file")
         for t in targets:
             if not isinstance(t.parallel, int) or isinstance(t.parallel, bool) or t.parallel < 0:
                 raise WorkloadRefused(f"{t.model}: parallel is how many answers at once on machines: 0 or more")

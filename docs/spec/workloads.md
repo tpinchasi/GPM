@@ -108,7 +108,14 @@ A workload whose start would cross a pool cap — `max_rented_hosts`, `max_hourl
   it can say so.
 - `GET /pool/status` with a workload key reports **that workload's** view — its hosts, its models,
   the delivery policy (the SDK sizes its budget from it, unchanged), its state and whether it is
-  borrowing — never the whole pool.
+  borrowing — never the whole pool. Its `models` and `best` (app contract §3, D345, D350)
+  are its own models' and **its own best model per operation and language**: `workloads.best.<name>`
+  in the pool's file, each operation it names replacing the pool's whole entry, the pool's
+  (`pool.best`) kept for the others where the workload serves that model
+  (hosts-routing-capacity.md §3.2). A workload whose entry names a model it would not serve is
+  refused when it is created, naming the model, the operation and the workload. The key decides
+  which models an app may use; the operator's best says which it should, and a request still names
+  its model.
 
 The client SDK needs no change: a workload is `PoolClient(base_url, api_key)`.
 
@@ -288,6 +295,8 @@ workloads:
   min_reliability: 0.95
   eviction_prior_per_hour: 0.10   # until a machine has a history of its own
   model_sources: [volume, sibling, hub]   # the volume where the provider account keeps models (D139)
+  best:                           # by workload name: its best model per operation (D350)
+    research-run: { chat: gemma4:31b }
 ```
 
 ## 10. What is refused
