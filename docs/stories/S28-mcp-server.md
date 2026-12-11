@@ -5,7 +5,14 @@
 > D343 (4–6), D344 (7–9) and D345 (10); the specification is
 > [../spec/mcp-server.md](../spec/mcp-server.md). **Stage 1 built** (2026-12-11, gpm-mcp 0.1.0,
 > gpm-client 0.24.0): the package, `list_models`, `ask`, `draw_picture`, `transcribe` — tested
-> against fakes only; its live check in Claude Code still to run, on the owner's word. Part of the
+> against fakes only; its live check in Claude Code still to run, on the owner's word. **Stage 3
+> built** (2026-12-11, gpm-mcp 0.2.0, gpm-server 0.139.0; question 10, as the owner widened it the
+> same day): `GET /pool/status` says what each of the key's models does and the operator's best model
+> per operation and language (D350, D351); the server shows capabilities, never
+> model names — no tool takes `model`, `list_capabilities` replaces `list_models`, only the tools
+> whose operation has a best model are offered, and the `GPM_MCP_MODEL_*` settings are gone
+> (D352, superseding §6's stage-1 defaults and the `enum`); a workload's key is taken
+> (D353, superseding §8's refusal of it). Tested against fakes only. Part of the
 > [feature list](README.md). Builds on the app contract
 > ([../spec/app-contract.md](../spec/app-contract.md)) and its SDK (§4), S21 (pictures and speech),
 > S24 (speech in a voice: D253, D319), S25 (video as a job: D256 to D259), S27 (a picture made to
@@ -506,7 +513,10 @@ server driven by the official SDK's in-memory client, and one test over a real s
 10. **Discovery as a contract addition**: `GET /pool/status` gains each model's kinds and inputs
     from the catalog, so the server offers only the tools the pool serves and names the models for
     each? *yes, as stage 3 / no, a default model per tool in the server's settings* —
-    **recommended: yes** (§6). **Answer (owner, 2026-12-11): yes.**
+    **recommended: yes** (§6). **Answer (owner, 2026-12-11): yes.** *Built as widened by the owner
+    the same day* — the models per the key's workload, the operator's best per operation and
+    language, capabilities shown and never names, so no `model` argument and no `enum`
+    (D350, D351, D352, D353).
 11. **The key**: `GPM_API_KEY` or `GPM_API_KEY_FILE`; admin, provisioning, workload and agent keys
     refused at start; plain `http` off loopback refused; a named app key per installation in the
     documentation? *yes / no* — **recommended: yes** (§8). **Answer (owner, 2026-12-11): yes.**
@@ -534,10 +544,12 @@ chat app is needed — one model on the Mac's GPU at a time, each on the owner's
    `speech()` a voice object (both clients; a minor version). *Tests*: §11's for these. *Live
    check*: lines spoken to a file, a short clip from a picture waited for with progress, and — with
    the pool's switches on and the owner's consent — a picture made to speak, in Claude Code.
-3. **Discovery** (question 10). The router's `models` in `GET /pool/status` (and the workload's
-   view), the SDK reading it, the server offering the tools that fit and listing each tool's models.
-   *Tests*: fake pools with and without each kind. *Live check*: the owner's pool's tools as its
-   catalog says.
+3. **Discovery** (question 10) — **built** (gpm-mcp 0.2.0, gpm-server 0.139.0), as widened: the
+   router's `models` and `best` in `GET /pool/status` (and the workload's view), from `pool.best`
+   and `workloads.best`; the server offering the tools whose operation has a best model, by
+   capability, never naming a model, picking the model by operation and language. *Tests*: fake
+   pools with and without each operation and language. *Live check* (still to run, on the owner's
+   word): the owner's pool's tools as its `pool.best` says.
 4. **The documentation**: the server's README (registering in Claude Code and Claude Desktop, the
    settings, the consent rule), the app contract's §4 naming the server beside the SDK, a
    specification page for it, and the threat model's row (below). Claude Desktop tried once on the

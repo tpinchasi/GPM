@@ -40,11 +40,11 @@ def test_nothing_but_protocol_messages_on_stdout_and_it_exits_when_its_input_clo
          "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_models", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_capabilities", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-         "params": {"name": "ask", "arguments": {"prompt": "the launch codes", "model": "chat"}}},
+         "params": {"name": "ask", "arguments": {"prompt": "the launch codes"}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-         "params": {"name": "ask", "arguments": {"prompt": "?", "model": "chat", "pictures": ["/etc/hosts"]}}},
+         "params": {"name": "ask", "arguments": {"prompt": "?", "pictures": ["/etc/hosts"]}}},
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": {}}},
     ]
     child = start(child_env(stand_in.url, tmp_path))
@@ -69,8 +69,9 @@ def test_nothing_but_protocol_messages_on_stdout_and_it_exits_when_its_input_clo
     assert rest == b"", "nothing after the last answer"
     out = "".join(lines).encode()
     assert answers[1]["result"]["serverInfo"]["name"] == "gpm-mcp"
-    assert [t["name"] for t in answers[2]["result"]["tools"]] == ["list_models", "ask", "draw_picture", "transcribe"]
-    assert answers[3]["result"]["structuredContent"]["models"] == ["chat"]
+    assert [t["name"] for t in answers[2]["result"]["tools"]] == ["list_capabilities", "ask", "draw_picture", "transcribe"]
+    assert [c["tool"] for c in answers[3]["result"]["structuredContent"]["capabilities"]] == [
+        "ask", "ask", "draw_picture", "draw_picture", "transcribe"]
     assert answers[4]["result"]["content"][0]["text"] == "yes"
     assert answers[5]["result"]["isError"] is True
     assert answers[5]["result"]["structuredContent"]["reason"] == "outside_folders"
@@ -93,9 +94,9 @@ async def test_a_current_client_and_a_handshake_era_client_both_list_and_call_th
 
         async with Client(stdio_client(params, errlog=errlog), mode=mode) as client:
             tools = await client.list_tools()
-            asked = await client.call_tool("ask", {"prompt": "?", "model": "chat"})
-            drawn = await client.call_tool("draw_picture", {"prompt": "a lighthouse", "model": "p"})
-    assert [t.name for t in tools.tools] == ["list_models", "ask", "draw_picture", "transcribe"]
+            asked = await client.call_tool("ask", {"prompt": "?"})
+            drawn = await client.call_tool("draw_picture", {"prompt": "a lighthouse"})
+    assert [t.name for t in tools.tools] == ["list_capabilities", "ask", "draw_picture", "transcribe"]
     assert asked.content[0].text == "yes" and not asked.is_error
     assert [b.type for b in drawn.content] == ["text", "image", "resource_link"]
     assert KEY not in errors.read_text()
@@ -105,9 +106,8 @@ async def test_a_current_client_and_a_handshake_era_client_both_list_and_call_th
     ({"GPM_API_KEY": "gpmx_testadmin"}, "the admin key"),
     ({"GPM_API_KEY": "gpmp_testprov"}, "a provisioning key"),
     ({"GPM_API_KEY": "gpmg_testagent"}, "an agent's key"),
-    ({"GPM_API_KEY": "gpmw_testwork"}, "a workload's key"),
     ({"GPM_URL": "http://pool.example:8100"}, "unencrypted"),
-    ({"GPM_API_KEY": ""}, "no app key"),
+    ({"GPM_API_KEY": ""}, "no key"),
 ])
 def test_a_wrong_key_or_address_stops_it_at_start_naming_why_never_the_key(tmp_path, env, says):
     child = start(child_env("http://127.0.0.1:9", tmp_path, **env))
@@ -131,3 +131,19 @@ def test_it_says_its_version_and_takes_no_arguments(tmp_path):
     assert version.returncode == 0 and version.stdout.decode().strip() == f"gpm-mcp {__version__}" == f"gpm-mcp {declared}"
     other = subprocess.run([sys.executable, "-m", "gpm_mcp", "--http"], capture_output=True, timeout=30)
     assert other.returncode == 2 and b"takes no arguments" in other.stderr
+
+
+async def test_a_workloads_key_is_taken_and_a_retired_model_setting_is_said_never_read(stand_in, tmp_path):
+    errors = tmp_path / "stderr.txt"
+    env = child_env(stand_in.url, tmp_path, GPM_API_KEY="gpmw_stdio_test", GPM_MCP_MODEL_ASK="some-model")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "gpm_mcp"], env=env)
+    with errors.open("w") as errlog:
+        from mcp.client.stdio import stdio_client
+
+        async with Client(stdio_client(params, errlog=errlog)) as client:
+            asked = await client.call_tool("ask", {"prompt": "?"})
+    assert not asked.is_error
+    logged = errors.read_text()
+    assert "GPM_MCP_MODEL_ASK is no longer read" in logged and "some-model" not in logged
+    assert "gpmw_stdio_test" not in logged
+    assert stand_in.asked[-1]["headers"]["authorization"] == "Bearer gpmw_stdio_test"

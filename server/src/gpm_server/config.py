@@ -13,7 +13,18 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional, Sequence, Union
+from typing import (
+    Any,
+    ClassVar,
+    Iterable,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+    get_args,
+    get_origin,
+)
 from urllib.parse import urlparse
 
 import yaml
@@ -21,6 +32,9 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 
 from . import run_limits
 from .hosted_prices import PRICE_LIST_URL
+from .languages import DEFAULT as DEFAULT_LANGUAGE
+from .languages import is_language
+from .workloads import valid_name as valid_workload_name
 
 
 class ConfigError(Exception):
@@ -587,6 +601,10 @@ class Variant(BaseModel):
     #: `video` — a clip a chat asks about, read as video — is never sent to a build that does not
     #: list it, and only a `pytorch` text-to-image build that answers in words may (D334).
     inputs: Optional[list[Literal["image", "audio", "video"]]] = None
+    #: The languages its input is written or spoken in, where it takes only some (D351):
+    #: ISO 639-1 codes, as `[en]` for a picture model prompted in English alone. Unset says nothing,
+    #: and nothing is refused for it: an app reads it from `GET /pool/status` and writes accordingly.
+    languages: Optional[list[str]] = None
     #: What a hosted build costs (D164): required for one, meaningless elsewhere. Which provider
     #: serves it is said with `requires`, matched against a hosted host's `capabilities`.
     price: Optional[Price] = None
@@ -686,6 +704,23 @@ class Variant(BaseModel):
         # picture is drawn at.
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise ValueError("steps is a whole number of steps, written as a number")
+        return value
+
+    @field_validator("languages", mode="before")
+    @classmethod
+    def _languages_by_their_codes(cls, value: Any) -> Optional[list[str]]:
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            raise ValueError("languages lists ISO 639-1 codes, lower case, as [en, he]")
+        if any(isinstance(code, bool) for code in value):
+            raise ValueError(f"languages {value} holds a yes/no: YAML reads a bare no (Norwegian) as false, so "
+                             "quote it: \"no\"")
+        wrong = [code for code in value if not isinstance(code, str) or not is_language(code)]
+        if wrong or not value:
+            raise ValueError(f"languages lists ISO 639-1 codes, lower case, as [en, he]; not {wrong or value}")
+        if len(set(value)) != len(value):
+            raise ValueError("languages names a language twice")
         return value
 
     @field_validator("unguided", mode="before")
@@ -934,6 +969,54 @@ class Variant(BaseModel):
         if self.inputs is None:
             return hears or None
         return frozenset(self.inputs) | hears
+
+
+def _kinds_a_build_may_serve() -> tuple[str, ...]:
+    """The kinds a build may say it serves — `Variant.serves`'s own list, read from it so a kind
+    added there is a kind a best model may be named for too."""
+    for arm in get_args(Variant.model_fields["serves"].annotation):
+        if get_origin(arm) is list:
+            return tuple(get_args(get_args(arm)[0]))
+    raise AssertionError("Variant.serves is a list of kinds")
+
+
+#: Every kind a request may ask for (D142), as a build says it serves one.
+BUILD_KINDS = _kinds_a_build_may_serve()
+
+#: The operator's best model per operation (D350), and per language (D351):
+#: `{kind: {language or "default": model}}`, as the file's shorthand is read.
+BestModels = dict[str, dict[str, str]]
+
+
+def read_best(value: Any, where: str) -> BestModels:
+    """A best-model table as the file writes it, in its one shape: each kind of `BUILD_KINDS` to a
+    model's name — the same for every language — or to `{default: name, he: name, …}`, its keys
+    ISO 639-1 codes and `default`. Refused in words naming `where` and the kind."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"{where} maps each operation (chat, image, transcribe, …) to its best model")
+    table: BestModels = {}
+    for kind, chosen in value.items():
+        if kind not in BUILD_KINDS:
+            raise ValueError(f"{where} names {kind!r}, which is not an operation: one of {', '.join(BUILD_KINDS)}")
+        if isinstance(chosen, str):
+            chosen = {DEFAULT_LANGUAGE: chosen}
+        if not isinstance(chosen, dict) or not chosen:
+            raise ValueError(f"{where}.{kind} is a model's name, or {{default: name, he: name, …}} by language")
+        entry: dict[str, str] = {}
+        for language, model in chosen.items():
+            if isinstance(language, bool):
+                raise ValueError(f"{where}.{kind} has a yes/no for a language: YAML reads a bare no (Norwegian) "
+                                 "as false, so quote it: \"no\"")
+            if language != DEFAULT_LANGUAGE and not (isinstance(language, str) and is_language(language)):
+                raise ValueError(f"{where}.{kind} names {language!r}: a language is an ISO 639-1 code, lower case "
+                                 "(en, he, ar, …), or `default` for every language without its own")
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError(f"{where}.{kind}.{language} is a model's name")
+            entry[language] = model.strip()
+        table[kind] = entry
+    return table
 
 
 class CatalogEntry(BaseModel):
@@ -1833,6 +1916,16 @@ class PoolSettings(BaseModel):
     #: clip of it its pool's defaults: `videos.max_run_s`, or its task's own deadline where shorter.
     #: A workload's models carry their own (workloads.md §12).
     max_run_s: dict[str, Union[float, str]] = Field(default_factory=dict)
+    #: The shared workload's best model per operation, and optionally per language
+    #: (D350, D351): advice an app key reads in `GET /pool/status`, never a
+    #: substitution — a request still names its model. `{chat: name, speech: {default: name, he:
+    #: name}}`; each a model of `model_set` whose builds serve that operation.
+    best: BestModels = Field(default_factory=dict)
+
+    @field_validator("best", mode="before")
+    @classmethod
+    def _best_as_written(cls, value: Any) -> Any:
+        return read_best(value, "pool.best")
 
     @field_validator("max_run_s", mode="before")
     @classmethod
@@ -2137,6 +2230,24 @@ class WorkloadsConfig(BaseModel):
     #: a copy the provider may still be running is never raced by a fetch into the same place.
     #: Kept well inside the preparing window, which would otherwise give the host up first.
     copy_timeout_s: float = Field(default=600.0, gt=0)
+    #: A workload's own best model per operation (D350), by the workload's name, in
+    #: `pool.best`'s shape. An operation it names replaces the pool's whole entry for that operation,
+    #: every language with it; one it does not name keeps the pool's, where the workload serves that
+    #: model. A workload created under a name whose entry names a model it does not serve is refused.
+    best: dict[str, BestModels] = Field(default_factory=dict)
+
+    @field_validator("best", mode="before")
+    @classmethod
+    def _best_by_workload(cls, value: Any) -> Any:
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise ValueError("workloads.best maps a workload's name to its best model per operation")
+        for name in value:
+            if not isinstance(name, str) or not valid_workload_name(name):
+                raise ValueError(f"workloads.best names {name!r}, which is not a workload's name (lower-case "
+                                 "letters, digits and '-', up to 40)")
+        return {name: read_best(table, f"workloads.best.{name}") for name, table in value.items()}
 
     @model_validator(mode="after")
     def _hub_is_last_resort(self) -> "WorkloadsConfig":
@@ -3029,6 +3140,9 @@ class PoolConfig(BaseModel):
     console: ConsoleConfig = Field(default_factory=ConsoleConfig)
     request_log: str = "gpm.sqlite3"
     directory: DirectoryConfig = Field(default_factory=DirectoryConfig)
+    #: What each model does, worked out once a config (model_traits): the status page asks on every
+    #: call, and finding the engines' kinds is not free.
+    _traits: dict = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def _coherent(self) -> "PoolConfig":
@@ -3085,7 +3199,68 @@ class PoolConfig(BaseModel):
         self._hosts_can_serve_what_they_are_asked_for()
         self._every_model_is_held_by_somebody()
         self._plan_assistant_runs_here()
+        self._best_models_serve_their_operation()
         return self
+
+    def model_traits(self, name: str) -> tuple[frozenset[str], frozenset[str], Optional[frozenset[str]]]:
+        """What a model does, from its builds that some host this pool has or rents could hold (D345):
+        the kinds they serve, what they take besides text, and the languages their input is in —
+        None where a build does not say, since that build then takes any."""
+        known = self._traits.get(name)
+        if known is not None:
+            return known
+        builds = self.builds_reachable(name)
+        kinds: frozenset[str] = frozenset().union(*(b.kinds() for b in builds))
+        inputs: frozenset[str] = frozenset().union(*((b.accepts() or frozenset()) for b in builds))
+        said = [b.languages for b in builds]
+        languages = (None if not said or any(s is None for s in said)
+                     else frozenset(code for codes in said for code in codes or ()))
+        self._traits[name] = (kinds, inputs, languages)
+        return kinds, inputs, languages
+
+    def best_for(self, workload: Optional[str], models: Sequence[str]) -> BestModels:
+        """The best model per operation and language for a key (D350): the shared workload's
+        `pool.best`; for a workload, its own entry, an operation at a time, over the pool's — each kept
+        only where the key's models hold it and its builds serve that operation."""
+        table = {kind: dict(entry) for kind, entry in self.pool.best.items()}
+        if workload is not None:
+            table.update({kind: dict(entry) for kind, entry in self.workloads.best.get(workload, {}).items()})
+        held = set(models)
+        answer: BestModels = {}
+        for kind, entry in table.items():
+            kept = {language: model for language, model in entry.items()
+                    if model in held and kind in self.model_traits(model)[0]}
+            if kept:
+                answer[kind] = kept
+        return answer
+
+    def _best_models_serve_their_operation(self) -> None:
+        """Each best model named is one its key may ask for, whose builds serve that operation and,
+        for a language, take it where they say which they take (D350, D351).
+        A workload's is held to the models it serves when it is created; here, to the catalog."""
+        catalogued = set(self.pool.model_set) | {n for n, e in self.catalog.items() if e.workloads_only}
+        tables: list[tuple[str, Optional[str], BestModels]] = [("pool.best", None, self.pool.best)]
+        tables += [(f"workloads.best.{name}", name, table) for name, table in self.workloads.best.items()]
+        for where, workload, table in tables:
+            allowed = set(self.pool.model_set) if workload is None else catalogued
+            whose = "the shared workload" if workload is None else f"workload {workload!r}"
+            for kind, entry in table.items():
+                for language, model in entry.items():
+                    said = f"{where}.{kind}" + ("" if language == DEFAULT_LANGUAGE else f".{language}")
+                    if model not in allowed:
+                        raise ValueError(
+                            f"{said} names {model!r} for {kind} in {whose}, which cannot use it: "
+                            + ("it is not in pool.model_set" if workload is None
+                               else "it is neither in pool.model_set nor a workloads_only catalog entry"))
+                    kinds, _inputs, languages = self.model_traits(model)
+                    if kind not in kinds:
+                        raise ValueError(
+                            f"{said} names {model!r} for {kind} in {whose}, but no build of it this pool could "
+                            f"hold serves {kind} (they serve {', '.join(sorted(kinds)) or 'nothing here'})")
+                    if language != DEFAULT_LANGUAGE and languages is not None and language not in languages:
+                        raise ValueError(
+                            f"{said} names {model!r} for {kind} in {language} in {whose}, but its builds take "
+                            f"{', '.join(sorted(languages))} only (their catalog `languages`)")
 
     def _plan_assistant_runs_here(self) -> None:
         """The plan chat's model (D204): one this pool serves on its own machines — a description

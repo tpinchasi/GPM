@@ -539,6 +539,39 @@ response headers are never relayed, to anyone: the router alone says which brows
 - Off loopback the listener additionally requires TLS — a bearer key over plain HTTP is a
   published key.
 
+**What each model does, and which the operator chose** (D345, D350, D351; an
+addition — the contract version is unchanged). `GET /pool/status`, with an app key or a workload's,
+says of the key's own models — the pool's set, or the workload's — and never which host holds one:
+
+```json
+"models": {
+  "picture-model": {"kinds": ["image"], "inputs": [], "languages": ["en"], "ready": true,
+                    "best_for": {"image": ["default"]}},
+  "listener-he":   {"kinds": ["transcribe"], "inputs": ["audio"], "languages": ["he"], "ready": false,
+                    "best_for": {"transcribe": ["he"]}}
+},
+"best": {
+  "image":      {"default": {"inputs": [], "input_languages": ["en"], "ready": true}, "by_language": {}},
+  "transcribe": {"default": null,
+                 "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": false}}}
+}
+```
+
+- `kinds`: what the model's builds that this pool could hold serve (`serves`); `inputs`: what they
+  take besides text (a build that transcribes takes `audio`); `languages`: the languages their input
+  is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
+  or hosted API the key may use holds it now — a request for one not ready is waited for, or rents,
+  as ever.
+- `best_for`: what the operator chose the model for — per operation, `default` (every language
+  without its own) and the ISO 639-1 codes it is chosen for (`pool.best`, or the workload's,
+  hosts-routing-capacity.md §3.2). Only on a model the key may use.
+- `best`: the same choice, said by operation and language **without a model's name**, each entry
+  with what its model takes and whether it is ready: what an app that knows only what it wants done
+  reads — "write the prompt in English" where `input_languages` says so. An operation the operator
+  chose nothing for is absent.
+- **Advice only**: the pool never substitutes on its own. A request still names its model, as
+  always; an app sending one reads the name from `models`.
+
 Requests are otherwise anonymous. The pool does not distinguish between apps holding the same
 key: an app counted apart holds a named key of its own (D193); separation — its own hosts, lease
 and budget — is by workload ([workloads.md](workloads.md), D115), or by separate pools.
@@ -578,6 +611,7 @@ job = pool.wait_for_video(job, on_progress=lambda j: print(j.status, j.progress)
 pool.video_content(job).save("kite.mp4")    # opened for this key alone (D258)
 pool.wait_until_ready()                     # optional pre-flight for a batch driver
 pool.status()["model_set"]                  # GET /pool/status, as the pool says it
+pool.status()["models"]["my-model:7b"].get("best_for")   # what the operator chose it for (§3)
 ```
 
 `wait_until_ready` returns once any host is ready. A ready host need not serve every model yet

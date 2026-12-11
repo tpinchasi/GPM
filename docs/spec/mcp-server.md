@@ -2,11 +2,14 @@
 
 `gpm-mcp` gives any [MCP](https://modelcontextprotocol.io) client — a coding assistant in a
 terminal, a desktop chat client, an agent framework — a pool's abilities as tools. It is **an app
-of the pool and nothing more**: it knows one URL, one app key and the [app contract](app-contract.md),
-and reaches the pool only through the client SDK (`gpm-client`, app contract §4). The decisions are
-D342, D343, D344 and D345; the reasoning and the build
-plan are [S28](../stories/S28-mcp-server.md). What `gpm-mcp` 0.1.0 does is marked **built**; what is
-decided and comes with a later stage says so.
+of the pool and nothing more**: it knows one URL, one key — an app key or a workload's — and the
+[app contract](app-contract.md), and reaches the pool only through the client SDK (`gpm-client`, app
+contract §4). The decisions are D342, D343, D344 and D345, with D350, D351,
+D352 and D353; the reasoning and the build plan are
+[S28](../stories/S28-mcp-server.md). **The person and the agent's model see capabilities, never a
+model's name**: each tool runs on the model the pool's operator chose for its operation and the
+request's language (§8). What `gpm-mcp` 0.2.0 does is marked **built**; what is decided and comes
+with a later stage says so.
 
 ## 1. The server
 
@@ -19,12 +22,14 @@ decided and comes with a later stage says so.
 - **Both eras of the protocol**: the stateless 2026-07-28 revision, and the handshake revisions
   2024-11-05 to 2025-11-25; the client's first request decides which. Its name and version are in
   the handshake's `serverInfo`, and in each 2026-07-28 result's `_meta`.
-- **No state** between calls but the files it writes (§4). Every call goes through one
-  `AsyncPoolClient`, made when the server starts serving its client and closed when it stops.
-- **Its log is stderr, one line a call**: the tool, the model, the outcome's reason (`ok`, or the
-  refusal's), the seconds taken. Never the key, a prompt, a transcript, a file's name or its
-  contents; the HTTP client's own lines and the MCP SDK's below a warning are not written.
-- It spends only what an app key may: the pool's hosted budget within its caps, and a machine rented
+- **No state** between calls but the files it writes (§4) and what the pool said of the key's
+  models when the server started (§8). Every call goes through one `AsyncPoolClient`, made when the
+  server starts serving its client and closed when it stops.
+- **Its log is stderr, one line a call**: the tool, the request's language, the outcome's reason
+  (`ok`, or the refusal's), the seconds taken. Never the key, a prompt, a transcript, a file's name
+  or its contents, or a model's name; the HTTP client's own lines and the MCP SDK's below a warning
+  are not written.
+- It spends only what its key may: the pool's hosted budget within its caps, and a machine rented
   under a lease the operator opened. It adds no budget of its own.
 
 ## 2. Settings and the key
@@ -35,7 +40,7 @@ naming the setting — never the key — and exit status 2.
 | Variable | Default | |
 |---|---|---|
 | `GPM_URL` | `http://127.0.0.1:8080` | The pool's root, or its `/v1` address. `http` or `https`; **plain `http` only to this machine** (`localhost`, a loopback address); no user or password in it |
-| `GPM_API_KEY` | — | The app key; or |
+| `GPM_API_KEY` | — | The key — an app key or a workload's; or |
 | `GPM_API_KEY_FILE` | — | The path of a file holding it, **readable by its owner alone** (refused otherwise, on POSIX systems). One of the two, not both |
 | `GPM_MCP_FOLDERS` | the start folder | Folders inputs are read from (§4), separated as `PATH` is; each must be a folder, given whole (from `/` or `~`) |
 | `GPM_MCP_OUTPUT` | `~/gpm-output` | Where results are written (§4); never the root, the home folder or a folder holding it |
@@ -43,30 +48,36 @@ naming the setting — never the key — and exit status 2.
 | `GPM_MCP_INLINE_PICTURE_KB` | 1024 | The largest picture file also returned inline; 0: none |
 | `GPM_MCP_MAX_WAIT_S` | 600 | The longest a call waits for room in the pool (§5) |
 | `GPM_MCP_KEEP_ON` | — | `owned` or `no_hosted`: sent as `X-GPM-Keep-On` with every call that takes it |
-| `GPM_MCP_MODEL_ASK`, `GPM_MCP_MODEL_PICTURE`, `GPM_MCP_MODEL_TRANSCRIBE` | — | The model each tool uses where the call names none (`GPM_MCP_MODEL_SPEECH`, `GPM_MCP_MODEL_VIDEO` with §6) |
 
-**The key's role.** A key the pool minted for another role stops the server at start, naming the
-role: the admin key (`gpmx_`), a provisioning key (`gpmp_`), a workload's key (`gpmw_`), an agent's
-key (`gpmg_`). The documented key is a **named app key per installation** (`gpm app create
-<name>`, D193). The key is in no log line, result, error or progress message; every text the server
-sends is also scrubbed of it.
+No setting names a model: the key's workload decides which models it may use, and the operator which
+is best for each operation (§8). `GPM_MCP_MODEL_ASK`, `…_PICTURE` and `…_TRANSCRIBE` (0.1.0) are no
+longer read; one still set is said once on stderr, and the server starts.
+
+**The key's role.** An **app key** (the shared workload's: the configured one or a named one) or a
+**workload's key** (`gpmw_`): the key decides the models, and so the tools (§8). A key the pool
+minted for another role stops the server at start, naming the role: the admin key (`gpmx_`), a
+provisioning key (`gpmp_`), an agent's key (`gpmg_`). For the shared pool the documented key is a
+**named app key per installation** (`gpm app create <name>`, D193). The key is in no log line,
+result, error or progress message; every text the server sends is also scrubbed of it.
 
 ## 3. The tools
 
-Each tool that takes a model takes `model`, a name from `list_models`, or uses the default its
-setting names; with neither it is refused (`no_model`) with nothing sent. The hints are hints: the
-client's permission prompts are what put a person in the loop.
+**No tool takes a model.** Each runs on the pool's best model for its operation and the request's
+language, within the key's models (§8); a tool whose operation has no best model for the key is not
+offered at all. Each that takes text or a recording takes `language`, an ISO 639-1 code, which its
+description asks the agent's model to pass whenever it knows it. The hints are hints: the client's
+permission prompts are what put a person in the loop.
 
-| Tool | Contract | Arguments | Answers | Hints |
-|---|---|---|---|---|
-| `list_models` **(built)** | `GET /pool/status` (`status()`) | — | The model set, machines ready, workers, whether the supervisor runs, the defaults set here | read-only |
-| `ask` **(built)** | `/v1/chat/completions`, pictures as `data:` image parts | `prompt`, `model`, `pictures` (up to 8, §4), `system`, `max_tokens`, `temperature` | The model's words; facts: `answer`, `model` (served), `wait_s`, `cost_usd` | open-world |
-| `draw_picture` **(built)** | `/v1/images/generations`; with `pictures` (1–4), `/v1/images/edits` as JSON, pictures inline | `prompt`, `model`, `pictures`, `mask` (with pictures), `size`, `n` (1–4), `seed`, `steps`, `negative_prompt`, `quality` | Each picture written (§4), its path and a `resource_link`, inline below the bound; facts: `files`, `inline`, `model`, `wait_s`, `cost_usd`, `links_left` | open-world |
-| `transcribe` **(built)** | `/v1/audio/transcriptions`, the recording uploaded as `recording.<kind>` | `recording` (a path, §4), `model`, `language`, `prompt` | The transcript; facts: `text`, `language`, `model`, `wait_s`, `cost_usd` | open-world |
-| `speak` (stage 2) | `/v1/audio/speech` | `text`, `model`, `voice` (a build's own), `voice_sample` (§7), `format`, `speed` | The speech written to a file, never inline | open-world |
-| `make_video` (stage 2) | `POST /v1/videos` | `prompt`, `model`, `start_picture`, `reference_pictures` (up to 3), `speech_track` (§7), `seconds`, `size`, `seed`, `steps` | The job at once (§6) | open-world |
-| `video_status` (stage 2) | `GET /v1/videos/{id}`, `…/content`; `GET /v1/videos` | `id` (none: the key's jobs), `wait_s` | The job; once done, its clip written (§6) | idempotent |
-| `delete_video` (stage 2) | `DELETE /v1/videos/{id}` | `id` | Whether it was removed | destructive |
+| Tool | Operation | Contract | Arguments | Answers | Hints |
+|---|---|---|---|---|---|
+| `list_capabilities` **(built)**, always offered | — | `GET /pool/status` (`status()`), read on each call | — | Each capability — *ask a question*, *ask about pictures*, *draw a picture*, *edit a picture*, *transcribe a recording* — with its tool, the languages with a model of their own, whether one serves every other language, the languages its input must be in, whether it is ready now and whether its tool is offered; machines ready, workers, whether the supervisor runs | read-only |
+| `ask` **(built)** | `chat` | `/v1/chat/completions`, pictures as `data:` image parts | `prompt`, `pictures` (up to 8, §4), `system`, `max_tokens`, `temperature`, `language` | The model's words; facts: `answer`, `language`, `wait_s`, `cost_usd` | open-world |
+| `draw_picture` **(built)** | `image` | `/v1/images/generations`; with `pictures` (1–4), `/v1/images/edits` as JSON, pictures inline | `prompt`, `pictures`, `mask` (with pictures), `size`, `n` (1–4), `seed`, `steps`, `negative_prompt`, `quality`, `language` | Each picture written (§4), its path and a `resource_link`, inline below the bound; facts: `files`, `inline`, `language`, `wait_s`, `cost_usd`, `links_left` | open-world |
+| `transcribe` **(built)** | `transcribe` | `/v1/audio/transcriptions`, the recording uploaded as `recording.<kind>` | `recording` (a path, §4), `language` (sent with it), `prompt` | The transcript; facts: `text`, `language`, `wait_s`, `cost_usd` | open-world |
+| `speak` (stage 2) | `speech` | `/v1/audio/speech` | `text`, `voice` (a build's own), `voice_sample` (§7), `format`, `speed`, `language` | The speech written to a file, never inline | open-world |
+| `make_video` (stage 2) | `video` | `POST /v1/videos` | `prompt`, `start_picture`, `reference_pictures` (up to 3), `speech_track` (§7), `seconds`, `size`, `seed`, `steps`, `language` | The job at once (§6) | open-world |
+| `video_status` (stage 2) | — | `GET /v1/videos/{id}`, `…/content`; `GET /v1/videos` | `id` (none: the key's jobs), `wait_s` | The job; once done, its clip written (§6) | idempotent |
+| `delete_video` (stage 2) | — | `DELETE /v1/videos/{id}` | `id` | Whether it was removed | destructive |
 
 Not offered: embeddings and ranking, `predict`, live voice, registering voices, questions about a
 clip — each stays the SDK's.
@@ -108,18 +119,28 @@ status, the reason and the pool's words, then what to do; `structuredContent` is
 
 | The pool says | What the tool says to do |
 |---|---|
-| `400` (`kind_not_served`, `input_not_accepted`, `invalid_field`, `unsupported_feature`, `media_not_inline`, …), `404`, `413` | Change the call: another model (`list_models`), another value, a smaller file |
+| `404` and `400` about the model chosen (`model_not_in_pool`, `model_not_in_workload`, `kind_not_served`) | Said as the capability, never the model: the operator's choice for it must be fixed (`pool.best`, or the workload's) — tell the person |
+| `400 input_not_accepted` | The model chosen for the capability does not take what was sent: send it without pictures, or tell the person |
+| `400` (`invalid_field`, `unsupported_feature`, `media_not_inline`, …), `413` | Change the call: another value, a smaller file |
 | `429` (with its `limit`), `507 app_voices_full` | A limit of this key: wait, or delete a kept clip; never sent again |
 | `507` (`store_full`, `store_unwritable`) | The pool's store is full: try later |
 | `503` that waiting can help, or the pool not answering | **Waited for**, as the SDK waits, up to `GPM_MCP_MAX_WAIT_S`; each wait sent as a progress notification — `progress` the seconds since the call began, `total` the bound, its reason as the message; then a tool error naming the last reason (`pool_unreachable`, naming the address, where the pool never answered) |
 | `503 no_lease`, `503 no_allowed_source`; `403` (`speech_driven_off`, `voices_off`, …) | Not waited for: an operator must act |
-| `504` | Too long; never sent again |
+| `504` | Too long; never sent again. Said as the capability ("the pool's model for asking a question did not finish …"): the pool's words name the build and the host |
+| An engine's or hosted API's own refusal, relayed (OpenAI's `error` object, no `reason` of the pool's) | Said as the capability with its status and the engine's `type` as the reason; its message is not passed on, as it may name the model |
 | `401` | The person must fix the key's setting; the key is never shown |
 | A request option the pool does not list (`GPM_MCP_KEEP_ON` on an older pool) | `option_not_honoured`, nothing sent |
 
-The server's own refusals — no model, a file outside the folders, of the wrong kind or too large,
-a mask with no pictures — are tool errors too, with nothing sent to the pool. An unknown tool, and
-arguments the tool's schema refuses, are answered by the MCP SDK as tool errors as well.
+The server's own refusals — no model for the request's language and none for every language
+(`no_model_for_language`, naming the capability and the language), a language needed and not known
+(`language_needed`), a prompt in a language the chosen model does not take
+(`write_in_another_language`: "Write the prompt in English"), a file outside the folders, of the
+wrong kind or too large, a mask with no pictures — are tool errors too, with nothing sent to the
+pool. **No error names a model**: any other refusal of the pool's that quotes a name the pool said is
+given with "the pool's model" in its place. Asking the pool what it serves — at start and in
+`list_capabilities` — waits at most 15 s (or `GPM_MCP_MAX_WAIT_S`, if less), however long the
+pool holds the request. An unknown tool — one not offered — and arguments the
+tool's schema refuses are answered by the MCP SDK as tool errors as well.
 
 ## 6. Video, as a handle (stage 2)
 
@@ -144,14 +165,39 @@ whether the speaker agreed to this use of their voice; for a track, whether the 
 heard agreed, or are not real people. Only a yes sends `consent: true`; a no or no answer is a tool
 error with nothing sent; a client that cannot ask is refused. The model has no `consent` argument.
 
-## 8. What each model does (stage 3)
+## 8. The operator's best model, by operation and language (stage 3, built)
 
-Until the pool says it, every tool is offered and a model sent to the wrong one is refused
-`kind_not_served`. With the contract's addition — `GET /pool/status` `models: {name: {kinds,
-inputs}}`, from the catalog, never which host holds a model — the server, at start, offers only the
-tools whose kind some model serves, each tool's `model` an `enum` of the models that fit.
+- **What the pool says** (app contract §3): `GET /pool/status` names each of the key's models with
+  what it does (`models: {name: {kinds, inputs, languages?, ready, best_for?}}`) and the operator's
+  choice per operation (`best_for: {kind: [language or "default"]}` on each chosen model; `best:
+  {kind: {default, by_language}}`, naming none). For a workload's key, the workload's models and its
+  best; for an app key, the pool's (`pool.best`, hosts-routing-capacity.md §3.2).
+- **Read once, when the server starts serving its client**, before any request, waiting at most
+  `GPM_MCP_MAX_WAIT_S` or 15 s, whichever is less. **Only the tools whose operation has a best model
+  for the key are offered**; an operation with none is not, and the server never guesses one from
+  the models that could serve it. A pool that does not answer then, or that does not say what its
+  models do, leaves `list_capabilities` alone, saying why. A change the operator makes is offered
+  after the client restarts the server.
+- **The model of a call**: the best for its operation in the request's language, else the
+  operation's `default`; with neither, refused (`no_model_for_language` naming the capability and
+  the language, or `language_needed`). **The request's language** is `language` where the call
+  gives it; else, for text, the one its script says — the script with the most letters, where it is
+  one of a small table: Hebrew letters `he`, Arabic `ar`, Cyrillic `ru`, Greek `el`, Armenian `hy`,
+  Georgian `ka`, Devanagari `hi`, Thai `th`, Hangul `ko`, kana `ja`, Han `zh`; Latin, or more Latin
+  letters than any of these, or no letters, say none, and the default is used. Nothing heavier: no
+  language-identification model or library. A recording's language is never guessed: `transcribe`
+  with no `language` uses the default and sends none.
+- **A model that takes some languages only** (its catalog `languages`, said as `languages` and as the
+  entry's `input_languages`): a request in another language is refused, saying which to write it in
+  (`write_in_another_language`: "Write the prompt in English (en) and call again"), with nothing
+  sent; the agent's model translates, the server never does. A request whose language is not known
+  is sent.
+- **Never a name**: no tool description, result, progress message, error or log line carries a
+  model's name; the facts carry no served model. The name is read from `models` and put in the
+  request alone.
 
 ## 9. Versions
 
 `gpm-mcp` has its own version, in the CHANGELOG's table and raised with every change to its source.
-It requires `gpm-client` 0.24 or later (for `status()`) and `mcp>=2.3,<3`.
+It requires `gpm-client` 0.24 or later (for `status()`) and `mcp>=2.3,<3`, and a pool that says
+what its models do (gpm-server 0.139.0 or later; an older pool leaves `list_capabilities` alone).

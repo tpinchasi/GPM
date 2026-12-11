@@ -15,21 +15,22 @@ def from_env(tmp_path, **env):
 
 
 @pytest.mark.parametrize("key, role", [("gpmx_testadmin", "the admin key"), ("gpmp_testprov", "a provisioning key"),
-                                       ("gpmw_testwork", "a workload's key"), ("gpmg_testagent", "an agent's key")])
+                                       ("gpmg_testagent", "an agent's key")])
 def test_another_roles_key_is_refused_at_start_by_its_role_never_shown(tmp_path, key, role):
     with pytest.raises(SettingsError) as refused:
         from_env(tmp_path, GPM_API_KEY=key)
     assert role in str(refused.value) and key not in str(refused.value)
 
 
-def test_an_app_key_and_a_named_app_key_are_taken_and_never_in_a_repr(tmp_path):
-    for key in ("test-app-key", "gpma_test"):
+def test_an_app_key_a_named_app_key_and_a_workloads_key_are_taken_and_never_in_a_repr(tmp_path):
+    # A workload's key too (D353): its workload decides the models and the best of them.
+    for key in ("test-app-key", "gpma_test", "gpmw_testwork"):
         settings = from_env(tmp_path, GPM_API_KEY=key)
         assert settings.key == key and key not in repr(settings)
 
 
 @pytest.mark.parametrize("env, says", [
-    ({"GPM_API_KEY": ""}, "no app key"),
+    ({"GPM_API_KEY": ""}, "no key"),
     ({"GPM_API_KEY": "two words"}, "spaces"),
     ({"GPM_API_KEY_FILE": "/no/such/file"}, "GPM_API_KEY_FILE names no file"),
 ])
