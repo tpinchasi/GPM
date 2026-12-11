@@ -2521,27 +2521,32 @@ class Fleet:
         return platforms, skipped
 
     def platforms_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                      base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> list[str]:
+                      base: Optional[OfferPolicy] = None, profile: Optional[str] = None,
+                      cards_per_copy: Optional[int] = None) -> list[str]:
         """Every platform a machine holding these builds is searched for on, in the order searched
         (`platforms_searched`, D328)."""
-        return self.platforms_searched(models, builds, base, profile)[0]
+        return self.platforms_searched(models, builds, base, profile, cards_per_copy)[0]
 
     def accelerators_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                         base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> list[str]:
+                         base: Optional[OfferPolicy] = None, profile: Optional[str] = None,
+                         cards_per_copy: Optional[int] = None) -> list[str]:
         """The platform a machine holding these builds is searched for first (D303), as the list an
         offer's cards are checked against: the first of `platforms_for` — the one its builds, disk
         and card are chosen for (`capabilities_for`) unless that search finds nothing that passes
         and another is searched in the same pass (D328). Empty where no platform is left:
         nothing passes, and no market is asked (`no_platform_refusal`). One platform a search: a
-        machine's builds are chosen before its offer (D111), and for one."""
-        return self.platforms_for(models, builds, base, profile)[:1]
+        machine's builds are chosen before its offer (D111), and for one. `cards_per_copy`: the
+        cards each copy spans — a workload group's — else the profile's (`platforms_searched`)."""
+        return self.platforms_for(models, builds, base, profile, cards_per_copy)[:1]
 
     def no_platform_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                            base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> Optional[str]:
+                            base: Optional[OfferPolicy] = None, profile: Optional[str] = None,
+                            cards_per_copy: Optional[int] = None) -> Optional[str]:
         """Why no machine is searched for to hold these builds, where no accelerator platform is
         left to search for (D303) — or None. Said before any market is asked: a search no offer
-        could pass spends a provider's search quota (D121) for nothing."""
-        platforms, skipped = self.platforms_searched(models, builds, base, profile)
+        could pass spends a provider's search quota (D121) for nothing. Asked with what the search
+        is asked with — `cards_per_copy` included (a workload group's) — so the two never disagree."""
+        platforms, skipped = self.platforms_searched(models, builds, base, profile, cards_per_copy)
         if platforms:
             return None
         base = base or self.rented.policy_in_force
@@ -2806,7 +2811,8 @@ class Fleet:
         in a pass (D328) — else the first, of the machine of `profile` where the shared
         lease buys one; the builds are those of a machine of it, and so are its card and disk."""
         base = base or self.rented.policy_in_force
-        searched = [platform] if platform is not None else self.accelerators_for(models, builds, base, profile)
+        searched = ([platform] if platform is not None
+                    else self.accelerators_for(models, builds, base, profile, cards_per_copy))
         platform = next(iter(searched), None)
         needs = self.needs_of(models, builds, cards_per_copy, platform)
         raised: dict[str, Any] = {}
@@ -6822,7 +6828,11 @@ class Fleet:
                                             "profile": profile},
                                    lease_id=lease.lease_id)
             return None
-        no_platform = None if platforms else self.no_platform_refusal(for_this_host, builds, profile=profile)
+        # Asked as the search was, so it says why wherever the search found no platform — and
+        # never lets a search of no platform through, should the two ever disagree.
+        no_platform = None if platforms else (
+            self.no_platform_refusal(for_this_host, builds, profile=profile, cards_per_copy=cards_per_copy)
+            or "no machine is searched for: no accelerator platform is left to search for")
         if no_platform is not None:
             # Stay paused, before any market is asked (D303): no offer's cards could pass. Written
             # down when it changes, as the refusal above is.

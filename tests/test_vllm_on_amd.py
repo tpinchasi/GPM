@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 
 import httpx
 import pytest
@@ -40,6 +41,7 @@ from gpm_server.engines import get_engine
 from gpm_server.engines.vllm import VllmEngine
 from gpm_server.ledger import EventLog
 from gpm_server.supervisor import Supervisor
+from gpm_server.workload_store import Group, Workload
 from test_engine_images import registry, tags, tracker
 from test_rented_maker_match import ADMIN_KEY, BUILDS, MODEL, card, config, mixed, open_lease
 
@@ -385,6 +387,40 @@ def test_where_amds_cards_are_searched_only_after_nvidias_what_they_cannot_hold_
     pinned = make_fleet(config("vllm", policy=both, image=SHIPPED), mixed()).platforms_searched([MODEL])
     assert pinned[0] == ["cuda"] and "the image pinned for vllm says no platform" in pinned[1]["rocm"]
     assert split(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 0.6, **both}), "loads: AMD's is never first"
+
+
+async def test_a_workload_group_split_across_cards_is_not_searched_for_on_amds_cards_alone(make_fleet):
+    """A workload's group carries its own split (D114), which the file's checks never see: where
+    AMD's cards are the only platform left, its search, its refusal and its plan all count the
+    group's cards, so nothing is searched and the rental says why rather than failing its pass."""
+    tag = BUILDS["vllm"]["tag"]
+    fleet = make_fleet(config("vllm", policy=ON_AMD), mixed())
+    platforms, skipped = fleet.platforms_searched([MODEL], {MODEL: tag}, cards_per_copy=2)
+    assert platforms == [] and "each copy is split across 2 cards" in skipped["rocm"]
+    refusal = fleet.no_platform_refusal([MODEL], {MODEL: tag}, cards_per_copy=2)
+    assert refusal is not None and "rocm is not searched: a rocm machine for vllm runs one copy" in refusal
+    assert fleet.no_platform_refusal([MODEL], {MODEL: tag}) is None, "one card a copy: searched on rocm"
+    assert fleet.policy_for([MODEL], {MODEL: tag}, cards_per_copy=2).accelerators == [], \
+        "the workload plan prices no rocm machine for the split group"
+
+    lease = open_lease(fleet)
+    now = time.time()
+    group = Group(models=(MODEL,), builds={MODEL: tag}, hosts_at_start=1, workers_per_host=1, cards_per_copy=2)
+    fleet.workloads = {"w": Workload(
+        name="w", model=MODEL, builds={MODEL: tag}, latency_s=5.0, parallel=1, kind="both", lease_id=lease.lease_id,
+        state="preparing", workers_per_host=1, hosts_at_start=1, plan={"cards_per_copy": 2}, created_at=now,
+        updated_at=now, groups=(group,))}
+    reasons: list[str] = []
+    assert await fleet.rent_one(lease, reasons, workload="w", group=group.key) is None
+    assert fleet.provider.queries == [], "no market asked"
+    assert "each copy is split across 2 cards" in fleet.last_refusal
+
+
+def test_an_engine_whose_image_tag_for_a_platform_cannot_be_read_is_refused(monkeypatch):
+    monkeypatch.setattr(VllmEngine, "image_tag_suffix", {"rocm": 5}, raising=False)
+    with pytest.raises(ValueError, match=r"searched for on rocm \(rented.offer_policy.accelerators\), and the vllm "
+                                         r"engine names no image tag for rocm it can be read by"):
+        config("vllm", policy=ON_AMD)
 
 
 def test_an_engine_is_held_to_one_card_only_on_the_platforms_it_names(make_fleet, monkeypatch):

@@ -661,7 +661,7 @@ class Workloads:
         # platform is left to search for, for any group (D303): no offer could pass — as its
         # rental would not ask one — and the plan says why.
         cannot = fleet.unsized_refusal(models, builds, cards) or (
-            None if platforms else fleet.no_platform_refusal(models, dict(builds))) or (
+            None if platforms else fleet.no_platform_refusal(models, dict(builds), cards_per_copy=cards)) or (
             # Nor one whose image failed on a rented machine before (D331).
             fleet.failed_image_refusal(models, dict(builds)))
         found = await fleet._offers(search, kinds) if cannot is None else []

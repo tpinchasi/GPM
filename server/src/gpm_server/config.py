@@ -3746,10 +3746,16 @@ class PoolConfig(BaseModel):
             return
         for profile, engine, found, where, platform in self._platforms_searched_first():
             first = engine_accelerators(found)[:1]
-            if [platform] == first or not platform_image_apart(found, platform):
+            if [platform] == first:
                 continue
             said = (f"{self._machines_said(profile, engine)} are searched for on {platform} "
                     f"({self._what_moves_the_search(found, where, profile)})")
+            if platform_image_suffix(found, platform) is None:
+                # A plug-in whose suffix for the platform is not text: its image cannot be named.
+                raise ValueError(f"{said}, and the {engine} engine names no image tag for {platform} it can "
+                                 "be read by: no machine rented for it could start one (D309)")
+            if not platform_image_apart(found, platform):
+                continue
             needing = self._builds_needing_of_the_image(profile, engine)
             if needing:
                 name, needs = needing[0]
@@ -3768,9 +3774,6 @@ class PoolConfig(BaseModel):
                     f"`latest`) so the pool starts the engine's own {platform} image, or search for "
                     f"{first[0] if first else 'cuda'} machines (D309)"
                 )
-            if platform_image_suffix(found, platform) is None:
-                raise ValueError(f"{said}, and the {engine} engine names no image tag for {platform} it can "
-                                 "be read by: no machine rented for it could start one (D309)")
 
     def rented_image_suffixes(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """What the engine's image tags add for the platforms after its first that any search may
