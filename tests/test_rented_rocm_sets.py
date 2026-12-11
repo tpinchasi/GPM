@@ -1,5 +1,5 @@
 """A rented machine with an AMD card for the engines the agent installs from locked sets
-(D-AMD-PYTORCH, D-AMD-ONNX): rented on AMD's cards only where the agent the pool puts there carries a
+(D335, D336): rented on AMD's cards only where the agent the pool puts there carries a
 ROCm set for the engine; searched for with one whole card and none of CUDA's floors; started from
 the same plain Python image; sized by the figures measured on an AMD card and by the ROCm set's own
 install, never an NVIDIA card's; and a host's figures kept apart by its cards' maker.

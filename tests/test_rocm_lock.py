@@ -1,5 +1,5 @@
-"""The release's tool that makes the sets for AMD's cards, `tools/rocm-lock` (D-AMD-PYTORCH,
-D-AMD-ONNX): PyTorch's ROCm set held to the Mac set of its release, ONNX Runtime's processor set
+"""The release's tool that makes the sets for AMD's cards, `tools/rocm-lock` (D335,
+D336): PyTorch's ROCm set held to the Mac set of its release, ONNX Runtime's processor set
 with AMD's MIGraphX provider beside it — each with AMD's runtime, and AMD's per-card libraries apart,
 one a target — every file pinned to its digest, and a wheel an index gives no digest for hashed only
 where the maintainer asks, the sets the agent reads.

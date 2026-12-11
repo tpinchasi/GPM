@@ -849,7 +849,7 @@ def amd_cards(probes: Probes) -> list[dict[str, Any]]:
     states one, the kernel's own does not, and nothing is said for it). AMD's tools add what the
     kernel does not say, to the cards the kernel lists and no others: `amd-smi` the marketing
     name and the target, `rocm-smi` a name where `amd-smi` gave none — and where no tool gave a
-    target, the kernel's compute driver says it (`rocm_devices.targets`, D-AMD-PYTORCH). A card no tool named is
+    target, the kernel's compute driver says it (`rocm_devices.targets`, D335). A card no tool named is
     named by the kernel's `product_name` (some server cards carry one), else by its PCI ids.
 
     No card is left out for its name or its size: a processor's own graphics is listed with the

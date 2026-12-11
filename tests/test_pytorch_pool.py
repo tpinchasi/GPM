@@ -201,7 +201,7 @@ def test_the_platforms_are_the_agents_set_targets():
     sets = Path(gpm_agent.__file__).parent / "pytorch_sets"
     targets = {f"{s['system']}-{s['platform']}-{s['accelerator']}"
                for s in (json.loads(p.read_text()) for p in sets.glob("*.json"))}
-    # An AMD card's (D-AMD-PYTORCH) is told from the facts' cards, not their system and processor.
+    # An AMD card's (D335) is told from the facts' cards, not their system and processor.
     assert set(_PLATFORMS.values()) == targets - {RENTED_PLATFORMS["rocm"]}
 
 

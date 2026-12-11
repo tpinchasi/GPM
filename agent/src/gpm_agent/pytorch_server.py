@@ -52,7 +52,7 @@ its free memory — which leaves out what this process holds there, so nothing i
 PyTorch is held to the card less the reserve. A clip's frames, which are the machine's own memory
 and not the card's, are counted against the machine's `MemAvailable` less a margin, apart. A
 bfloat16 build is refused on a card below compute capability 8.0. **On an AMD card** (Linux, ROCm,
-D-AMD-PYTORCH) the same, through the same `torch.cuda` interface, on the card HIP puts first — the
+D335) the same, through the same `torch.cuda` interface, on the card HIP puts first — the
 agent pins none — and no build is refused for its precision.
 
 **A request's memory counts, and is given back** (D220): before it runs, the machine must have
@@ -1884,7 +1884,7 @@ class CudaRuntime(_Runtime):
 
 
 class RocmRuntime(CudaRuntime):
-    """PyTorch on an AMD card (ROCm, D-AMD-PYTORCH), through the same `torch.cuda` interface — HIP
+    """PyTorch on an AMD card (ROCm, D335), through the same `torch.cuda` interface — HIP
     answers it, and `cuda:0` is HIP's first card. The agent does not pin the process to a card: it
     runs on the one HIP puts first of those the owner leaves it. Memory is read and held as on an
     NVIDIA card. An AMD card has no compute capability: what is checked is its LLVM target among
@@ -1952,7 +1952,7 @@ def runs_on(arches: Iterable[str], found: tuple[int, int]) -> bool:
 
 def TorchRuntime(card: int = 0) -> Any:  # noqa: N802 — what the server runs builds with, as it was named
     """PyTorch's runtime here: MPS where an Apple-silicon Mac's Metal backend is available, else CUDA
-    on one card, `card` (D295) — or ROCm's, where this PyTorch is a ROCm build (D-AMD-PYTORCH) —
+    on one card, `card` (D295) — or ROCm's, where this PyTorch is a ROCm build (D335) —
     where none runs, the one whose `unavailable` says why: CUDA's or ROCm's on Linux, Metal's
     elsewhere."""
     import torch

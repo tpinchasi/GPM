@@ -866,7 +866,7 @@ def source_for(
 ) -> Optional[Source]:
     """The source for `engine` on `target`, from the table; None for an engine it does not name.
     `tools_dir` is where a source that builds keeps the tools it fetched (`TOOLS`); `rented`, whether
-    the machine is one the pool rents (D-AMD-ONNX)."""
+    the machine is one the pool rents (D336)."""
     table = RELEASES.get(engine)
     if isinstance(table, ArchiveRelease):
         return ArchiveSource(table, target, run=run)
@@ -913,7 +913,7 @@ def carried_accelerators(engine: str, system: str, processor: str) -> Optional[f
     """The accelerators of the locked sets this agent carries for `engine` on a machine of this system
     and processor — `cuda`, `rocm`, `cpu`, `mps` — or None where `engine` is not installed from locked
     sets. Read by the pool: a machine is rented for such an engine only on a platform the agent it
-    puts there carries a set for (D-AMD-PYTORCH)."""
+    puts there carries a set for (D335)."""
     sets = _carried_sets(engine, system, processor)
     return None if sets is None else frozenset(accelerator for _, accelerator, _ in sets)
 
@@ -926,7 +926,7 @@ def newest_install_need_bytes(engine: str, system: str, processor: str,
     own rule (`vllm_install.install_need_bytes`), the figure its check before an install compares.
     Where `accelerator` is named — the platform a machine is rented for — only that accelerator's sets
     and the processor's (`cpu`), which a machine whose card does not run the first falls back to, each
-    by its own newest version: a ROCm set may be of an older release than the others (D-AMD-ONNX).
+    by its own newest version: a ROCm set may be of an older release than the others (D336).
 
     None where `engine` is not installed from a locked set this agent carries for such a machine: an
     archive's or a build's need is known only from the release read when it is fetched. Read by the
@@ -1210,7 +1210,7 @@ class Installer:
         return record.running is not None and version != record.previous and self._older(version, record.running)
 
     async def _read_before_comparing(self) -> None:
-        """What a source compares versions by that it reads off the event loop (D-AMD-ONNX: the cards),
+        """What a source compares versions by that it reads off the event loop (D336: the cards),
         read before `_older` is asked on the loop."""
         ready = getattr(self.source, "read_before_comparing", None)
         if ready is not None:
@@ -1219,7 +1219,7 @@ class Installer:
     def _older(self, version: str, running: str) -> bool:
         """Is `version` older than `running`, the version installed here? By number — save where the
         source says `version` is a move up all the same (`moves_up_to`): ONNX Runtime's set for an
-        AMD card, built for an older release than the processor's set running here (D-AMD-ONNX)."""
+        AMD card, built for an older release than the processor's set running here (D336)."""
         moves = getattr(self.source, "moves_up_to", None)
         if version != running and moves is not None and moves(version, self.engine_dir / running):
             return False

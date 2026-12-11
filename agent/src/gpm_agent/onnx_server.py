@@ -19,7 +19,7 @@ thread. A batch with one request still waiting runs on for it.
 
 Only the runtime's own operators run: no custom-operator library is ever registered, so a file
 runs no code. The one library registered beside the runtime is AMD's MIGraphX execution provider,
-on a machine whose locked set installed it (D-AMD-ONNX), from the path its own wheel gives. This
+on a machine whose locked set installed it (D336), from the path its own wheel gives. This
 module imports nothing from the agent: it is copied into the private environment and run there
 with `python -I`.
 """
@@ -178,7 +178,7 @@ class Build:
             raise ModelFault("it needs a card, and ONNX Runtime could only run it on the processor here")
         if self.session.get_providers()[:1] == [AMD_PROVIDER] and self.max_batch > 1:
             # MIGraphX compiles a graph for each input shape it is given: this build's requests are
-            # not stacked, so no batch size but one is asked of it (D-AMD-ONNX). It holds per build,
+            # not stacked, so no batch size but one is asked of it (D336). It holds per build,
             # not per card — builds in one server still share the card — and a request whose other
             # dynamic dimensions differ from the warm-up's (filled with 1) still compiles as it runs.
             log.info("%s runs on AMD's MIGraphX, which compiles for each input shape: its requests are not "
@@ -482,14 +482,14 @@ def serve(plan: dict[str, dict[str, Any]], port: int, providers: list[str]) -> T
     return _Server(("127.0.0.1", port), _handler(Builds(plan, providers)))
 
 
-#: AMD's provider for its cards (D-AMD-ONNX): a plugin library that ONNX Runtime's ROCm set installs
+#: AMD's provider for its cards (D336): a plugin library that ONNX Runtime's ROCm set installs
 #: as a wheel of its own, registered from the path that wheel gives — never a path from a plan or a
 #: build's file — and given one device ONNX Runtime finds for it, in place of a name.
 AMD_PROVIDER = "MIGraphXExecutionProvider"
 #: The file the agent writes beside this server, in an installed version, where its install's check
 #: ran a session on AMD's provider: without it the provider is never registered — a version whose
 #: provider was not proved serves on the processor, and a provider that broke the check never
-#: breaks the server (D-AMD-ONNX).
+#: breaks the server (D336).
 AMD_PROVED = "amd-provider-proved"
 #: What a provider is proved with: a graph of one `Add` (`y = x + x`, float, [1, 4], opset 13).
 CHECK_MODEL = base64.b64decode(

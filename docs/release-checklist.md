@@ -169,7 +169,7 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       `pytorch_classes.json` in both packages from what the libraries ship, and a test refuses the
       file until it is run.
 
-- [ ] **The sets for AMD's cards** (D-AMD-PYTORCH, D-AMD-ONNX), once the Mac and CUDA sets of the
+- [ ] **The sets for AMD's cards** (D335, D336), once the Mac and CUDA sets of the
       release are committed: `tools/rocm-lock pytorch <version> --release <release> --hash-unlisted`
       and `tools/rocm-lock onnx <onnxruntime version> --hash-unlisted` (`uv` on PATH; it installs
       nothing). PyTorch's is held to the Mac set of its release and Python, as a CUDA set is, and

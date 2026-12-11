@@ -179,7 +179,7 @@ def engine_accelerators(engine: Any) -> tuple[str, ...]:
     """The accelerator platforms a machine rented for this engine may run (D303), in the engine's
     own order: its class's `accelerators`, held to the platforms an offer can say; `cuda` for an
     engine that says none. For an engine its agent installs from locked sets, only the platforms the
-    agent the pool puts on the machine carries a set for (D-AMD-PYTORCH): a machine its agent could
+    agent the pool puts on the machine carries a set for (D335): a machine its agent could
     install nothing on would bill until its preparing failed."""
     found = engine_platforms_said(engine)
     if getattr(engine, "installed_by_agent", False) and isinstance(getattr(engine, "name", None), str):
@@ -200,7 +200,7 @@ def engine_platforms_said(engine: Any) -> tuple[str, ...]:
 
 def platforms_without_a_set(engine: Any, platforms: Iterable[str]) -> list[str]:
     """Those of `platforms` the engine says it runs on, but that it is not rented on because the agent
-    the pool puts on a rented machine has no locked set of it for them yet (D-AMD-PYTORCH)."""
+    the pool puts on a rented machine has no locked set of it for them yet (D335)."""
     said, carried = engine_platforms_said(engine), engine_accelerators(engine)
     return [a for a in dict.fromkeys(platforms) if a in said and a not in carried]
 

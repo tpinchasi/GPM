@@ -1,4 +1,4 @@
-"""The agent's sets for AMD's cards (D-AMD-PYTORCH, D-AMD-ONNX): an AMD card's LLVM target read from
+"""The agent's sets for AMD's cards (D335, D336): an AMD card's LLVM target read from
 the kernel's compute driver (D329's nodes) where AMD's tools are not installed; PyTorch's ROCm set and ONNX Runtime's
 taken on a Linux machine whose AMD card they run on — NVIDIA's CUDA set first where a card runs it —
 installed with the card's own libraries alone, from the set's own indexes beside the main one, and
@@ -445,7 +445,7 @@ async def test_an_onnx_rocm_set_installs_its_cards_libraries_and_serves_on_amds_
 ])
 async def test_an_onnx_rocm_set_whose_provider_does_not_run_on_the_card_is_kept_and_serves_on_the_processor(
         tmp_path, says, code, why):
-    """D-AMD-ONNX: the facts prove the card's target, not its driver, its device files or the provider —
+    """D336: the facts prove the card's target, not its driver, its device files or the provider —
     only the install's session does. The set holds ONNX Runtime itself, so a version whose provider
     did not run is kept, as the processor's set would serve: never a machine left serving nothing."""
     into = await stage_onnx(ProviderCommands(says, code), tmp_path)
@@ -461,7 +461,7 @@ async def test_an_onnx_rocm_set_whose_provider_does_not_run_on_the_card_is_kept_
 ])
 async def test_on_a_machine_the_pool_rents_an_onnx_rocm_set_whose_provider_does_not_run_is_refused(
         tmp_path, says, code, why):
-    """D-AMD-ONNX (3): rented, refused — the pool releases the machine (D304) rather than pay for a
+    """D336 (3): rented, refused — the pool releases the machine (D304) rather than pay for a
     card its builds would not use (D303, D81); owned, kept on the processor (the test above)."""
     with pytest.raises(InstallRefused, match="could not run a session on the AMD card") as said:
         await stage_onnx(ProviderCommands(says, code), tmp_path, rented=True)
@@ -517,7 +517,7 @@ def onnx_installer(tmp_path, source, running, accelerator=None):
 
 @pytest.mark.parametrize("accelerator", ["cpu", None])
 async def test_an_amd_host_running_the_processors_newer_set_moves_to_the_rocm_sets_release(tmp_path, accelerator):
-    """D-AMD-ONNX: the ROCm set for an AMD card is a move up from the processor's set of a newer
+    """D336: the ROCm set for an AMD card is a move up from the processor's set of a newer
     release — or from an install of before the file said its set — never a downgrade refused."""
     source = onnx_on()
     installer = onnx_installer(tmp_path, source, "1.32.0", accelerator)
@@ -720,7 +720,7 @@ def test_the_sets_carried_today_are_json_the_agent_reads():
 def test_once_a_rocm_set_is_carried_every_newer_release_carries_one_for_each_python():
     """An AMD machine is told the newest version (`latest`), as every machine is: a release whose CUDA
     set had no ROCm set beside it would leave AMD's cards none, and the pool would still rent them
-    (D-AMD-PYTORCH). Vacuous until the first ROCm set is committed."""
+    (D335). Vacuous until the first ROCm set is committed."""
     carried = pytorch_install.load_sets()
     rocm = {(s.version, s.python) for s in carried if s.accelerator == "rocm"}
     if not rocm:

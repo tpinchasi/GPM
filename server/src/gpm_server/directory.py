@@ -330,7 +330,7 @@ _PLATFORMS = {("darwin", "arm64"): "macos-aarch64-mps", ("darwin", "aarch64"): "
 #: GPU pods are. A Mac's figure never sizes one.
 RENTED_PLATFORM = "linux-x86_64-cuda"
 #: And by the accelerator platform a machine is searched for (D303): an AMD card's, where its
-#: engine's set for it runs PyTorch's ROCm build (D-AMD-PYTORCH) — whose figures are its own, as a
+#: engine's set for it runs PyTorch's ROCm build (D335) — whose figures are its own, as a
 #: Mac's are, and never size a machine of the other.
 RENTED_PLATFORMS = {"cuda": RENTED_PLATFORM, "rocm": "linux-x86_64-rocm"}
 
@@ -345,7 +345,7 @@ def machine_platform(facts: Any) -> Optional[str]:
     """Where a host's `pytorch` figures are measured (D299), from its agent's facts: an Apple-silicon
     Mac's Metal (`macos-aarch64-mps`), or Linux on x86_64 or aarch64 with an NVIDIA card
     (`linux-x86_64-cuda`, `linux-aarch64-cuda`) — or, on x86_64, an AMD card (`linux-x86_64-rocm`,
-    D-AMD-PYTORCH). On Linux on x86_64, by the set the engine's version was made from, as its facts
+    D335). On Linux on x86_64, by the set the engine's version was made from, as its facts
     say it (`accelerator`) — a machine with both makers' cards runs the ROCm set where its NVIDIA
     card does not run the CUDA set, and its figures are an AMD card's; where they do not say it (an
     agent before that, or no version installed), by the cards: AMD's and none of NVIDIA's is

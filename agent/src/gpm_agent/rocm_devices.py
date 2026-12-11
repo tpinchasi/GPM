@@ -188,7 +188,7 @@ def _address(domain: Optional[int], location: Optional[int]) -> Optional[str]:
 
 def targets(probes: Probes) -> dict[str, str]:
     """Each AMD card's LLVM target as the kernel's compute driver lists it, by the card's PCI address
-    (D-AMD-PYTORCH) — from the same nodes `numbered` reads, with no program and no privilege, so a
+    (D335) — from the same nodes `numbered` reads, with no program and no privilege, so a
     container given a card with none of AMD's tools says it too: a node's `gfx_target_version`, at
     the address its `domain` and `location_id` make. A node that says no target (a processor) or no
     address, or whose files cannot be read, says nothing — it pins no card, so nothing more is made of

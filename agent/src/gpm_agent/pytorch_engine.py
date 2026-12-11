@@ -556,7 +556,7 @@ class PytorchFacts:
         return self._accelerator_of[1]
 
     def _on_amd(self) -> bool:
-        """Whether the server runs on an AMD card (D-AMD-PYTORCH): the version run is a ROCm set's — or,
+        """Whether the server runs on an AMD card (D335): the version run is a ROCm set's — or,
         where no installed version says (none installed yet, or the owner's own Python), this machine
         has AMD cards and no NVIDIA card, as the installer takes the CUDA set first."""
         said = self._accelerator()
@@ -579,7 +579,7 @@ class PytorchFacts:
     def _choice(self) -> pytorch_install.CardChoice:
         """The card the server runs on — the first by PCI order, of those the owner leaves visible,
         that its set runs on — and why each other card is not used (D295); on AMD's cards, those its
-        set runs on, never pinned (D-AMD-PYTORCH)."""
+        set runs on, never pinned (D335)."""
         if self._on_amd():
             return pytorch_install.choose_amd_card(self._amd(), self._targets())
         floor, driver = self._floors()
@@ -606,7 +606,7 @@ class PytorchFacts:
         """What the GPU may use: on a machine with NVIDIA cards, the memory of the card the server
         runs on — as the server said it, else as `nvidia-smi` lists it, before the server runs
         (D295); on AMD's, the card's as the server said it, else the least of the cards it may run on
-        (D-AMD-PYTORCH); else Metal's working set where the server has said it, else three quarters of
+        (D335); else Metal's working set where the server has said it, else three quarters of
         the machine's memory, as the server's own fit check counts it until it reads one."""
         if self._on_amd():
             size = self._card_budget or self._choice().least_memory
@@ -624,7 +624,7 @@ class PytorchFacts:
         """Why a build cannot run on the card its server runs on, in fixed words (D295): a bfloat16
         build on a card below compute capability 8.0, which has no bfloat16 of its own. None where it
         can, or where the card's capability is not known here — the server checks it then — and on
-        AMD's cards, every one of which ROCm runs bfloat16 on (D-AMD-PYTORCH)."""
+        AMD's cards, every one of which ROCm runs bfloat16 on (D335)."""
         if spec.get("dtype") != "bfloat16" or not self._cards() or self._on_amd():
             return None
         card = self._card()
@@ -899,12 +899,12 @@ class PytorchFacts:
         if accelerator is not None:
             # Which set the version run was made from (`mps`, `cuda`, `rocm`): the pool keeps this
             # machine's figures as that platform's (D299) — an AMD card's on a machine that also has
-            # an NVIDIA card its set does not run, never as an NVIDIA card's (D-AMD-PYTORCH).
+            # an NVIDIA card its set does not run, never as an NVIDIA card's (D335).
             described["accelerator"] = accelerator
         if self._cards() or self._on_amd():
             # The card the server runs on, and each other card the machine lists with why it is not
             # used — one below the set's floor beside the one used, say (D295); on AMD's cards none
-            # is pinned, and each the set has no libraries for is said (D-AMD-PYTORCH).
+            # is pinned, and each the set has no libraries for is said (D335).
             choice = self._choice()
             described["card"] = choice.card if choice.pinned else None
             described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}

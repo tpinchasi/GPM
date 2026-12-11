@@ -1,5 +1,5 @@
 """What a locked set for AMD's cards (ROCm) has that a CUDA set has not, shared by PyTorch's sets
-(D-AMD-PYTORCH) and ONNX Runtime's (D-AMD-ONNX).
+(D335) and ONNX Runtime's (D336).
 
 AMD publishes its ROCm runtime as wheels — the common libraries, and the libraries built for one
 card's LLVM target (`gfx942`, `gfx1100`) in a wheel of their own per target, the largest well over

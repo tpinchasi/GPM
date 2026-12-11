@@ -169,7 +169,7 @@ class OnnxEngine(TrainedModelEngine):
     installed_by_agent: ClassVar[bool] = True
     #: The accelerator platforms a rented machine's cards may run (D303): NVIDIA's, whose CUDA set the
     #: agent installs, then AMD's, whose ROCm set — ONNX Runtime with AMD's MIGraphX provider, the
-    #: ROCm runtime as wheels too, so the same plain Python image serves (D-AMD-ONNX) — it installs
+    #: ROCm runtime as wheels too, so the same plain Python image serves (D336) — it installs
     #: instead. Each only where the agent the pool puts there carries a set for it
     #: (`config.engine_accelerators`): on a card it carries none for, it would install the
     #: processor's and serve from the processor at the card's price.
@@ -322,7 +322,7 @@ class PytorchEngine(TrainedModelEngine):
     repositories, pinned to commits, are its `weights`.
 
     The server runs on an Apple-silicon Mac, or on Linux on one NVIDIA card (D294, D295) or AMD card
-    (D-AMD-PYTORCH), with its own memory fit check (D215) — on a rented machine too, from a plain
+    (D335), with its own memory fit check (D215) — on a rented machine too, from a plain
     Python image its agent installs PyTorch's locked set on (D300), sized and searched for by that
     card (D301). It loads a build on its first request where the host is `on_demand` (D39), so such
     a host may be."""
@@ -363,7 +363,7 @@ class PytorchEngine(TrainedModelEngine):
     bfloat16_compute_capability: ClassVar[str] = "8.0"
     #: The accelerator platforms a rented machine's cards may run for its builds (D301, D303): NVIDIA's
     #: CUDA (D294), then AMD's ROCm, whose set holds PyTorch's ROCm build and AMD's runtime as wheels,
-    #: so the same plain Python image serves (D-AMD-PYTORCH) — each only where the agent the pool puts
+    #: so the same plain Python image serves (D335) — each only where the agent the pool puts
     #: there carries a set for it (`config.engine_accelerators`). An AMD machine is searched for with
     #: one whole card, and none of the CUDA floors: its card's target is the agent's to check.
     accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")

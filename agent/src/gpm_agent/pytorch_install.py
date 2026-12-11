@@ -17,7 +17,7 @@ x86_64, 8.0 on aarch64) with a driver at the set's — from one index only (`--i
 wheel checked against its digest. On Linux an installed version is kept only if its PyTorch is a
 CUDA build that sees the card its server will run on, has kernels for it, and runs one there.
 
-On Linux on x86_64 with an AMD card (D-AMD-PYTORCH) the set is PyTorch's ROCm build instead, taken
+On Linux on x86_64 with an AMD card (D335) the set is PyTorch's ROCm build instead, taken
 where no NVIDIA card runs the CUDA set: the same libraries at the same versions, PyTorch's own
 ROCm wheels and AMD's ROCm runtime as wheels — from PyTorch's ROCm index beside the main one, each
 file still checked against its digest — and, of AMD's per-card libraries, those for the LLVM
@@ -91,11 +91,11 @@ BY_CUDA_ORDER = ("CUDA_VISIBLE_DEVICES numbers cards in CUDA's own order, as CUD
 #: The server, as copied into each version: run by that version's interpreter, isolated.
 SERVER = "pytorch_server.py"
 #: The file in each installed version saying which set it was made from — `cuda`, `rocm` or `mps` —
-#: so the engine reads its cards the set's way (D-AMD-PYTORCH). A version installed before it
+#: so the engine reads its cards the set's way (D335). A version installed before it
 #: was written is a Linux one's CUDA, a Mac one's MPS.
 ACCELERATOR_FILE = "accelerator"
 #: The accelerators of the sets the agent installs, in the order a Linux machine takes them: an
-#: NVIDIA card's CUDA where one runs it, else an AMD card's ROCm (D-AMD-PYTORCH).
+#: NVIDIA card's CUDA where one runs it, else an AMD card's ROCm (D335).
 ACCELERATORS = ("mps", "cuda", "rocm")
 #: What the server imports, checked once a version is installed and before it is first started.
 IMPORTS = "import torch, diffusers, transformers, safetensors, PIL"
@@ -138,7 +138,7 @@ class PytorchSet:
     #: PyTorch has kernels for, by PyTorch's own build table for its processor, which the lock tool
     #: writes in (D294). None on a Mac set.
     min_capability: Optional[str] = None
-    #: A ROCm set's (D-AMD-PYTORCH): the ROCm runtime its wheels hold, as AMD numbers it; the indexes
+    #: A ROCm set's (D335): the ROCm runtime its wheels hold, as AMD numbers it; the indexes
     #: its own wheels come from (PyTorch's ROCm index), searched beside the main one; and AMD's
     #: libraries for each LLVM target it runs on, apart — `requirements` and `size_bytes` hold the
     #: rest, and its size the largest target's too. None and empty on any other set.
@@ -267,7 +267,7 @@ CUDA_CHECK = (
 def check_argv(venv: Path, *, cuda: bool = False, rocm: bool = False) -> list[str]:
     """The check of an installed version: it imports what the server imports and says its version —
     and for a CUDA set, whether it is a CUDA build that sees a card and runs a kernel on it; for a
-    ROCm set (D-AMD-PYTORCH), whether it is a ROCm build that does (`rocm_sets.ROCM_CHECK`)."""
+    ROCm set (D335), whether it is a ROCm build that does (`rocm_sets.ROCM_CHECK`)."""
     tail = CUDA_CHECK if cuda else rocm_sets.ROCM_CHECK if rocm else ""
     return [str(venv_python(venv)), "-I", "-c", f"{IMPORTS_TORCHVISION}; print('torch', torch.__version__)" + tail]
 
@@ -332,7 +332,7 @@ class CardChoice:
     #: False where `nvidia-smi` did not answer at all.
     answered: bool = True
     #: Why the server is not pinned, where the owner names cards otherwise than by `nvidia-smi`'s
-    #: numbers — a UUID, or numbers in CUDA's own order — or the card is AMD's (D-AMD-PYTORCH).
+    #: numbers — a UUID, or numbers in CUDA's own order — or the card is AMD's (D335).
     unpinned: Optional[str] = None
     #: Whose cards: "NVIDIA", or "AMD" for a ROCm set's, whose server is never pinned and whose
     #: `targets` are the LLVM targets of the cards it runs on.
@@ -450,7 +450,7 @@ def choose_card(cards: Optional[Sequence[dict[str, Any]]], environ: Mapping[str,
 
 
 def choose_amd_card(cards: Optional[Sequence[dict[str, Any]]], targets: Sequence[str]) -> CardChoice:
-    """The AMD cards a ROCm set runs on here (D-AMD-PYTORCH): each whose LLVM target the set has
+    """The AMD cards a ROCm set runs on here (D335): each whose LLVM target the set has
     AMD's libraries for. The server is never pinned — it runs on the card HIP puts first, of those
     the owner leaves it — so the card said is the first by PCI order that the set runs on, and the
     memory counted the least of theirs until the server says its own card's."""
@@ -584,7 +584,7 @@ class PytorchSource:
 
     async def card_choice(self, locked: PytorchSet) -> CardChoice:
         """The card a CUDA set's server would run on here, by the set's floors (D294) — or, for a ROCm
-        set, the AMD cards it runs on, by their LLVM targets (D-AMD-PYTORCH)."""
+        set, the AMD cards it runs on, by their LLVM targets (D335)."""
         if locked.accelerator == "rocm":
             return choose_amd_card(await asyncio.to_thread(self.amd_cards), locked.targets())
         cards = await asyncio.to_thread(self.cards)
@@ -598,7 +598,7 @@ class PytorchSource:
         Mac set has none of these to check; a set that does not say what to check is refused. An AMD
         card's driver is not judged here: AMD numbers its driver apart from its ROCm, and the check of
         the installed set, which runs a kernel on the card, proves the two work together
-        (D-AMD-PYTORCH)."""
+        (D335)."""
         missing = locked.missing()
         if missing:
             return [f"its set says no {', '.join(missing)}, so the machine cannot be checked before it is installed"]
@@ -654,7 +654,7 @@ class PytorchSource:
         index = index_arguments(os.environ if self.environ is None else self.environ)
         rocm = locked.accelerator == "rocm"
         # A ROCm set: AMD's libraries for the targets of the cards it runs on, its own index beside
-        # the main one (D-AMD-PYTORCH).
+        # the main one (D335).
         targets = (await self.card_choice(locked)).targets if rocm else ()
         text, size = locked.requirements, locked.size_bytes
         if rocm:
@@ -710,7 +710,7 @@ class PytorchSource:
         await asyncio.to_thread(move_environment, venv, final / VENV)
         cuda = locked.accelerator == "cuda"
         # A CUDA set is checked on the card its server will run on, pinned as the server is (D295); a
-        # ROCm set on the card HIP puts first, as its server runs, unpinned (D-AMD-PYTORCH).
+        # ROCm set on the card HIP puts first, as its server runs, unpinned (D335).
         choice = await self.card_choice(locked) if cuda else CardChoice()
         unpinned = f" — {choice.unpinned}" if choice.unpinned and not choice.pinned else ""
         checked = await self.run(check_argv(venv, cuda=cuda, rocm=rocm),
@@ -746,7 +746,7 @@ class PytorchSource:
                               f"({kernel or 'nothing said'}){unpinned}; nothing of it is kept")
 
     def _check_rocm(self, version: str, output: str, targets: Sequence[str]) -> None:
-        """What a ROCm set's check must have said (D-AMD-PYTORCH): a ROCm build, a card seen, the card
+        """What a ROCm set's check must have said (D335): a ROCm build, a card seen, the card
         HIP puts first — the one its server runs on — of a target whose libraries were installed and
         that PyTorch has kernels for, and a kernel run there. Each refusal says it in words."""
         refused = _installs().InstallRefused

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the locked sets for AMD's cards (ROCm), for a release of GPM (D-AMD-PYTORCH, D-AMD-ONNX).
+"""Generate the locked sets for AMD's cards (ROCm), for a release of GPM (D335, D336).
 
     tools/rocm-lock pytorch 2.15.0 --release 2.15.0.3 --hash-unlisted
     tools/rocm-lock onnx 1.29.0 --hash-unlisted
@@ -83,7 +83,7 @@ PYTHONS = ("3.11", "3.12", "3.13", "3.14")
 #: The LLVM targets a set has AMD's per-card libraries for: the discrete cards AMD's compatibility
 #: matrix for ROCm 10 lists — Instinct MI100, MI200, MI300, MI350; Radeon RX 6000 (Navi 21), 7000
 #: and 9000, and their PRO cards. Its APUs (gfx1103, gfx115x) are left out: their memory is the
-#: machine's, which the agent's card budget does not count (D-AMD-PYTORCH).
+#: machine's, which the agent's card budget does not count (D335).
 TARGETS = ("gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201")
 #: AMD's runtime wheels every ROCm set holds, and the one a target's libraries are.
 COMMON = ("rocm-sdk-core", "rocm-sdk-libraries")

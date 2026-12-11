@@ -769,7 +769,7 @@ MAC, LINUX_X86, LINUX_ARM = ("macos", "aarch64", "mps"), ("linux", "x86_64", "cu
 
 def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_nvidia_card():
     """D218, and D294: Linux's sets begin with the release that was newest when they were made. An
-    AMD card's sets (D-AMD-PYTORCH), where the release carries them, are checked apart."""
+    AMD card's sets (D335), where the release carries them, are checked apart."""
     carried = [s for s in sets() if s.accelerator != "rocm"]
     assert {(s.system, s.platform, s.accelerator) for s in carried} == {MAC, LINUX_X86, LINUX_ARM}
     assert {s.python for s in carried if (s.system, s.platform, s.accelerator) == MAC} == PYTHONS
@@ -819,7 +819,7 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
             assert locked["macos"] == "14.0" and "glibc" not in locked and "driver_floor" not in locked
             assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
         elif locked["accelerator"] == "rocm":
-            # D-AMD-PYTORCH: PyTorch's ROCm build and AMD's runtime, from PyTorch's ROCm index beside
+            # D335: PyTorch's ROCm build and AMD's runtime, from PyTorch's ROCm index beside
             # PyPI; AMD's per-card libraries apart, each pinned; no NVIDIA driver to hold it to.
             assert locked["glibc"] in TOOL.V.LEVELS and "driver_floor" not in locked and "cuda_runtime" not in locked
             assert locked["extra_indexes"] == ["https://download.pytorch.org/whl/rocm10.0"]

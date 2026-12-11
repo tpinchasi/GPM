@@ -147,7 +147,7 @@ def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
     """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309), and
     vLLM's, from its own ROCm repository's (D332); the engines whose agent installs them from locked
     sets also on AMD's, but rented there only once the agent carries a ROCm set for them
-    (D-AMD-PYTORCH, D-AMD-ONNX) — which this release does not."""
+    (D335, D336) — which this release does not."""
     said = ("cuda", "rocm") if engine in ("ollama", "vllm", "pytorch", "onnx") else ("cuda",)
     assert get_engine(engine).accelerators == said
     assert engine_accelerators(get_engine(engine)) == (("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",))
@@ -690,7 +690,7 @@ def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads
         if engine in ("ollama", "vllm"):
             assert config(engine, policy={"accelerators": ["rocm"]}).rented_accelerators() == ("rocm",)
             continue
-        # The engines the agent installs say, too, that its ROCm set is not carried yet (D-AMD-PYTORCH).
+        # The engines the agent installs say, too, that its ROCm set is not carried yet (D335).
         waiting = (rf" \(the agent .* has no locked {engine} set for rocm cards yet\)" if engine in ("pytorch", "onnx")
                    else "")
         with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} "

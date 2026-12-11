@@ -883,7 +883,7 @@ already on disk as a refusal of the machine's check, so it is not reported on di
 from `torch.cuda.get_device_capability`, as the build's fault when it reads the plan, before anything
 loads.
 
-**On an AMD card** (Linux on x86_64, D-AMD-PYTORCH; one card a machine for now). A ROCm build of
+**On an AMD card** (Linux on x86_64, D335; one card a machine for now). A ROCm build of
 PyTorch answers `torch.cuda` for AMD's card, so the server runs there as on an NVIDIA card — the same
 device, budget, available memory, peaks and limit — save that it refuses to start, in words, where
 its PyTorch says no HIP, sees no card, or has no kernels for the card's LLVM target
@@ -1147,7 +1147,7 @@ the hub — vLLM, whisper.cpp, ONNX, a container build's weights and `pytorch` �
 | Ollama | `ollama-darwin.tgz`, signed by team `3MU9H2V9Y9` | `ollama-linux-<arch>.tar.zst`, with `-rocm` on AMD | `ollama-windows-<arch>.zip`, with `-rocm` on AMD |
 | whisper.cpp | Built from the tag's source: static, Metal | Built from the tag's source: static, CUDA where `nvcc` is, else CPU | The release's archive: CUDA 12.4 or 11.8 by the driver, else BLAS |
 | vLLM (D157, D158) | — (Ollama under `auto`) | PyPI's wheels from the version's locked set, NVIDIA cards of compute capability 7.5 or higher | — (Ollama under `auto`) |
-| `pytorch` (D216, D218, D294, D-AMD-PYTORCH) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver; else, on x86_64, PyTorch's ROCm build from PyTorch's ROCm index and AMD's runtime as wheels, an AMD card of a target the set has libraries for | — (a later release) |
+| `pytorch` (D216, D218, D294, D335) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver; else, on x86_64, PyTorch's ROCm build from PyTorch's ROCm index and AMD's runtime as wheels, an AMD card of a target the set has libraries for | — (a later release) |
 | ffmpeg | Homebrew, at `init` | apt or dnf, at `init` | winget, at `init` |
 
 Every file is checked against its release's published digest; on macOS, every Mach-O program
@@ -1254,7 +1254,7 @@ card is enough; the refusal names each card and why it will not do, and `gpm-age
 `latest` is the newest version the agent has a set for. On Linux the server runs builds on one
 card, the first that its set runs on (§2.1, D295): one card a machine for now.
 
-**On Linux on x86_64 with an AMD card** (D-AMD-PYTORCH) the version's ROCm set is taken where no NVIDIA
+**On Linux on x86_64 with an AMD card** (D335) the version's ROCm set is taken where no NVIDIA
 card runs its CUDA set (a refusal names both sets' reasons): made by `tools/rocm-lock`, it holds
 PyTorch's own ROCm build — `torch`, torchvision and torchaudio carrying ROCm's local version
 (`+rocm10.0`), and `triton-rocm` — every other package at the Mac set's version, and AMD's ROCm
@@ -1275,7 +1275,7 @@ access to `/dev/kfd` and the card's render node. Each version records the set it
 `accelerator` file), which the engine reads its cards by. `gpm-agent prerequisites` checks for the
 CUDA set alone.
 
-**ONNX Runtime on an AMD card** (D-AMD-ONNX): on Linux on x86_64 the `onnx` engine's ROCm set is taken
+**ONNX Runtime on an AMD card** (D336): on Linux on x86_64 the `onnx` engine's ROCm set is taken
 where no NVIDIA card runs the CUDA set and an AMD card is of a target it has libraries for, before the
 processor's set — ONNX Runtime with AMD's MIGraphX provider (`onnxruntime-ep-migraphx`, a plugin
 library), its libraries (`migraphx-libs`) and AMD's runtime as wheels, from AMD's indexes, the
@@ -1292,7 +1292,7 @@ wheel (`register_execution_provider_library`), takes the first device found for 
 does the version record the provider proved (`amd-provider-proved`); otherwise it serves on the
 processor, said in the install log. On a machine the pool rents (its dead-man heartbeat file is set,
 D63) a provider that runs no session is refused instead, nothing kept, so the pool releases the
-machine rather than pay a card's price for the processor (D-AMD-ONNX (3)). The server registers a proved provider only, runs the same
+machine rather than pay a card's price for the processor (D336 (3)). The server registers a proved provider only, runs the same
 session as it starts, and runs every build's session on that one device; a build on it is not
 batched (`max_batch` 1), since MIGraphX compiles for each input shape — per build, not per card,
 and a request whose other dynamic dimensions differ from the warm-up's still compiles.

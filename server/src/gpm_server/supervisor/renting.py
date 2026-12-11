@@ -2479,7 +2479,7 @@ class Fleet:
         runs one copy on one card (`single_card_platforms`) and the machine's copies are split
         across cards (`cards_per_copy`, else its profile's), or the search asks for whole groups of
         cards (D332) — or, after the first, where the engine's agent installs it from locked sets and
-        the agent the pool puts on the machine carries none for that platform yet (D-AMD-PYTORCH).
+        the agent the pool puts on the machine carries none for that platform yet (D335).
         Each platform's builds are resolved as on a machine of it, so builds,
         disk, card and image move with the platform searched."""
         base = base or self.rented.policy_in_force
@@ -2501,7 +2501,7 @@ class Fleet:
         if container is None:
             # A platform the engine says, that the lists would search after the first, but that the
             # agent the pool puts on the machine has no locked set of the engine for yet
-            # (D-AMD-PYTORCH): not searched, and said so — never the first, which the lists' check
+            # (D335): not searched, and said so — never the first, which the lists' check
             # refuses the file for.
             said = rented_platforms(engine_platforms_said(engine), self.rented.capabilities,
                                     self.rented.policy_in_force.accelerators, own)
@@ -2571,7 +2571,7 @@ class Fleet:
         held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
         own = self.rented.profile_accelerators.get(profile) if profile is not None else None
         # A platform a list names that the engine says, but that its agent has no locked set for yet
-        # (D-AMD-PYTORCH): said as the file's check says it, in place of a skip.
+        # (D335): said as the file's check says it, in place of a skip.
         waiting = (platforms_without_a_set(self._engine_named(engine), [*(base.accelerators or ()), *(own or ()),
                                                                         *held])
                    if container is None else [])
@@ -2760,7 +2760,7 @@ class Fleet:
         """The platform a machine rented for this engine is sized as before it exists (D299): Linux on
         x86_64 with the cards of the accelerator platform it is searched for — `accelerator`, the one a
         search after the first in a pass is for (D328), else the first (`accelerators_of`) — an AMD
-        card's figures and set are its own (D-AMD-PYTORCH)."""
+        card's figures and set are its own (D335)."""
         return rented_platform(accelerator or next(iter(self.accelerators_of(engine)), None))
 
     def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any],
@@ -2796,7 +2796,7 @@ class Fleet:
         memory and disk (D301): that one card, at the CUDA its locked sets are built for and the
         compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
         for a clip's builds, the machine's own memory its frames need beside the card. On an AMD
-        card (D-AMD-PYTORCH) the one whole card alone: CUDA's floors are an NVIDIA card's, an offer
+        card (D335) the one whole card alone: CUDA's floors are an NVIDIA card's, an offer
         says no LLVM target to hold one to, and the agent's ROCm set refuses, in words, a card whose
         target it has no libraries for. Empty for any other engine."""
         engine = self._engine_named(self.engine_name_for(builds))

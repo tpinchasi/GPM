@@ -8,7 +8,7 @@ Apple-silicon Macs; an owner may instead give the agent a Python of their own (`
 
 The machine decides the set: the CUDA one (Linux and Windows) where an NVIDIA card's driver meets
 its floor, else — on Linux on x86_64 — the ROCm one where an AMD card of an LLVM target it has
-AMD's libraries for is here (D-AMD-ONNX), else the processor's. Nothing is fetched before the
+AMD's libraries for is here (D336), else the processor's. Nothing is fetched before the
 machine is found able to run it.
 
 The ROCm set is ONNX Runtime with AMD's MIGraphX execution provider, a plugin library AMD publishes
@@ -86,7 +86,7 @@ class OnnxSet:
     glibc: Optional[str] = None
     macos: Optional[str] = None
     driver_floor: Optional[str] = None
-    #: A ROCm set's (D-AMD-ONNX), as a PyTorch ROCm set's (`rocm_sets`): the ROCm runtime its wheels
+    #: A ROCm set's (D336), as a PyTorch ROCm set's (`rocm_sets`): the ROCm runtime its wheels
     #: hold, the indexes AMD publishes them on, and AMD's libraries for each LLVM target, apart.
     rocm_runtime: Optional[str] = None
     extra_indexes: tuple[str, ...] = ()
@@ -169,7 +169,7 @@ def server_argv(python: str, server: str, port: int, plan: Path) -> list[str]:
     return [str(python), "-I", str(server), "--port", str(int(port)), "--plan", str(plan)]
 
 
-#: The provider a ROCm set runs builds with, as ONNX Runtime names it (D-AMD-ONNX).
+#: The provider a ROCm set runs builds with, as ONNX Runtime names it (D336).
 AMD_PROVIDER = onnx_server.AMD_PROVIDER
 #: A ROCm set's second check, run apart from the first so that a provider that breaks its process
 #: breaks only this check: the server's own code (`onnx_server.amd_device`, from the server file
@@ -248,7 +248,7 @@ class OnnxRuntimeSource:
     ) -> None:
         self.target = target
         #: Whether this machine is one the pool rents (D63's heartbeat file is set): there a ROCm set
-        #: whose provider runs no session on the card is refused, not kept on the processor (D-AMD-ONNX).
+        #: whose provider runs no session on the card is refused, not kept on the processor (D336).
         self.rented = rented
         self.python = python or this_python()
         self.system = {host_platform.LINUX: "linux", host_platform.MACOS: "macos",
@@ -316,7 +316,7 @@ class OnnxRuntimeSource:
 
     def card_version(self) -> Optional[str]:
         """Where the newest version has no ROCm set and no NVIDIA card here runs its CUDA set, the
-        newest version whose ROCm set an AMD card here runs (D-AMD-ONNX) — else None. AMD's provider
+        newest version whose ROCm set an AMD card here runs (D336) — else None. AMD's provider
         is built for one ONNX Runtime release, so the ROCm set may be older than the processor's: on
         such a machine the processor's set is held to the ROCm set's version (the set holds ONNX
         Runtime itself, which serves on the processor where AMD's provider does not run)."""
@@ -338,7 +338,7 @@ class OnnxRuntimeSource:
 
     def moves_up_to(self, version: str, running_dir: Path) -> bool:
         """Whether `version` is a move up from the install in `running_dir` though its number is lower
-        (D-AMD-ONNX): the version whose ROCm set this machine's AMD card runs (`card_version`), over an
+        (D336): the version whose ROCm set this machine's AMD card runs (`card_version`), over an
         install of the processor's set — or one from before installs said their set, which on such a
         machine, with no NVIDIA card running the newest CUDA set, is taken as the processor's. Never
         over a card's set: a ROCm install is not replaced by another ROCm install of a lower number."""
@@ -384,13 +384,13 @@ class OnnxRuntimeSource:
                                         needs="ONNX Runtime's CUDA")
         if locked.accelerator == "rocm":
             # An AMD card of a target the set has AMD's libraries for; its driver is proved by the
-            # installed set's check, which finds the card through AMD's provider (D-AMD-ONNX).
+            # installed set's check, which finds the card through AMD's provider (D336).
             reasons += rocm_sets.choose_amd_cards(amd, locked.targets()).reasons("ONNX Runtime's ROCm set")
         return reasons
 
     async def choose(self, version: str) -> tuple[OnnxSet, list[str]]:
         """The set this machine takes for `version` — CUDA's where it can run it, else ROCm's where it can
-        (D-AMD-ONNX), else the processor's — and why not a card's."""
+        (D336), else the processor's — and why not a card's."""
         candidates = [s for s in self._mine() if s.onnxruntime == version]
         if not candidates:
             raise _installs().InstallRefused(self._no_set(version))
@@ -421,7 +421,7 @@ class OnnxRuntimeSource:
         text, size = locked.requirements, locked.size_bytes
         if rocm:
             # AMD's libraries for the targets of the cards here it runs on, from AMD's indexes beside the
-            # main one (D-AMD-ONNX).
+            # main one (D336).
             targets = rocm_sets.choose_amd_cards(await asyncio.to_thread(self.amd_cards), locked.targets()).targets
             index = rocm_sets.index_with(index, locked.extra_indexes)
             text = rocm_sets.requirements_for(locked.requirements, locked.devices, targets)
@@ -489,7 +489,7 @@ class OnnxRuntimeSource:
         the pool rents the install is refused, so the pool releases a machine whose card would bill
         while it served from the processor (D303, D81); on any other, the version is kept all the same
         and serves on the processor, as the processor's set would: ONNX Runtime, which imported, is in
-        it (D-AMD-ONNX). Said in the install log and the agent's own."""
+        it (D336). Said in the install log and the agent's own."""
         checked = await self.run(check_argv(venv, provider_in=into), env=host_platform.program_environment({}),
                                  timeout_s=CHECK_TIMEOUT_S, log=log)
         said = provider_said(checked.output) if checked.code == 0 else None
