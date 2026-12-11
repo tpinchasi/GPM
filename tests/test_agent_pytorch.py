@@ -175,7 +175,8 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     said = checked_spec(TAG, {**SPEC, "variant": "fp16", "memory_bytes": 12 * GB, "needs": {"card": True},
                               "weights": [{"hub": REPO, "revision": COMMIT, "include": ["unet/*"], "role": "main"}]})
     assert said == {"task": "text-to-image", "dtype": "float16", "variant": "fp16", "quantized": None, "hub": REPO,
-                    "revision": COMMIT, "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None}
+                    "revision": COMMIT, "include": ["unet/*"], "memory_bytes": 12 * GB, "memory_in_turns_bytes": None,
+                    "decode_in_tiles": False}
     said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "memory_in_turns_bytes": 37_500_000_000})
     assert said["memory_in_turns_bytes"] == 37_500_000_000, "D290: what it needs in turns, as its entry states it"
     said = checked_spec(TAG, {**SPEC, "task": "text-to-video", "dtype": "bfloat16", "quantized": "int8"})
@@ -200,6 +201,10 @@ def test_a_builds_declarations_are_checked_and_kept_as_data():
     ({"weights": [{"hub": REPO, "revision": COMMIT, "role": "vocoder"}]}, "not one text-to-image takes"),
     ({"weights": [{"hub": REPO, "revision": COMMIT}, {"hub": "owner/other", "revision": COMMIT, "role": "main"}]},
      "several repositories"),
+    ({"task": "text-to-video", "dtype": "bfloat16",
+      "weights": [{"hub": REPO, "revision": COMMIT, "role": "watermark"}]}, "not one text-to-video takes"),
+    ({"decode_in_tiles": True}, "only a text-to-video build's"),
+    ({"task": "text-to-video", "dtype": "bfloat16", "decode_in_tiles": False}, "true, or unset"),
     ({"memory_bytes": True}, "whole number of bytes"),
     ({"memory_bytes": -1}, "whole number of bytes"),
     ({"memory_bytes": 2**60}, "whole number of bytes"),

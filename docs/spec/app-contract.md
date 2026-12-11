@@ -322,6 +322,50 @@ presenting it opens the clip, and the pool cannot. Started with an app key only 
 workload's key is `403 workload_key`. Nothing is held against a budget: no hosted API makes video
 through the pool yet.
 
+**A picture made to speak** (S27, D337, D338; an addition — the contract version is
+unchanged). A job may carry **`input_audio`**, one speech track its clip follows: in JSON a
+`data:audio/…;base64,` address, in a form a file part — never a link (`400 media_not_inline`). It is
+WAV, FLAC or MP3 by its first bytes, read from its header and never decoded by the router: 8 to 48
+kHz, one or two channels, 1 s to `videos.speech_driven.max_seconds` (20 by default; the operator's,
+with no ceiling of the pool's) and at most `videos.speech_driven.max_audio_mb` (12 by default);
+outside these, `400 invalid_field` naming it. Such a job:
+
+- is refused **`403 speech_driven_off`** unless the operator turned it on
+  (`videos.speech_driven.enabled`, and `shared` for the app key and the named app keys — turning
+  voices on does not), whatever else it carries;
+- needs **`consent: true`** — JSON's `true`, or a form field `true` — the app's statement that the
+  people the clip shows and makes heard agreed, or are not real people; without it `400
+  consent_required`. `consent` without a track is `400 invalid_field`. The job records that it was
+  attested;
+- needs `input_reference`, the picture made to speak (`400 invalid_field` without);
+- may leave out `prompt` (the model's own is used); a blank one is `400 invalid_field`;
+- **is the track's length**: its `seconds` is the track's, rounded up, and its frames the track's
+  seconds at the model's rate (`fps`, D296), rounded up — bounded by the track's bound, never by
+  `videos.max_seconds` or `videos.max_frames`, which bound every other clip. A `seconds` shorter
+  than the track is `400 invalid_field`; a longer one, up to `videos.speech_driven.max_seconds`, is
+  cut to the track. `videos.max_run_s`, and the engine's 1 GiB bound on a clip handed back, still
+  hold: a long track the operator allows may end `deadline` or `failed` past them, said. Ask a `size` of the
+  picture's shape (512×768 for Kandinsky S2V; the pool's default is `videos.default_size`);
+- is counted against its app's UTC day, at most `videos.speech_driven.max_per_day` (100 by default)
+  — past it **`429 video_limit`**, `limit: speech_driven_per_day`; a job no machine was ever sent
+  (removed, expired or failed before it ran) gives its count back;
+- goes only to a build whose engine says it follows a speech track (`speech_track` in what its
+  agent reports): never from the catalog's word. Where no ready machine's build of the model says
+  so it is `400 input_not_accepted`, nothing written; **no machine is rented for one in this
+  release**, and a machine the pool could rent never counts as one that would take it. Such a build
+  is said to draw without guidance (D326): a `guidance` over 1 or a `negative_prompt` is refused
+  where no other build would take it. A job without a track
+  sent to such a build is refused by its engine, `failed` with `engine_refused`;
+- keeps the track in its row only while it may run, as its picture is (D257), and its clip's sound
+  is the track as sent — cut with the frames, never marked by the pool: speech the pool made carries
+  its own mark (D266).
+
+A model's own limit still holds on its engine — Kandinsky S2V hears at most 300 s; a longer track
+is `failed` with `engine_refused`, its message saying so — and a clip whose frames the machine
+cannot hold is refused there as any clip is (`does_not_fit`), never cut. The pool
+makes no speech for a job: **an app chains two requests**, speech (`POST /v1/audio/speech`, in a
+registered voice or a sample sent with it, D253, D319) and then the job carrying it.
+
 **Every request body has a size limit**, `pool.max_request_mb` (default 24, under the 25 MB
 the engines accept for an upload): over it is `413 request_too_large`, before the body is read.
 
@@ -363,10 +407,12 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
 | `429` | `inline_samples_per_day` | This app sent a voice's sample with as many speech requests today (UTC) as the pool allows (`pool.voices.max_inline_per_day`, D319) | raise `PoolRequestError`; send later, or register the voice |
 | `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |
-| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`) or `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
+| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
 | `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
+| `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
+| `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
 | `404` | `model_not_in_pool` | The model is not in this pool's declared set; it will not be loaded on demand | raise `PoolRequestError` |
 | `503` | `queue_timeout` | All workers busy for longer than the queue limit. Where a hosted API had answered busy, the body's `provider` says what it last said — `{host, status, message}` — and `detail` repeats it (D229); so does `no_eligible_host` where a provider's refusal left no host | wait and retry |

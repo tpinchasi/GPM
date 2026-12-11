@@ -18,12 +18,14 @@ import binascii
 import dataclasses
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
 from typing import Any, Callable, Optional
 
-from .engines import GUIDANCE, multipart, openai_api
+from . import audio_header
+from .engines import GUIDANCE, SPEECH_TRACK, multipart, openai_api
 
 #: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
 PATH = "/v1/videos"
@@ -54,9 +56,18 @@ _JPEG_MOST_STEPS = 100_000
 _PNG_MOST_CHUNKS = 1_000
 #: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
 FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "reference_images", "seed",
-                    "negative_prompt", "steps", "guidance"})
+                    "negative_prompt", "steps", "guidance", "input_audio", "consent"})
 #: A `data:` address of a picture, and nothing else.
 _DATA_URL = re.compile(r"^data:image/(png|jpeg|jpg|webp);base64,(.*)$", re.DOTALL | re.IGNORECASE)
+#: A `data:` address of a speech track (D337): any audio type it says, for the track is read
+#: by its own first bytes, never by what the address calls it.
+_DATA_AUDIO = re.compile(r"^data:audio/[A-Za-z0-9.+-]{1,40};base64,(.*)$", re.DOTALL | re.IGNORECASE)
+#: The shortest speech track a clip follows: a line, not a voice to clone (a sample's 5 s is that).
+MIN_TRACK_SECONDS = 1.0
+#: What a job's row records of a speech track's attestation (D337), as a voice's is (D253).
+ATTESTED = "attested"
+#: How many UTC days of counts of speech-driven jobs are kept, today's among them.
+SPEECH_DAYS_KEPT = 7
 _SIZE = re.compile(r"^([1-9][0-9]{1,4})x([1-9][0-9]{1,4})$")
 #: The context the owner's digest is taken under: no other digest of the same key matches it.
 _OWNER_CONTEXT = b"gpm video job owner v1\0"
@@ -90,28 +101,36 @@ class VideoRequest:
     inputs: dict[str, Any]
     #: Fields the request named that no engine takes, dropped because the app said so.
     dropped: tuple[str, ...] = ()
+    #: A speech track's length, as its header says, where the job carries one (D337).
+    track_seconds: Optional[float] = None
+    #: What the job's row records of its app's attestation, where it carries a speech track.
+    consent: Optional[str] = None
 
     @property
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
-        from (D284), guidance (D326), or nothing."""
+        from (D284), guidance (D326), a speech track (D337), or nothing."""
         return carried(self.inputs)
 
 
 #: Everything a job may carry besides text, as `carried` names it.
-CARRIED = frozenset({"image", "reference_images", GUIDANCE})
+CARRIED = frozenset({"image", "reference_images", GUIDANCE, SPEECH_TRACK})
 
 
 def carried(inputs: dict[str, Any]) -> frozenset[str]:
     """What a job's inputs, as its engine is sent them, carry besides text (D143): `image`, a picture
     to bring to life (D262); `reference_images`, pictures whose people and objects it draws (D284);
     `guidance`, a `guidance` over 1 or a negative prompt — what a build distilled to draw without
-    guidance refuses (D297), so the job goes to a build that takes it (D326)."""
+    guidance refuses (D297), so the job goes to a build that takes it (D326); `speech_track`, the
+    speech its clip follows (`audio`), sent only to a build whose engine says it takes one
+    (D337)."""
     found = set()
     if inputs.get("image") is not None:
         found.add("image")
     if inputs.get("images"):
         found.add("reference_images")
+    if inputs.get("audio") is not None:
+        found.add(SPEECH_TRACK)
     guidance = inputs.get("guidance")
     if inputs.get("negative_prompt") is not None or (
             isinstance(guidance, (int, float)) and not isinstance(guidance, bool) and guidance > 1):
@@ -123,6 +142,11 @@ def owner_of(token: str) -> str:
     """Whose a job is: a digest of the key that made it. Keys are 32 random bytes (keys.py), so a
     plain digest cannot be walked back; a job is found by no other key."""
     return hashlib.sha256(_OWNER_CONTEXT + token.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _utc_day(when: float, ago: int = 0) -> str:
+    """The UTC day `when` falls on, or the one `ago` days before it, as `YYYY-MM-DD` (as voices')."""
+    return time.strftime("%Y-%m-%d", time.gmtime(when - ago * 86_400))
 
 
 def new_id() -> str:
@@ -322,6 +346,53 @@ def _from_json(body: bytes) -> dict[str, Any]:
     return fields
 
 
+class _TrackBytes(bytes):
+    """A speech track sent as a file of a form: its bytes, told apart from a `data:` address."""
+
+
+def _track_from_text(value: Any, most_bytes: int) -> bytes:
+    """A speech track sent as text (D337): a `data:` address of audio, never a link or a
+    file id; its length bounded before it is decoded."""
+    if not isinstance(value, str):
+        raise VideoRefused(400, "invalid_field", "`input_audio` is a speech track: a `data:` address, or a file of "
+                                                 "a form")
+    found = _DATA_AUDIO.match(value.strip())
+    if found is None:
+        raise VideoRefused(400, "media_not_inline", "input_audio: send the speech track inside the request, as a "
+                                                    "`data:audio/…;base64,` address or a file of a form — never a "
+                                                    "link or a file id")
+    encoded = found.group(1)
+    if len(encoded) > (most_bytes * 4) // 3 + 8:
+        raise VideoRefused(400, "invalid_field", f"`input_audio` is a speech track of at most {most_bytes / 1e6:g} MB "
+                                                 "(videos.speech_driven.max_audio_mb)")
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise VideoRefused(400, "invalid_field", "`input_audio` is not base64") from exc
+
+
+def _track(data: bytes, speech: Any) -> audio_header.AudioFacts:
+    """A speech track held to its bounds (D337), from its header and never decoded here —
+    the reader voices use (D253 (2), D319 (2)): WAV, FLAC or MP3, told by its first bytes, 8 to
+    48 kHz, one or two channels, `MIN_TRACK_SECONDS` to `videos.speech_driven.max_seconds` long and
+    at most `videos.speech_driven.max_audio_mb`."""
+    most = int(speech.max_audio_mb * 1_000_000)
+    if not data or len(data) > most:
+        raise VideoRefused(400, "invalid_field", f"`input_audio` is a speech track of at most {most / 1e6:g} MB "
+                                                 "(videos.speech_driven.max_audio_mb)")
+    try:
+        facts = audio_header.read(data)
+    except audio_header.AudioRefused as refused:
+        # The reader's own fixed words, said of a track rather than a voice's sample.
+        raise VideoRefused(400, "invalid_field", "input_audio: " + refused.why.replace("the sample", "the track")) \
+            from None
+    if not MIN_TRACK_SECONDS <= facts.seconds <= speech.max_seconds:
+        raise VideoRefused(400, "invalid_field", f"`input_audio` is {facts.seconds:.1f} s; a speech track a clip "
+                                                 f"follows is {MIN_TRACK_SECONDS:g} to {speech.max_seconds} s on this "
+                                                 "pool (videos.speech_driven.max_seconds)")
+    return facts
+
+
 def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
     """OpenAI's own client sends a job as a form (its `input_reference` a file); read as the pool
     reads every form (D144): each field once, plain text, the picture's bytes untouched — but for
@@ -338,6 +409,11 @@ def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
             if part.name == "input_reference":
                 fields[part.name] = _picture(part.data) if part.filename is not None else \
                     _picture_from_text(multipart.field(parts, part.name))
+            elif part.name == "input_audio":
+                # A speech track (D337): its bytes as sent, read once the switch and the
+                # attestation have been held — a file of the form, or a `data:` address.
+                fields[part.name] = _TrackBytes(part.data) if part.filename is not None else \
+                    multipart.field(parts, part.name)
             elif part.name == "reference_images":
                 if part.filename is None:
                     raise VideoRefused(400, "bad_upload", "`reference_images` in a form: send each picture as a file "
@@ -358,15 +434,20 @@ def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
 
 
 def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False,
-                 fps_of: Optional[Callable[[str], int]] = None) -> VideoRequest:
+                 fps_of: Optional[Callable[[str], int]] = None, speech_off: Optional[str] = "") -> VideoRequest:
     """A job's request, read once (D141): its model, prompt, length, size and what it is drawn from —
-    a picture to start from, reference pictures (D284) — JSON, or a form as OpenAI's client sends
-    one. Every value is held to the pool's bounds here, before anything is written; a field no
-    engine takes is refused by name, or dropped where the app sent `X-GPM-Unsupported: drop` —
-    never a picture. Its frames are its seconds at its model's frame rate, `fps_of(model)` — what
-    the model's catalog entry states, else the pool's `videos.fps` (D296)."""
+    a picture to start from, reference pictures (D284), a speech track its clip follows
+    (D337) — JSON, or a form as OpenAI's client sends one. Every value is held to the pool's
+    bounds here, before anything is written; a field no engine takes is refused by name, or dropped
+    where the app sent `X-GPM-Unsupported: drop` — never a picture or a track. Its frames are its
+    seconds at its model's frame rate, `fps_of(model)` — what the model's catalog entry states, else
+    the pool's `videos.fps` (D296) — or, with a track, the track's seconds at it.
+
+    `speech_off` says why the key presented may not send a speech track (None: it may); unsaid, as
+    `videos.speech_driven` says of the shared workload's keys."""
     kind = content_type.split(";")[0].strip().lower()
-    fields = _from_form(content_type, body) if kind == "multipart/form-data" else _from_json(body)
+    form = kind == "multipart/form-data"
+    fields = _from_form(content_type, body) if form else _from_json(body)
     unknown = sorted(k for k in fields if k not in FIELDS)
     if unknown and not lenient:
         raise VideoRefused(400, "unsupported_feature",
@@ -375,8 +456,47 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     model = fields.get("model")
     if not isinstance(model, str) or not model:
         raise VideoRefused(400, "model_missing", "the request names no model")
-    prompt = _text(fields.get("prompt"), "prompt", required=True)
-    seconds = _whole(fields.get("seconds", settings.default_seconds), "seconds", 1, settings.max_seconds)
+    speech = settings.speech_driven
+    if speech_off == "":
+        speech_off = None if speech.allows(None) else speech.why_off(None)
+    track, facts, consent = fields.get("input_audio"), None, fields.get("consent")
+    if track is None:
+        if consent is not None:
+            raise VideoRefused(400, "invalid_field", "`consent` goes with `input_audio`: it attests the people a "
+                                                     "speech track's clip shows and makes heard agreed")
+    else:
+        # The switch first, then the attestation: a pool that takes no track says so whatever is sent.
+        if speech_off is not None:
+            raise VideoRefused(403, "speech_driven_off", "a video job carries a speech track only where the operator "
+                                                         f"turns it on: {speech_off}")
+        if not (consent is True if not form else isinstance(consent, str) and consent.strip().lower() == "true"):
+            raise VideoRefused(400, "consent_required", "a clip that follows a speech track is made only with "
+                                                        "consent: true — the app's statement that the people it shows "
+                                                        "and makes heard agreed, or are not real people")
+        if fields.get("input_reference") is None:
+            raise VideoRefused(400, "invalid_field", "`input_audio` makes a picture speak: send the picture as "
+                                                     "`input_reference` with it")
+        data = bytes(track) if isinstance(track, _TrackBytes) else \
+            _track_from_text(track, int(speech.max_audio_mb * 1_000_000))
+        facts = _track(data, speech)
+        track = base64.b64encode(data).decode("ascii")
+    prompt = _text(fields.get("prompt"), "prompt", required=facts is None)
+    if facts is not None and prompt is not None and not prompt.strip():
+        raise VideoRefused(400, "invalid_field", f"`prompt` is text of at most {MAX_PROMPT} characters, not empty — or "
+                                                 "left out, for the model's own")
+    if facts is not None:
+        # The clip is the track's length (D337), under the track's own bound: a `seconds`
+        # shorter is refused, one longer cut to the track.
+        longest = math.ceil(round(facts.seconds, 6))
+        seconds = longest
+        if fields.get("seconds") is not None:
+            asked = _whole(fields["seconds"], "seconds", 1, max(speech.max_seconds, longest))
+            if asked < facts.seconds - 1e-6:
+                raise VideoRefused(400, "invalid_field", f"`seconds` ({asked}) is shorter than the speech track "
+                                                         f"({facts.seconds:.1f} s): the clip is the track's length — "
+                                                         "leave `seconds` out")
+    else:
+        seconds = _whole(fields.get("seconds", settings.default_seconds), "seconds", 1, settings.max_seconds)
     size = fields.get("size", settings.default_size)
     shape = _SIZE.match(size) if isinstance(size, str) else None
     if shape is None:
@@ -386,12 +506,19 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
         raise VideoRefused(400, "invalid_field",
                            f"`size`: each side a multiple of 16, from 64 to {settings.max_side} pixels")
     fps = fps_of(model) if fps_of is not None else settings.fps
-    frames = seconds * fps
-    if frames > settings.max_frames:
-        raise VideoRefused(400, "invalid_field", f"{seconds} s at {fps} frames a second, the rate this model's clips "
-                                                 f"are made at, is {frames} frames; this pool makes at most "
-                                                 f"{settings.max_frames} in one job")
-    inputs: dict[str, Any] = {"prompt": prompt, "width": width, "height": height, "frames": frames, "fps": fps}
+    if facts is not None:
+        # The whole clip's frames, the track's seconds at its model's rate: bounded by the track's own
+        # bound, never by `videos.max_frames`, which keeps bounding every other clip (D337).
+        frames = max(1, math.ceil(round(facts.seconds * fps, 6)))
+    else:
+        frames = seconds * fps
+        if frames > settings.max_frames:
+            raise VideoRefused(400, "invalid_field", f"{seconds} s at {fps} frames a second, the rate this model's "
+                                                     f"clips are made at, is {frames} frames; this pool makes at most "
+                                                     f"{settings.max_frames} in one job")
+    inputs: dict[str, Any] = {"width": width, "height": height, "frames": frames, "fps": fps}
+    if prompt is not None:
+        inputs = {"prompt": prompt, **inputs}
     negative = _text(fields.get("negative_prompt"), "negative_prompt", required=False)
     if negative is not None:
         inputs["negative_prompt"] = negative
@@ -406,8 +533,12 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     if fields.get("reference_images"):
         # Reference pictures (D284): the `text-to-video` task's `images`, as D242's are a picture's.
         inputs["images"] = list(fields["reference_images"])
+    if facts is not None:
+        # The track as sent, its bytes untouched: the engine decodes it, bounded by its header again.
+        inputs["audio"] = track
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
-                        dropped=tuple(unknown))
+                        dropped=tuple(unknown), track_seconds=None if facts is None else facts.seconds,
+                        consent=None if facts is None else ATTESTED)
 
 
 def video_object(row: Any) -> dict[str, Any]:
@@ -459,13 +590,54 @@ class VideoJobs:
             if self._stored(conn) >= settings.store_max_mb * 1_000_000:
                 raise JobsFull("store", "the pool's store of clips is full (videos.store_max_mb); try again once "
                                         "kept clips are fetched and removed, or expire")
+            day = None
+            if request.consent is not None:
+                day = self._count_speech(conn, app, settings.speech_driven.max_per_day, now)
             conn.execute(
                 "INSERT INTO video_jobs (id, owner, app, model, status, seconds, size, request, public_key, created_at, "
-                "queued_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "queued_at, consent, counted_day) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_id, owner, app, request.model, QUEUED, request.seconds, request.size,
-                 json.dumps(request.inputs), public_key, now, now))
+                 json.dumps(request.inputs), public_key, now, now, request.consent, day))
             return dict(conn.execute(f"SELECT {_SHOWN} FROM video_jobs WHERE id = ?", (job_id,)).fetchone())
+
+    @staticmethod
+    def _count_speech(conn: Any, app: Optional[str], most_per_day: int, now: float) -> str:
+        """Count one job carrying a speech track against its app's UTC day (D337) — the
+        app as voices count it (D319): a named key's app, or the configured app key — or
+        `JobsFull("speech_driven_per_day")` once it has started `most_per_day`. In the job's own
+        transaction, so two at once never both pass the cap; days past those kept pruned in it."""
+        day = _utc_day(now)
+        conn.execute("DELETE FROM speech_clip_days WHERE day < ?", (_utc_day(now, ago=SPEECH_DAYS_KEPT - 1),))
+        row = conn.execute("SELECT jobs FROM speech_clip_days WHERE workload = '' AND app = ? AND day = ?",
+                           (app or "", day)).fetchone()
+        made = row[0] if row is not None else 0
+        if made >= most_per_day:
+            raise JobsFull("speech_driven_per_day",
+                           f"this app started {made} clips that follow a speech track today (UTC), its most on this "
+                           "pool (videos.speech_driven.max_per_day); start more tomorrow")
+        conn.execute("INSERT INTO speech_clip_days (workload, app, day, jobs) VALUES ('', ?, ?, 1) "
+                     "ON CONFLICT (workload, app, day) DO UPDATE SET jobs = jobs + 1", (app or "", day))
+        return day
+
+    @staticmethod
+    def _uncount_speech(conn: Any, job_id: str) -> None:
+        """Give a job's count back where no engine was ever sent it — refused before it ran, waited
+        out its queue time, or removed while queued — so an app is never charged for a clip no
+        machine tried. Once: the row's day is cleared as it is given back."""
+        row = conn.execute("SELECT app, counted_day, attempts FROM video_jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None or row["counted_day"] is None or int(row["attempts"] or 0) > 0:
+            return
+        conn.execute("UPDATE speech_clip_days SET jobs = jobs - 1 WHERE workload = '' AND app = ? AND day = ? "
+                     "AND jobs > 0", (row["app"] or "", row["counted_day"]))
+        conn.execute("UPDATE video_jobs SET counted_day = NULL WHERE id = ?", (job_id,))
+
+    def speech_today(self, now: Optional[float] = None) -> list[dict[str, Any]]:
+        """How many clips that follow a speech track each app started today (UTC): counts alone."""
+        now = time.time() if now is None else now
+        rows = self.db.query("SELECT app, jobs FROM speech_clip_days WHERE day = ? AND jobs > 0 ORDER BY app",
+                             (_utc_day(now),))
+        return [{"app": r["app"] or None, "jobs": r["jobs"]} for r in rows]
 
     @staticmethod
     def _stored(conn: Any) -> int:
@@ -490,6 +662,9 @@ class VideoJobs:
         """Remove the job: one queued is never run; one running is taken from its runner, which
         stops its engine at its next look; one finished goes with its clip (the caller's to remove)."""
         with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).fetchone() is None:
+                return False
+            self._uncount_speech(conn, job_id)
             return conn.execute("DELETE FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).rowcount > 0
 
     # --- the operator's side (the control API) ---
@@ -513,6 +688,7 @@ class VideoJobs:
 
     def delete(self, job_id: str) -> bool:
         with self.db.transaction() as conn:
+            self._uncount_speech(conn, job_id)
             return conn.execute("DELETE FROM video_jobs WHERE id = ?", (job_id,)).rowcount > 0
 
     # --- the runner's side (the router's job runner, off its loop) ---
@@ -587,7 +763,10 @@ class VideoJobs:
     @staticmethod
     def _end(conn: Any, job_id: str, status: str, code: Optional[str], message: Optional[str], settings: Any,
              now: float, **more: Any) -> None:
-        """Ended, either way: what the app sent is let go, and the job is kept `keep_s` from now."""
+        """Ended, either way: what the app sent — a speech track among it — is let go, and the job is
+        kept `keep_s` from now. A job carrying a track that no engine was ever sent gives its count
+        back (D337)."""
+        VideoJobs._uncount_speech(conn, job_id)
         sets = ", ".join(f"{k} = ?" for k in more)
         conn.execute(
             "UPDATE video_jobs SET status = ?, error_code = ?, error_message = ?, request = NULL, claimed_by = NULL, "

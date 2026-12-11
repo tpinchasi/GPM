@@ -64,6 +64,13 @@
         "pipelines": ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"],
         "encoders": ["UMT5EncoderModel", "Qwen2_5_VLForConditionalGeneration", "CLIPTextModel"]
       },
+      "speech_driven": {
+        "about": "Modular pipelines whose clip follows a speech track the job carries — a picture made to speak (D338): read in the library's own source, each a decision. The task's only modular pipelines: a modular pipeline of the library's registry not on this list is never loaded. A build of one requires a picture and a track (`audio`), takes a prompt or none (its pipeline's own), and is told the track as one channel at `rate`, floats from -1 to 1; it draws `chunk_frames` frames at a time, each chunk remembering the last, and hands back the whole clip. Its clip's sound is the track as sent, at its own rate and channels, cut with the frames, and never marked: speech the pool made carries its own mark (D266), and a recording an app brings is left as it is (the owner, 2026-12-11). The longest track a build follows is its speech encoder's own (its processor's `n_samples` at its `sampling_rate`), held before the track is decoded.",
+        "pipelines": {
+          "KandinskyS2VModularPipeline": {"rate": 16000, "chunk_frames": 125},
+          "KandinskyS2VDistilledModularPipeline": {"rate": 16000, "chunk_frames": 125}
+        }
+      },
       "sound": {
         "about": "Pipelines that make a clip's sound with its frames (D297): read in the library's own source, each a decision, with the components it makes the sound with, which its library holds optional and a build of it must name. Each is given the clip's frame rate, which sets its sound's length, and its sound is put in the clip beside the frames — AAC in an MP4, Opus in a WebM — cut to the frames' length. A clip from any other build has no sound.",
         "pipelines": {"Kandinsky6TI2VAPipeline": {"components": ["audio_vae", "vocoder"]}}
@@ -78,7 +85,7 @@
       },
       "start_picture": {
         "about": "Pipelines whose `image` is the picture a clip starts from (D262): read in the library's own source, each a decision. A build of one requires a picture; a build `optional` or `built_from` finds takes one or none; any other build refuses a picture before it is loaded or its memory counted.",
-        "pipelines": ["WanImageToVideoPipeline"],
+        "pipelines": ["WanImageToVideoPipeline", "KandinskyS2VModularPipeline", "KandinskyS2VDistilledModularPipeline"],
         "optional": {
           "about": "Pipelines whose own call starts a clip from a picture or from none (D297): a build of one takes a picture or none where each named component's config.json holds each `configs` setting (a setting left out read as null) — what makes its model take the picture as its first frame — and refuses one otherwise. Each read in the library's own source, each a decision.",
           "pipelines": {
@@ -97,13 +104,14 @@
       "predict": {
         "progress": "a step event a line while it runs, then the clip (D262)",
         "inputs": {
-          "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 4000},
+          "prompt": {"type": "text", "required": true, "unless": "audio", "min_length": 1, "max_length": 4000},
           "negative_prompt": {"type": "text"},
           "image": {"type": "picture", "max_bytes": 4194304},
           "images": {"type": "pictures", "max": 3, "max_bytes": 4194304, "min_side": 16},
+          "audio": {"type": "track", "max_bytes": 64000000, "min_seconds": 1, "max_seconds": 86400},
           "width": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
           "height": {"type": "integer", "required": true, "min": 64, "max": 1920, "multiple_of": 16},
-          "frames": {"type": "integer", "required": true, "min": 1, "max": 241},
+          "frames": {"type": "integer", "required": true, "min": 1, "max": 241, "max_unless": "audio"},
           "fps": {"type": "integer", "min": 1, "max": 120},
           "steps": {"type": "integer", "min": 1, "max": 100},
           "guidance": {"type": "number", "min": 0, "max": 50},

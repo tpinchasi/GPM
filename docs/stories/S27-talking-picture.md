@@ -1,7 +1,11 @@
 # S27 — A talking picture: one picture and some words, spoken in a cloned voice, made into a video
 
-> Status: **proposed** (2026-12-11). Nothing in it is specification until the owner answers and its
-> decisions are recorded. Part of the [feature list](README.md). Builds on S24 (speech in a voice
+> Status: **proposed** (2026-12-11); **the owner answered its open questions on 2026-12-11** (see
+> [The owner's answers](#the-owners-answers-2026-12-11)). **Stages 1 and 2 built** (2026-12-11,
+> D337 and D338): `input_audio` on a video job, and the engine's speech-driven
+> pipelines with Kandinsky S2V's — tested against fakes only; the Mac test (question 3) still to
+> run, by the owner. Nothing else in it is specification until its decisions are recorded. Part of
+> the [feature list](README.md). Builds on S24 (speech in a voice
 > from a sample: D253 to D255, D265 to D269, D319), S25 (video as a job: D256 to D264, D296, D297,
 > D326, D327), S20 (the `pytorch` engine) and D266 (every spoken answer watermarked).
 >
@@ -342,6 +346,66 @@ attested consent rather than checking it. Proportionate rules, by what already e
 9. **A speech-driven clip's default length**: 20 s? *yes / a number up to 60*
 10. **Lip-sync of an existing clip** (MuseTalk, MIT): *later / never*
 11. **The SDK's one-call helper**: *yes / no*
+
+## The owner's answers (2026-12-11)
+
+1. **The app chains two requests:** yes — speech, then a video job carrying the track. The pool runs
+   no chained job.
+2. **Kandinsky S2V first:** yes.
+3. **The Mac test:** yes — Lite distilled, about 22 GiB, one 5 s Hebrew clip. The owner runs it
+   after merge; nothing was downloaded or run in building.
+4. **The rented check:** under a lease capped at **$4** (stage 4, not yet).
+5. **Consent:** yes — an attestation on each job, behind a switch off by default, with a daily cap
+   per app.
+6. **Watermark every speech-driven clip's sound:** **no.** The pool adds no mark to a talking
+   clip's sound: speech the pool made already carries its own (D266), and a recording the app brings
+   is left as it is. §7's engine watermark is not built.
+7. **Mark each clip in its file's metadata:** no.
+8. **The shared decoder's licence:** no — not read.
+9. **The default length:** 20 s, and it "can go as high as the user wants": GPM sets no ceiling on
+   `videos.speech_driven.max_seconds`. The model's own limit still holds on its engine (Kandinsky
+   S2V hears at most 300 s, below), and nothing caps a track below what the operator set without
+   saying so — the pool refuses to load settings whose track would not fit one request.
+10. **Lip-sync of an existing clip:** later. Not built.
+11. **The one-call helper:** yes, but **in the app's own video tool, not in GPM's SDK**: "consolidated
+    with the video creation tool, simply with additional parameters. The tool behind the scene
+    decides what to trigger" — the video tool of a chat app built on the pool, in its own
+    repository. That tool chains speech and the video job; GPM's client gains nothing, and the
+    pool's API stays two requests (answer 1). Stage 3's GPM half is dropped; the app's half is the
+    app's.
+
+### What building stages 1 and 2 found (2026-12-11)
+
+Read in diffusers 0.43.0's own source, each correcting a line above:
+
+- **The model's limit is 300 s, not 60**: the speech encoder's processor says it
+  (`processor_config.json`: 4,800,000 samples at 16 kHz), and the pipeline refuses a track whose
+  chunks (125 frames at 25 fps, 5 s) pass it. The engine reads it from the build's own files.
+  At 512×768, 300 s is 7,500 frames handed back, about 94 GB of the server's memory (D263 (2)): an
+  operator's bound past what a machine holds is refused there `does_not_fit`, said, not cut.
+- **The pipeline cuts the frames down**: its decoder keeps `int(seconds × fps)` frames, while the pool
+  asks the track's seconds at the rate rounded up — the engine takes either, one frame apart, and the
+  sound is cut to the frames it got.
+- **The decoder is the build's own** (`vae/` in the Lite distilled repository), not fetched from
+  HunyuanVideo's; every component is in the one repository, tagged MIT.
+- **The speech-driven repository holds no AudioSeal generator**: had question 6 been yes, a build
+  would have needed a second repository for one. It was no, so a build is its one repository.
+- **The default size is the pool's** (`videos.default_size`, 832×480 by default): an app asks
+  512×768 (or the picture's own shape) for this model.
+- **The pool has no "a build requires this" word**: a job without a track sent to a speech-driven
+  build is refused by its engine, `engine_refused`. A model's builds are all speech-driven or none is,
+  in practice; a catalog that mixes them should not.
+- **No machine is rented for a track yet**: only an engine says a build follows one, and the
+  supervisor reads the catalog, so a queued job carrying a track asks for no machine and a machine
+  the pool could rent never counts for it. Renting for it, and sizing such a machine, is stage 4's.
+- **Both S2V pipelines draw without a guidance number** (the guided one's guider draws at its own),
+  so every speech-driven build is said `unguided` and the pool sends it none.
+- **Not built in stage 2**: the build in turns — the speech-driven pipelines are not on the task's
+  `in_turns` list, so the agent plans such a build whole (about 24 GB of weights for Lite
+  distilled; whether it fits beside a clip on the Mac is what question 3's test finds), and the
+  server refuses a plan saying otherwise; the stock classes with tiny random
+  weights on the CPU (D297's check) — the tests use fake pipelines; the repository's commit — the
+  catalog example leaves it to the operator.
 
 ## Build stages
 

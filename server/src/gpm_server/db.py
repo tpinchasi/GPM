@@ -524,6 +524,17 @@ CREATE TABLE IF NOT EXISTS video_jobs (
 CREATE INDEX IF NOT EXISTS video_jobs_status ON video_jobs (status, not_before, created_at);
 CREATE INDEX IF NOT EXISTS video_jobs_owner ON video_jobs (owner, status);
 
+-- How many speech-driven video jobs each app started, each UTC day (D337): counted against
+-- `pool.videos.speech_driven.max_per_day`, as samples sent with speech are (D319). Counts alone,
+-- and only the last few days, pruned as each job is counted.
+CREATE TABLE IF NOT EXISTS speech_clip_days (
+    workload    TEXT NOT NULL,          -- '' the shared workload
+    app         TEXT NOT NULL,          -- a named app key's app; '' the configured key
+    day         TEXT NOT NULL,          -- YYYY-MM-DD, UTC
+    jobs        INTEGER NOT NULL,
+    PRIMARY KEY (workload, app, day)
+);
+
 -- Each build's slowest recent whole answer on each host, and how many it was learned from (D321):
 -- written by the supervisor from the request log, read by the router — which waits 3x it for a
 -- whole answer there. Replaced whole at each learning.
@@ -761,6 +772,13 @@ _ADDED_COLUMNS = {
         # `ts` one of them. NULL: read when written — every row before, and every figure read
         # while its machine ran.
         ("read_at", "REAL"),
+    ],
+    "video_jobs": [
+        # A job carrying a speech track (D337): `attested` — its app said the people pictured
+        # and heard agreed, or are not real people — and the UTC day it was counted on against its
+        # app's daily cap, given back where no engine was ever sent it. NULL for every other job.
+        ("consent", "TEXT"),
+        ("counted_day", "TEXT"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared

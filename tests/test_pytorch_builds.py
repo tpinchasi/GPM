@@ -776,7 +776,7 @@ def test_the_agent_carries_the_same_task_list_and_the_same_check():
         if "packages" in own[name]:
             assert "pipelines" not in own[name] and task["pipelines"] == [], name
             continue
-        registered = name in pytorch_builds.library()["tasks"]
+        registered = "pipelines" in pytorch_builds.library()["tasks"].get(name, {})
         assert ("pipelines" in own[name]) is not registered, name
         if not registered:
             assert task["pipelines"] == own[name]["pipelines"]
@@ -789,12 +789,13 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     task = pytorch_builds.tasks()["text-to-video"]
     assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"]
     assert task["deadline_s"] == 24 * 3600 and task["in_turns"]["always"] is True, "D293: a clip of hours"
-    assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"])
+    # A speech-driven pipeline (D338) is a modular one: it starts from its picture too.
+    assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"]) | set(task["speech_driven"]["pipelines"])
     assert set(task["reference_pictures"]["pipelines"]) <= set(task["in_turns"]["pipelines"]), \
         "a build that takes reference pictures is one loaded in turns (D284)"
     inputs = task["predict"]["inputs"]
     assert set(inputs) == {"prompt", "negative_prompt", "image", "images", "width", "height", "frames", "fps",
-                           "steps", "guidance", "seed"}
+                           "steps", "guidance", "seed", "audio"}
     for name, rule in inputs.items():
         if rule["type"] in ("integer", "number"):
             assert rule.get("min") is not None and rule.get("max") is not None, name
@@ -1238,6 +1239,10 @@ def test_the_tool_reads_each_class_by_what_it_is():
                                 "required": ["image", "prompt"], "steps": [step]},
         "SilentModularPipeline": {"blocks": "SilentBlocks", "outputs": ["images"], "inputs": ["image"],
                                   "required": [], "steps": [step]},
+        "SpeakModularPipeline": {"blocks": "SpeakBlocks", "outputs": ["videos"], "inputs": ["prompt", "image", "audio"],
+                                 "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]},
+        "DubModularPipeline": {"blocks": "DubBlocks", "outputs": ["videos"], "inputs": ["video", "audio"],
+                               "required": ["audio", "video"], "steps": [step]},
     }
     found = tool.describe(diffusers, transformers, text_to_image, modules,
                           {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"}, modular)
@@ -1245,8 +1250,12 @@ def test_the_tool_reads_each_class_by_what_it_is():
                                   "torchvision": tool.installed("torchvision")}
     assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"], "modular": {
         "DrawModularPipeline": {"blocks": "DrawBlocks", "inputs": ["height", "prompt"], "made": ["scheduler"],
-                                "steps": [step]}}}}, \
-        "D239: a modular pipeline that gives pictures from a prompt alone; not one of film, nor one that needs a picture"
+                                "steps": [step]}}},
+        "text-to-video": {"modular": {
+            "SpeakModularPipeline": {"blocks": "SpeakBlocks", "inputs": ["audio", "image", "prompt"],
+                                     "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]}}}}, \
+        "D239: a modular pipeline that gives pictures from a prompt alone; not one of film, nor one that needs a " \
+        "picture — and D338: one that gives a clip from a picture and a speech track, not from a clip"
     assert found["classes"]["diffusers"] == {"StepScheduler": "scheduler", "UNetThing": "model"}, \
         "models and schedulers by what they are"
     assert found["classes"]["transformers"] == {"OldPictureExtractor": "image", "PictureProcessor": "image",

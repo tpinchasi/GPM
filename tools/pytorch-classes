@@ -79,6 +79,26 @@ def modular_text_to_image(modular: Mapping[str, Mapping[str, Any]]) -> dict[str,
     return found
 
 
+def modular_text_to_video(modular: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Of diffusers' modular pipelines, those that make a picture speak (D338): their
+    blocks give `videos`, require a speech track (`audio`), and need nothing a caller must give but
+    it, a picture and a prompt. Read as `modular_text_to_image` reads its own; which of them the
+    engine loads is the task's `speech_driven` list, each a decision."""
+    found = {}
+    for name, blocks in sorted(modular.items()):
+        if not (IDENTIFIER.match(name) and IDENTIFIER.match(str(blocks.get("blocks", "")))):
+            continue
+        required = set(blocks["required"])
+        if "videos" in blocks["outputs"] and "audio" in required and required <= {"prompt", "image", "audio"}:
+            found[name] = {"blocks": blocks["blocks"], "inputs": sorted(blocks["inputs"]),
+                           "required": sorted(required), "made": sorted(blocks.get("made", ())),
+                           "steps": [{"name": step["name"], "components": sorted(step["components"]),
+                                      "gives": sorted(step["gives"]),
+                                      "requires_without": sorted(step.get("requires_without", ()))}
+                                     for step in blocks["steps"]]}
+    return found
+
+
 def describe(diffusers: Any, transformers: Any, text_to_image: Any,
              pipeline_modules: Mapping[str, Mapping[str, Any]],
              renamed: Optional[Mapping[str, Optional[str]]] = None,
@@ -172,7 +192,8 @@ def describe(diffusers: Any, transformers: Any, text_to_image: Any,
         "libraries": {"diffusers": diffusers.__version__, "transformers": transformers.__version__,
                       "torchvision": installed("torchvision")},
         "tasks": {"text-to-image": {"pipelines": _named(text_to_image),
-                                    "modular": modular_text_to_image(modular or {})}},
+                                    "modular": modular_text_to_image(modular or {})},
+                  "text-to-video": {"modular": modular_text_to_video(modular or {})}},
         "classes": {"diffusers": {n: _kind(diffusers_classes[n], diffusers_kinds) for n in _named(diffusers_classes)},
                     "transformers": {n: _kind(found[n], transformers_kinds) for n in _named(found)},
                     **modules},

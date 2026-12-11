@@ -1284,7 +1284,10 @@ class Supervisor:
         for row in refused:
             for model in models(row["model"]):
                 asked.setdefault(model, [0, 0])[0] += int(row["n"])
-        queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' GROUP BY model")
+        # A job carrying a speech track — its row records an attestation (D337) — asks for no
+        # machine: only an engine says a build follows one, which no machine to be rented has said.
+        queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' "
+                               "AND consent IS NULL GROUP BY model")
         for row in queued:
             for model in models(row["model"]):
                 # Only where every machine the lease could rent for it makes clips — as the router
@@ -1299,7 +1302,8 @@ class Supervisor:
                     # the jobs carry is read only for such a model; any other takes all a job may.
                     n = sum(
                         1 for job in self.db.query(
-                            "SELECT request FROM video_jobs WHERE status = 'queued' AND model = ?", (row["model"],))
+                            "SELECT request FROM video_jobs WHERE status = 'queued' AND consent IS NULL "
+                            "AND model = ?", (row["model"],))
                         if self.config.every_rented_machine_does(
                             model, VIDEO, row["model"], video_jobs.carried(_job_inputs(job["request"]))))
                 if n:

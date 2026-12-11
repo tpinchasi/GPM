@@ -598,6 +598,11 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
+    #: A `pytorch` text-to-video build whose decoder decodes a clip in tiles (D338): a
+    #: lower peak for its decoder's pass, at the cost of faint seams. `true` or unset. Sent to its
+    #: agent, since it changes what the engine does: an agent too old to know it refuses the set's
+    #: declarations, as for `quantized` (D292), rather than decode a clip whole.
+    decode_in_tiles: Optional[Literal[True]] = None
     #: A `pytorch` text-to-video build: the frames a second its model makes clips at (D296,
     #: proposed) — a job for this model asks `seconds` × this many frames, and its clip is encoded
     #: at it. Every text-to-video build of one model states the same, or none does. Unset: the
@@ -678,7 +683,8 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: only `engine: onnx`, `container` and `pytorch` builds serve "
                                  "`predict` (D178, D216)")
             given = [k for k in ("spec", "max_batch", "needs", "port", "start", "weights", "task", "dtype", "variant",
-                                 "quantized", "memory_in_turns_gb", "fps", "steps", "unguided", "example")
+                                 "quantized", "memory_in_turns_gb", "fps", "steps", "unguided", "decode_in_tiles",
+                                 "example")
                      if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{self.tag!r}: {given} are for a trained model's build (`engine: onnx`, "
@@ -715,7 +721,8 @@ class Variant(BaseModel):
                              "machine's server is asked before it serves")
         if self.engine == PYTORCH_ENGINE:
             return self._a_pytorch_build()
-        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided")
+        given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided",
+                             "decode_in_tiles")
                  if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
@@ -785,6 +792,9 @@ class Variant(BaseModel):
         if self.steps is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `steps` is the steps a picture or clip is drawn at where a request names "
                              f"none (D327), and a {self.task} build draws neither")
+        if self.decode_in_tiles is not None and self.task != TEXT_TO_VIDEO:
+            raise ValueError(f"{self.tag!r}: `decode_in_tiles` says a clip's decoder decodes in tiles (D338), "
+                             f"and a {self.task} build makes no clip")
         if self.unguided is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `unguided` says a picture's or clip's build draws without guidance "
                              f"(D326), and a {self.task} build draws neither")
@@ -1589,6 +1599,43 @@ class VoicesConfig(BaseModel):
         return f"{switch} is on, but {named} does not name this key's workload"
 
 
+class SpeechDrivenConfig(BaseModel):
+    """Clips whose frames follow a speech track the job carries (`input_audio`, S27, D337):
+    a picture made to speak. Off unless the operator turns it on, by a switch of its own — turning
+    voices on (D253, D319) does not turn this on — and then for the shared workload's keys where
+    `shared` names them (video jobs take no workload's key in this release). Each job attests
+    consent (`consent: true`), and each app makes at most `max_per_day` such jobs a UTC day."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Whether a video job may carry a speech track at all.
+    enabled: bool = False
+    #: Whether the shared workload's keys — the app key and every named app key — may send one.
+    shared: bool = False
+    #: The longest a track may be, in seconds: the clip is the track's length. The operator's bound,
+    #: with no ceiling of GPM's own (owner, 2026-12-11): a model's own limit still applies on its
+    #: engine (Kandinsky S2V hears at most 300 s). It takes the place of `videos.max_seconds` and
+    #: `videos.max_frames` for such a clip, which keep bounding every other.
+    max_seconds: int = Field(default=20, ge=1)
+    #: The largest a track may be, in MB. With a picture it must fit one request
+    #: (`pool.max_request_mb`), each as base64 — held when the file is read, never cut silently.
+    max_audio_mb: float = Field(default=12.0, gt=0)
+    #: The most such jobs one app may start in a UTC day — the app as voices count it (D319). Past
+    #: it, `429 video_limit` with `limit: speech_driven_per_day`. A job no engine was ever sent gives its count back.
+    max_per_day: int = Field(default=100, ge=1, le=1_000_000)
+
+    def allows(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload (None: the shared one) may start such a job now."""
+        return self.enabled and (self.shared if workload is None else False)
+
+    def why_off(self, workload: Optional[str]) -> str:
+        if not self.enabled:
+            return "videos.speech_driven.enabled is off"
+        if workload is None:
+            return "videos.speech_driven.enabled is on, but videos.speech_driven.shared does not name the shared keys"
+        return "a workload's key starts no speech-driven clip in this release"
+
+
 class VideoJobsConfig(BaseModel):
     """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
     path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
@@ -1636,6 +1683,8 @@ class VideoJobsConfig(BaseModel):
     max_running: int = Field(default=8, ge=1, le=1000)
     #: How often the runner looks for a queued job and says its running ones are alive.
     poll_s: float = Field(default=1.0, ge=0.02, le=60)
+    #: Clips that follow a speech track the job carries (D337): off unless turned on.
+    speech_driven: SpeechDrivenConfig = Field(default_factory=SpeechDrivenConfig)
 
     @field_validator("default_size")
     @classmethod
@@ -1790,6 +1839,18 @@ class PoolSettings(BaseModel):
             raise ValueError(
                 f"pool.max_held_request_mb ({self.max_held_request_mb:g}) must be at least "
                 f"pool.max_request_mb ({self.max_request_mb:g})"
+            )
+        speech = self.videos.speech_driven
+        # A speech track and the picture it animates (at most 4 MiB, video_jobs.MAX_PICTURE_BYTES),
+        # each as base64 — a third more — and a little for the rest, must fit one request: a track the
+        # operator allows that no request could carry would be refused for its size, not its bound
+        # (D337: nothing caps a track below what the operator set without saying so).
+        carried_mb = (speech.max_audio_mb + 4 * 2**20 / 1e6) * 4 / 3 + 0.064
+        if speech.enabled and carried_mb > self.max_request_mb:
+            raise ValueError(
+                f"pool.videos.speech_driven.max_audio_mb ({speech.max_audio_mb:g}) and a 4 MiB picture, each as "
+                f"base64, are {carried_mb:.1f} MB: over pool.max_request_mb ({self.max_request_mb:g}), so no request "
+                "could carry the track the setting allows — lower one, or raise pool.max_request_mb (at most 64)"
             )
         unknown = sorted(set(self.max_run_s) - set(self.model_set))
         if unknown:
@@ -4672,7 +4733,7 @@ class PoolConfig(BaseModel):
                 said = (sorted(variant.kinds()), variant.spec.model_dump(by_alias=True, exclude_none=True) if variant.spec else None,
                         variant.max_batch or 1, variant.port, needs.card, needs.memory_gb, variant.weights_said(),
                         variant.task, variant.dtype, variant.variant, variant.quantized, variant.memory_in_turns_gb,
-                        variant.fps, variant.steps, variant.unguided)
+                        variant.fps, variant.steps, variant.unguided, variant.decode_in_tiles)
                 if variant.tag in seen and seen[variant.tag][1] != said:
                     raise ValueError(
                         f"{seen[variant.tag][0]!r} and {name!r} name the build {variant.tag!r} and declare it "
@@ -4748,7 +4809,9 @@ class PoolConfig(BaseModel):
                     said["needs"] = variant.needs.model_dump(exclude_none=True)
                 if variant.weights is not None:
                     said["weights"] = variant.weights_said()
-                for key in ("task", "dtype", "variant", "quantized"):  # a pytorch build's (D216, D292)
+                # A pytorch build's (D216, D292, D338): each sent only where set, so an older
+                # agent is sent nothing new for a build that does not use it.
+                for key in ("task", "dtype", "variant", "quantized", "decode_in_tiles"):
                     if getattr(variant, key) is not None:
                         said[key] = getattr(variant, key)
                 if variant.memory_in_turns_gb is not None:
