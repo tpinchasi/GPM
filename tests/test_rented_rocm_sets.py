@@ -22,7 +22,7 @@ from gpm_server.sizing import CARD_RESERVE_GB, agent_carries, agent_floor_gb, ag
 from gpm_server.strategies import reject_reasons
 from gpm_server.supervisor import renting
 from gpm_server.supervisor.renting import Fleet
-from test_rented_pytorch_host import CUDA, IMAGE, card, config, measure
+from test_rented_pytorch_host import CUDA, DRAWER, IMAGE, card, config, measure
 
 ROCM = "linux-x86_64-rocm"
 ON_AMD = {"min_disk_gb": 20, "max_all_in_hourly": 1.00, "accelerators": ["rocm"]}
@@ -204,6 +204,30 @@ async def test_a_profiles_own_list_is_held_to_the_sets_the_agent_carries(make_fl
     cfg = drawn(profile_accelerators={"draw": ["rocm"]})
     assert cfg.profile_platforms("draw") == ("rocm",)
     assert make_fleet(cfg, []).platforms_searched(["drawing"], profile="draw") == (["rocm"], {})
+
+
+
+async def test_a_preview_asking_for_amds_cards_alone_says_why_in_the_words_the_file_would_be_refused_in(make_fleet):
+    fleet = make_fleet(config(), [])
+    preview = await fleet.market_preview(hours=1, offer_policy={"accelerators": ["rocm"]})
+    said = [v for v in preview.values() if isinstance(v, str) and "no machine is searched" in v]
+    assert said and f"machines rented for pytorch run on cuda ({NO_SET})" in said[0]
+    assert said[0].count(NO_SET) == 1, "said once, not again as a platform skipped"
+    with pytest.raises(ValueError, match=NO_SET):
+        config(offer_policy=ON_AMD)
+
+
+def test_a_profiles_machine_is_sized_on_the_platform_it_is_searched_for_first(make_fleet, carries_rocm):
+    unsized = {k: v for k, v in DRAWER.items() if k != "size_gb"}
+    on_amd = make_fleet(config(build=unsized, models=None, model_profiles={"draw": ["drawing"]},
+                               rent_profiles=["draw"], profile_accelerators={"draw": ["rocm"]}), [])
+    builds = on_amd.config.rented.model_profiles["draw"]
+    assert on_amd.profile_first_platform("draw", builds) == "rocm"
+    assert on_amd._profile_cannot_be_sized("draw", builds)
+    assert ROCM in on_amd.unsized_refusal(tuple(builds), dict(builds), 1, "rocm")
+    on_nvidia = make_fleet(config(build=unsized, models=None, model_profiles={"draw": ["drawing"]},
+                                  rent_profiles=["draw"]), [])
+    assert on_nvidia.profile_first_platform("draw", on_nvidia.config.rented.model_profiles["draw"]) == "cuda"
 
 
 # --- a host's own figures ---

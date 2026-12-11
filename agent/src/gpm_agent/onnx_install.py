@@ -244,8 +244,12 @@ class OnnxRuntimeSource:
         interpreter: Optional[str] = None,
         environ: Optional[Mapping[str, str]] = None,
         amd_cards: Optional[Callable[[], list[dict[str, Any]]]] = None,
+        rented: bool = False,
     ) -> None:
         self.target = target
+        #: Whether this machine is one the pool rents (D63's heartbeat file is set): there a ROCm set
+        #: whose provider runs no session on the card is refused, not kept on the processor (D-AMD-ONNX).
+        self.rented = rented
         self.python = python or this_python()
         self.system = {host_platform.LINUX: "linux", host_platform.MACOS: "macos",
                        host_platform.WINDOWS: "windows"}.get(target.os)
@@ -259,7 +263,8 @@ class OnnxRuntimeSource:
         self.run = run or host_platform.run_command
         self.interpreter = interpreter or sys.executable
         self.environ = environ
-        #: `card_version` as last read, by `latest` in a thread: what `moves_up_to` answers by.
+        #: `card_version` as last read, in a thread — by `latest`, or `read_before_comparing` — what
+        #: `moves_up_to` answers by; it never reads the cards itself, as it is asked on the event loop.
         self._card_read: Optional[tuple[Optional[str]]] = None
 
     def program(self, version_dir: Path) -> Path:
@@ -337,10 +342,15 @@ class OnnxRuntimeSource:
         install of the processor's set — or one from before installs said their set, which on such a
         machine, with no NVIDIA card running the newest CUDA set, is taken as the processor's. Never
         over a card's set: a ROCm install is not replaced by another ROCm install of a lower number."""
-        if accelerator_in(running_dir) not in ("cpu", None):
-            return False
-        card = self._card_read[0] if self._card_read is not None else self.card_version()
-        return version == card
+        if self._card_read is None or accelerator_in(running_dir) not in ("cpu", None):
+            return False  # not read yet (`read_before_comparing`): by number
+        return version == self._card_read[0]
+
+    async def read_before_comparing(self) -> None:
+        """Read `card_version` once, in a thread, before the installer compares versions on the event
+        loop (`moves_up_to`): the card tools it runs may take seconds."""
+        if self._card_read is None:
+            await asyncio.to_thread(self.card_version)
 
     async def release(self, http: httpx.AsyncClient, version: str) -> Any:
         installs = _installs()
@@ -470,14 +480,16 @@ class OnnxRuntimeSource:
         if f"onnxruntime {version}" not in checked.output:
             raise refused(f"ONNX Runtime {version}, installed, says it is another version ({_last_words(checked)})")
         if rocm:
-            await self._prove_amd_provider(version, venv, into, log)
+            await self._prove_amd_provider(version, venv, into, log, refused)
 
-    async def _prove_amd_provider(self, version: str, venv: Path, into: Path, log: Path) -> None:
+    async def _prove_amd_provider(self, version: str, venv: Path, into: Path, log: Path, refused: Any) -> None:
         """A ROCm set's provider check (`ROCM_CHECK`): where it ran a session on the card, the version
         says so beside its server (`onnx_server.AMD_PROVED`), which then serves on AMD's provider. Where
-        it did not — the amdgpu driver, the card's device files, or the provider itself — the version is
-        kept all the same and serves on the processor, as the processor's set would: ONNX Runtime, which
-        imported, is in it (D-AMD-ONNX). Said in the install log and the agent's own."""
+        it did not — the amdgpu driver, the card's device files, or the provider itself — on a machine
+        the pool rents the install is refused, so the pool releases a machine whose card would bill
+        while it served from the processor (D303, D81); on any other, the version is kept all the same
+        and serves on the processor, as the processor's set would: ONNX Runtime, which imported, is in
+        it (D-AMD-ONNX). Said in the install log and the agent's own."""
         checked = await self.run(check_argv(venv, provider_in=into), env=host_platform.program_environment({}),
                                  timeout_s=CHECK_TIMEOUT_S, log=log)
         said = provider_said(checked.output) if checked.code == 0 else None
@@ -485,6 +497,10 @@ class OnnxRuntimeSource:
             await asyncio.to_thread((into / onnx_server.AMD_PROVED).write_text, AMD_PROVIDER + "\n")
             return
         why = said or f"the check ended with {checked.code}: {_last_words(checked)}"
+        if self.rented:
+            raise refused(f"ONNX Runtime {version}, installed, could not run a session on the AMD card with AMD's "
+                          f"{AMD_PROVIDER} ({why}): on a machine the pool rents it would serve from the processor at "
+                          f"the card's price, so nothing of it is kept; the log is {log}")
         note = (f"ONNX Runtime {version} is kept, and serves on the processor: AMD's {AMD_PROVIDER} did not run a "
                 f"session on the card ({why}) — the amdgpu driver, the agent's access to /dev/kfd and the card's "
                 "render node, or the provider; a version installed after that is fixed tries it again")

@@ -359,11 +359,11 @@ def onnx_sets():
                     extra_indexes=AMD_INDEXES, devices=(ONNX_GFX942,), **common)]
 
 
-def onnx_on(*, amd=(INSTINCT,), nvidia=None, run=None):
+def onnx_on(*, amd=(INSTINCT,), nvidia=None, run=None, rented=False):
     return OnnxRuntimeSource(Target(LINUX, "x86_64"), python="3.12", sets=onnx_sets(),
                              cards=lambda: None if nvidia is None else [dict(c) for c in nvidia],
                              glibc=lambda: "2.35", run=run or agent.never_run, environ={},
-                             amd_cards=lambda: [dict(c) for c in amd])
+                             amd_cards=lambda: [dict(c) for c in amd], rented=rented)
 
 
 async def test_an_amd_machines_latest_onnx_runtime_is_the_newest_its_card_runs_and_others_keep_the_newest():
@@ -405,10 +405,10 @@ class OnnxCommands:
         return Ran(0, self.says)
 
 
-async def stage_onnx(commands, tmp_path):
+async def stage_onnx(commands, tmp_path, rented=False):
     into = tmp_path / "onnx" / "8190" / "1.29.0.partial"
     into.mkdir(parents=True)
-    await onnx_on(run=commands).stage(None, Release("1.29.0", "v1.29.0", ()), into, lambda *a: None)
+    await onnx_on(run=commands, rented=rented).stage(None, Release("1.29.0", "v1.29.0", ()), into, lambda *a: None)
     return into
 
 
@@ -455,6 +455,38 @@ async def test_an_onnx_rocm_set_whose_provider_does_not_run_on_the_card_is_kept_
     assert "is kept, and serves on the processor" in log and why in log
 
 
+@pytest.mark.parametrize(("says", "code", "why"), [
+    ("amd provider AMD's MIGraphXExecutionProvider finds no card here\n", 0, "finds no card here"),
+    ("", -11, "the check ended with -11"),
+])
+async def test_on_a_machine_the_pool_rents_an_onnx_rocm_set_whose_provider_does_not_run_is_refused(
+        tmp_path, says, code, why):
+    """D-AMD-ONNX (3): rented, refused — the pool releases the machine (D304) rather than pay for a
+    card its builds would not use (D303, D81); owned, kept on the processor (the test above)."""
+    with pytest.raises(InstallRefused, match="could not run a session on the AMD card") as said:
+        await stage_onnx(ProviderCommands(says, code), tmp_path, rented=True)
+    assert why in str(said.value) and "nothing of it is kept" in str(said.value)
+
+
+def test_the_agent_says_its_machine_is_rented_where_the_pool_set_up_its_dead_man_timer(tmp_path, monkeypatch):
+    """A machine the pool rents is one whose heartbeat file it set (D63); an owned one has none."""
+    from gpm_agent import app as agent_app
+    from gpm_agent.settings import Settings
+
+    assert installs.source_for("onnx", Target(LINUX, "x86_64")).rented is False, "owned: off unless said"
+    assert installs.source_for("onnx", Target(LINUX, "x86_64"), rented=True).rented is True
+    seen = []
+    real = installs.source_for
+    monkeypatch.setattr(agent_app.installs, "source_for",
+                        lambda engine, target, **options: (seen.append(options.get("rented")),
+                                                           real(engine, target, **options))[1])
+    for heartbeat in (None, str(tmp_path / "heartbeat")):
+        settings = Settings(key_hash="x", engine="onnx", install_engines=True, engines_path=str(tmp_path / "engines"),
+                            models_path=str(tmp_path / "models"), heartbeat_file=heartbeat)
+        agent_app.default_installer(settings, None)
+    assert seen == [False, True]
+
+
 def test_the_provider_check_runs_the_servers_own_code_and_says_where_the_provider_is_not_installed(tmp_path):
     """The check's text, run for real by an interpreter with ONNX Runtime and no provider wheel."""
     pytest.importorskip("onnxruntime")
@@ -496,6 +528,47 @@ async def test_an_amd_host_running_the_processors_newer_set_moves_to_the_rocm_se
     with pytest.raises(installs.Refused, match="no newer version is staged here yet"):
         installer._switch_target(installs.LATEST)
     assert installer._needs_work(installs.LATEST), "it is staged"
+
+
+async def test_a_version_asked_for_by_name_after_a_restart_reads_the_cards_off_the_event_loop(tmp_path):
+    """The card tools take seconds: a version asked for before any `latest` (an agent just restarted)
+    is compared with the cards read in a thread, never on the loop — and moves up all the same."""
+    import threading
+
+    seen = []
+    source = onnx_on()
+    source.amd_cards = lambda: (seen.append(threading.current_thread().name), [dict(INSTINCT)])[1]
+    source.cards = lambda: (seen.append(threading.current_thread().name), None)[1]
+    installer = onnx_installer(tmp_path, source, "1.32.0", "cpu")
+    assert source.moves_up_to("1.29.0", installer.engine_dir / "1.32.0") is False, "unread: by number, no tool run"
+    assert seen == []
+
+    async def staged(version):
+        return None
+
+    installer._stage_job = staged
+    await installer.want("1.29.0", False)
+    assert seen and threading.current_thread().name not in seen, "read in a thread"
+    assert source.moves_up_to("1.29.0", installer.engine_dir / "1.32.0") is True, "and the move up holds"
+
+
+def test_amds_tools_are_asked_again_only_as_the_facts_ask_them(monkeypatch):
+    """`rocm_sets.amd_cards` keeps its probes, so what AMD's tools said is reused (`facts`'s rule)."""
+    made = []
+
+    class Probes:
+        def __init__(self):
+            made.append(self)
+
+        @staticmethod
+        def system():
+            return "Linux"
+
+    monkeypatch.setattr(agent_facts, "Probes", Probes)
+    monkeypatch.setattr(agent_facts, "amd_cards", lambda probes: [{"probes": id(probes)}])
+    monkeypatch.setattr(rocm_sets, "_PROBES", None)
+    first, second = rocm_sets.amd_cards(), rocm_sets.amd_cards()
+    assert len(made) == 1 and first == second
 
 
 async def test_a_card_install_is_never_replaced_by_an_older_release_and_no_card_keeps_the_numbers(tmp_path):

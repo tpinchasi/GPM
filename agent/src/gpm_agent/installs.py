@@ -862,9 +862,11 @@ def _remove_if_there(path: Path) -> None:
 
 def source_for(
     engine: str, target: Target, *, run: Optional[host_platform.Runner] = None, tools_dir: Optional[Path] = None,
+    rented: bool = False,
 ) -> Optional[Source]:
     """The source for `engine` on `target`, from the table; None for an engine it does not name.
-    `tools_dir` is where a source that builds keeps the tools it fetched (`TOOLS`)."""
+    `tools_dir` is where a source that builds keeps the tools it fetched (`TOOLS`); `rented`, whether
+    the machine is one the pool rents (D-AMD-ONNX)."""
     table = RELEASES.get(engine)
     if isinstance(table, ArchiveRelease):
         return ArchiveSource(table, target, run=run)
@@ -876,7 +878,7 @@ def source_for(
     if isinstance(table, LockedRelease) and table.engine == "onnx":
         from .onnx_install import OnnxRuntimeSource
 
-        return OnnxRuntimeSource(target)
+        return OnnxRuntimeSource(target, rented=rented)
     if isinstance(table, LockedRelease) and table.engine == "pytorch":
         from .pytorch_install import PytorchSource
 
@@ -1164,6 +1166,7 @@ class Installer:
 
     async def _want(self, version: str, switch: bool) -> dict[str, Any]:
         record = self.record
+        await self._read_before_comparing()
         if version != LATEST and self._older_than_running(version):
             said = (
                 f"{self.source.engine} {version} is older than the {record.running} running here and is not "
@@ -1205,6 +1208,13 @@ class Installer:
         past what a rollback reaches, which the pool cannot ask for (T35)?"""
         record = self.record
         return record.running is not None and version != record.previous and self._older(version, record.running)
+
+    async def _read_before_comparing(self) -> None:
+        """What a source compares versions by that it reads off the event loop (D-AMD-ONNX: the cards),
+        read before `_older` is asked on the loop."""
+        ready = getattr(self.source, "read_before_comparing", None)
+        if ready is not None:
+            await ready()
 
     def _older(self, version: str, running: str) -> bool:
         """Is `version` older than `running`, the version installed here? By number — save where the
@@ -1477,6 +1487,7 @@ class Installer:
     async def _resolve(self, http: httpx.AsyncClient, wanted: str) -> Optional[Release]:
         """The release to stage for `wanted`, or None where there is nothing to stage."""
         record = self.record
+        await self._read_before_comparing()
         if wanted == LATEST:
             release = None
             if not self._latest_fresh():

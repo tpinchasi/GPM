@@ -2568,15 +2568,21 @@ class Fleet:
         engine = self.engine_name_for(builds)
         runs_on = self.runs_on(builds)
         container = self.container_build_for(builds)
+        held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
+        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
+        # A platform a list names that the engine says, but that its agent has no locked set for yet
+        # (D-AMD-PYTORCH): said as the file's check says it, in place of a skip.
+        waiting = (platforms_without_a_set(self._engine_named(engine), [*(base.accelerators or ()), *(own or ()),
+                                                                        *held])
+                   if container is None else [])
         if container is not None and container.accelerators:
             said = [f"the container build {container.tag} is built for {', '.join(runs_on)}"]
         else:
-            said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
-        held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
+            said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"
+                    + (f" ({no_set_words(self._engine_named(engine), waiting)})" if waiting else "")]
         if held and platforms_left(runs_on, self.rented.capabilities) != runs_on:
             # Said only where it leaves a platform of the engine's out.
             said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
-        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
         searched = rented_platforms(runs_on, self.rented.capabilities, self.rented.policy_in_force.accelerators,
                                     own)[:1]
         if searched and len(runs_on) > 1:
@@ -2591,7 +2597,7 @@ class Fleet:
         if required:
             said.append(f"a build of {', '.join(models)} requires {', '.join(required)}")
         said += [f"{platform} is not searched: {why}" for platform, why in skipped.items()
-                 if not why.startswith("a build of ") or not required]
+                 if (not why.startswith("a build of ") or not required) and platform not in waiting]
         return (f"no machine is searched for: {', '.join(said)} — no accelerator platform is left to search "
                 "for, and nothing is rented until they agree")
 
@@ -2992,7 +2998,14 @@ class Fleet:
         Only an engine whose machine is sized by its one card ever refuses so."""
         if not getattr(self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False):
             return False
-        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name)) is not None
+        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name),
+                                    self.profile_first_platform(name, builds)) is not None
+
+    def profile_first_platform(self, name: str, builds: Mapping[str, str]) -> Optional[str]:
+        """The platform a machine of this profile is searched for on first (`accelerators_for`, D328),
+        which its builds, card and disk are sized for — None where none is left to search."""
+        return next(iter(self.accelerators_for(tuple(builds), dict(builds), profile=name,
+                                               cards_per_copy=self.rented.cards_per_copy(name))), None)
 
     def _profile_stopped(self, name: str, lease_id: Optional[str]) -> bool:
         """Has renting stopped for machines of this profile on this lease — on any open one, without

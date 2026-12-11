@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import threading
 from typing import Any, Mapping, Optional, Sequence
 
 #: An LLVM target, as a set and the machine's facts name one.
@@ -34,12 +35,22 @@ NO_CARD = ("no AMD card here for the agent: the kernel's amdgpu driver holds non
            "groups)")
 
 
+#: The probes `amd_cards` reads with, kept: what AMD's tools said of the cards is kept in them
+#: (`facts._amd_tools_said`), so the tools are not started again at every reading.
+_PROBES: Optional[Any] = None
+_PROBES_LOCK = threading.Lock()
+
+
 def amd_cards() -> list[dict[str, Any]]:
-    """This machine's AMD cards as the facts read them (D302) — none off Linux."""
+    """This machine's AMD cards as the facts read them (D302) — none off Linux. One reading at a time,
+    each with the same probes, so AMD's tools' answers are reused as the facts reuse them."""
+    global _PROBES
     from . import facts
 
-    probes = facts.Probes()
-    return facts.amd_cards(probes) if probes.system() == "Linux" else []
+    with _PROBES_LOCK:
+        if _PROBES is None:
+            _PROBES = facts.Probes()
+        return facts.amd_cards(_PROBES) if _PROBES.system() == "Linux" else []
 
 
 @dataclasses.dataclass(frozen=True)

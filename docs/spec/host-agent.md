@@ -1284,12 +1284,15 @@ of an older version than the others; a machine whose AMD card runs it, where no 
 newest CUDA set, takes that version as its `latest` — the processor's set held to that version on
 such a machine, and the move from a processor's install of a newer version a move up, never a
 downgrade (each version records its set in an `accelerator` file). The set holds ONNX Runtime
-itself, so a version is kept whether or not the provider runs on the card: after the import check,
+itself, so on a machine the pool does not rent a version is kept whether or not the provider runs
+on the card: after the import check,
 a second check runs the server's own code from the version — it registers the provider from its
 wheel (`register_execution_provider_library`), takes the first device found for it
 (`get_ep_devices`), and runs a session of one small graph there — and only where that answers right
 does the version record the provider proved (`amd-provider-proved`); otherwise it serves on the
-processor, said in the install log. The server registers a proved provider only, runs the same
+processor, said in the install log. On a machine the pool rents (its dead-man heartbeat file is set,
+D63) a provider that runs no session is refused instead, nothing kept, so the pool releases the
+machine rather than pay a card's price for the processor (D-AMD-ONNX (3)). The server registers a proved provider only, runs the same
 session as it starts, and runs every build's session on that one device; a build on it is not
 batched (`max_batch` 1), since MIGraphX compiles for each input shape — per build, not per card,
 and a request whose other dynamic dimensions differ from the warm-up's still compiles.
