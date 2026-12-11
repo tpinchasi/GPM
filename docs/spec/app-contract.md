@@ -349,7 +349,8 @@ unchanged). A job may carry **`input_audio`**, one speech track its clip follows
 WAV, FLAC or MP3 by its first bytes, read from its header and never decoded by the router: 8 to 48
 kHz, one or two channels, 1 s to `videos.speech_driven.max_seconds` (20 by default; the operator's,
 with no ceiling of the pool's) and at most `videos.speech_driven.max_audio_mb` (12 by default);
-outside these, `400 invalid_field` naming it. Such a job:
+outside these, `400 invalid_field` naming it. A model whose clips a hosted API makes takes no track:
+one sent is refused `400 input_not_accepted`, even under `X-GPM-Unsupported: drop`. Such a job:
 
 - is refused **`403 speech_driven_off`** unless the operator turned it on
   (`videos.speech_driven.enabled`, and `shared` for the app key and the named app keys — turning

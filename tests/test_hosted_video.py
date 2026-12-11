@@ -243,6 +243,20 @@ def test_a_field_the_provider_takes_none_of_is_dropped_where_the_app_says(monkey
         assert "generation_config" not in starts(fake)[-1]["body"]
 
 
+def test_a_speech_track_is_refused_for_a_hosted_model_and_never_dropped(monkeypatch, gemini):
+    """A hosted API takes no speech track (D337, D340): one sent is refused by name, even where the
+    app allows drops — a talking clip is never quietly made silent."""
+    fake, url = gemini
+    track = "data:audio/wav;base64," + base64.b64encode(b"RIFF").decode()
+    with clip_pool(monkeypatch, url) as pool:
+        pool.reprobe()
+        for headers in ({}, {"X-GPM-Unsupported": "drop"}):
+            refused = start(pool, headers=headers, input_audio=track, consent=True)
+            assert refused.status_code == 400, refused.text
+            assert refused.json()["reason"] == "input_not_accepted" and "speech track" in refused.json()["detail"]
+        assert fake.video_seen == [] and pool.database.query("SELECT id FROM video_jobs") == []
+
+
 def test_a_picture_with_reference_pictures_or_a_size_it_does_not_price_is_refused(monkeypatch, gemini):
     fake, url = gemini
     png = png_header()
