@@ -10,8 +10,9 @@ agent installs Ollama itself (`installs`) and runs it, as it runs whisper.cpp's 
   (`~/.ollama/models` unless set, so nothing already downloaded is downloaded again), and the
   pool's numbers — workers, models held, context — as the environment Ollama reads them from,
   built from integers by the engine's adapter. Of the agent's own environment it is given only
-  the names `platform.program_environment` keeps — never a credential, never an `OLLAMA_*`
-  setting the agent did not write.
+  the names `platform.program_environment` keeps, and the proxy and CA file its pulls go through
+  (`sources.fetch_environment`) — never a credential, never an `OLLAMA_*` setting the agent did
+  not write.
 - **Recognised as its own** by a record of what it started — the port among it — and the
   process's command line, exactly the argument list it was started with (`platform.recognised`;
   on Windows, the time the process was created), so that it is still known as the agent's own
@@ -39,6 +40,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import platform as host_platform
+from . import sources
 
 #: What was started, the pool's numbers, and the server's log, in the engine's directory.
 RECORD_FILE = "server.json"
@@ -166,13 +168,17 @@ class OllamaServer:
 
     def environment(self) -> dict[str, str]:
         """The server's whole environment: what `platform.program_environment` keeps of the
-        agent's own, with the pool's numbers and — last, so nothing overrides them — the address,
-        the models directory and `OLLAMA_NO_CLOUD`: this Ollama never reaches Ollama's cloud, which
-        bills an account the pool cannot see (D168). Every `OLLAMA_*` name in it is one written here.
-        A server given its environment (one of several, D190) is started with that instead."""
+        agent's own; the proxy and the CA file its pulls go through and trust, where the agent's
+        environment or settings name them (`sources.fetch_environment`, D333); the
+        pool's numbers; and — last, so nothing overrides them — the address, the models directory
+        and `OLLAMA_NO_CLOUD`: this Ollama never reaches Ollama's cloud, which bills an account the
+        pool cannot see (D168). Every `OLLAMA_*` name in it is one written here. A server given its
+        environment (one of several, D190) is started with that instead — the servers per card are
+        given this one, with their own card and port."""
         if self._environment is not None:
             return self._environment()
-        own = dict(self.pool_environment() or {})
+        own = sources.fetch_environment()
+        own.update(self.pool_environment() or {})
         own["OLLAMA_HOST"] = f"127.0.0.1:{self.port}"
         own["OLLAMA_MODELS"] = str(Path(self.models_path).expanduser())
         own["OLLAMA_NO_CLOUD"] = "1"
