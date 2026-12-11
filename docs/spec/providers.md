@@ -302,7 +302,14 @@ cards' maker's own numbering, and each maker's is judged by its own floor
 (`offer_policy.min_driver_version` for NVIDIA's, `min_rocm_driver_version` for AMD's) — never one
 maker's number against the other's. RunPod reports no driver, so AMD's floor, where set, refuses
 every RunPod AMD offer as not saying one; unset — the default — nothing holds an AMD pod's driver
-before the bid, and the engine's check after it (D81) does.
+before the bid, and the engine's check after it (D81) does. An NVIDIA machine's driver RunPod
+states by the CUDA its host runs instead (D339): every search for a machine of NVIDIA's
+cards whose image needs a driver — an image's `min_driver`, a followed line's, or
+`min_driver_version` — asks for the least CUDA an image runs at (`OfferQuery.min_cuda_version`),
+the catalog is scoped to it, each offer says the least CUDA free at or above it, a driver floor is
+met by that CUDA where it is at or above the floor's (580 at 13.0), and the pod is created held to
+the CUDA its offer said (`gpu.minCudaVersion`). A provider that reports each machine's driver does
+not read the CUDA asked: its machines are judged by their driver.
 
 **A download speed is the one measured** (D208). An advertised speed has been twenty-five times the
 truth, so each rental's download is measured and recorded (`download_measured`), and an offer is
@@ -540,7 +547,7 @@ hosted` host and catalog builds.
   or above it is in stock — a type that lists none, as the catalog's AMD and `unknown` rows do, is
   never offered at a CUDA, whatever its stock was scoped to — says the least in the offer
   (`cuda_version`), and creates the pod held to it (`gpu.minCudaVersion`, from
-  `InstanceSpec.min_cuda_version`). A clip's floor on the machine's own memory is held the same
+  `InstanceSpec.min_cuda_version`, the CUDA the offer said, D339). A clip's floor on the machine's own memory is held the same
   way: the catalog asked per card (`minRamPerGpu`), the offer saying the least the pod would get
   (`ram_gb`), the pod created held to it (`gpu.minRamPerGpu`, from `InstanceSpec.min_ram_gb`); with
   no floor, a RunPod offer says no memory. Its catalog says no card's compute capability either: the

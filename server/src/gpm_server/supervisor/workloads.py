@@ -651,11 +651,14 @@ class Workloads:
         # provider leaves out no card a group would take — and each group's own is checked again
         # where it is priced.
         platforms = list(dict.fromkeys(a for p in needs for a in (p.accelerators or [])))
+        # The CUDA a machine is placed at (D339) likewise: the least any group's is, and
+        # none where a group's is none — a group on AMD's cards, or one whose image needs no driver.
+        placed = [p.placement_cuda_version for p in needs]
         search = needs[0].model_copy(update={
             "min_gpu_memory_gb": min(p.min_gpu_memory_gb for p in needs),
             "min_disk_gb": min(p.min_disk_gb for p in needs),
             "accelerators": platforms,
-        })
+        }).placed_at_cuda(None if None in placed else min(placed, key=lambda v: tuple(int(n) for n in v.split("."))))
         # A build whose machine cannot be sized rents nothing (D301), and every placement holds
         # each build: the plan is refused, and the market not asked. Nor is it asked where no
         # platform is left to search for, for any group (D303): no offer could pass — as its

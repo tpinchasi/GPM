@@ -27,6 +27,7 @@ from gpm_agent import volume as model_volume
 from .. import agentpkg, download_speed, history
 from .. import workloads as workload_math
 from ..config import (
+    CUDA_DRIVER_FLOORS,
     PLATFORM_CAPABILITIES,
     TEXT_TO_VIDEO,
     BiddingConfig,
@@ -93,6 +94,7 @@ from ..strategies import (
     Load,
     accelerator_refusal,
     all_in_ceiling,
+    cuda_for_driver,
     decide_eviction,
     decide_ramp,
     decide_rent,
@@ -808,6 +810,49 @@ def describe_query(query: OfferQuery) -> list[str]:
     if query.avoid_machines:
         said.append(f"not machines {', '.join(query.avoid_machines)}")
     return said
+
+
+def _higher_cuda(one: Optional[str], other: Optional[str]) -> Optional[str]:
+    """The higher of two CUDA versions, either of which may be None."""
+    if one is None or other is None:
+        return one or other
+    return other if driver_below(one, other) is True else one
+
+
+def cuda_held_for(offer: Offer, policy: OfferPolicy) -> Optional[str]:
+    """The least CUDA a machine is created held to (`InstanceSpec.min_cuda_version`): the policy's
+    floor (D301), and — for an offer of NVIDIA's cards that said no driver, so was judged by the
+    CUDA version it said (D339) — that CUDA too, so a provider that places by CUDA puts
+    it on a machine the judgement holds for. A provider whose offers are single machines, its
+    driver said, was chosen by that driver already and does not read it."""
+    if offer.driver_version is None and offer.cuda_version is not None and offer.accelerator == "cuda":
+        return _higher_cuda(policy.min_cuda_version, offer.cuda_version)
+    return policy.min_cuda_version
+
+
+def _driver_said(offer: Offer) -> str:
+    """What a machine's offer says of its driver, in words: its driver, else the CUDA it runs."""
+    if offer.driver_version:
+        return offer.driver_version
+    if offer.cuda_version is not None and offer.accelerator == "cuda":
+        return f"no driver and runs CUDA {offer.cuda_version}"
+    return "nothing"
+
+
+def _driver_need_words(offer: Offer, floor: Optional[str]) -> str:
+    """What an image needs, in words: its driver floor, and — for a machine judged by the CUDA it
+    runs (D339) — the CUDA that floor is met at."""
+    if offer.driver_version is None and offer.cuda_version is not None and offer.accelerator == "cuda":
+        least = cuda_for_driver(floor)
+        return f"{floor}, CUDA {least} or later" if least else f"{floor}, above every CUDA version's least driver"
+    return str(floor)
+
+
+def _driver_met(offer: Offer, floor: Optional[str]) -> str:
+    """Why a machine runs the image chosen, in words: its driver, or the CUDA it runs."""
+    if offer.driver_version is None and offer.cuda_version is not None and offer.accelerator == "cuda":
+        return f"CUDA {offer.cuda_version} meets {floor} (CUDA {cuda_for_driver(floor)} or later)"
+    return f"driver {offer.driver_version} meets {floor}"
 
 
 #: How an assumed field is said (providers.md §6).
@@ -2886,7 +2931,10 @@ class Fleet:
         if searched and searched[0] in (getattr(engine, "single_card_platforms", ()) or ()):
             if base.max_gpus is None or base.max_gpus > 1:
                 raised["max_gpus"] = 1
-        return base.model_copy(update=raised) if raised else base
+        policy = base.model_copy(update=raised) if raised else base
+        # Where a provider places a machine by CUDA version and says no driver (D339), the
+        # search asks for the CUDA the machine's image runs at, so its offers say it.
+        return policy.placed_at_cuda(self.placement_cuda_for(models, builds, platform, policy))
 
     @property
     def cards_per_copy_for_new_host(self) -> int:
@@ -3217,13 +3265,13 @@ class Fleet:
             )
         chosen = image_for(offer, images)
         if chosen is None:
-            wanted = ", ".join(f"{i.image} needs {i.min_driver}" for i in images)
+            wanted = ", ".join(f"{i.image} needs {_driver_need_words(offer, i.min_driver)}" for i in images)
             return None, (
-                f"driver: this machine reports {offer.driver_version or 'nothing'}, and no build "
+                f"driver: this machine reports {_driver_said(offer)}, and no build "
                 f"of the engine runs on it ({wanted})"
             )
         return chosen.image, (
-            f"driver {offer.driver_version} meets {chosen.min_driver}"
+            _driver_met(offer, chosen.min_driver)
             + (f", carries {', '.join(sorted(needs))}" if needs else "")
             + (f" — {chosen.note}" if chosen.note else "")
         )
@@ -3553,10 +3601,44 @@ class Fleet:
             return image, f"the engine's newest release — {note}"
         chosen = image_for(offer, [EngineImage(image=i, min_driver=d, note=n) for i, d, n in lines])
         if chosen is None:
-            wanted = ", ".join(f"{i} needs {d}" for i, d, _ in lines)
-            return None, (f"driver: this machine reports {offer.driver_version or 'nothing'}, and no release of the "
+            wanted = ", ".join(f"{i} needs {_driver_need_words(offer, d)}" for i, d, _ in lines)
+            return None, (f"driver: this machine reports {_driver_said(offer)}, and no release of the "
                           f"engine runs on it ({wanted})")
-        return chosen.image, f"driver {offer.driver_version} meets {chosen.min_driver} — {chosen.note}"
+        return chosen.image, f"{_driver_met(offer, chosen.min_driver)} — {chosen.note}"
+
+    def placement_cuda_for(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None,
+                           platform: Optional[str] = None, policy: Optional[OfferPolicy] = None) -> Optional[str]:
+        """The least CUDA version a machine for these models is placed at, where its provider
+        places machines by CUDA version and says no driver (D339) — or None where its
+        image does not depend on its driver, or it is not of NVIDIA's cards.
+
+        Found by asking `image_for` itself, so it never disagrees with how the image is chosen: a
+        machine that says nothing of its driver or CUDA, then one that says each CUDA version the
+        pool knows the least driver of, lowest first. None where the first gets an image (the
+        image needs no driver: a container build's, the pool's only image, a line with no floor);
+        else the first CUDA at which some image runs — the search's least, each offer then
+        matched to the image its own CUDA runs. Held at least to what the policy's
+        `min_driver_version` needs, which every offer of NVIDIA's cards is held to."""
+        if platform != "cuda":
+            return None
+        tags = list(self.builds_of(models, builds, platform=platform).values())
+        said = (policy or self.rented.policy_in_force).min_driver_version
+        floor = cuda_for_driver(said)
+        if said and floor is None:
+            return None  # a floor no CUDA is known to meet: an offer saying no driver is refused whatever it says
+
+        def runs(cuda: Optional[str]) -> bool:
+            probe = Offer(offer_id="probe", machine_id="probe", hardware="probe", gpus=1, gpu_memory_gb=0.0,
+                          disk_gb=0.0, min_bid_hourly=0.0, all_in_hourly=0.0, accelerator="cuda", cuda_version=cuda)
+            return self.image_for(probe, tags, builds, platform)[0] is not None
+
+        if runs(None):
+            return floor
+        for major in sorted(CUDA_DRIVER_FLOORS):
+            version = f"{major}.0"
+            if (floor is None or driver_below(version, floor) is False) and runs(version):
+                return version
+        return None
 
     def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
                             needs: frozenset[str]) -> tuple[Optional[str], str]:
@@ -7201,8 +7283,10 @@ class Fleet:
                 onstart=self.deadman_onstart(for_this_host, offer.connection, builds),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
                 # Placed on a host at the CUDA and with the memory the offer was searched at (D301),
-                # where the provider places by them: the offer said them on that word.
-                min_cuda_version=policy.min_cuda_version,
+                # where the provider places by them: the offer said them on that word. A machine
+                # whose offer said no driver was judged — its image chosen — by the CUDA it said, so
+                # it is held to that (D339).
+                min_cuda_version=cuda_held_for(offer, policy),
                 min_ram_gb=policy.min_ram_gb,
                 # What lies outside the models directory — the engine its agent installs and the free
                 # disk it keeps there, or an engine's own store of models — kept on a split disk's
@@ -8244,7 +8328,10 @@ class Fleet:
             max_gpus=policy.max_gpus,
             whole_cards=policy.whole_cards,
             min_compute_capability=policy.min_compute_capability,
-            min_cuda_version=policy.min_cuda_version,
+            # The policy's floor, or the CUDA a machine is placed at for its image (D339),
+            # whichever is higher: a provider that places by CUDA scopes its offers to it and says
+            # it; one that reports each machine's driver leaves it to the pool.
+            min_cuda_version=_higher_cuda(policy.min_cuda_version, policy.placement_cuda_version),
             min_ram_gb=policy.min_ram_gb,
             # The cards' platform (D303): a provider may leave the others out at the source — one
             # that counts a search's rows against a quota (D121) spends none on rows the pool

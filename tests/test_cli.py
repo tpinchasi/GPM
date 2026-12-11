@@ -38,6 +38,7 @@ def control(tmp_path, monkeypatch):
     server = ServerHandle(create_control_app(supervisor, config), loop)
     monkeypatch.setenv("GPM_ADMIN_KEY", ADMIN_KEY)
     monkeypatch.setenv("GPM_CONTROL_URL", server.base_url)
+    supervisor.test_loop = loop  # for a test that rents a host on the fake provider first
     try:
         yield supervisor
     finally:
@@ -127,3 +128,25 @@ def test_an_app_name_is_sent_as_one_path_part(control, capsys):
     assert code == 1, "no app is named that"
     code, out, _ = run(capsys, "app", "list")
     assert json.loads(out)["apps"][0]["usable"] is True, "shop's key is untouched"
+
+
+def test_resizing_a_host_prints_the_answer_and_says_a_refusal(control, capsys):
+    """Found live 2026-12-11: `gpm host resize` resized the host, then crashed printing the answer
+    (`'int' object has no attribute 'get'`). It prints the API's answer and exits 0 on success, 1 on
+    a refusal, like every other verb."""
+    supervisor = control
+    supervisor.fleet.run_on_host = lambda *a: (0, "")
+    supervisor.fleet.open_lease(workers=2, max_hours=2, max_spend=2.0, allow_rent=True)
+    host = supervisor.test_loop.run(supervisor.fleet.rent_one(supervisor.leases.open_leases()[0], ["for the test"]))
+    host.state = "ready"
+    host.workers = 3
+
+    code, out, err = run(capsys, "host", "resize", host.host_id, "--workers", "1")
+    assert code == 0, err
+    answer = json.loads(out)
+    assert answer["workers"] == 1 and host.workers == 1 and answer["detail"]
+
+    # A raise without the host id typed again is refused: said on standard error, exit code 1.
+    code, out, err = run(capsys, "host", "resize", host.host_id, "--workers", "5")
+    assert code == 1 and out == ""
+    assert json.loads(err)["error"] == "not_confirmed" and host.workers == 1

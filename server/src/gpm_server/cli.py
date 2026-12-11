@@ -826,9 +826,9 @@ def _host(args: argparse.Namespace) -> int:
         body = {"workers": args.workers}
         if args.confirm:
             body["confirm"] = args.confirm
-        answer = _control(args, "POST", f"/pool/hosts/{args.host_id}/resize", body)
-        print(answer.get("detail") or answer)
-        return 0
+        # `_control` prints the API's answer, whatever its shape, and returns the exit code: a
+        # refusal is an error here as it is for every other verb.
+        return _control(args, "POST", f"/pool/hosts/{args.host_id}/resize", body)
 
     if args.action == "restart-engine":
         return _control(
