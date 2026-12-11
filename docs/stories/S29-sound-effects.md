@@ -91,18 +91,93 @@ transformer, which draws picture and sound together. Kandinsky 6, which the pool
 its sound with classes named `MMAudioVAE` and `MMAudioVocoder` — MMAudio's parts inside a video
 model, not a pipeline that takes a clip.
 
+**Which is best, by quality and timing.** No one leaderboard ranks them all; at least six papers
+ran the leading two against each other, five of them neither model's makers. DeSync is how far the
+sound is off the picture, in seconds, as Synchformer judges it (lower is better); IB is how well
+sound and picture agree, by ImageBind (higher is better); people's scores are out of 5, the higher
+of each pair in bold. MMAudio is its large model, v1, unless the row says otherwise (its makers say
+v2 "performs worse in benchmarking" but generalizes better).
+
+| Who ran it | Set of clips | MMAudio: DeSync / IB | HunyuanVideo-Foley XXL: DeSync / IB | People: quality, timing (MMAudio vs Hunyuan) | Others in the same run |
+|---|---|---|---|---|---|
+| HunyuanVideo-Foley's makers (Tencent, 2025-08) [^hvf] | MovieGen-Audio-Bench: 527 clips Movie Gen made [^moviegen-bench] | 0.80 / 0.27 | **0.74 / 0.35** | 3.58 vs **4.14**; 3.47 vs **4.15** | ThinkSound 0.91 / 0.18 |
+| ″ | Kling-Audio-Eval | 0.56 / 0.30 | **0.54 / 0.38** | — | ThinkSound 0.67 / 0.22 |
+| ″ | VGGSound test | **0.47** / 0.33 | 0.53 / **0.36** | — | |
+| ControlFoley's makers (Xiaomi, 2026-04, revised 2026-09) [^v2a-controlfoley] | VGGSound test | **0.45 / 0.33** | 0.55 / 0.32 | 3.54 vs **3.71**; 3.90 vs **4.10** (30 clips from all three sets) | ControlFoley 0.42 / 0.32, people 3.99 and 4.32 |
+| ″ | Kling-Audio-Eval | 0.55 / 0.30 | 0.55 / **0.34** | — | ControlFoley 0.52 / 0.28 |
+| ″ | MovieGen-Audio-Bench | 0.75 / 0.26 | **0.70 / 0.31** | — | ControlFoley 0.69 / 0.27 |
+| PrismAudio's makers (Alibaba, the makers of ThinkSound, 2025-11) [^v2a-prismaudio] | VGGSound test | **0.46** / — | 0.55 / — | **3.95** vs 3.88; agreement with the picture, timing included: **4.03** vs 3.96 | PrismAudio 0.41, people 4.21 and 4.22; ThinkSound 0.55, people 4.05 and 4.18 |
+| ″ | AudioCanvas | **0.43** / — | 0.47 / — | **3.88** vs 3.75; **3.87** vs 3.71 | PrismAudio 0.36 |
+| FoleyDirector's makers (2026-03; their model is built on MMAudio's medium one) [^v2a-foleydirector] | VGGSound-Director | MMAudio **medium**: **0.439 / 0.32** (large: 0.456 / 0.32, in another table) | 0.543 / 0.31 | 3.03 vs **3.07**; 2.60 vs **3.10** | ThinkSound 0.560 / 0.22 |
+| AudioMixdown's makers (2026-12-10; each baseline run with its released weights) [^v2a-audiomixdown] | VidAudio-Bench, sound effects | Large **v2**: **0.468 / 0.312** | 0.527 / 0.298 | not asked; Audiobox's aesthetic score 4.67 vs **4.78** | PrismAudio 0.524 / 0.155; ThinkSound 0.586 / 0.207 |
+| VidAudio-Bench's makers (2026-04) [^v2a-vidaudio] | VidAudio-Bench, sound effects | "MMAudio excels in temporal synchronization" | | — | |
+
+Read together:
+
+- **By the automatic timing score, MMAudio wins on recordings of the world** — VGGSound (clips from
+  YouTube) and the set made from it, and VidAudio-Bench — in every run, HunyuanVideo-Foley's makers'
+  own included; on Kling-Audio-Eval the two are about even. **HunyuanVideo-Foley wins on
+  MovieGen-Audio-Bench, clips a video model made** — the pool's own kind of clip — in its makers'
+  run and in ControlFoley's, and on IB in most runs.
+- **People were split, three studies to one.** HunyuanVideo-Foley was preferred in its makers'
+  study (by a wide margin), in ControlFoley's, and in FoleyDirector's (quality about even, timing
+  clearly better: 3.10 against 2.60) — the last two run by neither model's makers, and on timing
+  its lead held in all three. In PrismAudio's study MMAudio scored higher on both counts and on
+  both sets, its agreement-with-the-picture score including timing.
+- **The challengers are not confirmed by anyone else.** PrismAudio leads in its makers' own table,
+  but in AudioMixdown's run it trails both on agreement with the picture (IB 0.155 on sound
+  effects), trails MMAudio on every pooled score and HunyuanVideo-Foley on most; ControlFoley
+  leads in its makers' table and has no independent run yet. ThinkSound trails both on the
+  automatic scores, yet in PrismAudio's study people scored it above both.
+
+**So it is close. The pick for quality and timing on the pool's clips is HunyuanVideo-Foley XXL** —
+ahead with people listening in three studies of four and on clips a video model made; **the
+runner-up is MMAudio's large model (v2)** — ahead on the automatic timing score on recordings of the
+world in every run, a fifth of the size and about eight times as fast.
+
+| | **HunyuanVideo-Foley XXL** (the pick) [^hvf] [^hvf-code] | **MMAudio large 44.1 kHz v2** (runner-up) [^mmaudio] |
+|---|---|---|
+| Parameters | 5.13B counted from its checkpoint by AudioMixdown (5.31B in PrismAudio's table; 10.3 GB in bf16 agrees with the first); XL 5.9 GB of weights, so about 2.9B — an estimate | 1.03B, by PrismAudio's table |
+| Weights | XXL 10.3 GB; Synchformer 0.95 GB; its DAC audio autoencoder 1.5 GB; SigLIP2 1.5 GB and CLAP 0.78 GB fetched from the hub at load — about 15 GB | 4.1 GB (`mmaudio_large_44k_v2.pth`); 44.1 kHz VAE 1.2 GB; Synchformer 0.95 GB; DFN5B CLIP 3.9 GB and BigVGAN v2's vocoder 0.49 GB fetched from the hub at load — about 10.7 GB |
+| Peak memory | About 20 GB on the card (12 GB with its offloading); XL 16 GB (8). On a Mac, an MLX port of XXL in 8 bits peaks at 8.6 GB [^hvf-mlx] | "Around 6 GB" in 16 bits |
+| Clip length | 1 to 15 s (its own bounds); frames read at 8 fps (SigLIP2) and 25 fps (Synchformer) | Trained on 8 s; longer allowed, though a duration far from it "may result in a lower quality" |
+| Output | **48 kHz, one channel**; its muxer writes it as two equal channels in AAC with the `ffmpeg` program, **the video stream copied** | **44.1 kHz, one channel**; its demo writes the clip again with PyAV, **the video re-encoded** to H.264 at 10 Mbit/s — its maker re-encodes because the exact length could not otherwise be kept |
+| Speed on a card | 10.63 s for a 9 s clip, feature extraction and loading left out (PrismAudio's table, one card for all, not named; the only card the paper names for inference is an 80 GB A800) — a 24 GB card may be slower | 1.30 s in the same table |
+| Mac (MPS) | Its script takes `--device mps` (and picks it unasked). The MLX port's maker measured the upstream PyTorch generator alone at **116 s for an 8 s clip on an M3 Max** (36 GB); the port, 60 s (35 s with its faster sampler) | Its demo picks `mps` where there is no CUDA; its maker has no Mac. Two pull requests for MPS: one (2024-12-31, open) ran on an M4 Max but forced the CPU; one (2026-01, closed unmerged) reported crackling unless the noise is drawn on the CPU, and Synchformer's 3-D convolution unsupported on MPS [^mmaudio-mps]. No timing found |
+| Code | Scripts and a `setup.py` (`hunyuanvideo-foley` 1.0.0), **not on PyPI**; pins `numpy==1.26.4`, transformers from a git tag (`v4.49.0-SigLIP-2`), `gradio==3.50.2`, Descript's audiotools from git. Not in diffusers | A `pyproject.toml` (`mmaudio` 1.0.0), **not on PyPI**, installed from its repository; pins `numpy<2.1`, `gradio<6`, and pulls Hydra, TensorBoard, GitPython, OpenCV, `open_clip_torch`. Not in diffusers |
+| Weights' format | **Pickles** (`.pth`), loaded with `torch.load(weights_only=False)` and `strict=False` — a file that runs code when it loads. A third party's safetensors conversion exists [^hvf-st] | **Pickles** (`.pth`), loaded with `weights_only=True`; DFN5B a `.bin` pickle; the vocoder a `.pt`. A third party's safetensors conversion of all but the vocoder exists (2024-12-11) [^mmaudio-st] |
+| Licence: code and weights | **Tencent Hunyuan Community License** for both: commercial use allowed, but the licence "does not apply in the European Union, United Kingdom and South Korea", and use, display or distribution of the model **or its output** "outside the Territory" is unlicensed; past 100M monthly users a licence must be asked for; its output may not be used to improve another model; an acceptable-use policy (Tencent may change it) | **Code MIT; weights CC BY-NC 4.0** (non-commercial), and its makers "do not guarantee" they suit commercial use; trained on AudioSet, Freesound, VGGSound, AudioCaps and WavCaps, each under its own licence |
+| Licence: parts | SigLIP2 (`google/siglip2-base-patch16-512`) Apache-2.0; CLAP (`laion/larger_clap_general`) Apache-2.0; Synchformer MIT; the DAC autoencoder's weights are Tencent's, under its licence [^hvf-parts] | **DFN5B CLIP (`apple/DFN5B-CLIP-ViT-H-14-384`): Apple's research licence — "exclusively for Research Purposes", "non-commercial scientific research … with the sole intent to advance scientific knowledge", a personal licence Apple may revoke** [^dfn5b]; BigVGAN v2 (`nvidia/bigvgan_v2_44khz_128band_512x`) MIT [^bigvgan]; Synchformer MIT; the VAE is in MMAudio's release (CC BY-NC) |
+
+The rest, for the record:
+
 | Model | Licence: code / weights / parts it needs | Size, memory | How it takes the clip | Output | Mac (MPS) |
 |---|---|---|---|---|---|
-| **MMAudio** (2024–25) [^mmaudio] | Code MIT; **weights CC BY-NC 4.0**; needs Apple's DFN5B CLIP, **research use only** [^dfn5b] | From 157M parameters; large 4.1 GB plus about 3.3 GB of parts; about 6 GB on the card in 16 bits | Frames at 8 fps (384 px) and 25 fps (224 px); trained on 8 s, longer allowed; prompt optional | 44.1 kHz mono; its demo writes the clip again with PyAV (AAC) | Falls back to `mps` in its demo; its author has no Mac; a fix for MPS is an open pull request |
-| **HunyuanVideo-Foley** (Tencent, 2025-08) [^hvf] | Code and weights the **Tencent Hunyuan Community License: not valid in the EU, UK or South Korea**; a licence to request past 100M monthly users. Its parts (SigLIP2, CLAP, Synchformer) are Apache or MIT | XXL 10.3 GB (20 GB on the card, 12 with offloading); XL 5.9 GB (16 GB, 8) | 8 fps and 25 fps; 1–15 s; text up to 100 tokens | 48 kHz; muxed with the `ffmpeg` program | Its script accepts `mps`; an MLX port reports 116 s for an 8 s clip in PyTorch on MPS |
-| ThinkSound, PrismAudio (Alibaba, 2025–26) [^thinksound] | ThinkSound tagged Apache-2.0 on the hub (no licence file in its repository), PrismAudio tagged MIT, **but the README says research and education only, "commercial use is not permitted"**; needs MetaCLIP (CC BY-NC) | 1.3B; 21 GB (light 5.7 GB) | 8 fps and 25 fps, 224 px; about 9 s; a caption required | 44.1 kHz stereo; `ffmpeg` program | Hard-coded `cuda:0` |
+| ControlFoley (Xiaomi, 2026-04; ACM MM 2026) [^v2a-controlfoley] | **Weights CC BY-NC 4.0**; uses MMAudio's VAE and Synchformer files, a LAION CLAP, and **DFN5B (research only)** | 11.3 GB (`.pth`) plus about 5.3 GB of parts and DFN5B's 3.9 GB | Video, words, or a reference recording for the timbre | 44.1 kHz | Not stated; a C++ port (audio.cpp, GGUF) exists |
+| ThinkSound, PrismAudio (Alibaba, 2025–26) [^thinksound] | ThinkSound tagged Apache-2.0 on the hub (no licence file in its repository), PrismAudio tagged MIT, **but the README says research and education only, "commercial use is not permitted"**; needs MetaCLIP (CC BY-NC) | ThinkSound 1.3B, 21 GB (light 5.7 GB); PrismAudio 518M, 2.7 GB plus a 2.5 GB VAE (`.ckpt`) | 8 fps and 25 fps, 224 px; about 9 s; a caption required | 44.1 kHz stereo; `ffmpeg` program | Hard-coded `cuda:0` |
+| LTX-2.3's foley adapter (Lightricks, 2026) [^ltx-foley] | The LTX-2 Community License (a paid licence from US$10M revenue); gated | A 227 MB adapter (safetensors) on the 22B LTX-2.3 model | Keeps the clip's frames and makes only the sound; trained on about 3.7 s, up to about 7 s | Not stated | Not stated; **no published scores** |
 | FoleyCrafter (2024) [^foleycrafter] | Apache-2.0, **but needs Auffusion (CC BY-NC-SA)** | — | Up to 150 frames, 10 s | 16 kHz mono | Hard-coded `cuda` |
-| Kling-Foley [^klingfoley] | **Not released**: a README and a project page only | | | | |
-| Newer (2026): ControlFoley, Woosh, Omni2Sound, AudioX-Turbo; Foley-Omni (MIT weights, but it needs DFN5B and MMAudio's parts); LTX-2.3's foley adapter (the LTX-2 Community License: a paid licence from US$10M revenue) [^v2a-newer] | All non-commercial, or as noted | | | | |
+| Kling-Foley [^klingfoley] | **Still not released**: a README and a project page, unchanged since 2025-06-26 | | | | |
+| FoleyStream (2026-12-08) [^foleystream] | No code or weights linked | | Long clips, streamed | | |
+| Others (2026): Woosh, Omni2Sound, AudioX-Turbo; Foley-Omni (MIT weights, but it needs DFN5B and MMAudio's parts) [^v2a-newer] | Non-commercial, or as noted | | | | |
 
-**No open video-to-audio model is free of a licence trap** for a public framework's default catalog,
-and none is in the engine's library: each would come as its own repository, as a container build
-(D180) on rented NVIDIA cards at best.
+**No open video-to-audio model is free of a licence trap** for a public framework's default catalog:
+MMAudio's weights are non-commercial and its CLIP research-only; HunyuanVideo-Foley's licence stops
+at the EU, the UK and South Korea, and GPM is published everywhere. **For the owner's own pool the
+owner allowed it** (2026-12-11: "since we are not doing commercial, but home use, use the best for
+sound for a finished clip").
+
+**Under the engine's rules, neither runs on the Mac as published.** A `pytorch` build is one hub
+repository of safetensors, run by a library's or an admitted package's code (D236, D265), or by a
+model's code GPM carries (§7 proposes that for RE-USE). Both publish pickles; neither package is on
+PyPI or could join the locked set (torch 2.15.0, transformers 5.24.1, numpy 2.5.5) with its pins;
+and HunyuanVideo-Foley's code is under Tencent's licence, which a public framework cannot carry.
+MMAudio's code is MIT, so GPM could carry its networks with converted weights — but its only
+weights are non-commercial and its CLIP research-only, so that is code in GPM's core whose one use
+is a non-commercial model: an owner's decision of its own (question 16), not a line item. **A container build (D180) takes either as it
+is**, on a rented NVIDIA card: the operator's own image, run isolated, its weights inside it.
+Docker on a Mac runs Linux without the Mac's GPU, so a container build there would run on the
+processor.
 
 ### Hosted APIs that make sound
 
@@ -306,35 +381,83 @@ price a call — and charged that, as speech is (D225), within the hosted budget
   land on the frame the door shuts. Ambience, weather, crowds and music-like cues work; footsteps
   and impacts do not. That is what a video-to-audio model is for.
 
-**Later, a video-to-audio model as a job.** When a model with a clean licence exists (none does
-today), the pool gains it as an input on its existing video jobs, not a new path:
+The helper stays after a model comes: it is what a pool with no video-to-audio build, or an app
+with a clip the pool did not make, can use.
+
+**Then, a video-to-audio model as a job** — any model, the operator's choice; for the owner's pool,
+**HunyuanVideo-Foley XXL** (the research above; question 16). The pool gains it as an input on its
+existing video jobs, not a new path:
 
 - `POST /v1/videos` with **`source_video`: the id of a finished job of the same app key**, a
   `prompt` (optional, as the model allows), and `model` a video-to-audio build. The answer is a job;
-  its content is the same clip with the sound beside it — the job paths, the sealed store and its
-  24 hours (D256 to D259) unchanged. A job id spares the app sending the clip back (a clip of tens
-  of megabytes can pass `pool.max_request_mb`).
+  its content is the same clip with the sound in it — the job paths, the sealed store and its 24
+  hours (D256 to D259) unchanged. A job id spares the app sending the clip back (a clip of tens of
+  megabytes can pass `pool.max_request_mb`), and what the pool needs to know of the clip it already
+  knows from the source job's row: its format (`media_type`) and the length it asked for — none
+  read from the clip. The length asked is not always the length made (a hosted API's clip, D340),
+  so the model's own bound is checked again in the container.
 - **The clip is still anyone's bytes.** A job's clip may have been made by a hosted API (D340), or
   encoded on a rented machine, a third party's; and D258's seal is to a public key kept in the job's
   row, so it keeps the clip secret but does not prove who wrote it. So the source clip is decoded as
-  an uploaded one would be: **in D334's fenced child** — on macOS only in this release, while every
-  video-to-audio model needs a rented NVIDIA card on Linux, where the fence is not built — **or
-  inside a container build** (D180), which reads it in its own isolated process and hands back the
-  finished clip, its sound put in by the container. Either way the pool's own processes never parse
-  it. An uploaded clip is then the same work, later.
+  an uploaded one would be, never in the pool's own processes: **inside a container build** (D180),
+  which reads it in its own isolated process and hands back the finished clip, its sound put in by
+  the container — the first way, since neither leading model runs on the Mac under the engine's
+  rules (above) — **or, for a `pytorch` build later, in D334's fenced child**, which is built on
+  macOS only. An uploaded clip is then the same work, later.
+- **A container build for a clip** (question 19): its catalog entry says `task: video-to-audio` and
+  `serves: [video]`; the job runner sends its `POST /v1/predict` the source clip as base64 with its
+  format, and `prompt`, `seed` and `steps` where given; it answers with the finished clip as
+  base64. The runner checks only what it can without parsing: the answer is a clip within
+  `videos.foley.max_mb` whose first bytes are the source's container format (MP4 for MP4, WebM for
+  WebM); it seals it as any clip (D258). This **amends D178 and D180**, whose container builds serve
+  `predict` alone. Rented as any container build: its image by digest from a registry the pool
+  checks (D331), a private image's login kept by the pool (D183), and D315's shared lease rents a
+  machine when a job for it queues and no machine serves it — where every machine it could rent
+  takes what the job carries (D326), so `source_video` joins what D326 matches.
+- **What the pool cannot check**: that the clip that comes back has the source's frames, length
+  and frame rate. The container is the operator's image; a wrong clip is the operator's model's
+  error, as a wrong picture is. The pool's own processes never decode it — it is sealed and handed
+  to the app as bytes, as every clip is.
+- **The video stream copied, never re-encoded**, is asked of the image (HunyuanVideo-Foley's own
+  muxer copies it; MMAudio's demo re-encodes to H.264, so an MMAudio image would mux as
+  HunyuanVideo-Foley's does). The sound is in the clip's own codec family — AAC in an MP4, Opus in a
+  WebM (D297) — in the channels the image writes.
 - **It amends D258.** The router opens the source clip with the key the request presents and keeps
   it in the new job's row while the job may run, as a job's picture and track are kept (D257 (1),
   D337) — so a clip sealed to its app is readable by the operator again for that time. Question 9.
-- **The sound beside the copied video stream**: the video stream copied, never re-encoded; the sound
-  encoded as a clip's own is (D297: AAC in an MP4, Opus in a WebM), cut to the frames.
-- **Bounds**: the source clip at most `videos.foley.max_seconds`, set with the model chosen (the
-  models found were trained on 8 to 9 s clips), and 16 MB (D334's bound for a clip read).
+- **Bounds**: the source clip's length at most the build's own `max_seconds` from its catalog entry
+  (HunyuanVideo-Foley: 1 to 15 s; MMAudio: trained on 8 s) and the operator's
+  `videos.foley.max_seconds` (proposed 15); its size at most 16 MB (D334's bound for a clip read);
+  the clip back at most `videos.foley.max_mb` (proposed 32).
 - **The app chains** the clip and its sound, as S27's speech and clip are chained (D337): no job
   runs a second model on its own.
+- **Time and money**: the model ran about 10 s for a 9 s clip on its paper's card, features and
+  loading left out (above) — unmeasured on a 24 GB card; a rented machine's start is the image's
+  pull — about 15 GB of weights plus PyTorch's CUDA libraries, so minutes (the rented VACE check's
+  29 GB of weights took about six, STATUS, 2026-12-09). A 24 GB card holds XXL (about 20 GB); XL
+  needs 16 GB by its README, so a 16 GB card leaves it no margin.
 
-An operator may still list a non-commercial model (MMAudio, say) in their own catalog for their own
-use, as a container build; the pool does not police an operator's licences, but GPM's documentation
-and examples will not name one.
+**What GPM ships and what the owner keeps.** GPM's code takes any video-to-audio model in a
+container that keeps this contract; its specification, examples and catalogs name none as a default
+and ship no image. The owner's image — HunyuanVideo-Foley's code at a pinned commit, its weights
+from `tencent/HunyuanVideo-Foley` at a pinned revision (question 18) — is kept in the owner's
+private registry; its digest and catalog entry live only in the owner's own `pool.yaml`;
+documentation that names them goes under `docs/adopters/`. The pool does not police an operator's licences.
+
+**HunyuanVideo-Foley's territory** (question 17): its licence's territory is the world but the EU,
+the UK and South Korea, and use or display of the model or its output outside that territory — in
+those three — is unlicensed; a rented machine there would run it there. GPM's rented search has no
+country in it today; a generic filter, a build's `never_rent_in: [country codes]`, would keep the
+shared lease from renting for that build where an offer's country is in the list or unknown. Until it is decided, the owner's build is run
+only in a live check whose machine is chosen with that in mind.
+
+**Later, on the Mac**: a `pytorch` task `video-to-audio`, its clip read in D334's fence. MMAudio is
+the one whose code a public framework may carry (MIT) — but whose only weights are non-commercial
+(question 16); its weights would be safetensors in one hub repository the operator converts and
+keeps privately: a third party's conversion exists, but Apple's licence for DFN5B is personal and
+non-transferable, so re-hosted DFN5B weights are doubtful; and the vocoder is not converted.
+HunyuanVideo-Foley's MLX port runs XXL in 8 bits on an M3 Max in 60 s for an 8 s clip, but the pool
+has no MLX engine for it.
 
 ### 7. (c) A recording made better
 
@@ -478,7 +601,7 @@ answer is the recording's own bytes, cleaner.
 
 1. **Build order: (a) sound from words first, then (c) cleaning a recording, then (b) sound for a
    clip** — (b) first as an SDK helper on top of (a), a video-to-audio model only when one has a
-   clean licence? *yes / another order* — **recommended: yes** (§1).
+   clean licence? *yes / another order* — **recommended: yes** (§1). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
 2. **The kind and path**: kind `sound`, `POST /v1/audio/generations`, synchronous, answered with
    the sound's bytes? *yes / `/v1/audio/sounds` / predict only* — **recommended: yes** (§2).
 3. **Length**: `sounds.max_seconds` 30 by default (the operator's; the model's own limit still
@@ -499,7 +622,7 @@ answer is the recording's own bytes, cleaner.
    written again with its video copied, on the app's machine) — and, when a model is built,
    `source_video` naming the app's own finished job, decoded only in D334's fence or inside a
    container, and kept readable in the new job's row while it may run (amending D258)? *yes / no* —
-   **recommended: yes** (§6).
+   **recommended: yes** (§6). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
 10. **(c) its own kind and path**: kind `enhance`, `POST /v1/audio/enhancements`, a form as
     transcription's, synchronous, recordings up to 120 s, answered in one channel? *yes / an option
     on transcription / other bounds* — **recommended: yes** (§7).
@@ -521,6 +644,42 @@ answer is the recording's own bytes, cleaner.
 15. **A re-synthesising restorer's output carries D266's mark**, a denoiser's not, decided at each
     model's admission? *yes / mark every cleaned recording / mark none* — **recommended: yes**
     (§8).
+16. **(b)'s model in the owner's pool: HunyuanVideo-Foley XXL in a container build on a rented
+    NVIDIA card** (a 24 GB card; about 10 s of a paper's card for a 9 s clip, features and loading
+    left out, unmeasured on a 24 GB card; plus minutes for the machine to start) — preferred by
+    people listening in three studies of four and best on clips a video model made — rather than
+    **MMAudio's large model on the Mac** (a fifth of the size, about eight times as fast, best on
+    the automatic timing score on recordings of the world, no rent; but GPM's engine would carry
+    its network code, whose only weights are non-commercial — model-specific code in the generic
+    core for a non-commercial model — its weights converted to safetensors by the operator, and its
+    CLIP, DFN5B, licensed for research only, narrower than non-commercial)? *HunyuanVideo-Foley
+    rented / MMAudio on the Mac / both, MMAudio for drafts* — **recommended: HunyuanVideo-Foley
+    rented**; MMAudio's code in GPM only on a decision of its own, if sound without renting is
+    wanted (§6).
+17. **HunyuanVideo-Foley's territory**: its licence "does not apply in the European Union, United
+    Kingdom and South Korea", and use or display of the model or its output outside its territory is
+    unlicensed; a rented machine there would run it there, and the owner's own use must be outside
+    them too. GPM's rented search has no country filter. *A generic filter, a build's
+    `never_rent_in: [country codes]`, an offer whose country is unknown refused for that build / no
+    filter, the owner's risk / no unattended rent for it at all* — **recommended: the generic
+    filter**, decided and built in (b)'s stage before any rent for the build that the owner does not
+    watch; until then, live checks only (§6).
+18. **The owner's image**: GPM ships no image or Dockerfile naming a model. Built from Tencent's
+    repository at a pinned commit, with `tencent/HunyuanVideo-Foley`'s own weights at a pinned
+    revision — pickles that run code when they load, kept inside the container — not a third party's
+    safetensors conversion; the image for `linux/amd64` with CUDA, pushed to a private registry the
+    pool logs into (D183), named by digest — an image of about 20 GB or more. Built where — on the
+    Mac with Docker started for the build only (no GPU needed, but an `amd64` image on Apple silicon
+    builds under emulation, slowly), or on a rented machine (paid) — and kept in which registry? A
+    private image this size may cost storage and transfer on every rented pull, unchecked: priced
+    before it is pushed. *Mac, a private registry repository of the owner's / rented build /
+    another* — **recommended: built on the Mac, the registry the owner's choice after its price for
+    a 20 GB private image is known** (§6).
+19. **A container build that serves a clip**: `task: video-to-audio`, `serves: [video]`; the job
+    runner sends the source clip as base64 to its `/v1/predict` and takes back the finished clip,
+    checked only by size and first bytes, then sealed — amending D178 and D180, whose container
+    builds serve `predict` alone — and `videos.foley.max_seconds` 15, `videos.foley.max_mb` 32?
+    *yes / another shape / other bounds* — **recommended: yes** (§6).
 
 ## Build stages
 
@@ -546,11 +705,27 @@ waits for the owner's word and cap.
    cleaned on the Mac, then transcribed, against the raw one's transcript.
 4. **(b) as the SDK helper.** `add_sound` in both clients (the `video` extra). *Tests*: §9's. *Live
    check*: a 5 s Wan clip from the pool given a sound, played back.
-5. **Hosted** (question 6), if chosen: the ElevenLabs engine for sound and isolation, priced by the
+5. **(b) a video-to-audio model as a job** (questions 9, 16 to 19), after (a) and (c) as question 1
+   orders — it shares nothing with them but the video jobs, so nothing forces it earlier. Its
+   decisions recorded first: `source_video` and D258's amendment, a container build serving a clip
+   (amending D178 and D180), and the rented-country filter. Then: the router's `source_video` (the
+   app's own finished job, opened with the key presented, kept in the new job's row while it may
+   run); the runner sending the clip to a container build and checking what comes back; the bounds;
+   `never_rent_in` read against each provider's offers. *Tests*: a fake container answering a clip
+   (and a wrong one: too large, another format, none); another app's job, an unfinished one and an
+   expired one refused by name; the source clip let go when the job ends; an offer in a listed
+   country, or of no known country, never rented for the build. *Then, outside GPM*: the owner's
+   image built and pushed (question 18), its digest in the owner's catalog only. *Live check*, on
+   the owner's word and under a cap the owner sets: one rented 24 GB card outside the licence's
+   excluded countries, a 5 s Wan clip from the pool given sound by HunyuanVideo-Foley XXL, played
+   back beside stage 4's helper's answer for the same clip; the machine's start, the run and the
+   cost recorded.
+6. **Hosted** (question 6), if chosen: the ElevenLabs engine for sound and isolation, priced by the
    operator. *Live check*: one 5 s sound and one 30 s isolation, under a cap the owner sets.
-6. **Later**: MOSS-SoundEffect (question 5); Stable Audio 3 when its weights are published;
-   separation and wider frequencies for (c); a video-to-audio model on `source_video` when one has a
-   clean licence — in a container, or in D334's fence once it exists on Linux.
+7. **Later**: MOSS-SoundEffect (question 5); Stable Audio 3 when its weights are published;
+   separation and wider frequencies for (c); a `pytorch` video-to-audio task on the Mac with its
+   clip read in D334's fence — MMAudio's code carried and its weights converted, only on a decision
+   of its own (question 16) — and the fence on Linux; an uploaded clip for (b).
 
 [^diffusers-auto]: diffusers v0.43.0 (released 2026-11-12), `src/diffusers/pipelines/auto_pipeline.py`, `AUTO_TEXT2AUDIO_PIPELINES_MAPPING` (audioldm2, stable-audio, stable-audio-3, longcat-audio-dit) — https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/pipelines/auto_pipeline.py; the pipelines folder at v0.43.0 and on main, read through GitHub's API; no pull request found for "MMAudio", "foley" or "video-to-audio".
 [^diffusers-deprecated]: diffusers PR #13157 (2026-04-01, first in v0.38.0) moved `audioldm` and `musicldm` to `pipelines/deprecated/`.
@@ -566,13 +741,28 @@ waits for the owner's word and cap.
 [^audiox]: https://github.com/ZeyueT/AudioX ("strictly for non-commercial use only").
 [^woosh]: https://github.com/SonyResearch/Woosh (weights CC BY-NC; v1.0.0 published 2026-03-16).
 [^maa2]: https://huggingface.co/ByteDance/Make-An-Audio-2 (MIT by its hub tag).
-[^mmaudio]: https://github.com/hkchengrex/MMAudio (README "License": code MIT, weights CC BY-NC 4.0; `demo.py`, `mmaudio/data/av_utils.py`; issue #17, pull request #26) and https://huggingface.co/hkchengrex/MMAudio; paper arXiv 2412.15322.
-[^dfn5b]: https://huggingface.co/apple/DFN5B-CLIP-ViT-H-14-378 (Apple's licence: research purposes only, no commercial exploitation).
-[^hvf]: https://huggingface.co/tencent/HunyuanVideo-Foley (LICENSE: "does not apply in the European Union, United Kingdom and South Korea"; file sizes) and https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley (memory, inputs, `ffmpeg` muxing); the MLX port's figures: https://huggingface.co/mlx-community/HunyuanVideo-Foley-XXL-mlx-8bit.
+[^mmaudio]: https://github.com/hkchengrex/MMAudio, read 2026-12-11 (README: "License": code MIT, checkpoints CC BY-NC 4.0, "do not guarantee that the pre-trained models are suitable for commercial use"; "around 6GB of GPU memory (in 16-bit mode)"; `--duration` 8 by default; training sets; `docs/MODELS.md`: file sizes, `large_44k_v2` recommended; `pyproject.toml`: `mmaudio` 1.0.0, `numpy >= 1.21, <2.1`, `gradio >= 3.34, <6.0`; `demo.py`: CUDA, else MPS, else CPU, `torch.load(..., weights_only=True)`; `mmaudio/data/av_utils.py`: `add_stream('h264')` at 10 Mbps, AAC, `layout='mono'`, and `remux_with_audio`'s note that the exact duration needs re-encoding; `mmaudio/model/utils/features_utils.py`: `hf-hub:apple/DFN5B-CLIP-ViT-H-14-384` through open_clip; `mmaudio/ext/autoencoder/autoencoder.py`: `nvidia/bigvgan_v2_44khz_128band_512x`; issue #17) and https://huggingface.co/hkchengrex/MMAudio (file sizes); not on PyPI (https://pypi.org/pypi/mmaudio/json answers 404, 2026-12-11); paper arXiv 2412.15322.
+[^dfn5b]: https://huggingface.co/apple/DFN5B-CLIP-ViT-H-14-384/blob/main/LICENSE (the variant MMAudio loads; the same text as `-378`'s), read 2026-12-11: "a personal, non-exclusive, worldwide, non-transferable, royalty-free, revocable, and limited license … exclusively for Research Purposes"; "'Research Purposes' means non-commercial scientific research and academic development activities … with the sole intent to advance scientific knowledge and research"; its weights `.bin` pickles.
+[^hvf]: https://huggingface.co/tencent/HunyuanVideo-Foley, read 2026-12-11 (LICENSE, release date 2025-08-28: "does not apply in the European Union, United Kingdom and South Korea", §4's 100 million monthly users, §5(b) and (c), the acceptable-use policy; file sizes; `config.yaml`, bf16) and https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley (README: memory with and without offloading, XL released 2025-09-29, 48 kHz, its MovieGen-Audio-Bench and Kling-Audio-Eval tables with MOS); paper arXiv 2508.16930 (Table 2, VGGSound-Test: MMAudio L-44.1kHz DeSync 0.47, IB 0.33; HunyuanVideo-Foley 0.53, 0.36).
 [^thinksound]: https://github.com/FunAudioLLM/ThinkSound (README's research-only note; `third_party/LICENSE_StabilityAI.md`); https://huggingface.co/FunAudioLLM/ThinkSound; https://huggingface.co/FunAudioLLM/PrismAudio; MetaCLIP: https://huggingface.co/facebook/metaclip-h14-fullcc2.5b (CC BY-NC 4.0).
 [^foleycrafter]: https://github.com/open-mmlab/FoleyCrafter; Auffusion: https://huggingface.co/auffusion/auffusion-full-no-adapter (CC BY-NC-SA 4.0).
-[^klingfoley]: https://github.com/klingfoley/Kling-Foley (a README and a project page; no code or weights); paper arXiv 2506.19774.
-[^v2a-newer]: https://huggingface.co/YJX-Xiaomi/ControlFoley; https://huggingface.co/CocoBro/Foley-Omni; https://github.com/Lightricks/LTX-2 (`LICENSE-2`, the LTX-2 Community License).
+[^klingfoley]: https://github.com/klingfoley/Kling-Foley (a README, a project page and its assets; last pushed 2025-06-26, read through GitHub's API on 2026-12-11; no code or weights); paper arXiv 2506.19774.
+[^v2a-newer]: https://huggingface.co/CocoBro/Foley-Omni; https://huggingface.co/Dalision/Omni2Sound; https://github.com/SonyResearch/Woosh.
+[^moviegen-bench]: https://github.com/facebookresearch/MovieGenBench, read 2026-12-11 (Movie Gen Audio Bench: 527 videos; "Movie Gen Video is used to generate videos").
+[^v2a-controlfoley]: ControlFoley, arXiv 2604.15086 (v1 2026-04-16, v3 2026-09-29) — https://arxiv.org/html/2604.15086, Table 3 (VGGSound test, Kling Audio-Eval, MovieGen Audio-Bench: IB, DeSync and more for MMAudio-L, HunyuanVideo-Foley-XXL, ThinkSound, AudioX, ControlFoley) and its TV2A user study (MOS-Q, MOS-T; 20 listeners, 30 clips, 10 from each of the three sets, §4.5); `controlfoley/feature_extractor.py` loads `hf-hub:apple/DFN5B-CLIP-ViT-H-14-384`; weights https://huggingface.co/YJX-Xiaomi/ControlFoley (CC BY-NC 4.0; `weights/controlfoley.pth` 11.3 GB; `ext_weights/` with MMAudio's `v1-44.pth` and `synchformer_state_dict.pth`), read 2026-12-11.
+[^v2a-prismaudio]: PrismAudio, arXiv 2511.18833 (2025-11-24; ICLR 2026) — https://arxiv.org/html/2511.18833, Table 1 (VGGSound: parameters, DeSync, MOS-Q, seconds for a 9 s clip without feature extraction — MMAudio 1.03B, 1.30 s; HunyuanVideo-Foley 5.31B, 10.63 s; PrismAudio 518M, 0.63 s) and Table 2 (AudioCanvas: DeSync, MOS-Q, MOS-C); MOS-C "evaluates the comprehensive alignment between audio and video, encompassing semantic consistency, temporal synchrony, and spatial accuracy"; the only inference card named is an 80 GB A800; read 2026-12-11.
+[^v2a-foleydirector]: FoleyDirector, arXiv 2603.19857v2 (2026-03) — https://arxiv.org/html/2603.19857v2, Table 2 (VGGSound-Director: DeSync, IB; baselines "evaluated using their default parameter configurations"), Table 5 (MMAudio-Medium-44K, 621M: 0.439 / 0.32; MMAudio-Large-44K: 0.456 / 0.32) and its user study (30 users), read 2026-12-11; built on MMAudio-medium.
+[^v2a-vidaudio]: VidAudio-Bench, arXiv 2604.10542 (2026-04-12) — https://arxiv.org/abs/2604.10542: on sound effects "MMAudio excels in temporal synchronization and video–audio alignment, while Hunyuan achieves the best text–audio consistency"; read 2026-12-11.
+[^v2a-audiomixdown]: AudioMixdown, arXiv 2612.16135 (2026-12-10) — https://arxiv.org/html/2612.16135, Table 2a (VidAudio-Bench by category: Audiobox aesthetics, CLAP, DeSync, ImageBind) and Table 11 (pooled FD, KL, IS, ImageBind); each baseline "with its released weights, default sampler and guidance scale"; MMAudio "large, 44.1 kHz" (v2); Table 20 counts HunyuanVideo-Foley XXL's generator at 5.13B from its checkpoint; read 2026-12-11.
+[^hvf-code]: https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley at `main` (last commit 2025-09-28), read 2026-12-11: `infer.py` (`--device` auto, cpu, cuda, mps; auto picks CUDA, then MPS); `hunyuanvideo_foley/constants.py` (48 000 Hz; 1.0 to 15.0 s); `hunyuanvideo_foley/utils/media_utils.py` (`ffmpeg … -c:v copy -c:a aac -ac 2 -af pan=stereo|c0=c0|c1=c0`); `hunyuanvideo_foley/utils/model_utils.py` (`torch.load(..., weights_only=False)`, `strict=False`; `google/siglip2-base-patch16-512`; `laion/larger_clap_general`); `requirements.txt` (`numpy==1.26.4`, transformers `@v4.49.0-SigLIP-2`, audiotools from git, `gradio==3.50.2`); `setup.py` (`hunyuanvideo-foley` 1.0.0); not on PyPI (https://pypi.org/pypi/hunyuanvideo-foley/json answers 404, 2026-12-11).
+[^hvf-mlx]: https://huggingface.co/mlx-community/HunyuanVideo-Foley-XXL-mlx-8bit (updated 2026-11-29), read 2026-12-11: an M3 Max (36 GB), an 8 s clip: 60 s at 50 steps, 35 s with `--fast`, 8.6 GB peak; "the upstream PyTorch generator alone takes 116 s for the same clip on MPS"; "48 kHz mono".
+[^mmaudio-mps]: https://github.com/hkchengrex/MMAudio/pull/26 (opened 2024-12-31, open: an M4 Max, 64 GB, run on the CPU) and https://github.com/hkchengrex/MMAudio/pull/97 (opened 2026-01-29, closed unmerged 2026-02-06: noise drawn on the CPU against crackling; "aten::slow_conv3d_forward not implemented" for Synchformer on MPS), read 2026-12-11. The pool's own clip builds run 3-D convolutions on MPS today, so that report may be out of date; unverified.
+[^hvf-st]: https://huggingface.co/phazei/HunyuanVideo-Foley (safetensors and FP8 conversions of XXL, XL, Synchformer and the autoencoder, for a ComfyUI node; updated 2025-10-03), read 2026-12-11.
+[^mmaudio-st]: https://huggingface.co/Kijai/MMAudio_safetensors (large v2, Synchformer, 44.1 kHz VAE and DFN5B in safetensors; 2024-12-11), read 2026-12-11.
+[^hvf-parts]: https://huggingface.co/google/siglip2-base-patch16-512 (Apache-2.0; `model.safetensors`); https://huggingface.co/laion/larger_clap_general (Apache-2.0; `pytorch_model.bin`); Synchformer MIT by HunyuanVideo-Foley's NOTICE (https://huggingface.co/tencent/HunyuanVideo-Foley/blob/main/NOTICE); read 2026-12-11.
+[^bigvgan]: https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x (MIT; `bigvgan_generator.pt`, 489 MB), read 2026-12-11.
+[^ltx-foley]: https://huggingface.co/Lightricks/LTX-2.3-22b-LoRA-Foley-V2A (gated; updated 2026-11-26; `ltx-2.3-22b-lora-foley-v2a-1.0.safetensors`, 227 MB; the LTX-2 Community License; trained on 89 frames at 24 fps, workflow up to about 7 s; Gemma 3 12B text encoder), read 2026-12-11; the licence: https://github.com/Lightricks/LTX-2 (`LICENSE-2`).
+[^foleystream]: https://arxiv.org/abs/2612.12604 (submitted 2026-12-08; no code or weights linked), read 2026-12-11.
 [^el-sfx]: ElevenLabs, text to sound effects — https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert; capabilities and the v2 removal date — https://elevenlabs.io/docs/overview/capabilities/sound-effects.
 [^el-pricing]: https://elevenlabs.io/pricing/api (sound effects $0.12 a minute; voice isolator $0.12 a minute; plan prices).
 [^el-licence]: https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform.
