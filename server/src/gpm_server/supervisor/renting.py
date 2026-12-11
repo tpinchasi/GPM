@@ -2475,7 +2475,7 @@ class Fleet:
         only a pinned one can say it carries (D146) — or where the engine's machine of that platform
         runs one copy on one card (`single_card_platforms`) and the machine's copies are split
         across cards (`cards_per_copy`, else its profile's), or the search asks for whole groups of
-        cards (D-AMD-VLLM). Each platform's builds are resolved as on a machine of it, so builds,
+        cards (D332). Each platform's builds are resolved as on a machine of it, so builds,
         disk, card and image move with the platform searched."""
         base = base or self.rented.policy_in_force
         engine_name = self.engine_name_for(builds)
@@ -2513,7 +2513,7 @@ class Fleet:
                                      "only where none is pinned")
             elif platform in single and (cards > 1 or base.gpus_multiple_of > 1):
                 skipped[platform] = (f"a {platform} machine for {engine_name} runs one copy of each model on one card "
-                                     "(D-AMD-VLLM), and "
+                                     "(D332), and "
                                      + (f"each copy is split across {cards} cards" if cards > 1
                                         else f"the search asks for cards in groups of {base.gpus_multiple_of}"))
             else:
@@ -2843,7 +2843,7 @@ class Fleet:
         if base.accelerators is None or searched != list(base.accelerators):
             raised["accelerators"] = searched
         # On a platform where the engine's start runs one copy on one card (vLLM on AMD's cards,
-        # D-AMD-VLLM), a second card would be paid for and never used: held to one, whatever the
+        # D332), a second card would be paid for and never used: held to one, whatever the
         # operator allowed. A split across cards there is refused when the file loads, or the
         # platform not searched for it (`platforms_searched`).
         engine = self._engine_named(self.engine_name_for(builds))
@@ -3151,7 +3151,7 @@ class Fleet:
         needs = self.config.image_needs(tags, engine)
         if searched and platform_image_apart(self._engine_named(engine), searched[0]):
             # A machine of another of the engine's platforms, whose image the engine names apart
-            # (D309, D-AMD-VLLM): the engine's own image for it, never one the operator pinned, which
+            # (D309, D332): the engine's own image for it, never one the operator pinned, which
             # is taken for its first.
             return self._platform_image_for(offer, engine, searched[0], setup.tracks_latest, needs)
         if setup.tracks_latest and not needs:
@@ -3518,7 +3518,7 @@ class Fleet:
     def _platform_image_for(self, offer, engine: str, platform: str, tracks_latest: bool,
                             needs: frozenset[str]) -> tuple[Optional[str], str]:
         """The engine's own image for a machine of a platform other than its first, which it names
-        apart (`image_tag_suffix`, D309; `image_repository`, D-AMD-VLLM): the release followed for
+        apart (`image_tag_suffix`, D309; `image_repository`, D332): the release followed for
         this platform's machines (D177, D316) — its own line, judged by its own machines — else the
         version the engine ships, as the engine names it for the platform: `ollama/ollama:0.40.15-rocm`,
         `vllm/vllm-openai-rocm:v0.33.0`. No driver is matched here: a line's driver floor is NVIDIA's

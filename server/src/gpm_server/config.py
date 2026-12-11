@@ -256,7 +256,7 @@ def platform_image_suffix(engine: Any, platform: str) -> Optional[str]:
 
 def platform_image_repository(engine: Any, platform: str) -> Optional[str]:
     """The repository the engine publishes its image for `platform` in, where it is one of its own
-    (`image_repository`: vLLM's `vllm/vllm-openai-rocm`, D-AMD-VLLM) — None where the platform's
+    (`image_repository`: vLLM's `vllm/vllm-openai-rocm`, D332) — None where the platform's
     image is in the first platform's repository, or the engine does not run on it."""
     runs_on = engine_accelerators(engine)
     if platform not in runs_on[1:]:
@@ -268,7 +268,7 @@ def platform_image_repository(engine: Any, platform: str) -> Optional[str]:
 def platform_image_apart(engine: Any, platform: str) -> bool:
     """Whether the engine publishes its image for `platform` apart from its first platform's — the
     same release's tag with a suffix added (Ollama's `-rocm`, D309), or in a repository of its own
-    (vLLM's, D-AMD-VLLM). Such a machine starts only from the engine's own image for it, never one
+    (vLLM's, D332). Such a machine starts only from the engine's own image for it, never one
     the operator pins, and that image's releases are followed as a line of their own (D316)."""
     return bool(platform_image_suffix(engine, platform)) or platform_image_repository(engine, platform) is not None
 
@@ -277,7 +277,7 @@ def engine_platform_image(engine: Any, image: str, platform: str) -> Optional[st
     """The engine's image for a machine of `platform`, from `image` — its image for its first
     platform, as it is followed or shipped (D309): the same where the engine names nothing apart
     for the platform; the same version's tag in the platform's own repository where the engine
-    names one (D-AMD-VLLM), and only for an image of the engine's own repository (its
+    names one (D332), and only for an image of the engine's own repository (its
     `default_image`'s), whose tags that one repeats; else the same version's tag with the suffix
     added. None for a platform the engine does not run on, or where `image` carries no tag to add
     to (one named by its digest)."""
@@ -3729,7 +3729,7 @@ class PoolConfig(BaseModel):
         """An image the operator pins says no platform (D303 (4)): it is taken for its engine's first
         — Ollama's and vLLM's `cuda`. Where a search would rent another of the engine's platforms
         whose image the engine names apart (`image_tag_suffix`, D309; `image_repository`,
-        D-AMD-VLLM), a pinned image would start on cards it was not taken to be built for, so the
+        D332), a pinned image would start on cards it was not taken to be built for, so the
         file is refused: the pool starts its own image for that platform only where it chooses the
         image itself (the release it follows, `latest`, or the version it ships). A build that needs
         something of the image (D146: speech on vLLM needs its audio extra, which only a pinned image
@@ -3763,7 +3763,7 @@ class PoolConfig(BaseModel):
                     f"{said}, and they may hold {name!r}, which {engine} serves only from an image carrying "
                     f"{sorted(needs)} (D146): the engine's own {platform} image is not known to carry it, and "
                     f"an image pinned says no platform — search for {first[0] if first else 'cuda'} machines, or "
-                    f"leave {name!r} out of what they hold (D-AMD-VLLM)"
+                    f"leave {name!r} out of what they hold (D332)"
                 )
             setup = self.rented_setup(engine)
             if not setup.tracks_latest:
@@ -3789,14 +3789,14 @@ class PoolConfig(BaseModel):
         if found is None:
             return ()
         # A platform whose image is in a repository of its own is followed as that repository's
-        # line (D-AMD-VLLM), never by a suffix.
+        # line (D332), never by a suffix.
         return tuple(sorted({s for p in self.rented_platforms_apart(engine)
                              if platform_image_repository(found, p) is None and (s := platform_image_suffix(found, p))}))
 
     def rented_platforms_apart(self, engine: Optional[str] = None) -> tuple[str, ...]:
         """The platforms after the engine's first that any search may rent its machines on, and
         whose image the engine publishes apart (`platform_image_apart`: a suffix, D309, or a
-        repository of its own, D-AMD-VLLM) — the offer policy's or any search profile's, since any
+        repository of its own, D332) — the offer policy's or any search profile's, since any
         may be put in force — for any kind of machine of the engine, by a profile's own list too,
         and one searched only where the one before found nothing that passes (D328). Each such
         platform's image is followed as a line of its own (D316). Empty for a pool that never
@@ -3866,7 +3866,7 @@ class PoolConfig(BaseModel):
 
     def _no_split_where_machines_hold_one_card(self) -> None:
         """On a platform where an engine's machine is held to one card (`single_card_platforms`:
-        vLLM on AMD's cards, D-AMD-VLLM), a profile split across cards, or a search for whole groups
+        vLLM on AMD's cards, D332), a profile split across cards, or a search for whole groups
         of cards, would leave no machine to rent — or one paid for a card it never uses. Refused
         where it is written, naming the kind of machine and the search that rents it on such a
         platform first (D328); a platform searched only after the first found nothing that passes
@@ -3879,7 +3879,7 @@ class PoolConfig(BaseModel):
             first = engine_accelerators(found)[0]
             said = (f"{self._machines_said(profile, engine)} are searched for on {platform} "
                     f"({self._what_moves_the_search(found, where, profile)}), and there a machine runs one copy "
-                    f"of each model, on one card: its start places copies on {first} cards alone (D-AMD-VLLM)")
+                    f"of each model, on one card: its start places copies on {first} cards alone (D332)")
             cards = self.rented.cards_per_copy(profile)
             if cards > 1:
                 raise ValueError(f"{said} — rented.split_across_cards.{profile} is {cards}; remove the split, or "

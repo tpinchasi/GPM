@@ -692,7 +692,7 @@ def nvidia_here(probes: Probes) -> bool:
     """Whether this Linux machine has something of NVIDIA's: its driver's own file, or a card of
     NVIDIA's on the PCI bus (a display or processing device, whichever driver holds it, or none).
     Where it has, an AMD card beside it — a processor's own graphics — is not taken for the card
-    vLLM runs on, nor the machine for one of AMD's cards alone (D-AMD-VLLM)."""
+    vLLM runs on, nor the machine for one of AMD's cards alone (D332)."""
     if probes.read(NVIDIA_DRIVER_FILE) is not None:
         return True
     devices = os.path.join(probes.sysfs, "bus", "pci", "devices")

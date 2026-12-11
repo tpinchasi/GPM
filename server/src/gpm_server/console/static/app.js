@@ -3010,7 +3010,7 @@ function engineSection(status) {
 // a machine from it serves, or the image the file names. Where machines may be of another
 // platform whose image the engine publishes apart (AMD's cards: Ollama's -rocm tag, vLLM's own ROCm
 // repository), that platform's release is a line of its own, judged by its own machines (D316,
-// D-AMD-VLLM) — so the two may differ, and it says so.
+// D332) — so the two may differ, and it says so.
 function imagePanel(images) {
   if (!images) return null;
   if (!images.tracked) {

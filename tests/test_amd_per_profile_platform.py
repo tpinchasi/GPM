@@ -140,7 +140,7 @@ async def test_the_market_view_searches_for_the_next_machine_by_its_profiles_lis
 def test_a_profiles_list_is_checked_when_the_file_loads():
     with pytest.raises(ValueError, match="profile_accelerators names 'chat-x', which is not among the model_profiles"):
         profiles({"chat-x": ["rocm"]})
-    # vLLM runs on AMD's cards too (D-AMD-VLLM): a build of NVIDIA's alone is the operator's own image.
+    # vLLM runs on AMD's cards too (D332): a build of NVIDIA's alone is the operator's own image.
     nvidias = {**BUILDS["container"], "tag": CONTAINER_IMAGE, "accelerators": ["cuda"]}
     assert profiles({"chat-vllm": ["rocm"]}).profile_platforms("chat-vllm") == ("rocm",)
     with pytest.raises(ValueError, match=rf"rented.profile_accelerators.images is \['rocm'\], and the container build "
@@ -152,7 +152,7 @@ def test_a_profiles_list_is_checked_when_the_file_loads():
         profiles({"chat": ["rocm"]}, policy={"accelerators": ["cuda"]})
     with pytest.raises(ValueError, match="names no platform"):
         profiles({"chat": []})
-    # A pool-wide list of AMD's cards puts Ollama's and vLLM's profiles there together (D-AMD-VLLM);
+    # A pool-wide list of AMD's cards puts Ollama's and vLLM's profiles there together (D332);
     # beside a profile built for NVIDIA's alone it is refused, naming that profile, and pointing at
     # the profile's own list.
     both = profiles(policy={"accelerators": ["rocm"]})

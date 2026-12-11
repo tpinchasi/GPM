@@ -1,4 +1,4 @@
-"""vLLM rented on AMD's cards, from its own ROCm image (D-AMD-VLLM).
+"""vLLM rented on AMD's cards, from its own ROCm image (D332).
 
 vLLM publishes its build for AMD's cards in a repository of its own, under the same release tags:
 `vllm/vllm-openai:v0.33.0` for NVIDIA's, `vllm/vllm-openai-rocm:v0.33.0` for AMD's. A machine of
@@ -347,7 +347,7 @@ def split(**rented):
 def test_a_split_or_a_group_of_cards_is_refused_where_vllms_machines_are_searched_for_on_amds_cards():
     said = (r"are searched for on rocm \(rented.offer_policy.accelerators\), and there a "
             r"machine runs one copy of each model, on one card: its start places copies on cuda cards alone "
-            r"\(D-AMD-VLLM\)")
+            r"\(D332\)")
     with pytest.raises(ValueError, match=r"machines of rented.model_profiles.chat-fp8 \(the vllm engine\) " + said
                        + r" — rented.split_across_cards.chat-fp8 is 2; remove the split, or search for cuda machines"):
         split(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 0.6, **ON_AMD})
@@ -381,7 +381,7 @@ def test_where_amds_cards_are_searched_only_after_nvidias_what_they_cannot_hold_
                                "is not known to carry it")
     fleet = make_fleet(config("vllm", policy={**both, "gpus_multiple_of": 2}), mixed())
     assert fleet.platforms_searched([MODEL])[1]["rocm"] == (
-        "a rocm machine for vllm runs one copy of each model on one card (D-AMD-VLLM), and the search asks for cards "
+        "a rocm machine for vllm runs one copy of each model on one card (D332), and the search asks for cards "
         "in groups of 2")
     assert "each copy is split across 2 cards" in fleet.platforms_searched([MODEL], cards_per_copy=2)[1]["rocm"]
     pinned = make_fleet(config("vllm", policy=both, image=SHIPPED), mixed()).platforms_searched([MODEL])

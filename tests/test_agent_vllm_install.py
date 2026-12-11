@@ -165,7 +165,7 @@ MI300X = {"kind": "rocm", "name": "AMD Instinct MI300X", "memory_bytes": 192 * 2
 
 
 async def test_a_machine_of_amds_cards_alone_is_refused_in_words_of_its_own(tmp_path):
-    """vLLM's ROCm build has no locked set the agent could install (D-AMD-VLLM): a machine whose
+    """vLLM's ROCm build has no locked set the agent could install (D332): a machine whose
     cards are AMD's is told so — and how else to serve it — rather than sent after NVIDIA's driver."""
     vllm = source(locked(), cards=None, amd=(MI300X,))
     with pytest.raises(InstallRefused) as refused:

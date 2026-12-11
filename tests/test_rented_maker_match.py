@@ -145,7 +145,7 @@ async def acquire_step(fleet):
 @pytest.mark.parametrize("engine", ENGINES)
 def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
     """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309), and
-    vLLM's, from its own ROCm repository's (D-AMD-VLLM)."""
+    vLLM's, from its own ROCm repository's (D332)."""
     said = ("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",)
     assert get_engine(engine).accelerators == said
     assert engine_accelerators(get_engine(engine)) == said
@@ -557,7 +557,7 @@ def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_run
                                          "rented for onnx run on cuda: no machine could be rented for it"):
         config("onnx", capabilities=["rocm"])
     assert config("ollama", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "Ollama runs on it"
-    assert config("vllm", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "and vLLM (D-AMD-VLLM)"
+    assert config("vllm", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "and vLLM (D332)"
     # Judged once renting is set up (D172): an account added first rents nothing.
     not_set_up = PoolConfig.model_validate({
         "pool": {"name": "t", "model_set": [MODEL]}, "auth": {"app_keys": ["gpma_t"]}, "hosts": [],
@@ -681,7 +681,7 @@ NO_PLATFORM_FOR_OLLAMA = (
 
 def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads(monkeypatch):
     """D301's check, for every engine now: each says a platform, and one that says none is `cuda`.
-    Ollama and vLLM run on AMD's cards too (D309, D-AMD-VLLM): `[rocm]` loads for them alone."""
+    Ollama and vLLM run on AMD's cards too (D309, D332): `[rocm]` loads for them alone."""
     for engine in ENGINES:
         assert config(engine, policy={"accelerators": ["rocm", "cuda"]})
         if engine in ("ollama", "vllm"):
@@ -708,7 +708,7 @@ def past_the_files_check(cfg):
 
 @pytest.fixture
 def vllm_on_nvidias_alone(monkeypatch):
-    """vLLM made to run on NVIDIA's cards alone, as it did before D-AMD-VLLM: the engine these
+    """vLLM made to run on NVIDIA's cards alone, as it did before D332: the engine these
     tests stand an engine of one platform by."""
     monkeypatch.setattr(VllmEngine, "accelerators", ("cuda",))
 

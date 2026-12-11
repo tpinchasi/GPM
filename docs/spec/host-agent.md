@@ -247,7 +247,7 @@ whole preparation in, and folding them into one number would hide it (D97):
   so a small model can still start) and the router on the engine port. The card's memory is
   `nvidia-smi`'s, the smallest card's; where it does not answer and the machine has nothing of
   NVIDIA's (its driver's file, a card of NVIDIA's on the PCI bus), the smallest of the AMD cards
-  this machine was given, from the kernel's files as the facts read them (D302, D-AMD-VLLM: vLLM's
+  this machine was given, from the kernel's files as the facts read them (D302, D332: vLLM's
   ROCm image on a rented AMD machine), so each model there gets its weights and a cache reserve
   as on NVIDIA's; neither saying, the split by weight size above. It stops what it started
   last time first, so starting again is a restart. **The models on one card start one after
@@ -1188,7 +1188,7 @@ while it installs them, beside the environment they make and the `.pyc` it compi
 times at vLLM 0.32.0. A work directory left by an install stopped half-way is removed before the
 room is asked for. It is refused, saying why, before anything is fetched, on anything but Linux on
 x86_64 or aarch64 with the set's glibc, an NVIDIA card of compute capability 7.5 or higher and the
-set's driver. **vLLM for AMD's cards is not installed** (D-AMD-VLLM): vLLM publishes its ROCm build
+set's driver. **vLLM for AMD's cards is not installed** (D332): vLLM publishes its ROCm build
 only on an index of its own, for one Python and with each card family's PyTorch in a package of its
 own, and that index states no digest a locked set could check a file by. A machine whose cards are
 AMD's alone — read from the kernel's files where `nvidia-smi` does not answer, with nothing of
@@ -1257,7 +1257,7 @@ onward, where the BF16, FP8 and FP4 builds catalogs carry for vLLM run) the lock
 glibc at least the newest set's (RHEL 8's 2.28 is below vLLM 0.34.0's 2.31), and an interpreter the
 agent carries a set for, named as the installer names it (a free-threaded `3.13t` has none); Ollama
 anywhere else, a Turing card included — on a machine of AMD's cards alone, saying why the agent
-installs no vLLM for them (D-AMD-VLLM). Where an NVIDIA driver is installed (`nvidia-smi` on the
+installs no vLLM for them (D332). Where an NVIDIA driver is installed (`nvidia-smi` on the
 PATH, or `/proc/driver/nvidia/version`) and its cards could not be read as the agent started — none
 listed, or one without its compute capability or driver's version — it asks again, for up to 60
 seconds in all; still unread, it keeps the engine recorded in `choice.json` at its last start, and

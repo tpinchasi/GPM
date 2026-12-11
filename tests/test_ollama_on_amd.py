@@ -5,7 +5,7 @@ NVIDIA's, `ollama/ollama:<version>-rocm` for AMD's. A machine of AMD's is search
 the operator's list leaves `rocm` alone; it starts from the same version NVIDIA's machines start
 from; its driver is held to AMD's own floor, never NVIDIA's numbers; it is one server, never one
 per card; and it is published as `rocm-ollama`. vLLM runs there too, from its own repository's image
-(tests/test_vllm_on_amd.py, D-AMD-VLLM); every other engine is still refused on AMD's cards.
+(tests/test_vllm_on_amd.py, D332); every other engine is still refused on AMD's cards.
 
 The fake provider and fake engines only; nothing here spends money or needs a card.
 """
@@ -72,7 +72,7 @@ def test_ollama_names_its_rocm_image_as_the_same_release_with_rocm_added():
 @pytest.mark.parametrize("engine", sorted(available_engines()))
 def test_only_ollama_and_vllm_of_the_shipped_engines_name_an_image_apart_for_another_platform(engine):
     """Ollama by a suffix to the same release's tag (D309); vLLM by a repository of its own, under
-    the same release's tag (D-AMD-VLLM)."""
+    the same release's tag (D332)."""
     found = get_engine(engine)
     said = {p: (platform_image_suffix(found, p), platform_image_repository(found, p))
             for p in engine_accelerators(found)[1:]}
@@ -210,7 +210,7 @@ def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidia
 
 def test_a_pool_wide_list_of_amds_cards_puts_ollama_and_vllm_profiles_on_them_together():
     """A pool-wide list that rents Ollama's machines on AMD's cards rents a vLLM profile's there too,
-    now that vLLM runs on them (D-AMD-VLLM) — where until then it was refused naming vLLM, and a
+    now that vLLM runs on them (D332) — where until then it was refused naming vLLM, and a
     profile's own list (D328) was the only way to put one profile on AMD's cards beside the other.
     A profile's own list still puts one on each maker's cards (test_amd_per_profile_platform)."""
     big, small = "big", "small"

@@ -281,7 +281,7 @@ searches checked said it, 192 of 192: decisions, Verified facts). A provider plu
 say no `accelerator` rents nothing for any engine until they do.
 
 **AMD's cards are rented for an engine or a container build whose image runs on them** (Ollama,
-D309; vLLM, from its own ROCm repository's image, one card a machine, D-AMD-VLLM; a container
+D309; vLLM, from its own ROCm repository's image, one card a machine, D332; a container
 build that says `accelerators: [rocm]`), where the operator's lists leave `rocm`
 alone — the pool's, or a profile's own — or name it after another, searched in a pass where the
 other found no offer that passes (supervisor §6.1). **A provider says the platforms it rents**

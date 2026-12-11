@@ -348,7 +348,7 @@ Ordered by value — idle time, not the hourly rate, dominates cost.
 | Orphan sweep | Any provider instance carrying this pool's label that the database does not know → alert, destroy after a grace period. Covers instances that bill storage while never running |
 | Verified release | A release counts only once the provider's listing no longer shows the instance; retried with back-off |
 | Rate caps | Maximum rented hosts at once; maximum hourly burn; per-offer bid, all-in and download-price ceilings |
-| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **Each maker's driver by its own floor** (D309): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver; vLLM's ROCm image's is not yet known (decisions, Unverified assumptions; D-AMD-VLLM) |
+| Driver floor | `offer_policy.min_driver_version`: a machine whose accelerator driver is below what the engine image needs is refused **before renting** (D81). Below it the engine finds the card unusable and serves from the CPU — at the accelerator's price, with every other filter passed. `offer_policy.min_cuda_version` says it as a CUDA version, judged by a reported driver or the CUDA an offer says it runs; the pool raises it for `pytorch` builds (§6.1, D301). **Each maker's driver by its own floor** (D309): `min_driver_version` is NVIDIA's numbering, judged on every offer but one of AMD's cards; `min_rocm_driver_version` is AMD's, judged on AMD's alone, in the same words with *on AMD's cards* added — a machine that does not say its driver is refused where its maker's floor is set. Unset by default: no provider seen reports an AMD machine's driver, so a floor the pool raised would rent none. Ollama's ROCm image needs AMD's ROCm v7 driver; vLLM's ROCm image's is not yet known (decisions, Unverified assumptions; D332) |
 | Replace only when it is cheaper | Re-bidding in place beats replacing whenever the download cost of a new host exceeds the price difference over the hours left (§6) |
 | Spend ledger | Append-only cost events per host and lease: each row a **running total** for its host, lease and source (`estimate`, `reported`), never an increment — a lease's spend is each host's newest figure, a burst's today and this month the rises of its totals dated since then, in the order written, as the stats' fold reads them — a total that went down was re-based and takes nothing back (D165, D323); each host's rows are read from the first dated in the period on, and the one before it (index `spend_period`), never its whole ledger. A provider's figure read after its machine was released is written as the running totals it would have been read as while the machine ran — spread over the hours its estimate rose in — with `read_at` when it was read (D323). A machine moved to another lease (`move_to_lease`) charges the lease before the provider's figure last read and the estimate for the time since — or, where none was read on that lease, the share before and that lease's whole estimate; the share, what it has cost its current lease and from when, and the figure last read with the estimate then are kept through a restart |
 | Account balance | What is left in each provider account — read from the provider where its API says it (every 15 minutes, in the background), else typed by the operator — counted down by the spend records since. Nothing new is rented on an account it would not cover an hour of what the pool would run there; running machines are never stopped for it. A hosted API at $0 leaves routing (D188, providers.md §12) |
@@ -715,7 +715,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    **A machine's cards are the maker's its engine's image is built for (D301, D303, D328).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama and vLLM
-   say `cuda` and `rocm` (D309, D-AMD-VLLM), every other engine rented today `cuda` alone, and one
+   say `cuda` and `rocm` (D309, D332), every other engine rented today `cuda` alone, and one
    that says none is taken to say `cuda`. Every search that leads to a rental names **one**
    platform in `accelerators` (rejection reason `accelerator`), never left unset. **The platforms
    a machine is searched for on** are those its builds run on — its engine's, or a container
@@ -735,7 +735,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    another, where the catalog has no build of a model it holds that a machine of the platform
    can run, where the engine names that platform's image apart and the operator pinned an image (taken
    for the engine's first) or a build needs something of the image (vLLM's speech, D146), or
-   where the engine runs one card a machine there (vLLM on AMD's cards, D-AMD-VLLM) and the
+   where the engine runs one card a machine there (vLLM on AMD's cards, D332) and the
    machine's copies are split across cards or the search asks for groups of cards. A provider that rents none of a platform is not asked
    for it (providers §6), and where none of those searched rents the next platform, it is not
    searched. Each platform's search keeps its own answer for D206's reuse, so a second platform
@@ -751,7 +751,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    build. **A profile's own list
    is how one profile's machines are put on AMD's cards beside another's on NVIDIA's**: a
    pool-wide `[rocm]` is refused where another profile's engine runs on NVIDIA's alone, naming
-   that profile — and puts Ollama's and vLLM's profiles on AMD's cards together (D-AMD-VLLM).
+   that profile — and puts Ollama's and vLLM's profiles on AMD's cards together (D332).
    **Which platforms were searched, and why** — where a machine could be of more
    than one — is said by the market view (`platform`, `platforms`, `platforms_said`), the plan's
    acquire step (`platforms`), the rental's refusal and the `no_offer` event (*searched for cuda
@@ -789,7 +789,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    search instead; a machine of that platform
    starts from the engine's own image for it — the release followed for that platform's machines,
    proven and dropped by them alone (D316), or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`), or in the engine's own repository for it
-   (`vllm/vllm-openai-rocm:v0.33.0`, D-AMD-VLLM; plugin-interfaces §2, "Choosing the build per machine"). **A container build starts from its
+   (`vllm/vllm-openai-rocm:v0.33.0`, D332; plugin-interfaces §2, "Choosing the build per machine"). **A container build starts from its
    own image on the platforms it says it is built for** (`accelerators: [rocm]`, any of them;
    unset, `cuda`), read for rented machines alone; one that requires `rocm` without saying its
    image is built for it has no rented machine (refused when the file loads). A build that needs
@@ -802,7 +802,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    set against the smallest; where AMD's cards are not all one product (their `device_id`s differ,
    a processor's graphics among them, or one was not read), it says once in the log (`engine_one_server`) that
    the host stays one server, as its agent would run it. **A machine of AMD's cards
-   for vLLM has one card** (D-AMD-VLLM): its launcher pins a copy to each card by
+   for vLLM has one card** (D332): its launcher pins a copy to each card by
    `CUDA_VISIBLE_DEVICES`, counted with `nvidia-smi` (D107) — Ollama's per-card pinning on AMD's
    (D329) is not vLLM's — so the search for it is held to
    `max_gpus` 1 (`cards`) whatever the operator allowed — the engine says so

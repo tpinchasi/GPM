@@ -135,7 +135,7 @@ class Engine(Protocol):
 
     #: For a platform after the first in `accelerators` whose image the engine publishes in a
     #: repository of its own, that repository — the same release, under the same tag, there (vLLM's
-    #: `{"rocm": "vllm/vllm-openai-rocm"}`, D-AMD-VLLM). The pool starts such a machine from it, and
+    #: `{"rocm": "vllm/vllm-openai-rocm"}`, D332). The pool starts such a machine from it, and
     #: follows its releases as a line of their own, judged by that platform's machines alone (D316),
     #: exactly as for an image named by a suffix. A platform named here is not also given a suffix:
     #: where an engine names both, the repository is taken and the suffix is not read.
@@ -144,7 +144,7 @@ class Engine(Protocol):
     #: The platforms on which a machine rented for this engine is held to one card (`max_gpus` 1)
     #: and its builds are never split across cards: where the start pins a copy to each card on its
     #: first platform's cards alone (vLLM's launcher, by `CUDA_VISIBLE_DEVICES` counted with
-    #: `nvidia-smi`), a second card of another maker's would be paid for and never used (D-AMD-VLLM).
+    #: `nvidia-smi`), a second card of another maker's would be paid for and never used (D332).
     single_card_platforms: ClassVar[tuple[str, ...]] = ()
 
     def default_start_command(

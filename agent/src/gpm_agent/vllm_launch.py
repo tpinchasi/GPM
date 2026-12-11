@@ -309,7 +309,7 @@ def card_memory_bytes(run: Callable[..., Any] = subprocess.run,
                       amd: Callable[[], list[int]] = amd_card_memory) -> Optional[int]:
     """The accelerator's memory — the smallest card's — from NVIDIA's driver; where it does not
     answer, from the kernel's files for the AMD cards this machine was given, so a start on AMD's
-    cards (vLLM's ROCm image, D-AMD-VLLM) sizes each model's share as one on NVIDIA's does. None
+    cards (vLLM's ROCm image, D332) sizes each model's share as one on NVIDIA's does. None
     where neither says."""
     try:
         out = run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],

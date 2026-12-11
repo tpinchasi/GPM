@@ -823,7 +823,7 @@ class Supervisor:
             return
         # The other platforms a search may rent the engine's machines on whose image it publishes
         # apart (D309), each followed as a line of its own (D316) — by its tag's suffix, or as a
-        # line of its own repository (D-AMD-VLLM): asked of the pool's file.
+        # line of its own repository (D332): asked of the pool's file.
         also = {e: self.config.rented_image_suffixes(e) for e in engines}
         platforms = {e: self.config.rented_platforms_apart(e) for e in engines}
         if fleet.image_tracker.due(engines, also, platforms):

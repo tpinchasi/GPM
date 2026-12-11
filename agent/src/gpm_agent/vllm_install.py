@@ -28,7 +28,7 @@ What keeps an install inside the agent's bounds (T35):
   or Python with no set (a free-threaded Python among them), a C library older than the set's
   wheels need, no NVIDIA card of compute capability 7.5 or higher, or a driver below the set's
   floor — and where the engines' volume has no room for it above the owner's floor. A machine
-  whose cards are AMD's alone is refused in words of its own (`ROCM_NOT_INSTALLED`, D-AMD-VLLM):
+  whose cards are AMD's alone is refused in words of its own (`ROCM_NOT_INSTALLED`, D332):
   vLLM's ROCm build cannot be locked into a set.
 - **Kept only if it runs**: the version's own `vllm --version` must answer with the version, and
   its first lines must name the interpreter of the environment where the version will live.
@@ -68,14 +68,14 @@ PLATFORMS = ("x86_64", "aarch64")
 #: The sets GPM's release generated, one JSON file each (`LockedSet`).
 SETS_DIR = Path(__file__).parent / "vllm_sets"
 
-#: Why a machine whose cards are AMD's alone gets no vLLM from the agent (D-AMD-VLLM). vLLM puts
+#: Why a machine whose cards are AMD's alone gets no vLLM from the agent (D332). vLLM puts
 #: its ROCm build on PyPI for no machine: it publishes it on an index of its own, one wheel per
 #: card family, whose listing states no sha256 — and a set is locked only by the digests an index
 #: states (D158), never by fetching wheels of gigabytes to hash them.
 ROCM_NOT_INSTALLED = (
     "its cards are AMD's, and the agent installs vLLM for NVIDIA's alone: vLLM publishes its ROCm "
     "build only on an index of its own, with no digest a locked set could check its files by "
-    "(D-AMD-VLLM) — run vLLM's ROCm build yourself and give the agent its address "
+    "(D332) — run vLLM's ROCm build yourself and give the agent its address "
     "(`install_engines` off), or rent AMD machines, which start from vLLM's own ROCm image"
 )
 

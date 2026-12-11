@@ -216,7 +216,7 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     assert config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm", "cuda"]})
     # Every engine says a platform (D303), so none takes the operator's list as it is: this file
     # once loaded for vLLM while its image ran on NVIDIA's cards alone; it runs on AMD's now too,
-    # from its own ROCm image (D-AMD-VLLM), and the file rents its machines there.
+    # from its own ROCm image (D332), and the file rents its machines there.
     def chat(engine, build):
         return PoolConfig.model_validate({
             "pool": {"name": "t", "model_set": ["chat"], "models_per_host": "declared"},

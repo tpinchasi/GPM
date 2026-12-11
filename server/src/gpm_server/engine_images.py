@@ -12,7 +12,7 @@ cards, `0.40.15-rocm`, D309), follows that image as a line of its own wherever a
 such a machine (D316): the newest release whose image for the platform is listed for x86-64. Each
 platform's line is judged by its own machines alone, so the two makers' machines may run
 different releases; neither line waits on, nor is moved by, the other. An engine that publishes
-that image in a repository of its own (vLLM's `vllm/vllm-openai-rocm`, D-AMD-VLLM) has a line
+that image in a repository of its own (vLLM's `vllm/vllm-openai-rocm`, D332) has a line
 here for it, for that platform alone (`Track.platform`), followed, judged and dropped the same way.
 
 A new version must prove itself, on each platform apart. Until a host of the platform started from
@@ -62,7 +62,7 @@ class Track:
     note: str = ""
     #: The platform whose machines alone start from this line, where it is not the engine's first
     #: (`accelerators`): an image the engine publishes in a repository of its own for it
-    #: (`image_repository`, D-AMD-VLLM). Followed only where a search may rent such a machine, never
+    #: (`image_repository`, D332). Followed only where a search may rent such a machine, never
     #: matched to a driver — `min_driver` is NVIDIA's numbering — and judged by those machines alone.
     platform: Optional[str] = None
 
@@ -80,7 +80,7 @@ TRACKS: dict[str, tuple[Track, ...]] = {
         Track("vllm-cu129", "vllm/vllm-openai", r"^v(\d+)\.(\d+)\.(\d+)-cu129$", min_driver="550",
               note="vLLM's own image, CUDA 12.9, for older drivers"),
         # vLLM's ROCm build: its own repository, the same release tags; `vX.Y.Z` is its default ROCm
-        # (also tagged `vX.Y.Z-rocm<N>`), x86-64 alone (D-AMD-VLLM).
+        # (also tagged `vX.Y.Z-rocm<N>`), x86-64 alone (D332).
         Track("vllm-rocm", "vllm/vllm-openai-rocm", r"^v(\d+)\.(\d+)\.(\d+)$",
               note="vLLM's own ROCm image", platform="rocm"),
     ),
@@ -97,7 +97,7 @@ def first_platform_tracks(engine: str) -> tuple[Track, ...]:
 
 
 def platform_track(engine: str, platform: str) -> Optional[Track]:
-    """The engine's line for another platform's own repository (D-AMD-VLLM), or None."""
+    """The engine's line for another platform's own repository (D332), or None."""
     return next((t for t in tracked(engine) if t.platform == platform), None)
 
 
@@ -236,14 +236,14 @@ class ImageTracker:
 
     def _platform_of(self, engine: str, track: Track, suffix: str) -> str:
         """The platform whose machines this line's image (with `suffix`) is for: a line for another
-        platform's own repository says it (D-AMD-VLLM); else as the engine names the suffix."""
+        platform's own repository says it (D332); else as the engine names the suffix."""
         return track.platform or self._platform(engine, suffix)
 
     def _elsewhere(self, engine: str, track: Track, state: dict[str, Any], suffix: str) -> str:
         """What the engine's other platforms' machines start from, where it is another release
         than this platform's: the two makers' machines may run different versions (D316), and the
         event says so — from a line of another platform's own repository, the first platform's
-        first line; from that line, each other platform's line followed (D-AMD-VLLM)."""
+        first line; from that line, each other platform's line followed (D332)."""
         tag = self._of(state, suffix)["tag"]
         said = []
         for other in ("", *sorted(state.get("asked_with") or [])):
@@ -273,7 +273,7 @@ class ImageTracker:
         """Whether the registry is to be asked: `REFRESH_S` after it last was — or at once where a
         line is now to be followed for another platform it was not asked about (`also`, by engine:
         a search for AMD's cards put in the file, D309; `platforms`, by engine: the same for a line
-        of another platform's own repository, D-AMD-VLLM, never asked before)."""
+        of another platform's own repository, D332, never asked before)."""
         now = time.time()
         if now < self._next_try:
             return False
@@ -293,7 +293,7 @@ class ImageTracker:
         (`PoolConfig.rented_image_suffixes`, D309) — each followed as a line of its own (D316), a
         release taken for it only where its image for it is listed for x86-64. `platforms`, by
         engine: those platforms (`PoolConfig.rented_platforms_apart`) — a line of a platform's own
-        repository (D-AMD-VLLM) is asked about only where its platform is among them, and one no
+        repository (D332) is asked about only where its platform is among them, and one no
         longer among them is kept, unasked and unshown, until it is again. No platform's line
         waits on another's: each repository is asked on its own, and one that cannot be asked
         leaves its own lines as they are, the others taking what theirs answered."""
@@ -375,7 +375,7 @@ class ImageTracker:
         """The image a machine of another of the engine's platforms starts from (D309, D316): that
         platform's own followed release with the suffix added — `ollama/ollama:0.40.15-rocm` — or,
         where the engine publishes it in a repository of its own, that repository's line's release
-        (`vllm/vllm-openai-rocm:v0.35.0`, D-AMD-VLLM); with its note. None where the platform's line
+        (`vllm/vllm-openai-rocm:v0.35.0`, D332); with its note. None where the platform's line
         holds none (the shipped version's is used)."""
         own = platform_track(engine, platform) if platform is not None else None
         if own is not None:
@@ -453,7 +453,7 @@ class ImageTracker:
         (`platform`), the one before, and since when; and `platforms`, the same for each other
         platform a search may rent its machines on (`also`: their images' suffixes, D316; under the
         engine's first line, a platform's own repository's line, for each of `platforms` that has
-        one, D-AMD-VLLM) — `image` None where its machines start from the shipped version's
+        one, D332) — `image` None where its machines start from the shipped version's
         (`shipped`; each platform's own `shipped`), and `same_release` false where they run another
         release than the first platform's. `platform_images`: those platforms' images followed."""
         shipped_tag = shipped.rsplit(":", 1)[1] if shipped and ":" in shipped.rsplit("/", 1)[-1] else None
