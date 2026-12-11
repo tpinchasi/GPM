@@ -1,7 +1,15 @@
 # S29 — Sound: effects and cues from words, sound for a finished clip, and a recording made better
 
-> Status: **proposed** (2026-12-11). Nothing in it is specification until its decisions are
-> recorded. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
+> Status: **accepted** (2026-12-11): the owner answered "S29 yes to all", every recommendation
+> standing as written — recorded as D-SOUND-KIND (questions 2, 3, 6), D-SOUND-TASK (8, 14),
+> D-SOUND-PLAN (1, 4, 5, 9) and D-SOUND-RULES (7, 8, 10–13, 15). Under (b) the owner added: "since
+> we are not doing commercial, but home use, use the best for sound for a finished clip" — §6's
+> model, still being researched. **Stage 1 built** (2026-12-11, gpm-server 0.139.0, gpm-agent
+> 0.78.0, gpm-client 0.25.0): the `sound` kind and `POST /v1/audio/generations`, the `text-to-audio`
+> task with `StableAudioPipeline`, the writer in two channels, `sound()` in both clients and Try a
+> model — tested against fakes, and the engine's runner once by hand against a real pipeline of tiny
+> random weights on the processor; the Mac test (question 4) still to run, on the owner's word.
+> Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
 > D265), S21 (hosted pictures and speech: D224, D225, D228), S24 (speech: D253, D266, D268, D269,
 > D319), S25 (video as a job: D256 to D259, D264, D297, D340), S27 (a speech track on a job: D337,
 > D338) and S23 (a clip read in a fenced child: D250, D334).
@@ -603,21 +611,21 @@ answer is the recording's own bytes, cleaner.
    clip** — (b) first as an SDK helper on top of (a), a video-to-audio model only when one has a
    clean licence? *yes / another order* — **recommended: yes** (§1). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
 2. **The kind and path**: kind `sound`, `POST /v1/audio/generations`, synchronous, answered with
-   the sound's bytes? *yes / `/v1/audio/sounds` / predict only* — **recommended: yes** (§2).
+   the sound's bytes? *yes / `/v1/audio/sounds` / predict only* — **recommended: yes** (§2). **Answer (owner, 2026-12-11): yes.**
 3. **Length**: `sounds.max_seconds` 30 by default (the operator's; the model's own limit still
-   holds), `seconds` 10 when unsaid? *yes / other numbers* — **recommended: yes** (§2).
+   holds), `seconds` 10 when unsaid? *yes / other numbers* — **recommended: yes** (§2). **Answer (owner, 2026-12-11): yes.**
 4. **The first model and the Mac test**: Stable Audio Open 1.0 (about 5 GB, under Stability's
    Community License — free under US$1M revenue, registration and "Powered by Stability AI" for
    commercial use, gated), one 10 s sound through the pool, named in the documentation with its
-   licence and never shipped as a default? *yes / no* — **recommended: yes** (§3, §4).
+   licence and never shipped as a default? *yes / no* — **recommended: yes** (§3, §4). **Answer (owner, 2026-12-11): yes.**
 5. **MOSS-SoundEffect v2.0** (Apache-2.0, its own package, CUDA-minded) as the licence-clean model,
-   rented first? *later / never* — **recommended: later** (§4).
+   rented first? *later / never* — **recommended: later** (§4). **Answer (owner, 2026-12-11): yes.**
 6. **Hosted sound**: *none now / ElevenLabs as a new engine / Stability's API / Lyria for music
    cues on the Gemini engine* — **recommended: none now; ElevenLabs later**, serving (c)'s Voice
-   Isolator too (§5).
-7. **No mark on made sound** (D266 stays speech's)? *yes / mark it* — **recommended: yes** (§8).
+   Isolator too (§5). **Answer (owner, 2026-12-11): yes.**
+7. **No mark on made sound** (D266 stays speech's)? *yes / mark it* — **recommended: yes** (§8). **Answer (owner, 2026-12-11): yes.**
 8. **Text in only for (a)**: no pipeline that takes a recording (Stable Audio 3's audio-to-audio and
-   inpainting) on the sound task? *yes / no* — **recommended: yes** (§3, §8).
+   inpainting) on the sound task? *yes / no* — **recommended: yes** (§3, §8). **Answer (owner, 2026-12-11): yes.**
 9. **(b) first as the SDK helper** (frames described by a chat model, a sound from words, the clip
    written again with its video copied, on the app's machine) — and, when a model is built,
    `source_video` naming the app's own finished job, decoded only in D334's fence or inside a
@@ -625,25 +633,25 @@ answer is the recording's own bytes, cleaner.
    **recommended: yes** (§6). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
 10. **(c) its own kind and path**: kind `enhance`, `POST /v1/audio/enhancements`, a form as
     transcription's, synchronous, recordings up to 120 s, answered in one channel? *yes / an option
-    on transcription / other bounds* — **recommended: yes** (§7).
+    on transcription / other bounds* — **recommended: yes** (§7). **Answer (owner, 2026-12-11): yes.**
 11. **(c)'s first model**: RE-USE, its weights as published and its small network's code carried by
     GPM, if a first check finds it runs in plain PyTorch on a CPU and the Mac; else DeepFilterNet 3
     with its weights converted to safetensors in a hub repository (published by whom?); or the
     hosted Voice Isolator first? *RE-USE / DeepFilterNet 3 / hosted* — **recommended: RE-USE,
-    checked first** (§7).
+    checked first** (§7). **Answer (owner, 2026-12-11): yes.**
 12. **(c)'s rules**: no attestation; a switch off by default (`enhancements.enabled`), since it
     exposes the engine's audio decoder to any key; it keeps nothing and makes no voice; a cleaned
     recording meets D253's and D319's checks as any; no separation in the first build? *yes / no
-    switch / allow separation* — **recommended: yes** (§8).
+    switch / allow separation* — **recommended: yes** (§8). **Answer (owner, 2026-12-11): yes.**
 13. **The app chains** cleaning and transcription (no `enhance` option on transcription), with an
-    SDK helper? *yes / no* — **recommended: yes** (§7).
+    SDK helper? *yes / no* — **recommended: yes** (§7). **Answer (owner, 2026-12-11): yes.**
 14. **The sound task names its pipelines**, each a decision, departing from D236 (1)'s "a task's
     pipelines are the ones its library registers", because diffusers' text-to-audio registry holds
     a speech model (`LongCatAudioDiTPipeline`)? *yes / the whole registry but that one / the whole
-    registry* — **recommended: yes** (§3).
+    registry* — **recommended: yes** (§3). **Answer (owner, 2026-12-11): yes.**
 15. **A re-synthesising restorer's output carries D266's mark**, a denoiser's not, decided at each
     model's admission? *yes / mark every cleaned recording / mark none* — **recommended: yes**
-    (§8).
+    (§8). **Answer (owner, 2026-12-11): yes.**
 16. **(b)'s model in the owner's pool: HunyuanVideo-Foley XXL in a container build on a rented
     NVIDIA card** (a 24 GB card; about 10 s of a paper's card for a 9 s clip, features and loading
     left out, unmeasured on a 24 GB card; plus minutes for the machine to start) — preferred by

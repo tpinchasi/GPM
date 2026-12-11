@@ -1244,10 +1244,18 @@ def test_the_tool_reads_each_class_by_what_it_is():
         "DubModularPipeline": {"blocks": "DubBlocks", "outputs": ["videos"], "inputs": ["video", "audio"],
                                "required": ["audio", "video"], "steps": [step]},
     }
+    class SoundPipeline: ...
+    class SpeakingPipeline: ...
+    class AutoSoundPipeline: ...
+
     found = tool.describe(diffusers, transformers, text_to_image, modules,
-                          {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"}, modular)
+                          {"OldPictureExtractor": "PictureProcessor", "Gone": None, "Elsewhere": "NotShipped"}, modular,
+                          [SpeakingPipeline, SoundPipeline, AutoSoundPipeline])
     assert found["libraries"] == {"diffusers": "1.2.3", "transformers": "9.9.9",
                                   "torchvision": tool.installed("torchvision")}
+    assert found["tasks"].pop("text-to-audio") == {"registry": ["SoundPipeline", "SpeakingPipeline"]}, \
+        "D-SOUND-TASK: the text-to-audio registry recorded whole, as `registry` — never taken as `pipelines` — " \
+        "a generic loader left out"
     assert found["tasks"] == {"text-to-image": {"pipelines": ["DrawingPipeline"], "modular": {
         "DrawModularPipeline": {"blocks": "DrawBlocks", "inputs": ["height", "prompt"], "made": ["scheduler"],
                                 "steps": [step]}}},
@@ -1612,3 +1620,144 @@ def test_the_json_files_read_together_are_bounded(tmp_path, monkeypatch):
         (tmp_path / f"{name}.json").write_bytes(b" " * 400)
     with pytest.raises(pytorch_builds.Refused, match="JSON files hold more than the check reads"):
         pytorch_builds.check_tree("text-to-image", tmp_path)
+
+
+# --- sound from words (S29, D-SOUND-TASK) ---
+
+
+SOUND_BUILD = {"tag": "sounder", "engine": "pytorch", "task": "text-to-audio", "dtype": "float32",
+               "weights": {"hub": "owner/sound-model", "revision": COMMIT}}
+
+
+def stable_audio_pipeline():
+    """Shaped like Stable Audio Open 1.0's repository (2026-12-11): a T5 encoder, its projection
+    model, a DiT transformer and an Oobleck autoencoder, and single-file checkpoints at the root —
+    a pickle among them, which is never fetched."""
+    files = {
+        "model_index.json": 528, "model.ckpt": 4850997000, "model.safetensors": 4850000000, "README.md": 7000,
+        "model_config.json": 3000, "projection_model/config.json": 300,
+        "projection_model/diffusion_pytorch_model.safetensors": 2400000,
+        "scheduler/scheduler_config.json": 400, "text_encoder/config.json": 1500,
+        "text_encoder/model.safetensors": 438000000, "tokenizer/special_tokens_map.json": 2200,
+        "tokenizer/spiece.model": 791656, "tokenizer/tokenizer.json": 2424064,
+        "tokenizer/tokenizer_config.json": 20800, "transformer/config.json": 500,
+        "transformer/diffusion_pytorch_model.safetensors": 4200000000, "vae/config.json": 700,
+        "vae/diffusion_pytorch_model.safetensors": 625000000,
+    }
+    texts = {
+        "model_index.json": model_index("StableAudioPipeline", {
+            "projection_model": ["stable_audio", "StableAudioProjectionModel"],
+            "scheduler": ["diffusers", "EDMDPMSolverMultistepScheduler"],
+            "text_encoder": ["transformers", "T5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+            "transformer": ["diffusers", "StableAudioDiTModel"], "vae": ["diffusers", "AutoencoderOobleck"]}),
+        "model_config.json": json.dumps({"model_type": "diffusion_cond", "sample_rate": 44100}),
+        "projection_model/config.json": json.dumps({"_class_name": "StableAudioProjectionModel"}),
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "EDMDPMSolverMultistepScheduler"}),
+        "text_encoder/config.json": json.dumps({"architectures": ["T5EncoderModel"], "model_type": "t5"}),
+        "tokenizer/special_tokens_map.json": json.dumps({"eos_token": "</s>"}),
+        "tokenizer/tokenizer.json": json.dumps({"model": {"type": "Unigram"}}),
+        "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "T5Tokenizer"}),
+        "transformer/config.json": json.dumps({"_class_name": "StableAudioDiTModel", "sample_size": 1024}),
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderOobleck", "sampling_rate": 44100,
+                                       "audio_channels": 2}),
+    }
+    return files, texts
+
+
+def test_the_sound_task_names_its_pipelines_and_its_registry_is_held_to_them():
+    """D-SOUND-TASK: diffusers' text-to-audio registry holds a pipeline that speaks and one under a
+    non-commercial licence, so the task names its own — Stable Audio Open's alone. Every pipeline the
+    registry holds is either named or declined with its reason: a registry that gains one fails here,
+    and the new one is a decision."""
+    shipped = pytorch_builds.library()["tasks"]["text-to-audio"]["registry"]
+    task = pytorch_builds.tasks()["text-to-audio"]
+    assert task["pipelines"] == ["StableAudioPipeline"]
+    assert set(task["declined"]) == {"AudioLDM2Pipeline", "StableAudio3Pipeline", "LongCatAudioDiTPipeline"}
+    assert not set(task["pipelines"]) & set(task["declined"])
+    assert set(shipped) == set(task["pipelines"]) | set(task["declined"]), \
+        "diffusers' text-to-audio registry changed: name or decline each pipeline it holds (D-SOUND-TASK)"
+    assert all(reason.strip() for reason in task["declined"].values())
+    inputs = task["sounds"]["inputs"]
+    assert set(inputs) == {"prompt", "negative_prompt", "seconds", "steps", "guidance", "seed", "format"}
+    for name, rule in inputs.items():
+        if rule["type"] in ("integer", "number"):
+            assert rule.get("min") is not None and rule.get("max") is not None, name
+    assert inputs["prompt"]["required"] and inputs["prompt"]["max_length"] == 2000
+    assert set(inputs["format"]["of"]) == {"wav", "flac", "mp3", "opus"}
+    assert "audio" not in inputs and "image" not in inputs, "text in only: no input takes a recording"
+
+
+def test_a_named_pipeline_the_registry_no_longer_holds_is_dropped(monkeypatch):
+    shipped = pytorch_builds.library()
+    narrowed = {**shipped, "tasks": {**shipped["tasks"], "text-to-audio": {"registry": ["AudioLDM2Pipeline"]}}}
+    monkeypatch.setattr(pytorch_builds, "library", lambda: narrowed)
+    pytorch_builds.tasks.cache_clear()
+    try:
+        assert pytorch_builds.tasks()["text-to-audio"]["pipelines"] == []
+    finally:
+        monkeypatch.undo()
+        pytorch_builds.tasks.cache_clear()
+
+
+def test_a_stable_audio_repository_is_found_to_be_text_to_audio_and_its_pickle_left_behind():
+    files, texts = stable_audio_pipeline()
+    found = check_repository("text-to-audio", files, texts)
+    assert found.class_name == "StableAudioPipeline"
+    assert task_of(files, texts) == ("text-to-audio", "StableAudioPipeline")
+    assert "model.ckpt" not in found.files and "model.safetensors" not in found.files
+    assert {"vae/diffusion_pytorch_model.safetensors", "projection_model/diffusion_pytorch_model.safetensors",
+            "tokenizer/spiece.model"} <= set(found.files)
+
+
+@pytest.mark.parametrize("pipeline", ["AudioLDM2Pipeline", "LongCatAudioDiTPipeline", "StableAudio3Pipeline"])
+def test_a_registered_pipeline_the_task_declines_is_refused(pipeline):
+    files, texts = stable_audio_pipeline()
+    components = {k: v for k, v in json.loads(texts["model_index.json"]).items() if not k.startswith("_")}
+    texts["model_index.json"] = model_index(pipeline, components)
+    with pytest.raises(Refused, match="on no task's list"):
+        check_repository("text-to-audio", files, texts)
+
+
+def test_a_text_to_audio_build_serves_sound_alone():
+    loaded = config(SOUND_BUILD)
+    build = loaded.catalog["drawing"].variants[0]
+    assert build.kinds() == frozenset({"sound"})
+    assert config({**SOUND_BUILD, "serves": ["sound"], "steps": 50}).catalog["drawing"].variants[0].steps == 50
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"serves": ["predict"]}, "serves `\\[sound\\]` alone"),
+    ({"serves": ["sound", "predict"]}, "serves `\\[sound\\]` alone"),
+    ({"task": "text-to-image", "serves": ["predict", "sound"]}, "pytorch text-to-audio build's"),
+])
+def test_sound_is_a_text_to_audio_builds_alone(change, said):
+    with pytest.raises(ValueError, match=said):
+        config({**SOUND_BUILD, **change})
+
+
+def test_a_hosted_build_may_not_say_it_serves_sound():
+    with pytest.raises(ValueError, match="pytorch text-to-audio build's"):
+        PoolConfig.model_validate({
+            "pool": {"name": "t", "model_set": ["chatter"], "models_per_host": "declared"},
+            "auth": {"app_keys": ["gpma_t"]},
+            "catalog": {"chatter": {"variants": [{"tag": "chatter:7b", "serves": ["sound"]}]}},
+            "hosts": [{"id": "mac", "kind": "local", "models": ["chatter"],
+                       "transport": {"type": "http", "base_url": "http://127.0.0.1:11434"}}],
+        })
+
+
+@pytest.mark.parametrize(("sounds", "said"), [
+    ({"max_seconds": 0.2}, "greater than or equal"),
+    ({"max_seconds": 601}, "less than or equal"),
+    ({"max_seconds": 5, "default_seconds": 10}, "within sounds.max_seconds"),
+    ({"longest": 5}, "Extra inputs"),
+])
+def test_the_pools_sound_settings_are_bounded(sounds, said):
+    with pytest.raises(ValueError, match=said):
+        config(SOUND_BUILD, pool={"name": "t", "model_set": ["chatter"], "models_per_host": "declared",
+                                  "sounds": sounds})
+
+
+def test_the_pools_sound_settings_default_to_thirty_seconds_at_most_and_ten_unsaid():
+    sounds = config(SOUND_BUILD).pool.sounds
+    assert (sounds.max_seconds, sounds.default_seconds) == (30.0, 10.0)

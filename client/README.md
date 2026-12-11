@@ -455,6 +455,26 @@ with PoolClient() as pool:
 `rerank()` returns a `Ranking`: a list of `Ranked`, best first, that also carries the facts of
 the call as a `Reply` does.
 
+### A sound from words (from 0.25.0)
+
+An effect, an ambience, a short cue — sound that is not speech — made by a model on the pool's
+own machines (S29), answered whole:
+
+```python
+with PoolClient() as pool:
+    rain = pool.sound("my-sound-model", "rain on a tin roof, distant thunder", seconds=8)
+    open("rain.wav", "wb").write(rain.audio)
+    print(rain.seconds, rain.sample_rate, rain.channels, rain.seed)
+    again = pool.sound("my-sound-model", "rain on a tin roof, distant thunder", seconds=8, seed=rain.seed)
+```
+
+`sound()` returns a `Sound`: the bytes (`wav` unless `format=` says `flac`, `mp3` or `opus`), and
+what the pool said of it — its length, rate and channels, and the seed it was drawn from, so a
+sound you liked can be asked for again. `seconds` left out is the pool's default (10 unless its
+operator changed it); the longest is the pool's (30 unless changed) and the model's own.
+`negative_prompt`, `steps` and `guidance` are passed where given. A field outside its bounds is
+`PoolRequestError` with reason `invalid_field`, naming it.
+
 ### A model you trained (from 0.9.0)
 
 A classifier, a detector, a forecaster — a model the pool's operator added as an ONNX file or a
@@ -732,7 +752,7 @@ returns is already given the kept one.
 |---|---|
 | `transcribe()`, `embed()`, `rerank()`, `speech()` | Yes: the same request has the same answer. (`embed()` returns the vectors alone, so it has no `cached` to read; the saving is there all the same) |
 | `images()`, `edit_image()` | Only with `repeatable=True` (below), or a `seed` of your own |
-| `chat()`, `predict()` | No — say `cache="use"` where you know the answer is the same each time |
+| `chat()`, `predict()`, `sound()` | No — say `cache="use"` where you know the answer is the same each time |
 | Anything streamed | Never |
 
 ```python

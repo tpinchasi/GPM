@@ -1120,6 +1120,156 @@ def speech_unsupported(body: bytes) -> list[str]:
 
 
 # ====================================================================================
+# The pool's sound request -> a text-to-audio build's sound path (S29, D-SOUND-KIND)
+# ====================================================================================
+
+#: The pool's own sound path, and the path a pytorch sound build is asked on: its own, never
+#: `/v1/predict`, which a sound build refuses (D-SOUND-TASK).
+SOUND_PATH = "/v1/audio/generations"
+BUILD_SOUND_PATH = "/v1/sound"
+#: The formats a sound build encodes (its task's `format` input), each as the answer's type.
+SOUND_MEDIA_TYPES = {"wav": "audio/wav", "flac": "audio/flac", "mp3": "audio/mpeg", "opus": "audio/ogg"}
+#: The format a sound is written in where its request names none.
+SOUND_DEFAULT_FORMAT = "wav"
+#: Fields a sound build takes under its own name, as the request names them: each held to its bounds
+#: with the request's facts (`openai_api.sound_facts`).
+_SOUND_CARRIED = {"seed": "seed", "negative_prompt": "negative_prompt", "steps": "steps", "guidance": "guidance"}
+_SOUND_DEFAULTS = {"n": (1,), "stream": (False,)}
+_SOUND_HARMLESS = frozenset({"user"})
+
+
+def sound_to_build_request(body: bytes, *, lenient: bool = False, default_seconds: float = 10.0,
+                           steps: Optional[int] = None) -> tuple[bytes, list[str]]:
+    """The pool's `{"model", "prompt", "seconds", "response_format", ...}` as a sound build's
+    `{"model", "inputs"}` (D-SOUND-KIND): its length always said — `default_seconds`, the pool's
+    `sounds.default_seconds`, where the request names none — and its format (`wav` where it names
+    none); `steps` is what the build's catalog entry makes it at, where the request names none
+    (D327). A stream is refused whatever the app allows: a sound comes whole. Any field the build
+    does not take is refused by name, or dropped where the app allows. The fields' bounds are held
+    with the request's facts, before a host is chosen."""
+    asked = json.loads(body)
+    if not isinstance(asked, dict):
+        raise ValueError("the body is not a JSON object")
+    if asked.get("stream") is not None and asked.get("stream") is not False:
+        raise Unsupported(["stream (a sound made on the pool's machines comes whole)"])
+    prompt = asked.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("`prompt` is what to hear, in words")
+    seconds = asked.get("seconds")
+    inputs: dict[str, Any] = {"prompt": prompt,
+                              "seconds": float(seconds if seconds is not None else default_seconds)}
+    kind = asked.get("response_format")
+    inputs["format"] = SOUND_DEFAULT_FORMAT if kind is None else kind
+    if inputs["format"] not in SOUND_MEDIA_TYPES:
+        raise ValueError(f"`response_format` is one of {', '.join(SOUND_MEDIA_TYPES)}")
+    missing = _Missing(lenient)
+    for key, value in asked.items():
+        if key in ("model", "prompt", "seconds", "response_format", "stream") or key in _SOUND_HARMLESS:
+            continue
+        if value is None and (key in _SOUND_CARRIED or key in _SOUND_DEFAULTS):
+            continue  # a field the pool reads, said as null: unsaid
+        if key in _SOUND_CARRIED:
+            inputs[_SOUND_CARRIED[key]] = value
+        elif key in _SOUND_DEFAULTS and value in _SOUND_DEFAULTS[key]:
+            continue
+        else:
+            missing.add(key)
+    dropped = missing.done()
+    if steps is not None and "steps" not in inputs:
+        inputs["steps"] = steps
+    return _dumps({"model": asked.get("model"), "inputs": inputs}), dropped
+
+
+#: What a sound build's answer says of the sound it made, said to the app in headers (D-SOUND-KIND).
+SOUND_SAID = (("audio_seconds", "X-GPM-Seconds"), ("sample_rate", "X-GPM-Sample-Rate"), ("channels", "X-GPM-Channels"))
+
+
+def build_to_sound_response(body: bytes) -> tuple[bytes, str, dict[str, Any]]:
+    """A sound build's answer as the pool's: the audio's own bytes, their type, and what the build
+    says of the sound — its length, rate, channels and seed."""
+    answer = json.loads(body)
+    outputs = answer.get("outputs") if isinstance(answer, dict) else None
+    if not isinstance(outputs, dict) or not isinstance(outputs.get("audio"), str) \
+            or outputs.get("format") not in SOUND_MEDIA_TYPES:
+        raise ValueError("the build's answer holds no sound")
+    try:
+        audio = base64.b64decode(outputs["audio"], validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("the build's sound is not base64") from None
+    return audio, SOUND_MEDIA_TYPES[outputs["format"]], outputs
+
+
+def _said_number(value: Any) -> Optional[str]:
+    """A figure a build said, as a header's value: a plain number, never anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or abs(value) > 1e12:
+        return None
+    return str(value) if isinstance(value, int) else f"{value:g}"
+
+
+class SoundTranslation:
+    """One request on the pool's sound path carried to a sound build, and back (D-SOUND-KIND). The
+    router sets the length a request naming none is made at (`default_seconds`) and the steps the
+    build's catalog entry makes it at (`default_steps`, D327); the answer is the sound's own bytes,
+    typed by the format asked, and what the build says of it is said in `headers`: its length, rate
+    and channels — and its seed where the request named none, so a sound liked can be asked again."""
+
+    source_path = SOUND_PATH
+    target_path = BUILD_SOUND_PATH
+
+    def __init__(self, *, lenient: bool) -> None:
+        self.lenient = lenient
+        self.dropped: list[str] = []
+        self.include_usage = False
+        self.media_type: Optional[str] = None
+        self.default_seconds = 10.0
+        self.default_steps: Optional[int] = None
+        #: What the answer says of the sound made, as headers to the app; filled as it is read.
+        self.headers: dict[str, str] = {}
+        self._seeded = False
+
+    def request(self, body: bytes) -> bytes:
+        out, self.dropped = sound_to_build_request(body, lenient=self.lenient, default_seconds=self.default_seconds,
+                                                   steps=self.default_steps)
+        carried = json.loads(out)
+        self._seeded = "seed" in carried["inputs"]
+        # Said before the answer comes: a whole answer read as a stream has its headers sent first.
+        self.media_type = SOUND_MEDIA_TYPES[carried["inputs"]["format"]]
+        return out
+
+    def response(self, body: bytes) -> bytes:
+        audio, media_type, said = build_to_sound_response(body)
+        if media_type != self.media_type:
+            raise ValueError("the build wrote another format than the one asked for")
+        for field, header in SOUND_SAID:
+            value = _said_number(said.get(field))
+            if value is not None:
+                self.headers[header] = value
+        seed = said.get("seed")
+        if not self._seeded and isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 2**63:
+            self.headers["X-GPM-Seed"] = str(seed)
+        return audio
+
+    def stream(self) -> Any:
+        return _Whole()  # never reached: a stream is refused as the request is translated
+
+    def error(self, body: bytes) -> bytes:
+        return error_into(SOUND_PATH, body)
+
+
+def sound_unsupported(body: bytes) -> list[str]:
+    """What a sound request carries that a sound build cannot take, without translating it for a
+    host."""
+    try:
+        return sound_to_build_request(body, lenient=True)[1]
+    except Unsupported as refused:
+        return refused.fields
+    except ValueError as bad:
+        return [str(bad)[:300]]
+    except (TypeError, AttributeError):
+        return ["the body"]
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 
@@ -1141,7 +1291,7 @@ def error_into(source_path: str, body: bytes) -> bytes:
     if not isinstance(parsed, dict):
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
-    if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path == SPEECH_PATH:
+    if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path in (SPEECH_PATH, SOUND_PATH):
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 
