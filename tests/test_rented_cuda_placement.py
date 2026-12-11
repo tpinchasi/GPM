@@ -30,7 +30,7 @@ from test_rented_maker_match import BUILDS, MODEL, card, config, open_lease
 make_fleet = test_rented_maker_match.make_fleet
 
 TAG = BUILDS["vllm"]["tag"]
-NEW, OLD = engine_images.TRACKS["vllm"][0], engine_images.TRACKS["vllm"][1]
+NEW, PINNED = engine_images.TRACKS["vllm"][0], engine_images.PINNED["vllm"][0]
 CATALOG = json.loads((pathlib.Path(__file__).parent / "fixtures" / "runpod_catalog.json").read_text())
 #: Obviously not a real key.
 KEY = "rp_test_key"
@@ -91,10 +91,9 @@ def test_vllms_search_asks_for_the_cuda_its_newest_line_runs_at_and_refuses_no_d
     assert policy.min_cuda_version is None, "not a hard filter: an offer reporting its driver is judged by it"
     assert fleet.query_for(policy, bids=False, fixed=True).min_cuda_version == "13.0"
     # A machine whose driver is reported is chosen by it, as before (D92): no CUDA floor refuses it.
-    fleet.image_tracker.line(OLD).update(tag="v0.32.0-cu129", proven=True)
     older = card("older", driver_version="560.35")
     assert reject_reasons(older, fleet.policy_for([MODEL])) == []
-    assert fleet.image_for(older, [TAG])[0] == "vllm/vllm-openai:v0.32.0-cu129"
+    assert fleet.image_for(older, [TAG])[0] == PINNED.image, "the pinned CUDA 12.9 image (D341)"
 
 
 @pytest.mark.parametrize("rented", [

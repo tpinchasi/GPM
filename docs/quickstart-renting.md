@@ -242,9 +242,11 @@ Vast, RunPod and Verda ship with the framework; another provider is a plug-in (s
 ## Which engine image a rented host runs
 
 With no `rented.image`, a new host starts from the **newest stable release** of its engine's
-official image: `ollama/ollama`, or `vllm/vllm-openai`. vLLM has two builds, one for NVIDIA
-drivers 580 and newer and its `-cu129` build for drivers 550 and newer, and each machine gets
-the one its driver can run.
+official image: `ollama/ollama`, or `vllm/vllm-openai` for NVIDIA drivers 580 and newer. A
+machine whose driver is 550 or newer but below 580 gets vLLM's CUDA 12.9 build, **pinned** to its
+last release, `v0.32.0-cu129`, by its digest: vLLM publishes no newer one, so those machines stay
+on vLLM 0.32 and serve only what it can. A machine whose provider says only its CUDA version
+(RunPod) needs CUDA 13.0 or later for vLLM.
 
 - The supervisor checks Docker Hub every six hours, in the background. It takes only release
   versions: never `latest`, a nightly, a release candidate, or another accelerator's build.

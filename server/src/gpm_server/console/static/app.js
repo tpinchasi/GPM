@@ -3042,11 +3042,18 @@ function imagePanel(images) {
       p.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${p.dropped.join(", ")}`) : null,
       p.same_release ? null : el("span", { class: "muted", title: "Each maker's machines follow, and judge, a release of their own" }, ` · another release than ${l.platform} machines'`)))];
   };
+  // A line no longer published, held to its last release for older drivers (D341) —
+  // shown once a release is followed: until then every machine starts from the shipped image.
+  const held = lines.length ? (images.pinned_lines || []).map((p) => el("li", {},
+    el("span", { class: "mono" }, p.image), " ",
+    el("span", { class: "pill", title: p.note }, "pinned"),
+    el("span", { class: "muted" }, ` · driver ${p.min_driver}+, for a machine below the newest release's driver`))) : [];
   return el("div", { class: "panel image-panel" },
     el("strong", {}, `Engine image — ${images.engine}'s newest release`),
     lines.length
       ? el("ul", { class: "plain" }, lines.flatMap(rows))
       : el("p", { class: "muted" }, el("span", { class: "mono" }, images.shipped), " — the engine's shipped image, until the registry answers."),
+    held.length ? el("ul", { class: "plain" }, held) : null,
     el("p", { class: "muted small-text" },
       `New machines start from it; running ones keep theirs. Checked ${ago(Math.max(0, ...images.lines.map((l) => l.checked_at || 0)) || null)}.`),
     images.problem ? el("p", { class: "warn-text small-text" }, images.problem) : null);

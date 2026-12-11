@@ -19,7 +19,7 @@ from gpm_server.db import Database
 from gpm_server.engine_images import ImageTracker, Track, newest
 from gpm_server.ledger import EventLog
 
-OLLAMA, (VLLM, VLLM_OLD, VLLM_ROCM) = engine_images.TRACKS["ollama"][0], engine_images.TRACKS["vllm"]
+OLLAMA, (VLLM, VLLM_ROCM) = engine_images.TRACKS["ollama"][0], engine_images.TRACKS["vllm"]
 
 
 def tags(*names, arch="amd64"):
@@ -53,7 +53,8 @@ def test_only_release_tags_are_taken_newest_by_number():
     assert newest(listed, OLLAMA, {"0.40.15"})[0] == "0.40.14", "a dropped release is not taken again"
     vllm = tags("nightly", "v0.33.0", "v0.33.0-x86_64", "v0.33.0-efa", "v0.32.0", "v0.32.0-cu129", "cu134-nightly")
     assert newest(vllm, VLLM)[0] == "v0.33.0"
-    assert newest(vllm, VLLM_OLD)[0] == "v0.32.0-cu129", "the older driver's line keeps its own newest"
+    assert all(newest(tags("v0.32.0-cu129"), t) is None for t in engine_images.tracked("vllm")), \
+        "the CUDA 12.9 build is pinned, never followed (D341)"
     assert newest(tags("0.41.0", arch="arm64") + tags("0.40.15"), OLLAMA)[0] == "0.40.15", "x86-64 builds only"
     assert newest(tags("0.9.0", "0.10.0"), OLLAMA)[0] == "0.10.0", "by number, never as text"
 
