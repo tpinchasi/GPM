@@ -36,19 +36,22 @@ from ..config import (
     TransportConfig,
     builds_accelerators,
     engine_platform_image,
+    engine_platforms_said,
+    no_set_words,
     platform_image_apart,
     platform_image_suffix,
     platforms_left,
+    platforms_without_a_set,
     rented_capabilities_of,
     rented_platforms,
 )
 from ..deadman import heartbeat_command, onstart_script
 from ..directory import (
-    RENTED_PLATFORM,
     build_memory_bytes,
     build_memory_gb,
     machine_platform,
     record_measurements,
+    rented_platform,
     with_memory_figures,
 )
 from ..engines import get_engine
@@ -2475,7 +2478,9 @@ class Fleet:
         only a pinned one can say it carries (D146) — or where the engine's machine of that platform
         runs one copy on one card (`single_card_platforms`) and the machine's copies are split
         across cards (`cards_per_copy`, else its profile's), or the search asks for whole groups of
-        cards (D332). Each platform's builds are resolved as on a machine of it, so builds,
+        cards (D332) — or, after the first, where the engine's agent installs it from locked sets and
+        the agent the pool puts on the machine carries none for that platform yet (D335).
+        Each platform's builds are resolved as on a machine of it, so builds,
         disk, card and image move with the platform searched."""
         base = base or self.rented.policy_in_force
         engine_name = self.engine_name_for(builds)
@@ -2493,6 +2498,16 @@ class Fleet:
         single = set(getattr(engine, "single_card_platforms", ()) or ()) if container is None else set()
         platforms: list[str] = []
         skipped: dict[str, str] = {}
+        if container is None:
+            # A platform the engine says, that the lists would search after the first, but that the
+            # agent the pool puts on the machine has no locked set of the engine for yet
+            # (D335): not searched, and said so — never the first, which the lists' check
+            # refuses the file for.
+            said = rented_platforms(engine_platforms_said(engine), self.rented.capabilities,
+                                    self.rented.policy_in_force.accelerators, own)
+            waiting = platforms_without_a_set(engine, [p for p in said[1:] if base.accelerators is None
+                                                       or p in base.accelerators])
+            skipped.update({p: no_set_words(engine, [p]) for p in waiting})
         for i, platform in enumerate(left):
             required = sorted({c for v in self._chosen_variants(models, builds, platform=platform).values()
                                for c in v.requires if c in PLATFORM_CAPABILITIES} - {platform})
@@ -2553,15 +2568,21 @@ class Fleet:
         engine = self.engine_name_for(builds)
         runs_on = self.runs_on(builds)
         container = self.container_build_for(builds)
+        held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
+        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
+        # A platform a list names that the engine says, but that its agent has no locked set for yet
+        # (D335): said as the file's check says it, in place of a skip.
+        waiting = (platforms_without_a_set(self._engine_named(engine), [*(base.accelerators or ()), *(own or ()),
+                                                                        *held])
+                   if container is None else [])
         if container is not None and container.accelerators:
             said = [f"the container build {container.tag} is built for {', '.join(runs_on)}"]
         else:
-            said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
-        held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
+            said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"
+                    + (f" ({no_set_words(self._engine_named(engine), waiting)})" if waiting else "")]
         if held and platforms_left(runs_on, self.rented.capabilities) != runs_on:
             # Said only where it leaves a platform of the engine's out.
             said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
-        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
         searched = rented_platforms(runs_on, self.rented.capabilities, self.rented.policy_in_force.accelerators,
                                     own)[:1]
         if searched and len(runs_on) > 1:
@@ -2576,7 +2597,7 @@ class Fleet:
         if required:
             said.append(f"a build of {', '.join(models)} requires {', '.join(required)}")
         said += [f"{platform} is not searched: {why}" for platform, why in skipped.items()
-                 if not why.startswith("a build of ") or not required]
+                 if (not why.startswith("a build of ") or not required) and platform not in waiting]
         return (f"no machine is searched for: {', '.join(said)} — no accelerator platform is left to search "
                 "for, and nothing is rented until they agree")
 
@@ -2689,7 +2710,7 @@ class Fleet:
         if getattr(engine, "runs_on_one_card", False):
             chosen = self._chosen_variants(models, builds, platform)
             in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
-            needs = pytorch_needs_for(sizes, self._figures_by_commit(engine.name, chosen), in_turns)
+            needs = pytorch_needs_for(sizes, self._figures_by_commit(engine.name, chosen, platform), in_turns)
         else:
             needs = needs_for(sizes, cards_per_copy, self.build_memory(models, builds, platform))
         downloads = self.download_sizes(models, builds, platform)
@@ -2702,7 +2723,7 @@ class Fleet:
             needs,
             # What its agent asks free to install the engine, by its own installer's figure, where it
             # installs one on the machine (S15, D300); the free disk it keeps on each volume.
-            install_gb=(agent_install_gb(engine.name, RENTED_PLATFORM)
+            install_gb=(agent_install_gb(engine.name, self._sized_platform(engine.name, platform))
                         if getattr(engine, "installed_by_agent", False) else None),
             floor_gb=agent_floor_gb(),
             weights_in_models_dir=self.weights_in_models_dir(engine, builds),
@@ -2729,20 +2750,30 @@ class Fleet:
         if not unsized:
             return None
         named, them = ", ".join(unsized), "it" if len(unsized) == 1 else "them"
+        sized = self._sized_platform(self.engine_name_for(builds), platform)
         return (f"the machine for {named} cannot be sized: the files' size is not known — no `size_gb` in the "
                 f"catalog, and no host has held {them} — so neither the disk the weights land on nor, without a "
-                f"figure measured on {RENTED_PLATFORM} or a stated `memory_in_turns_gb`, the card can be; nothing "
+                f"figure measured on {sized} or a stated `memory_in_turns_gb`, the card can be; nothing "
                 f"is rented for {them} until a `size_gb` is written or a host holds {them}")
 
-    def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any]) -> dict[str, Optional[float]]:
+    def _sized_platform(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> str:
+        """The platform a machine rented for this engine is sized as before it exists (D299): Linux on
+        x86_64 with the cards of the accelerator platform it is searched for — `accelerator`, the one a
+        search after the first in a pass is for (D328), else the first (`accelerators_of`) — an AMD
+        card's figures and set are its own (D335)."""
+        return rented_platform(accelerator or next(iter(self.accelerators_of(engine)), None))
+
+    def _figures_by_commit(self, engine: str, chosen: Mapping[str, Any],
+                           accelerator: Optional[str] = None) -> dict[str, Optional[float]]:
         """What each build was measured to take loaded on a machine of the platform rented (D299), in
         GB, by its commit — the figure its agent is then sent (`with_memory_figures`), so a machine is
         sized by what its agent is told; None where none was."""
         found: dict[str, Optional[float]] = {}
+        platform = self._sized_platform(engine, accelerator)
         for model, variant in chosen.items():
             weights = variant.repositories()
             revision = getattr(weights[0], "revision", None) if weights else None
-            figure = build_memory_bytes(self.leases.db, engine, variant.tag, revision, None, RENTED_PLATFORM)
+            figure = build_memory_bytes(self.leases.db, engine, variant.tag, revision, None, platform)
             found[model] = figure / 1e9 if figure else None
         return found
 
@@ -2764,8 +2795,10 @@ class Fleet:
         """What a machine for builds of an engine whose server runs on one card must offer beyond
         memory and disk (D301): that one card, at the CUDA its locked sets are built for and the
         compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
-        for a clip's builds, the machine's own memory its frames need beside the card. Empty for
-        any other engine."""
+        for a clip's builds, the machine's own memory its frames need beside the card. On an AMD
+        card (D335) the one whole card alone: CUDA's floors are an NVIDIA card's, an offer
+        says no LLVM target to hold one to, and the agent's ROCm set refuses, in words, a card whose
+        target it has no libraries for. Empty for any other engine."""
         engine = self._engine_named(self.engine_name_for(builds))
         if not getattr(engine, "runs_on_one_card", False):
             return {}
@@ -2777,6 +2810,8 @@ class Fleet:
         # on a slice of one (MIG) that reading is not known to be the slice's.
         floors: dict[str, Any] = {"max_gpus": 1, "whole_cards": True, "min_cuda_version": engine.min_cuda_version,
                                   "min_compute_capability": capability}
+        if (platform or next(iter(self.accelerators_of(engine.name)), None)) == "rocm":
+            del floors["min_cuda_version"], floors["min_compute_capability"]
         rates = [v.fps or self.config.pool.videos.fps for v in chosen.values() if v.task == TEXT_TO_VIDEO]
         if rates:
             # The most frames a job may ask, at the fastest frame rate among the clip builds (D296):
@@ -2794,7 +2829,8 @@ class Fleet:
         None where none has — the estimate from its size is used for those. A `pytorch` build's
         only as measured on a machine like the ones rented (D299): never a Mac's."""
         chosen = self.builds_of(models, builds, platform=platform)
-        return build_memory_gb(self.leases.db, chosen, RENTED_PLATFORM) if chosen else {}
+        return (build_memory_gb(self.leases.db, chosen, self._sized_platform(self.engine_name_for(builds), platform))
+                if chosen else {})
 
     def policy_for(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
@@ -2962,7 +2998,14 @@ class Fleet:
         Only an engine whose machine is sized by its one card ever refuses so."""
         if not getattr(self._engine_named(self.engine_name_for(builds)), "runs_on_one_card", False):
             return False
-        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name)) is not None
+        return self.unsized_refusal(tuple(builds), dict(builds), self.rented.cards_per_copy(name),
+                                    self.profile_first_platform(name, builds)) is not None
+
+    def profile_first_platform(self, name: str, builds: Mapping[str, str]) -> Optional[str]:
+        """The platform a machine of this profile is searched for on first (`accelerators_for`, D328),
+        which its builds, card and disk are sized for — None where none is left to search."""
+        return next(iter(self.accelerators_for(tuple(builds), dict(builds), profile=name,
+                                               cards_per_copy=self.rented.cards_per_copy(name))), None)
 
     def _profile_stopped(self, name: str, lease_id: Optional[str]) -> bool:
         """Has renting stopped for machines of this profile on this lease — on any open one, without
@@ -4764,7 +4807,7 @@ class Fleet:
             # the one rented.
             sizes = {v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants}
             specs = with_memory_figures(self.leases.db, specs, sizes,
-                                        machine_platform(host.agent_facts) or RENTED_PLATFORM)
+                                        machine_platform(host.agent_facts) or rented_platform(host.platform or None))
         # An agent that was started a second ago may not be listening yet. Seen live: the pool
         # asked the moment the install returned, the one call failed, and the host was prepared
         # the slow way for its whole life — a minute of idle accelerator that D57 exists to

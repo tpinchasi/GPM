@@ -503,7 +503,7 @@ hosted` host and catalog builds.
 - **An ONNX build** rents as any build does, with `rented.engine: onnx`: the machine starts from a
   plain Python image (`python:3.12.16-slim-bookworm` by default, pinned), its agent is installed
   with `--install-engines` and told `latest`, installs ONNX Runtime for the card it finds from the
-  locked set it carries, and takes each build from the hub or from the pool through the machine's
+  locked set it carries — on an AMD card its ROCm set, with AMD's MIGraphX provider (D336), and takes each build from the hub or from the pool through the machine's
   tunnel (D182). The pool installs the agent before the engine answers — only the agent can start
   it — asks it to hold nothing until the runtime it installs runs, releasing the machine at once
   if that install fails (D304, supervisor §8), and reads what the server loaded from the agent, as
@@ -511,7 +511,8 @@ hosted` host and catalog builds.
 - **A `pytorch` build** (D300, D301) rents the same way from the same plain Python image, by default:
   its agent is installed with `--install-engines` and `--models-path /opt/gpm/models` — the disk the
   machine was sized for, a provider's kept volume where it has one — told `latest`, and installs
-  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) before it fetches the builds — on RunPod's
+  PyTorch's locked CUDA 13 set from PyPI (about 3.2 GB) — on a machine searched for on AMD's cards,
+  its ROCm set, from PyPI and PyTorch's ROCm index (D335) — before it fetches the builds — on RunPod's
   container disk. The pool tells the provider what of the disk lies outside the models directory
   (`InstanceSpec.outside_models_gb`, D313): an install the agent makes there and the
   free disk it keeps there (23 GB for PyTorch's: its installer's 12.9 GB and the agent's 10 GB

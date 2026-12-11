@@ -719,10 +719,13 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             return []
         view = []
         for name, models in rented.model_profiles.items():
-            sizes = fleet.build_sizes(list(models), models) if fleet is not None else {}
             cards = rented.cards_per_copy(name)
+            # As on the platform its machines are searched for first (D328): its builds, and their
+            # figures and install, are that platform's (D335).
+            platform = (fleet.profile_first_platform(name, models) if fleet is not None else None)
+            sizes = fleet.build_sizes(list(models), models, platform) if fleet is not None else {}
             # The rule of the engine the profile runs (D301): one card and its reserve for `pytorch`.
-            needs = fleet.needs_of(list(models), models, cards) if fleet is not None else None
+            needs = fleet.needs_of(list(models), models, cards, platform) if fleet is not None else None
             view.append({
                 "name": name,
                 "rented": name in rented.rent_profiles,

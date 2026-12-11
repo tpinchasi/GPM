@@ -131,7 +131,9 @@ def default_installer(
     if not settings.install_engines or settings.engine not in INSTALLABLE_ENGINES:
         return None
     engines = engines_dir_of(settings)
-    source = installs.source_for(settings.engine, installs.this_machine(), tools_dir=engines / installs.TOOLS)
+    # A machine the pool rents is one whose dead-man timer it set up (D63): its heartbeat file is set.
+    source = installs.source_for(settings.engine, installs.this_machine(), tools_dir=engines / installs.TOOLS,
+                                 rented=bool(settings.heartbeat_file))
     if source is None:
         return None
     server = server_for(settings.engine, settings, engine_client, engine)

@@ -169,6 +169,22 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       `pytorch_classes.json` in both packages from what the libraries ship, and a test refuses the
       file until it is run.
 
+- [ ] **The sets for AMD's cards** (D335, D336), once the Mac and CUDA sets of the
+      release are committed: `tools/rocm-lock pytorch <version> --release <release> --hash-unlisted`
+      and `tools/rocm-lock onnx <onnxruntime version> --hash-unlisted` (`uv` on PATH; it installs
+      nothing). PyTorch's is held to the Mac set of its release and Python, as a CUDA set is, and
+      refused where it moves one of its versions or pulls in a CUDA package; ONNX Runtime's is the
+      version AMD's MIGraphX provider is built for (1.29.0 for provider 1.0.0), whatever the other
+      sets' version. **`--hash-unlisted` downloads several GB**: AMD's indexes give no digest, so
+      each of AMD's runtime wheels — a device wheel a target, 0.2 to 1.6 GB each — is read whole to
+      hash it, and nothing is kept; without it the tool says which wheels it would read and writes
+      nothing, and `--resolve-only` (PyTorch's) resolves and says the pins fetching no file. Before
+      a new ROCm or PyTorch version, read AMD's compatibility matrix and set the tool's `ENGINES`
+      runtime and its `TARGETS` to the discrete cards that ROCm supports — the tool writes no set
+      missing a target's wheel, reads only https, and stops on an index it cannot read. Read each set's targets
+      and size before committing them: until they are, the pool never rents an AMD machine for
+      `pytorch` or `onnx` (`config.engine_accelerators`).
+
 - [ ] **Wheels with each GitHub release:** `uv build --package gpm-server --wheel`, and the same for
       `gpm-client` and `gpm-agent`, into an empty `dist/`; attach the three wheels to the release with
       a `SHA256SUMS` file. An installer that cannot build from source — an embeddable Python, whose

@@ -196,12 +196,13 @@ def test_the_platforms_are_the_agents_set_targets():
     from pathlib import Path
 
     import gpm_agent
-    from gpm_server.directory import _PLATFORMS
+    from gpm_server.directory import _PLATFORMS, RENTED_PLATFORMS
 
     sets = Path(gpm_agent.__file__).parent / "pytorch_sets"
     targets = {f"{s['system']}-{s['platform']}-{s['accelerator']}"
                for s in (json.loads(p.read_text()) for p in sets.glob("*.json"))}
-    assert set(_PLATFORMS.values()) == targets
+    # An AMD card's (D335) is told from the facts' cards, not their system and processor.
+    assert set(_PLATFORMS.values()) == targets - {RENTED_PLATFORMS["rocm"]}
 
 
 # --- the memory a build needs loaded in turns, as its entry states it (D290) ---

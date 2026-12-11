@@ -204,7 +204,8 @@ def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidia
     with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} engine "
                                          r"runs only on \['cuda'\]"):
         config(engine, policy=ON_AMD)
-    with pytest.raises(ValueError, match=rf"machines rented for {engine} run on cuda: no machine could be rented"):
+    waiting = rf" \(the agent .* has no locked {engine} set for rocm cards yet\)" if engine in ("onnx", "pytorch") else ""
+    with pytest.raises(ValueError, match=rf"machines rented for {engine} run on cuda{waiting}: no machine could be rented"):
         config(engine, capabilities=["rocm"])
 
 

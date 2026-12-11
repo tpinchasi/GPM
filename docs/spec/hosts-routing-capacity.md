@@ -1053,7 +1053,8 @@ catalog:
   `tunnel`. Unlike those, it may be `residency: on_demand` (D219): the agent's server loads a build on its
   first request, within its own fit check, so such a host is routable once its set is on disk (D39).
   The agent installs the engine from its locked set on an Apple-silicon Mac, or on Linux with an
-  NVIDIA card its set runs on (host-agent §2.3, D294); on any other machine it says why in its facts
+  NVIDIA card its set runs on (host-agent §2.3, D294) — or, on x86_64, an AMD card its ROCm set runs
+  on (D335); on any other machine it says why in its facts
   and the host never becomes ready. **A machine is rented for it** as for any engine — a shared
   lease, an engine's setup or a model profile on `pytorch` — from a plain Python image its agent
   installs the locked CUDA set on (D300), searched for and sized by the one card its server runs on
@@ -1061,8 +1062,9 @@ catalog:
   build is written in the file.
 - **The memory a build needs** (D215 (2)) is sent to the agent with its declarations, a whole
   number of bytes (`memory_bytes` in the *set models* body): what a host of the same platform as
-  the machine told — a Mac's (`macos-aarch64-mps`) or Linux with an NVIDIA card's
-  (`linux-x86_64-cuda`, `linux-aarch64-cuda`), read from the agents' facts (D299) — measured that
+  the machine told — a Mac's (`macos-aarch64-mps`), Linux with an NVIDIA card's
+  (`linux-x86_64-cuda`, `linux-aarch64-cuda`) or with AMD's alone (`linux-x86_64-rocm`), read from
+  the agents' facts (D299, D335) — measured that
   very build — its tag at its commit — to take loaded; else D207's estimate, its weights plus a tenth plus 3 GiB,
   from the catalog's `size_gb` or the size a host measured its files to be; else nothing, and the
   agent estimates from the files it fetched by the same rule (`sizing.memory_estimate_bytes`, held

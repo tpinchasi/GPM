@@ -167,10 +167,13 @@ class OnnxEngine(TrainedModelEngine):
     image_words: ClassVar[tuple[str, ...]] = ("python", "onnx")
     #: The host's agent installs what runs this engine — on a rented machine too.
     installed_by_agent: ClassVar[bool] = True
-    #: The accelerator platforms a rented machine's cards may run (D303): the agent's locked sets
-    #: are CUDA's or the processor's, so on another maker's card it would install the processor's
-    #: and serve from the processor at the card's price.
-    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+    #: The accelerator platforms a rented machine's cards may run (D303): NVIDIA's, whose CUDA set the
+    #: agent installs, then AMD's, whose ROCm set — ONNX Runtime with AMD's MIGraphX provider, the
+    #: ROCm runtime as wheels too, so the same plain Python image serves (D336) — it installs
+    #: instead. Each only where the agent the pool puts there carries a set for it
+    #: (`config.engine_accelerators`): on a card it carries none for, it would install the
+    #: processor's and serve from the processor at the card's price.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")
     #: A `.onnx` file in a hub repository — at its root or in its folders, up to 8 deep (D205) —
     #: or a file uploaded to the pool (D182).
     build_tag: ClassVar[re.Pattern[str]] = re.compile(
@@ -318,10 +321,11 @@ class PytorchEngine(TrainedModelEngine):
     list of tasks (D216): text to image first. A build is a name of the operator's choosing; its
     repositories, pinned to commits, are its `weights`.
 
-    The server runs on an Apple-silicon Mac, or on Linux on one NVIDIA card (D294, D295), with its
-    own memory fit check (D215) — on a rented machine too, from a plain Python image its agent
-    installs PyTorch's locked set on (D300), sized and searched for by that card (D301). It loads a
-    build on its first request where the host is `on_demand` (D39), so such a host may be."""
+    The server runs on an Apple-silicon Mac, or on Linux on one NVIDIA card (D294, D295) or AMD card
+    (D335), with its own memory fit check (D215) — on a rented machine too, from a plain
+    Python image its agent installs PyTorch's locked set on (D300), sized and searched for by that
+    card (D301). It loads a build on its first request where the host is `on_demand` (D39), so such
+    a host may be."""
 
     name: ClassVar[str] = "pytorch"
     #: A text-to-image build's pictures are asked for in OpenAI's format too, and translated to
@@ -357,9 +361,12 @@ class PytorchEngine(TrainedModelEngine):
     min_cuda_version: ClassVar[str] = "13.0"
     min_compute_capability: ClassVar[str] = "7.5"
     bfloat16_compute_capability: ClassVar[str] = "8.0"
-    #: The accelerator platforms a rented machine's cards may run for its builds (D301, D303): its
-    #: Linux sets are built for CUDA alone (D294).
-    accelerators: ClassVar[tuple[str, ...]] = ("cuda",)
+    #: The accelerator platforms a rented machine's cards may run for its builds (D301, D303): NVIDIA's
+    #: CUDA (D294), then AMD's ROCm, whose set holds PyTorch's ROCm build and AMD's runtime as wheels,
+    #: so the same plain Python image serves (D335) — each only where the agent the pool puts
+    #: there carries a set for it (`config.engine_accelerators`). An AMD machine is searched for with
+    #: one whole card, and none of the CUDA floors: its card's target is the agent's to check.
+    accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")
     #: On a rented machine its agent fetches builds into the pool's models directory — the disk the
     #: machine was sized for, a provider's kept volume where it has one — not its own default (D301).
     fetches_into_models_dir: ClassVar[bool] = True

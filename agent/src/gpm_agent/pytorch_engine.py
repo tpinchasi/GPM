@@ -406,6 +406,10 @@ class PytorchFacts:
         self._nvidia_asked = -NO_CARDS_KEPT_S
         #: The floors a card is held to, and the version run they were read for (`_floors`).
         self._floors_of: Optional[tuple[Optional[str], tuple[tuple[int, int], Optional[str]]]] = None
+        #: The AMD cards this agent was given (D302), read once some are (`_amd`); and which set the
+        #: version run was made from, and the version it was read for (`_accelerator`).
+        self._amd_cards: Optional[list[dict[str, Any]]] = None
+        self._accelerator_of: Optional[tuple[Optional[str], Optional[str]]] = None
 
     def use_installer(self, installer: Any) -> None:
         self.installer = installer
@@ -520,23 +524,72 @@ class PytorchFacts:
         for each version run: they ship with the agent and do not change while it runs."""
         running = self.installer.record.running if self.installer is not None else None
         if self._floors_of is None or self._floors_of[0] != running:
-            sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine())
+            sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine(), accelerator="cuda")
             locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
             self._floors_of = (running, ((locked.floor() if locked else None) or pytorch_install.MIN_CAPABILITY,
                                          locked.driver_floor if locked else None))
         return self._floors_of[1]
 
+    def _amd(self) -> list[dict[str, Any]]:
+        """The AMD cards this agent was given here, in PCI order, as its facts list them (D302) — none
+        off Linux. Read once some are: a machine does not change its cards while the agent runs."""
+        if self._amd_cards is not None:
+            return self._amd_cards
+        if self.probes.system() != "Linux":
+            return []
+        found = machine_facts.amd_cards(self.probes)
+        if found:
+            self._amd_cards = found
+        return found
+
+    def _accelerator(self) -> Optional[str]:
+        """Which set the installed version run was made from (`pytorch_install.ACCELERATOR_FILE`) — a
+        version installed before it was written being a Mac's MPS or Linux's CUDA — or None where no
+        installed version runs. Read once for each version run."""
+        running = self.installer.record.running if self.installer is not None else None
+        if self._accelerator_of is None or self._accelerator_of[0] != running:
+            said = None
+            if running is not None:
+                said = pytorch_install.accelerator_in(self.installer.program(running).parent.parent.parent)
+                said = said or ("mps" if self.probes.system() == "Darwin" else "cuda")
+            self._accelerator_of = (running, said)
+        return self._accelerator_of[1]
+
+    def _on_amd(self) -> bool:
+        """Whether the server runs on an AMD card (D335): the version run is a ROCm set's — or,
+        where no installed version says (none installed yet, or the owner's own Python), this machine
+        has AMD cards and no NVIDIA card, as the installer takes the CUDA set first."""
+        said = self._accelerator()
+        if said is not None:
+            return said == "rocm"
+        return not self._cards() and bool(self._amd())
+
+    def _targets(self) -> tuple[str, ...]:
+        """The LLVM targets the server's PyTorch has AMD's libraries for: its ROCm set's — the version
+        run's, else the newest this agent carries — or, for the owner's own Python, which no set
+        says, every target the cards here say."""
+        if self.installer is not None:
+            running = self.installer.record.running
+            sets = pytorch_install.sets_for(this_python(), "linux", self.probes.machine(), accelerator="rocm")
+            locked = next((s for s in sets if s.version == running), sets[0] if sets else None)
+            if locked is not None:
+                return locked.targets()
+        return tuple(sorted({str(card["target"]) for card in self._amd() if isinstance(card.get("target"), str)}))
+
     def _choice(self) -> pytorch_install.CardChoice:
         """The card the server runs on — the first by PCI order, of those the owner leaves visible,
-        that its set runs on — and why each other card is not used (D295)."""
+        that its set runs on — and why each other card is not used (D295); on AMD's cards, those its
+        set runs on, never pinned (D335)."""
+        if self._on_amd():
+            return pytorch_install.choose_amd_card(self._amd(), self._targets())
         floor, driver = self._floors()
         return pytorch_install.choose_card(self._cards(), self.environ, floor=floor, driver_floor=driver)
 
     def _card(self) -> Optional[tuple[int, dict[str, Any]]]:
         """The card the server is pinned to, by its number, and as `nvidia-smi` lists it (D295) — None
         where it is pinned to none: no NVIDIA card here (a Mac, which reads no set for it), none that
-        will do, or the owner names cards otherwise."""
-        if not self._cards():
+        will do, the owner names cards otherwise, or the server runs on an AMD card."""
+        if not self._cards() or self._on_amd():
             return None
         choice = self._choice()
         return (choice.card, choice.listed or {}) if choice.pinned and choice.card is not None else None
@@ -545,15 +598,19 @@ class PytorchFacts:
         said = getattr(self.settings, "reserve_memory_gb", None)
         if said is not None:
             return int(float(said) * 1e9)
-        if self._cards():
+        if self._cards() or self._on_amd():
             return CARD_RESERVE  # a card's own memory: 1 GB a card, and the server runs on one (D215 (1))
         return default_reserve(self._total())
 
     def _budget(self) -> tuple[Optional[int], str]:
         """What the GPU may use: on a machine with NVIDIA cards, the memory of the card the server
         runs on — as the server said it, else as `nvidia-smi` lists it, before the server runs
-        (D295); else Metal's working set where the server has said it, else three quarters of the
-        machine's memory, as the server's own fit check counts it until it reads one."""
+        (D295); on AMD's, the card's as the server said it, else the least of the cards it may run on
+        (D335); else Metal's working set where the server has said it, else three quarters of
+        the machine's memory, as the server's own fit check counts it until it reads one."""
+        if self._on_amd():
+            size = self._card_budget or self._choice().least_memory
+            return (int(size), "card") if size else (None, "unknown")
         if self._cards():
             card = self._card()
             size = self._card_budget or (card[1].get("memory_bytes") if card is not None else None)
@@ -566,8 +623,9 @@ class PytorchFacts:
     def _card_refusal(self, spec: dict[str, Any]) -> Optional[str]:
         """Why a build cannot run on the card its server runs on, in fixed words (D295): a bfloat16
         build on a card below compute capability 8.0, which has no bfloat16 of its own. None where it
-        can, or where the card's capability is not known here — the server checks it then."""
-        if spec.get("dtype") != "bfloat16" or not self._cards():
+        can, or where the card's capability is not known here — the server checks it then — and on
+        AMD's cards, every one of which ROCm runs bfloat16 on (D335)."""
+        if spec.get("dtype") != "bfloat16" or not self._cards() or self._on_amd():
             return None
         card = self._card()
         found = capability(card[1].get("compute_capability")) if card is not None else None
@@ -837,9 +895,16 @@ class PytorchFacts:
                                    "total_bytes": budget if source == "card" else self._total()}
         if said is not None and said.get("unavailable"):
             described["detail"] = str(said["unavailable"])[:300]
-        if self._cards():
+        accelerator = self._accelerator()
+        if accelerator is not None:
+            # Which set the version run was made from (`mps`, `cuda`, `rocm`): the pool keeps this
+            # machine's figures as that platform's (D299) — an AMD card's on a machine that also has
+            # an NVIDIA card its set does not run, never as an NVIDIA card's (D335).
+            described["accelerator"] = accelerator
+        if self._cards() or self._on_amd():
             # The card the server runs on, and each other card the machine lists with why it is not
-            # used — one below the set's floor beside the one used, say (D295).
+            # used — one below the set's floor beside the one used, say (D295); on AMD's cards none
+            # is pinned, and each the set has no libraries for is said (D335).
             choice = self._choice()
             described["card"] = choice.card if choice.pinned else None
             described["cards_not_used"] = [{"card": number, "name": name[:100], "why": why}

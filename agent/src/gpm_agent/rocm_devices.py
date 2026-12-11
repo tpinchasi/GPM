@@ -164,3 +164,48 @@ def numbered(
         unique = properties.get("unique_id") or 0
         found.append(RocmCard(address, len(found), f"GPU-{unique:016X}" if 0 < unique < 2**64 else None))
     return found, None
+
+
+def target_of(version: Optional[int]) -> Optional[str]:
+    """An LLVM target from the number a node's `properties` give it (`gfx_target_version`: major ×
+    10000 + minor × 100 + stepping, the minor and stepping each a single hexadecimal digit of the
+    target's name — 90402 is gfx942, 90010 gfx90a, 110000 gfx1100) — None for 0 (a processor), for
+    none, or for a number no target is written as."""
+    if version is None or not 0 < version < 10**6:
+        return None
+    major, minor, stepping = version // 10000, (version // 100) % 100, version % 100
+    if major < 6 or minor > 15 or stepping > 15:
+        return None
+    return f"gfx{major}{minor:x}{stepping:x}"
+
+
+def _address(domain: Optional[int], location: Optional[int]) -> Optional[str]:
+    """`_place` read back: the PCI address a node's `domain` and `location_id` make."""
+    if domain is None or location is None or not 0 <= domain <= 0xFFFF or not 0 <= location <= 0xFFFF:
+        return None
+    return f"{domain:04x}:{location >> 8:02x}:{(location >> 3) & 0x1F:02x}.{location & 0x7}"
+
+
+def targets(probes: Probes) -> dict[str, str]:
+    """Each AMD card's LLVM target as the kernel's compute driver lists it, by the card's PCI address
+    (D335) — from the same nodes `numbered` reads, with no program and no privilege, so a
+    container given a card with none of AMD's tools says it too: a node's `gfx_target_version`, at
+    the address its `domain` and `location_id` make. A node that says no target (a processor) or no
+    address, or whose files cannot be read, says nothing — it pins no card, so nothing more is made of
+    it; an address two nodes give different targets for (a card in partitions) says nothing either."""
+    root = os.path.join(probes.sysfs, *NODES)
+    try:
+        names = sorted((name for name in os.listdir(root) if name.isdigit()), key=int)
+    except OSError:
+        return {}
+    found: dict[str, str] = {}
+    twice: set[str] = set()
+    for name in names:
+        properties = _properties(_text(os.path.join(root, name, "properties"))) or {}
+        target = target_of(properties.get("gfx_target_version"))
+        address = _address(properties.get("domain"), properties.get("location_id"))
+        if target is None or address is None:
+            continue
+        if found.setdefault(address, target) != target:
+            twice.add(address)
+    return {address: target for address, target in found.items() if address not in twice}

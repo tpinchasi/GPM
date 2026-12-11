@@ -862,9 +862,11 @@ def _remove_if_there(path: Path) -> None:
 
 def source_for(
     engine: str, target: Target, *, run: Optional[host_platform.Runner] = None, tools_dir: Optional[Path] = None,
+    rented: bool = False,
 ) -> Optional[Source]:
     """The source for `engine` on `target`, from the table; None for an engine it does not name.
-    `tools_dir` is where a source that builds keeps the tools it fetched (`TOOLS`)."""
+    `tools_dir` is where a source that builds keeps the tools it fetched (`TOOLS`); `rented`, whether
+    the machine is one the pool rents (D336)."""
     table = RELEASES.get(engine)
     if isinstance(table, ArchiveRelease):
         return ArchiveSource(table, target, run=run)
@@ -876,7 +878,7 @@ def source_for(
     if isinstance(table, LockedRelease) and table.engine == "onnx":
         from .onnx_install import OnnxRuntimeSource
 
-        return OnnxRuntimeSource(target)
+        return OnnxRuntimeSource(target, rented=rented)
     if isinstance(table, LockedRelease) and table.engine == "pytorch":
         from .pytorch_install import PytorchSource
 
@@ -888,37 +890,60 @@ def source_for(
     return None
 
 
-def newest_install_need_bytes(engine: str, system: str, processor: str) -> Optional[int]:
+def _carried_sets(engine: str, system: str, processor: str) -> Optional[list[tuple[str, str, Any]]]:
+    """Each locked set this agent carries for `engine` on a machine of this system and processor, as
+    its version, its accelerator and itself — None where `engine` is not installed from locked sets."""
+    table = RELEASES.get(engine)
+    if not isinstance(table, LockedRelease):
+        return None
+    if table.engine == "pytorch":
+        from .pytorch_install import load_sets as pytorch_sets
+
+        return [(s.version, s.accelerator, s) for s in pytorch_sets() if s.system == system and s.platform == processor]
+    if table.engine == "onnx":
+        from .onnx_install import load_sets as onnx_sets
+
+        return [(s.onnxruntime, s.accelerator, s) for s in onnx_sets() if s.system == system and s.platform == processor]
+    from .vllm_install import load_sets as vllm_sets
+
+    return [(s.vllm, "cuda", s) for s in vllm_sets() if system == LINUX and s.platform == processor]
+
+
+def carried_accelerators(engine: str, system: str, processor: str) -> Optional[frozenset[str]]:
+    """The accelerators of the locked sets this agent carries for `engine` on a machine of this system
+    and processor — `cuda`, `rocm`, `cpu`, `mps` — or None where `engine` is not installed from locked
+    sets. Read by the pool: a machine is rented for such an engine only on a platform the agent it
+    puts there carries a set for (D335)."""
+    sets = _carried_sets(engine, system, processor)
+    return None if sets is None else frozenset(accelerator for _, accelerator, _ in sets)
+
+
+def newest_install_need_bytes(engine: str, system: str, processor: str,
+                              accelerator: Optional[str] = None) -> Optional[int]:
     """What installing the newest version of `engine` this agent carries a locked set for asks free on
     the engines' volume, beyond the owner's floor, on a machine of this system and processor: the most
     any of that version's sets there asks — one a Python and an accelerator — each by the installer's
     own rule (`vllm_install.install_need_bytes`), the figure its check before an install compares.
+    Where `accelerator` is named — the platform a machine is rented for — only that accelerator's sets
+    and the processor's (`cpu`), which a machine whose card does not run the first falls back to, each
+    by its own newest version: a ROCm set may be of an older release than the others (D336).
 
     None where `engine` is not installed from a locked set this agent carries for such a machine: an
     archive's or a build's need is known only from the release read when it is fetched. Read by the
     pool to size the disk of a machine it rents (D313), from the very package it puts there."""
-    table = RELEASES.get(engine)
-    if not isinstance(table, LockedRelease):
-        return None
     from .vllm_install import install_need_bytes
 
-    sets: list[tuple[str, Any]]
-    if table.engine == "pytorch":
-        from .pytorch_install import load_sets as pytorch_sets
-
-        sets = [(s.version, s) for s in pytorch_sets() if s.system == system and s.platform == processor]
-    elif table.engine == "onnx":
-        from .onnx_install import load_sets as onnx_sets
-
-        sets = [(s.onnxruntime, s) for s in onnx_sets() if s.system == system and s.platform == processor]
-    else:
-        from .vllm_install import load_sets as vllm_sets
-
-        sets = [(s.vllm, s) for s in vllm_sets() if system == LINUX and s.platform == processor]
+    sets = _carried_sets(engine, system, processor)
     if not sets:
         return None
-    newest = max(version_key(version) for version, _ in sets)
-    return max(install_need_bytes(locked) for version, locked in sets if version_key(version) == newest)
+    groups = [sets] if accelerator is None else [
+        [entry for entry in sets if entry[1] == kind] for kind in dict.fromkeys((accelerator, "cpu"))]
+    needs = []
+    for group in groups:
+        if group:
+            newest = max(version_key(version) for version, _, _ in group)
+            needs.append(max(install_need_bytes(locked) for version, _, locked in group if version_key(version) == newest))
+    return max(needs) if needs else None
 
 
 # --- the record of what is installed ---
@@ -1141,6 +1166,7 @@ class Installer:
 
     async def _want(self, version: str, switch: bool) -> dict[str, Any]:
         record = self.record
+        await self._read_before_comparing()
         if version != LATEST and self._older_than_running(version):
             said = (
                 f"{self.source.engine} {version} is older than the {record.running} running here and is not "
@@ -1181,7 +1207,23 @@ class Installer:
         """Is `version` older than the one running here, and not the one before it — a downgrade
         past what a rollback reaches, which the pool cannot ask for (T35)?"""
         record = self.record
-        return record.running is not None and version != record.previous and older(version, record.running)
+        return record.running is not None and version != record.previous and self._older(version, record.running)
+
+    async def _read_before_comparing(self) -> None:
+        """What a source compares versions by that it reads off the event loop (D336: the cards),
+        read before `_older` is asked on the loop."""
+        ready = getattr(self.source, "read_before_comparing", None)
+        if ready is not None:
+            await ready()
+
+    def _older(self, version: str, running: str) -> bool:
+        """Is `version` older than `running`, the version installed here? By number — save where the
+        source says `version` is a move up all the same (`moves_up_to`): ONNX Runtime's set for an
+        AMD card, built for an older release than the processor's set running here (D336)."""
+        moves = getattr(self.source, "moves_up_to", None)
+        if version != running and moves is not None and moves(version, self.engine_dir / running):
+            return False
+        return older(version, running)
 
     def _latest_fresh(self) -> bool:
         checked = self.record.latest_checked_at
@@ -1196,7 +1238,7 @@ class Installer:
         """What to say when the latest release, as last read, is older than the version running —
         a release withdrawn, or a version asked for by name that is newer: it is ignored."""
         record = self.record
-        if record.latest and record.running and older(record.latest, record.running):
+        if record.latest and record.running and self._older(record.latest, record.running):
             return (
                 f"the latest release of {self.source.engine}, {record.latest}, is older than the "
                 f"{record.running} running here; it is ignored, and {record.running} keeps running"
@@ -1224,7 +1266,8 @@ class Installer:
         if version == LATEST:
             if record.staged:
                 return record.staged
-            if record.running and record.latest and not older(record.running, record.latest):
+            if record.running and record.latest and (record.running == record.latest
+                                                     or self._older(record.latest, record.running)):
                 return None  # the latest runs, or one newer than it
             raise Refused(409, "not_staged", "no newer version is staged here yet; it is staged first, then switched to")
         if version == record.running:
@@ -1444,6 +1487,7 @@ class Installer:
     async def _resolve(self, http: httpx.AsyncClient, wanted: str) -> Optional[Release]:
         """The release to stage for `wanted`, or None where there is nothing to stage."""
         record = self.record
+        await self._read_before_comparing()
         if wanted == LATEST:
             release = None
             if not self._latest_fresh():

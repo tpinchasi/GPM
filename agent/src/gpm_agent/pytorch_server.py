@@ -51,7 +51,9 @@ load past it fails rather than swaps.
 its free memory — which leaves out what this process holds there, so nothing is taken off it — and
 PyTorch is held to the card less the reserve. A clip's frames, which are the machine's own memory
 and not the card's, are counted against the machine's `MemAvailable` less a margin, apart. A
-bfloat16 build is refused on a card below compute capability 8.0.
+bfloat16 build is refused on a card below compute capability 8.0. **On an AMD card** (Linux, ROCm,
+D335) the same, through the same `torch.cuda` interface, on the card HIP puts first — the
+agent pins none — and no build is refused for its precision.
 
 **A request's memory counts, and is given back** (D220): before it runs, the machine must have
 available beyond the reserve what the build needs beyond what it holds idle — read again each
@@ -1881,6 +1883,55 @@ class CudaRuntime(_Runtime):
         return super().dtype(name)
 
 
+class RocmRuntime(CudaRuntime):
+    """PyTorch on an AMD card (ROCm, D335), through the same `torch.cuda` interface — HIP
+    answers it, and `cuda:0` is HIP's first card. The agent does not pin the process to a card: it
+    runs on the one HIP puts first of those the owner leaves it. Memory is read and held as on an
+    NVIDIA card. An AMD card has no compute capability: what is checked is its LLVM target among
+    those this PyTorch is built for; and every card ROCm supports runs bfloat16, so none is refused
+    it."""
+
+    def unavailable(self) -> Optional[str]:
+        if not sys.platform.startswith("linux"):
+            return "PyTorch's ROCm runs builds on an AMD card on Linux only"
+        try:
+            built_with = getattr(self.torch.version, "hip", None)
+            seen = bool(built_with) and bool(self.torch.cuda.is_available())
+        except Exception:  # noqa: BLE001 — said as not seen
+            built_with, seen = None, False
+        if not built_with:
+            return "this PyTorch is not a ROCm build (torch.version.hip is not set): it runs no build on an AMD card"
+        if not seen:
+            return (f"PyTorch (HIP {built_with}) sees no AMD card here (torch.cuda.is_available() is false): the "
+                    "amdgpu driver does not run it, or the agent's environment hides the card (HIP_VISIBLE_DEVICES, "
+                    "ROCR_VISIBLE_DEVICES), or this process may not open /dev/kfd and the card's render node")
+        target = self.target()
+        if target is None:
+            return "the AMD card's LLVM target could not be read: no build is run on it"
+        try:
+            arches = {str(arch).split(":")[0] for arch in self.torch.cuda.get_arch_list()}
+        except Exception:  # noqa: BLE001 — unread: the install's own check ran a kernel on the card
+            arches = None
+        if arches is not None and target not in arches:
+            return (f"this PyTorch has no kernels for the AMD card's LLVM target {target} (it is built for "
+                    f"{', '.join(sorted(arches)) or 'no target it names'}): no build is run on it")
+        return None
+
+    def target(self) -> Optional[str]:
+        """The card's LLVM target (`gfx942`), from what HIP names its architecture (`gfx942:sramecc+:xnack-`)."""
+        try:
+            name = str(self.torch.cuda.get_device_properties(self.card).gcnArchName).split(":")[0]
+        except Exception:  # noqa: BLE001 — unread
+            return None
+        return name if re.fullmatch(r"gfx[0-9a-f]{3,5}", name) else None
+
+    def capability(self) -> Optional[tuple[int, int]]:
+        return None  # an NVIDIA card's measure, which an AMD card has none of
+
+    def refusal(self, entry: dict[str, Any]) -> Optional[str]:
+        return None
+
+
 def runs_on(arches: Iterable[str], found: tuple[int, int]) -> bool:
     """Whether a PyTorch built for `arches` (`torch.cuda.get_arch_list()`) has kernels for a card of
     compute capability `found`: a binary for the same major at or below its minor (`sm_80` runs on
@@ -1901,14 +1952,15 @@ def runs_on(arches: Iterable[str], found: tuple[int, int]) -> bool:
 
 def TorchRuntime(card: int = 0) -> Any:  # noqa: N802 — what the server runs builds with, as it was named
     """PyTorch's runtime here: MPS where an Apple-silicon Mac's Metal backend is available, else CUDA
-    on one card, `card` (D295) — where neither runs, the one whose `unavailable` says why: CUDA's on
-    Linux, Metal's elsewhere."""
+    on one card, `card` (D295) — or ROCm's, where this PyTorch is a ROCm build (D335) —
+    where none runs, the one whose `unavailable` says why: CUDA's or ROCm's on Linux, Metal's
+    elsewhere."""
     import torch
 
     mps = MpsRuntime(torch)
     if mps.unavailable() is None:
         return mps
-    cuda = CudaRuntime(torch, card)
+    cuda = (RocmRuntime if getattr(torch.version, "hip", None) else CudaRuntime)(torch, card)
     if cuda.unavailable() is None or sys.platform.startswith("linux"):
         return cuda
     return mps

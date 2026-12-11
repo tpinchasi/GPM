@@ -209,7 +209,9 @@ def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_w
     with pytest.raises(ValueError, match="at least 1 item"):
         OfferPolicy(accelerators=[])
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
-                                         r"runs only on \['cuda'\]: no machine bought for its builds could pass"):
+                                         r"runs only on \['cuda'\] \(the agent this release puts on rented "
+                                         r"machines has no locked pytorch set for rocm cards yet\): no machine bought "
+                                         "for its builds could pass"):
         config(offer_policy={"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]})
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
         config(search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0, "accelerators": ["rocm"]}})

@@ -883,6 +883,18 @@ already on disk as a refusal of the machine's check, so it is not reported on di
 from `torch.cuda.get_device_capability`, as the build's fault when it reads the plan, before anything
 loads.
 
+**On an AMD card** (Linux on x86_64, D335; one card a machine for now). A ROCm build of
+PyTorch answers `torch.cuda` for AMD's card, so the server runs there as on an NVIDIA card — the same
+device, budget, available memory, peaks and limit — save that it refuses to start, in words, where
+its PyTorch says no HIP, sees no card, or has no kernels for the card's LLVM target
+(`gcnArchName` against `torch.cuda.get_arch_list()`), and no build is refused for bfloat16 (every
+target the set lists has it). The server is **never pinned**: it runs on the card HIP puts first, of
+those the owner leaves the agent (`HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`, read by HIP, not by
+the agent) — the card the install's check proved the set runs on (§2.3). Until the server says its
+own card's figures, the agent's budget is the least memory of the AMD cards the set runs on, the
+reserve 1 GB; the facts say no `card`, `card_not_pinned` with why, and each card not used — its
+target unknown, or one the set has no libraries for.
+
 **Unloading one build when the pool asks** (D274): `POST /v1/unload` with `{model}` unloads that
 build if it is loaded, idle and not pinned, and answers what it gave back (`freed_bytes`, what it
 held idle); a build the plan pins is refused `409 pinned`, one serving a request or holding a request's
@@ -1135,7 +1147,7 @@ the hub — vLLM, whisper.cpp, ONNX, a container build's weights and `pytorch` �
 | Ollama | `ollama-darwin.tgz`, signed by team `3MU9H2V9Y9` | `ollama-linux-<arch>.tar.zst`, with `-rocm` on AMD | `ollama-windows-<arch>.zip`, with `-rocm` on AMD |
 | whisper.cpp | Built from the tag's source: static, Metal | Built from the tag's source: static, CUDA where `nvcc` is, else CPU | The release's archive: CUDA 12.4 or 11.8 by the driver, else BLAS |
 | vLLM (D157, D158) | — (Ollama under `auto`) | PyPI's wheels from the version's locked set, NVIDIA cards of compute capability 7.5 or higher | — (Ollama under `auto`) |
-| `pytorch` (D216, D218, D294) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver | — (a later release) |
+| `pytorch` (D216, D218, D294, D335) | PyPI's wheels from the version's locked set: PyTorch with its Metal backend, Apple silicon, macOS 14 or later | PyPI's wheels from the version's locked set: PyTorch with CUDA 13, its libraries as wheels, x86_64 and aarch64, one NVIDIA card at the set's compute capability (7.5 on x86_64, 8.0 on aarch64) and the set's driver; else, on x86_64, PyTorch's ROCm build from PyTorch's ROCm index and AMD's runtime as wheels, an AMD card of a target the set has libraries for | — (a later release) |
 | ffmpeg | Homebrew, at `init` | apt or dnf, at `init` | winget, at `init` |
 
 Every file is checked against its release's published digest; on macOS, every Mach-O program
@@ -1241,6 +1253,49 @@ CUDA reads it, §2.1 — set and empty, none), one with its compute capability a
 card is enough; the refusal names each card and why it will not do, and `gpm-agent prerequisites`;
 `latest` is the newest version the agent has a set for. On Linux the server runs builds on one
 card, the first that its set runs on (§2.1, D295): one card a machine for now.
+
+**On Linux on x86_64 with an AMD card** (D335) the version's ROCm set is taken where no NVIDIA
+card runs its CUDA set (a refusal names both sets' reasons): made by `tools/rocm-lock`, it holds
+PyTorch's own ROCm build — `torch`, torchvision and torchaudio carrying ROCm's local version
+(`+rocm10.0`), and `triton-rocm` — every other package at the Mac set's version, and AMD's ROCm
+runtime as wheels (`rocm-sdk-core`, `rocm-sdk-libraries`), each pinned with its sha256; and apart, in
+`devices`, AMD's libraries for each LLVM target it runs on (`rocm-sdk-device-gfx942`, one wheel
+each, with its size), of which only those of the cards here are installed. It says `rocm_runtime`
+and `extra_indexes`, the https indexes searched beside the main one (`--extra-index-url`, none where
+`GPM_PYPI_INDEX` is a directory; an address with a credential is no set), and no driver floor. A
+card's target is the one AMD's `amd-smi` says, else the kernel's compute-driver topology's
+(`/sys/class/kfd/kfd/topology/nodes/*/properties`: `gfx_target_version`, matched to the card by its
+PCI address — the nodes D329 numbers cards by, read by `rocm_devices.targets`), so a plain image reads it; one card of a target the set has libraries for is enough,
+and every other is said with why. The amdgpu driver is not judged before the install. A version is
+kept only if its PyTorch is a ROCm build (`torch.version.hip` set) that sees a card, and the card
+HIP puts first — the one the server runs on, never pinned — is of a target whose libraries were
+installed and that `torch.cuda.get_arch_list()` holds, and runs a small kernel; a version that sees
+no card is refused naming the driver, `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`, and the agent's
+access to `/dev/kfd` and the card's render node. Each version records the set it was made from (its
+`accelerator` file), which the engine reads its cards by. `gpm-agent prerequisites` checks for the
+CUDA set alone.
+
+**ONNX Runtime on an AMD card** (D336): on Linux on x86_64 the `onnx` engine's ROCm set is taken
+where no NVIDIA card runs the CUDA set and an AMD card is of a target it has libraries for, before the
+processor's set — ONNX Runtime with AMD's MIGraphX provider (`onnxruntime-ep-migraphx`, a plugin
+library), its libraries (`migraphx-libs`) and AMD's runtime as wheels, from AMD's indexes, the
+targets apart as PyTorch's. AMD builds the provider for one ONNX Runtime release, so this set may be
+of an older version than the others; a machine whose AMD card runs it, where no NVIDIA card runs the
+newest CUDA set, takes that version as its `latest` — the processor's set held to that version on
+such a machine, and the move from a processor's install of a newer version a move up, never a
+downgrade (each version records its set in an `accelerator` file). The set holds ONNX Runtime
+itself, so on a machine the pool does not rent a version is kept whether or not the provider runs
+on the card: after the import check,
+a second check runs the server's own code from the version — it registers the provider from its
+wheel (`register_execution_provider_library`), takes the first device found for it
+(`get_ep_devices`), and runs a session of one small graph there — and only where that answers right
+does the version record the provider proved (`amd-provider-proved`); otherwise it serves on the
+processor, said in the install log. On a machine the pool rents (its dead-man heartbeat file is set,
+D63) a provider that runs no session is refused instead, nothing kept, so the pool releases the
+machine rather than pay a card's price for the processor (D336 (3)). The server registers a proved provider only, runs the same
+session as it starts, and runs every build's session on that one device; a build on it is not
+batched (`max_batch` 1), since MIGraphX compiles for each input shape — per build, not per card,
+and a request whose other dynamic dimensions differ from the warm-up's still compiles.
 
 **The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
 PyTorch's): before the agent starts it, the version's copy is made the same as the server file the
