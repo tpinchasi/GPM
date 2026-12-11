@@ -43,7 +43,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator, Collection, Mapping, Optional
+from typing import Any, AsyncIterator, Collection, Iterable, Mapping, Optional
 from urllib.parse import urlsplit
 
 import httpx
@@ -175,18 +175,26 @@ def _local_loaded(path: Path, dtype: str) -> Optional[int]:
     return pytorch_builds.loaded_bytes(header, dtype) if header is not None else None
 
 
-def _answering(task: dict[str, Any], modular: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _answering(task: dict[str, Any], modular: dict[str, Any], files: Iterable[str] = ()) -> Optional[dict[str, Any]]:
     """Which of a modular build's kept components answers in words, the component it is given its
-    messages by, and the shape of what it is asked (D243) — None where it keeps no such pair."""
+    messages by, and the shape of what it is asked (D243) — None where it keeps no such pair. Where
+    the component is a reader whose processor also reads a clip, and the processor's folder among
+    the build's `files` holds its video processor's settings, its conversation takes one clip, held
+    to the task's bounds (D334)."""
     spec = task.get("answers") or {}
+    video = spec.get("video") or {}
     components = modular.get("components") or {}
     for key, (_, class_name, _) in sorted(components.items()):
         processors = (spec.get("readers") or {}).get(class_name)
         if not processors:
             continue
-        for other, (_, other_class, _) in sorted(components.items()):
+        for other, (_, other_class, folder) in sorted(components.items()):
             if other_class in processors:
-                return {"model": key, "processor": other, "inputs": spec["inputs"]}
+                inputs = spec["inputs"]
+                settings = f"{folder}/{video.get('processor_file')}" if folder else video.get("processor_file")
+                if class_name in (video.get("readers") or ()) and settings in set(files):
+                    inputs = {**inputs, "messages": {**inputs["messages"], "video": video["clip"]}}
+                return {"model": key, "processor": other, "inputs": inputs}
     return None
 
 
@@ -1152,9 +1160,10 @@ class PytorchFacts:
             if checked.modular is not None:
                 # A modular pipeline (D239): its blocks, the steps left out and the components kept.
                 builds[tag]["modular"] = checked.modular
-                answers = _answering(task, checked.modular)
+                answers = _answering(task, checked.modular, checked.files)
                 if answers is not None and not turns:
-                    # One of its components also answers in words (D243): which, and by which processor.
+                    # One of its components also answers in words (D243): which, and by which processor
+                    # — and about a clip, where that processor reads one (D334).
                     builds[tag]["answers"] = answers
         self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}

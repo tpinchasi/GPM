@@ -1,7 +1,10 @@
 # S23 — Questions about a video, answered on the pool's own machines
 
-> Status: **Step 1 being built** (2026-12-04): D249 (up to 16 pictures in an answer) and D250 (the SDK's
-> video helpers); the live check through the pool is below. Step 2 not started. Part of the [feature list](README.md). Builds on D243 (a picture build's own reader answers
+> Status: **Step 1 built** (2026-12-04): D249 (up to 16 pictures in an answer) and D250 (the SDK's
+> video helpers). **Step 2 built for the comparison** (2026-12-11, D334; the owner: "lets test
+> video in S23"): the FLUX 3 reader reads a clip as video, decoded by PyAV in a fenced child of the
+> engine; the SDK's `ask_about_video(..., as_video=True)` and `tools/video-comparison` ask the same
+> clips both ways. Not yet run on the real model — the live comparison is next. Part of the [feature list](README.md). Builds on D243 (a picture build's own reader answers
 > chat requests), S8 (what a build accepts), D224 (media sent inside the request, never a link) and
 > D245 (answers kept for a session).
 >
@@ -66,6 +69,15 @@ sends them as pictures in one chat message, with the times they were taken in th
 
 ### Step 2 — video as video, on the pool's own builds
 
+**Built (D334)** with the **FLUX 3 reader** as the first build that reads a clip — its
+processor already holds Qwen3-VL's video processor, so nothing is downloaded. Qwen3.5-4B and MiniCPM-V
+stay options, decided after the comparison. As built: a `video_url` part with a `data:` address,
+one clip a conversation and no picture beside it; sent only to a build whose catalog entry lists
+`video` **and** whose engine says it reads one; at most 16 MB, 60 s and 120 frames, their pixels
+together held to D249's 4 MP (so the 8,192-token prompt limit stands: 4 MP of video is about 2,000
+tokens after the temporal merge); counted as the pictures its frames are handed as; the sound named
+`X-GPM-Dropped: audio` for every clip. What follows is the design as proposed.
+
 - **The request:** vLLM's `video_url` part, with a `data:` address only — the pool still fetches
   nothing it is given (D224). Refused by name on a build that takes no video.
 - **What a build accepts** (S8): `video` joins `image` and `audio`, so a request with a clip goes
@@ -120,6 +132,14 @@ The owner's rule: it runs where the engine runs. Proposed:
   more kind of untrusted input, in a child under these rules.
 - The frames go to the model's own video processor with their times, so its sampling and timestamps
   are its own.
+- *(As built: H.264, HEVC — a phone's own — VP8, VP9 and AV1 (dav1d); MP4/MOV and Matroska/WebM. On
+  macOS `sandbox-exec` runs it under a profile built from nothing allowed — its own Python and the
+  system's libraries read, nothing else read, written, run or reached, no system service, other
+  process or hardware property looked up. No Linux host reads a clip in this release: it needs a
+  seccomp filter, a later stage. One
+  reader at a time, killed with anything it starts; why it refused a clip reaches the app only in
+  the server's words. It runs twice: before the build loads, for the header and the frame count;
+  then to decode the frames the processor's own sampling picks.)*
 - **To check before admitting:** the licence of the FFmpeg build inside PyAV's wheels. Upstream's
   wheels include GPL parts (x264, an encoder decoding does not need); a public framework's default set
   should hold an LGPL build. S25 needs an encoder from the same package, so the two are decided
@@ -173,9 +193,9 @@ bare `video_url` gets an answer about what is seen only, said so by `X-GPM-Dropp
 - Qwen3.5's speed on the Mac's GPU; MiniCPM-V 4.7's design and whether it loads without remote code in
   transformers 5.24.1.
 - The licence of the FFmpeg build inside PyAV's wheels, and an LGPL build for macOS and Linux.
-- That the models' video processors take frames decoded elsewhere, with their times, as they take a
-  file.
-- What transformers 5.24.1 does with a frame's pixel cap (`cap_pixels_per_frame`).
+- *(Read in transformers 5.24.1's source, 2026-12-11, not run: Qwen3-VL's processor takes frames
+  decoded elsewhere with their metadata and writes their times from it; `cap_pixels_per_frame` unset
+  warns once and is off.)*
 - Hebrew quality of every candidate's answers about video.
 
 ## Build stages
@@ -186,6 +206,10 @@ bare `video_url` gets an answer about what is seen only, said so by `X-GPM-Dropp
    soundtrack's timed transcript, one answer.
 3. The model comparison through the pool (after the downloads are approved), frames against video
    where a candidate takes video by its own processor — and the dedicated model as a build.
-4. Step 2 only if the comparison shows video as video answering better than frames: PyAV and the
-   hardened child decoder, the video part, `accepts: video`, `X-GPM-Dropped: audio`, the fit count,
-   tests against fakes.
+4. Step 2, built ahead of the comparison so it can be run (the owner, 2026-12-10; D334): PyAV
+   and the hardened child decoder, the video part, `inputs: [image, video]`, `X-GPM-Dropped: audio`,
+   the fit count, tests against fakes. Kept only if the comparison shows video as video answering
+   better than frames.
+5. The live comparison on the Mac, through the pool: the FLUX 3 build's catalog entry gains
+   `inputs: [image, video]`; `tools/video-comparison` asks the same clips and questions, Hebrew
+   included, as frames and as video, and sets latency and answers side by side.

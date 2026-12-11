@@ -275,11 +275,12 @@ CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "reran
 IMAGE, SPEECH, REALTIME, VIDEO = "image", "speech", "realtime", "video"
 KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO})
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
-#: a sound, and the reference pictures a clip draws what they show from (D284).
-INPUTS = frozenset({"image", "audio", "reference_images"})
+#: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
+#: about, read as video (D334).
+INPUTS = frozenset({"image", "audio", "reference_images", "video"})
 #: What a catalogue variant may declare it takes (`inputs`, D143): reference pictures are said only
 #: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
-DECLARED_INPUTS = frozenset({"image", "audio"})
+DECLARED_INPUTS = frozenset({"image", "audio", "video"})
 #: What a picture request or a video job carries where it asks a build to draw with guidance
 #: (D326): a `guidance` over 1, or a `negative_prompt` — beside its media in its `inputs`. Every
 #: build takes it but one said to draw without guidance (`UNGUIDED`).
@@ -288,6 +289,11 @@ GUIDANCE = "guidance"
 #: distilled to draw without guidance and refuses it (D326) — never an input a request carries.
 #: A word an older router ignores: it never asks for it.
 UNGUIDED = "unguided"
+#: What a build is sent only where its catalogue entry and its engine both say it takes it
+#: (D334): a clip is never sent to a build nobody has said reads one, as a picture may be.
+SAID_ONLY_INPUTS = frozenset({"video"})
+
+
 #: What an engine that does not say serves: what every engine served before kinds existed.
 VERSION_ONE_KINDS = frozenset({CHAT, EMBED})
 

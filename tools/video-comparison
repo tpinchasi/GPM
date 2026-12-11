@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Ask the same questions about the same clips two ways through a pool, and set the answers side by
+side (S23 step 2, D334): as **frames** taken on this machine (step 1, D250) and as the
+**clip itself**, read as video by the build. Both go to the same model, with the same transcript of
+what is said in the clip, so the one difference is how the reader is shown the pictures.
+
+    GPM_URL=http://127.0.0.1:8100 GPM_API_KEY=<an app key> \\
+        .venv/bin/python tools/video-comparison --model READER [--transcribe-model WHISPER] \\
+        CLIP.mp4 [CLIP.webm ...] [--question "..." ...] [--out results.json]
+
+The model must be one whose build reads a clip as video (its catalogue entry lists `inputs: [image,
+video]`, and its engine says so); where none does, each clip's video row says `input_not_accepted`.
+Each clip is read here once — its frames taken, and its sound transcribed once by the pool where
+`--transcribe-model` is named — then each question is asked as frames and as video, in turn, one at
+a time; the order alternates from question to question, so neither way is always the first after
+the other's. Nothing is kept (`X-GPM-Cache: off`). A first question about nothing is asked before
+any is timed, so a build's load is not in the first answer's time (`--no-warm-up` leaves it out).
+
+Without `--question`, four are asked: two in English and the same two in Hebrew. Each answer's
+time is the pool's whole answer, as this machine waited for it; the frames' time to be taken here
+is said apart, once a clip. The results are printed as a table and written in full as JSON.
+
+It needs the SDK with its decoder (`pip install "gpm-client[video]"`, as `uv sync --all-packages`
+installs it in this repository). It sends nothing but the clips named and the questions; the key is
+read from the environment and never printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+QUESTIONS = (
+    "What happens in this video? Answer in two or three sentences.",
+    "What is said in this video, and what is seen while it is said?",
+    "מה קורה בסרטון הזה? ענה בשניים או שלושה משפטים.",
+    "מה נאמר בסרטון הזה, ומה רואים בזמן שזה נאמר?",
+)
+
+
+def _asked(client: Any, model: str, messages: list[dict[str, Any]], max_tokens: int) -> dict[str, Any]:
+    from gpm_client import PoolError
+
+    began = time.monotonic()
+    try:
+        reply = client.chat(model, messages, cache="off", max_tokens=max_tokens)
+    except PoolError as refused:
+        return {"error": str(refused)[:300], "seconds": round(time.monotonic() - began, 3)}
+    usage = (reply.raw or {}).get("usage") or {}
+    return {"answer": reply.content, "seconds": round(time.monotonic() - began, 3), "host": reply.host,
+            "served_model": reply.served_model, "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens")}
+
+
+def compare(client: Any, model: str, clip: Path, questions: list[str], *, transcribe_model: Optional[str],
+            language: Optional[str], max_tokens: int, flip: bool) -> list[dict[str, Any]]:
+    from gpm_client.video import _sound_file, clip_question, prepare_video, video_question
+
+    data = clip.read_bytes()
+    began = time.monotonic()
+    frames, length, sound = prepare_video(data, sound=bool(transcribe_model))
+    taken_s = round(time.monotonic() - began, 3)
+    transcript, heard_s = None, None
+    if sound is not None:
+        transcript = client.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
+                                       response_format="verbose_json", cache="off")
+        heard_s = sound.seconds if sound.cut else None
+    rows = []
+    for number, question in enumerate(questions):
+        ways = {"frames": video_question(frames, question, transcript=transcript, duration_s=length, heard_s=heard_s),
+                "video": clip_question(data, question, transcript=transcript, heard_s=heard_s)}
+        order = ["frames", "video"] if (number % 2 == 0) != flip else ["video", "frames"]
+        row: dict[str, Any] = {"clip": clip.name, "question": question, "clip_mb": round(len(data) / 1e6, 2),
+                               "duration_s": length, "frames_sent": len(frames), "frames_taken_s": taken_s,
+                               "transcript": getattr(transcript, "text", None), "first": order[0]}
+        for way in order:
+            row[way] = _asked(client, model, ways[way], max_tokens)
+        rows.append(row)
+        print(f"  {clip.name} · question {number + 1}: frames {_said(row['frames'])}, video {_said(row['video'])}",
+              file=sys.stderr)
+    return rows
+
+
+def _said(result: dict[str, Any]) -> str:
+    return f"{result['seconds']:.1f} s" + (f" ({result['error'][:60]})" if "error" in result else "")
+
+
+def table(rows: list[dict[str, Any]]) -> str:
+    def cell(text: Any) -> str:
+        return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ")
+
+    lines = ["| clip | question | frames: s / prompt tokens | video: s / prompt tokens | frames: answer | video: answer |",
+             "|---|---|---|---|---|---|"]
+    for row in rows:
+        frames, video = row["frames"], row["video"]
+        lines.append("| " + " | ".join(cell(x) for x in (
+            row["clip"], row["question"],
+            f"{frames['seconds']:.1f} / {frames.get('prompt_tokens', '-')}",
+            f"{video['seconds']:.1f} / {video.get('prompt_tokens', '-')}",
+            frames.get("answer", frames.get("error")), video.get("answer", video.get("error")))) + " |")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="video-comparison", description=__doc__.splitlines()[0])
+    parser.add_argument("clips", nargs="+", type=Path, help="the clips: MP4, MOV, MKV or WebM files")
+    parser.add_argument("--model", required=True, help="the model whose build reads a clip as video")
+    parser.add_argument("--transcribe-model", help="a transcription model, to send what is said in each clip")
+    parser.add_argument("--language", help="the language the clips are spoken in, passed to the transcription")
+    parser.add_argument("--question", action="append", help="a question to ask; repeat for more (default: four)")
+    parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--out", type=Path, default=Path("video-comparison.json"))
+    parser.add_argument("--no-warm-up", action="store_true", help="time the first answer with any load in it")
+    args = parser.parse_args(argv)
+    missing = [str(clip) for clip in args.clips if not clip.is_file()]
+    if missing:
+        parser.error(f"no such clip: {', '.join(missing)}")
+
+    from gpm_client import PoolClient
+
+    questions = args.question or list(QUESTIONS)
+    rows: list[dict[str, Any]] = []
+    with PoolClient() as client:
+        if not args.no_warm_up:
+            print("warming up the model (not timed)…", file=sys.stderr)
+            _asked(client, args.model, [{"role": "user", "content": "Say OK."}], 4)
+        for number, clip in enumerate(args.clips):
+            rows += compare(client, args.model, clip, questions, transcribe_model=args.transcribe_model,
+                            language=args.language, max_tokens=args.max_tokens, flip=number % 2 == 1)
+    args.out.write_text(json.dumps({"model": args.model, "transcribe_model": args.transcribe_model,
+                                    "rows": rows}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(table(rows))
+    print(f"\nwritten in full to {args.out}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

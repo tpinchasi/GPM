@@ -340,8 +340,15 @@ with PoolClient() as pool:
   start.
 - **Only MP4/MOV and MKV/WebM** are read, from their bytes, at most 4096x4096: a playlist or any
   other file is refused (`VideoUnreadable`), never followed.
+- **As video:** `as_video=True` sends the clip itself (at most what the build's task allows: 16 MB
+  and a minute by default) to a model whose build reads a clip as video, which takes its frames at
+  the model's own rate and writes their times its own way. Its sound is still transcribed here
+  where `transcribe_model=` is named — such a build reads no sound, and the pool says so with
+  `X-GPM-Dropped: audio`. Where no build of the model reads a clip (`400 input_not_accepted`), the
+  clip is asked about as its frames instead; `answer.as_video` says which it was.
 - To build the request yourself: `video_frames(clip)`, `video_sound(clip)` (a WAV) and
-  `video_question(frames, question, transcript=...)` give the parts.
+  `video_question(frames, question, transcript=...)` give the parts; `clip_question(clip_bytes,
+  question, transcript=...)` the message that sends the clip whole.
 - The extra installs PyAV, whose wheels carry FFmpeg built with GPL parts.
 
 ### Making a video

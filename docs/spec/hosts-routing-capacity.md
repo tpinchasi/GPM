@@ -752,6 +752,15 @@ by guidance: a clip's build's own server refuses it where its plan draws without
 while the catalog's `unguided` on a picture's build is a routing filter on the picture paths only —
 its server has no such word, and draws a `negative_prompt` sent on `/v1/predict` as before.
 
+**A clip a chat asks about** (`video`, D334) is the one input sent only where **both** words
+say so: a catalog variant whose `inputs` list `video`, on a host whose engine says the build reads
+one — never to a build that states nothing, nor to an engine that has said nothing (an older agent).
+Only a `pytorch` text-to-image build that serves `chat` (D243) may list it, beside `image`; its
+server says `["image", "video"]` for a build whose plan bounds a clip and whose environment holds
+PyAV. A clip no build of the model could take is refused `400 input_not_accepted` at once; one whose
+holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip, nor
+counted as one that would read it (none reads one off a Mac in this release).
+
 ```yaml
 catalog:
   my-speech-model:
