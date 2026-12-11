@@ -4271,7 +4271,7 @@ function nextHostNote(market, { onlyWhenRaised = false } = {}) {
   if (next.cannot_size) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.cannot_size}.`);
   }
-  // Nor for one whose image failed on a rented machine before (D-IMAGE-CHECK): cleared on Models.
+  // Nor for one whose image failed on a rented machine before (D331): cleared on Models.
   if (next.failed_image) {
     return el("div", { class: "muted", style: "margin-top:6px" }, `Nothing is rented: ${next.failed_image}.`);
   }
@@ -5026,7 +5026,7 @@ async function removeHubToken(button, role) {
 const trained = { kind: "onnx", tag: "", file: null, inputs: [], outputs: [], name: "", port: 8080,
   max_batch: 8, memory_gb: "", card: false, hosts: new Set(), problems: null, busy: "", start: "",
   weightsHub: "", weightsInclude: "", weightsFound: null,
-  // What the image's registry said at Test (D-IMAGE-CHECK), what was not checked, and an example
+  // What the image's registry said at Test (D331), what was not checked, and an example
   // input a rented machine's server must answer before it serves.
   imageFound: null, warnings: [], example: "", addedSaid: [],
   // Rented machines run it as a profile of its own (D211): its name, until the operator types one.
@@ -5078,7 +5078,7 @@ function trainedBuild() {
   return { ...build, spec: { inputs, outputs }, max_batch: Number(trained.max_batch) || 1 };
 }
 
-// The example input a container build's rented machine is asked before it serves (D-IMAGE-CHECK):
+// The example input a container build's rented machine is asked before it serves (D331):
 // `inputs` as an app sends them, typed as JSON. Empty: none.
 function exampleOf() {
   const typed = trained.example.trim();
@@ -5091,7 +5091,7 @@ function exampleOf() {
   return { example };
 }
 
-// What the image's registry said at Test (D-IMAGE-CHECK), in a line, where it found the image as its
+// What the image's registry said at Test (D331), in a line, where it found the image as its
 // machines need it: the platforms it offers, its size, the cards it says it is built for, whose
 // login. Its problems are said under "Not yet", and an image not checked among the warnings.
 function imageFoundLine(found) {
@@ -5104,7 +5104,7 @@ function imageFoundLine(found) {
   return el("p", { id: "image-found" }, pill("found in its registry", "ok"), ` ${parts.join(" · ")}`);
 }
 
-// Container images no machine is rented for, each having failed on a rented machine (D-IMAGE-CHECK):
+// Container images no machine is rented for, each having failed on a rented machine (D331):
 // why, and a word to rent for it again. A build that names another digest needs none.
 function failedImagesPanel(status) {
   const failed = status.failed_images || [];
@@ -5211,7 +5211,7 @@ function trainedPanel(status) {
   const renting = rentedProfileChoice(status);
   const test = busy("testing", async () => {
     weightsNamed();
-    // Asked as for rented machines where the form will give it a profile (D-IMAGE-CHECK).
+    // Asked as for rented machines where the form will give it a profile (D331).
     const tested = await api.testModel(trainedBuild(), renting.offered && trained.rentAs);
     trained.problems = tested.problems;
     trained.warnings = tested.warnings || [];

@@ -1,5 +1,5 @@
 """A container registry, in the process: the OCI distribution API as an image's check asks it
-(D-IMAGE-CHECK) — token auth through a separate service, manifests and indexes by digest, a blob
+(D331) — token auth through a separate service, manifests and indexes by digest, a blob
 answered through a redirect to storage elsewhere, as Docker Hub's and GitHub's registries do.
 
 Handed to the pool as an `httpx.MockTransport` (`transport`), so no test reaches a real registry."""

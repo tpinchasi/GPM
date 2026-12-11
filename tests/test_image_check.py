@@ -1,4 +1,4 @@
-"""A container build's image checked against its registry before money is spent on it (D-IMAGE-CHECK):
+"""A container build's image checked against its registry before money is spent on it (D331):
 over the registry's own API, with the pool's login for it — the digest there, the login able to pull
 it, a platform rented machines run, the cards it says it is built for, its size. A registry that
 cannot be reached leaves it not checked, said as such, never refused.

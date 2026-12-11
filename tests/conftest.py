@@ -53,7 +53,7 @@ def _no_registry(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_image_registry(monkeypatch):
-    """Every test runs without the network (CLAUDE.md): a container build's image check (D-IMAGE-CHECK)
+    """Every test runs without the network (CLAUDE.md): a container build's image check (D331)
     finds its registry away, and the image is said not checked. A test of the check hands it a fake
     registry of its own."""
     import httpx

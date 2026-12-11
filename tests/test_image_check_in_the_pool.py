@@ -1,4 +1,4 @@
-"""A container build's image in the pool (D-IMAGE-CHECK): checked against its registry at Test and Add
+"""A container build's image in the pool (D331): checked against its registry at Test and Add
 and in `gpm config validate|plan`; a rented machine ready only once its server lists its model and
 answers its build's example input; an image that failed on a rented machine remembered by digest and
 not rented for again until the operator clears it.

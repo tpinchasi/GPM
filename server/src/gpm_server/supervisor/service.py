@@ -343,10 +343,10 @@ class Supervisor:
         self._send_after: dict[tuple[str, str], tuple[float, float, str]] = {}
         #: How the model hub is reached for relayed uploads (D182) — only ever replaced by a test.
         self._hub_transport: Optional[httpx.AsyncBaseTransport] = None
-        #: How a container image's registry is reached for its check (D-IMAGE-CHECK) — only ever
+        #: How a container image's registry is reached for its check (D331) — only ever
         #: replaced by a test.
         self._registry_transport: Optional[httpx.AsyncBaseTransport] = None
-        #: Each rented container machine's check that it serves, in flight, by host id (D-IMAGE-CHECK).
+        #: Each rented container machine's check that it serves, in flight, by host id (D331).
         self._serving_checks: dict[str, asyncio.Task] = {}
         #: Stats kept, and the raw logs pruned (D194, D195): folded here, never in the router — on
         #: a connection of their own, so a long read in their thread never holds the one the passes
@@ -1530,7 +1530,7 @@ class Supervisor:
 
     async def check_container_image(self, build: Any, *, rented: bool, timeout_s: Optional[float] = None) -> Any:
         """A container build's image, checked against its registry with the login the pool keeps for
-        it (D-IMAGE-CHECK): `image_check.check_image`, kept by image where the registry answered.
+        it (D331): `image_check.check_image`, kept by image where the registry answered.
         `rented`: the build is to run on rented machines, so what they could not run is a problem."""
         from .. import image_check
         from ..config import CONTAINER_ENGINE
@@ -1553,7 +1553,7 @@ class Supervisor:
         return check
 
     async def image_check_warnings(self, candidate: Any) -> list[str]:
-        """What `gpm config validate` and `plan` say of a file's container images (D-IMAGE-CHECK): each
+        """What `gpm config validate` and `plan` say of a file's container images (D331): each
         not yet checked is checked — briefly, all at once — and one that could not be reached is said
         not checked; one whose registry refuses it, or that rented machines could not run, is said
         with why. Never a refusal: the file is the operator's last word. An image checked before and
@@ -2097,7 +2097,7 @@ class Supervisor:
             host.resident = resident
             if required <= resident and host.state != "ready" and not await self._serves_as_built(host_id, host, client):
                 # Its server answers and holds its build, and has not yet shown it serves it
-                # (D-IMAGE-CHECK): asked off the pass, and asked again until its preparing limit.
+                # (D331): asked off the pass, and asked again until its preparing limit.
                 if not host.released:
                     host.mark_preparing()
                 continue
@@ -2132,12 +2132,12 @@ class Supervisor:
 
     #: How long between agent install attempts on a host whose engine cannot answer yet (D97).
     AGENT_SPACING_S = 30.0
-    #: How long between checks that a rented container machine serves, while it has not yet (D-IMAGE-CHECK).
+    #: How long between checks that a rented container machine serves, while it has not yet (D331).
     SERVING_SPACING_S = 15.0
 
     async def _serves_as_built(self, host_id: str, host: Any, client: httpx.AsyncClient) -> bool:
         """Whether a rented container machine, its server answering `/health`, has shown it serves
-        its build (D-IMAGE-CHECK): `/v1/models` lists a model, and its build's example input, where it
+        its build (D331): `/v1/models` lists a model, and its build's example input, where it
         gives one, is answered with outputs — asked off the pass, since a model's first answer may take
         minutes. A server that answers what the predict contract does not is its image's fault, the
         same on every machine: the machine is given up and the image remembered, by digest — and by

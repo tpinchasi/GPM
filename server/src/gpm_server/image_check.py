@@ -1,4 +1,4 @@
-"""A container build's image, checked against its registry before money is spent on it (D-IMAGE-CHECK).
+"""A container build's image, checked against its registry before money is spent on it (D331).
 
 Over the registry's own HTTP API — the OCI distribution API, which Docker's registry API v2 is — and
 nothing else: no Docker, no command line. With the login the pool keeps for the image's registry

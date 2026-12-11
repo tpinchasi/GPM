@@ -536,7 +536,7 @@ CREATE TABLE IF NOT EXISTS whole_answer_runs (
     PRIMARY KEY (tag, host_id)
 );
 
--- Container images a rented machine could not pull or serve from (D-IMAGE-CHECK), by the build's
+-- Container images a rented machine could not pull or serve from (D331), by the build's
 -- image by digest and, where it failed on the build's example input, that example's hash (`example`;
 -- '' where it failed whatever the example): no machine is rented for it again until the build names
 -- another digest (or example), a machine serves it, or an operator clears it. Written and read by

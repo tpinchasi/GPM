@@ -240,7 +240,7 @@ class ContainerEngine(TrainedModelEngine):
     )
 
     async def serves(self, client: httpx.AsyncClient, tag: str, example: Optional[dict[str, Any]]) -> tuple[str, str]:
-        """Whether a rented machine's server, answering `/health`, serves (D-IMAGE-CHECK): `/v1/models`
+        """Whether a rented machine's server, answering `/health`, serves (D331): `/v1/models`
         lists a model — one image a machine, so the model it lists is its build's, whatever it names
         it — and, where the build gives an example input, `POST /v1/predict` answers it with outputs.
 
@@ -296,7 +296,7 @@ class ContainerEngine(TrainedModelEngine):
         return SERVES, f"its server lists {listed_as} on /v1/models and answered its example input"
 
 
-#: What a rented container machine's serving check found (D-IMAGE-CHECK): it serves; not yet; its
+#: What a rented container machine's serving check found (D331): it serves; not yet; its
 #: image fails whatever the example; it fails the example (the image's fault or the example's); a
 #: server error answering the example (the machine's, or the image's where a second machine says it).
 SERVES, NOT_YET, FAILED, EXAMPLE_FAILED, SUSPECT = "serves", "not_yet", "failed", "example_failed", "suspect"

@@ -5,7 +5,7 @@ against it, and add it to the pool in one validated, planned write.
   without loading it (`onnxfile`), for the form to fill in;
 - `POST /pool/models/test` — the build as the configuration reads it, and, for an ONNX build, where
   its declarations and its file disagree; for a container build, what its image's registry says of
-  it (D-IMAGE-CHECK). Spends nothing and runs nothing. The machine's own check — one made-up input
+  it (D331). Spends nothing and runs nothing. The machine's own check — one made-up input
   run as the build loads — comes before the host serves it;
 - `POST /pool/models/trained` — the catalog entry, the model set, the hosts that hold it and, where
   rented machines are to run it, its own model profile (D211). A container build whose registry
@@ -124,7 +124,7 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         if build.engine == CONTAINER_ENGINE and not supervisor.config.containers.enabled:
             problems.append("containers are off: turn them on before adding a container build (D180)")
         if build.engine == CONTAINER_ENGINE:
-            # Its image, asked of its registry with the pool's login for it (D-IMAGE-CHECK): `rented`
+            # Its image, asked of its registry with the pool's login for it (D331): `rented`
             # where the form will give it a profile, so what rented machines cannot run is a problem.
             check = await supervisor.check_container_image(build, rented=bool(body.get("rented")))
             found["image"] = check.as_dict()
@@ -212,7 +212,7 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
             return refused
         warnings: list[str] = []
         if build.engine == CONTAINER_ENGINE:
-            # Before money is spent on it (D-IMAGE-CHECK): a registry that refuses the image, or an
+            # Before money is spent on it (D331): a registry that refuses the image, or an
             # image the machines it is meant for could not run, refuses the Add; a registry that
             # could not be reached does not — the image is added, and said not checked.
             check = await supervisor.check_container_image(build, rented=profile is not None)
@@ -240,7 +240,7 @@ def register(app: FastAPI, supervisor: Any, *, error: Callable[..., JSONResponse
         return with_warnings(validate_plan_apply(text, version, body), warnings)
 
     def with_warnings(answer: JSONResponse, warnings: list[str]) -> JSONResponse:
-        """The answer, with what was not checked said beside it (D-IMAGE-CHECK)."""
+        """The answer, with what was not checked said beside it (D331)."""
         if not warnings or answer.status_code != 200:
             return answer
         said = json.loads(answer.body)

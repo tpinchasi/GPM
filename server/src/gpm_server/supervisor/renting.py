@@ -133,7 +133,7 @@ def provider_words(status: InstanceStatus) -> Optional[str]:
 _PULL_RETRYING = re.compile(r"\bRetrying in \d+ seconds?\b")
 _LAYER_DONE = ("Pull complete", "Already exists", "Download complete")
 def example_key(example: Optional[Mapping[str, Any]]) -> str:
-    """What a failed image's record names a build's example input by (D-IMAGE-CHECK): its hash, as
+    """What a failed image's record names a build's example input by (D331): its hash, as
     written out with sorted keys — '' for none — so a corrected example is tried afresh."""
     if example is None:
         return ""
@@ -141,7 +141,7 @@ def example_key(example: Optional[Mapping[str, Any]]) -> str:
     return "sha256:" + hashlib.sha256(written.encode()).hexdigest()[:16]
 
 
-#: Docker's words for an image its registry will not give, as a provider relays them (D-IMAGE-CHECK):
+#: Docker's words for an image its registry will not give, as a provider relays them (D331):
 #: not there, not to this login, or no manifest for the machine's platform. The image's, by digest —
 #: never a machine's link, which `_PULL_RETRYING` reads.
 _IMAGE_REFUSED = re.compile(
@@ -271,7 +271,7 @@ class RentedHost:
     found_too_slow: bool = False
     #: Its failure counted for its demand already: a release reached twice counts once.
     failure_counted: bool = False
-    #: A rented container machine's server shown to serve (D-IMAGE-CHECK): `/v1/models` lists a
+    #: A rented container machine's server shown to serve (D331): `/v1/models` lists a
     #: model and, where its build gives one, its example input was answered. Until then, when it was
     #: last asked and what it said.
     serving_proven: bool = False
@@ -1088,7 +1088,7 @@ class Fleet:
         #: the supervisor; handed only to a provider that declares `private_images`.
         self.registry_login: Optional[Callable[[str], Any]] = None
         #: A container image whose server answered its example input with a server error on one
-        #: machine, by (image, example key): that machine and what it said (D-IMAGE-CHECK). A second,
+        #: machine, by (image, example key): that machine and what it said (D331). A second,
         #: other machine saying it remembers the image; a restart forgets the first.
         self._image_suspects: dict[tuple[str, str], tuple[str, str]] = {}
         #: Engine adapters by name, loaded once each.
@@ -2619,7 +2619,7 @@ class Fleet:
     def image_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                     platform: Optional[str] = None) -> dict[str, float]:
         """Each container build's image size in GB, by model, as its registry said when it was checked
-        (D-IMAGE-CHECK): what a rented machine downloads before its server starts. Only where one was
+        (D331): what a rented machine downloads before its server starts. Only where one was
         read: a model of another engine, or an image never checked, is not here."""
         from ..image_check import remembered
 
@@ -2635,7 +2635,7 @@ class Fleet:
     def download_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
                        platform: Optional[str] = None) -> dict[str, Optional[float]]:
         """`build_sizes`, with a container build's image size where its build's is not known
-        (D-IMAGE-CHECK): what a rented machine downloads and holds on its disk. Never the card's
+        (D331): what a rented machine downloads and holds on its disk. Never the card's
         figure — an image's bytes are its libraries and its system, not the memory its model takes."""
         sizes = self.build_sizes(models, builds, platform)
         for model, gb in self.image_sizes(models, builds, platform).items():
@@ -2647,7 +2647,7 @@ class Fleet:
                      platform: Optional[str] = None, *, images: bool = True) -> float:
         """What these models take to download and on disk, from the sizes of the builds this pool's
         rented engine fetches (D108) — the builds the directory has measured, and a container build's
-        image its registry sized (D-IMAGE-CHECK; `images=False` leaves it out, for a volume, which
+        image its registry sized (D331; `images=False` leaves it out, for a volume, which
         holds no image). A build none says is left out and said so in `model_sizes_unknown`, rather
         than guessed at."""
         sizes = (self.download_sizes(models, builds, platform) if images
@@ -2672,7 +2672,7 @@ class Fleet:
             needs = needs_for(sizes, cards_per_copy, self.build_memory(models, builds, platform))
         downloads = self.download_sizes(models, builds, platform)
         if downloads != sizes:
-            # A container image its registry sized lands on the machine's disk (D-IMAGE-CHECK): the
+            # A container image its registry sized lands on the machine's disk (D331): the
             # disk counts it; the card searched for stays what the builds' own sizes say.
             needs = dataclasses.replace(
                 needs, disk_gb=max(needs.disk_gb, needs_for(downloads, cards_per_copy).disk_gb))
@@ -2949,7 +2949,7 @@ class Fleet:
     def _profile_rents_nothing(self, name: str, builds: Mapping[str, str]) -> bool:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
         (D301), no accelerator platform left to search for it on (D303), or its image one that
-        failed on a rented machine (D-IMAGE-CHECK)?"""
+        failed on a rented machine (D331)?"""
         return (self._profile_cannot_be_sized(name, builds)
                 or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None
                 or self.failed_image_refusal(tuple(builds), builds) is not None)
@@ -3752,7 +3752,7 @@ class Fleet:
         # Nor is one no accelerator platform is left to search for (D303).
         no_platform = (self.no_platform_refusal(next_models, next_builds, profile=next_profile)
                        if decision.rent and refusal is None and unsized is None and not platforms else None)
-        # Nor one whose image failed on a rented machine before (D-IMAGE-CHECK).
+        # Nor one whose image failed on a rented machine before (D331).
         failed_image = (self.failed_image_refusal(next_models, next_builds)
                         if decision.rent and refusal is None and unsized is None and no_platform is None else None)
         # Nor one whose renting stopped, the same failure having come back (D313).
@@ -4104,7 +4104,7 @@ class Fleet:
                 # Why nothing is rented for it, where its builds cannot be sized (D301); else None.
                 "cannot_size": unsized,
                 # Why nothing is rented for it, where its image failed on a rented machine before
-                # (D-IMAGE-CHECK); else None.
+                # (D331); else None.
                 "failed_image": self.failed_image_refusal(next_models, next_builds),
                 # The cards' platform beside them (D303): the one its engine's image runs on, which
                 # the operator's own list — None where there is none — only narrows.
@@ -4387,7 +4387,7 @@ class Fleet:
                 if (lease_id is None or stop.lease_id == lease_id)
                 and (workload is ... or stop.workload == workload) and self.stop_in_force(demand) is not None]
 
-    # --- an image a rented machine could not pull or serve from, remembered by digest (D-IMAGE-CHECK) ---
+    # --- an image a rented machine could not pull or serve from, remembered by digest (D331) ---
 
     def failed_images(self) -> list[dict[str, Any]]:
         """Every container image no machine is rented for, oldest first: why, where and when, and
@@ -4439,7 +4439,7 @@ class Fleet:
         )
 
     def image_suspected(self, host: RentedHost, words: str, example: Optional[Mapping[str, Any]]) -> bool:
-        """A server error answering the build's example input (D-IMAGE-CHECK): the machine's — its card,
+        """A server error answering the build's example input (D331): the machine's — its card,
         its memory — or the image's. The first machine to say it is avoided, the image not blamed;
         a second, other machine saying it remembers the image, as `image_failed`. Whether it did."""
         image = self.image_of(host)
@@ -4463,7 +4463,7 @@ class Fleet:
         return False
 
     def image_served(self, host: RentedHost) -> None:
-        """A machine served its image (D-IMAGE-CHECK): whatever was remembered of that image — a pull
+        """A machine served its image (D331): whatever was remembered of that image — a pull
         refused, another machine's failure, a suspicion — no longer holds. Said where something did."""
         image = self.image_of(host)
         if image is None:
@@ -4493,7 +4493,7 @@ class Fleet:
 
     def failed_image_refusal(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
         """Why no machine is rented to hold these builds, where their image failed on a rented machine
-        before (D-IMAGE-CHECK) — or None. Said before any market is asked."""
+        before (D331) — or None. Said before any market is asked."""
         container = self.container_build_for(dict(builds) if builds else None)
         if container is None:
             return None
@@ -4508,7 +4508,7 @@ class Fleet:
     async def _image_refused(self, host: RentedHost, status: InstanceStatus) -> bool:
         """Give up a rented container machine whose image its provider could not pull for a reason that
         is the image's — not there, not this login's, no platform the machine runs — where the provider
-        relays Docker's words (D209's reading), and remember the image (D-IMAGE-CHECK). Judged while the
+        relays Docker's words (D209's reading), and remember the image (D331). Judged while the
         machine is still starting; a download that is slow or retrying is the machine's link (D209)."""
         if host.engine_seen_at is not None or host.agent is not None or self.image_of(host) is None:
             return False
@@ -6810,7 +6810,7 @@ class Fleet:
             return None
         failed_image = self.failed_image_refusal(for_this_host, builds)
         if failed_image is not None:
-            # Stay paused, before any market is asked (D-IMAGE-CHECK): its image failed on a rented
+            # Stay paused, before any market is asked (D331): its image failed on a rented
             # machine, and every machine would pull the same bytes. Written down when it changes.
             self.last_refusal = failed_image
             reasons.append(failed_image)

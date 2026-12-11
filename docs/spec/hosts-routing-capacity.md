@@ -797,7 +797,7 @@ catalog:
         # Optional (D328): the accelerator platforms the image is built for, any of them —
         # what a rented machine for it is searched for on. Unset: [cuda].
         accelerators: [rocm]
-        # Optional (D-IMAGE-CHECK): one input a rented machine answers before it is ready.
+        # Optional (D331): one input a rented machine answers before it is ready.
         example: { image: "<base64 of a small JPEG>" }
 ```
 
@@ -814,7 +814,7 @@ usual choice (everything but documentation, one weight format). A pattern matchi
 refused. Large weights belong here rather than in an image: a provider's Docker pulls each layer in
 one request, and a registry's signed link can expire before a large layer arrives (seen live).
 
-A container build's `example` (D-IMAGE-CHECK) is one JSON object, the `inputs` of a predict request,
+A container build's `example` (D331) is one JSON object, the `inputs` of a predict request,
 at most 64 KB written as JSON; it is a container build's only, refused on another engine. A rented
 machine of the build is ready only once its server has answered it with `outputs` (supervisor §8);
 it is never sent to an owned machine, nor to the host's agent. The image itself is checked against

@@ -45,7 +45,7 @@ class FakePredictServer:
         #: Set: every predict is refused with this status and body (D261), as an engine refuses one
         #: that does not fit.
         self.refuse_with: Optional[tuple[int, dict[str, Any]]] = None
-        #: The models it was started with, which `GET /v1/models` lists (D-IMAGE-CHECK); set
+        #: The models it was started with, which `GET /v1/models` lists (D331); set
         #: `models_answer` to a status and body to answer it otherwise.
         self.models: list[str] = []
         self.models_answer: Optional[tuple[int, Any]] = None

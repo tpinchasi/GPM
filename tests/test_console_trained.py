@@ -114,7 +114,7 @@ def test_a_model_is_read_described_tested_and_added_and_containers_turned_on(ser
                 "__type(__field('Which files').querySelector('textarea'), 'model_index.json\\n transformer/* \\n\\n'); true")
         assert page.js("JSON.stringify(trainedBuild().weights)") == '{"hub":"owner/painter","include":["model_index.json","transformer/*"]}'
 
-        # The image asked of its registry at Test (D-IMAGE-CHECK), and an example input for rented machines.
+        # The image asked of its registry at Test (D331), and an example input for rented machines.
         registry = FakeRegistry()
         supervisor._registry_transport = registry.transport
         image = registry.ref("me/painter", registry.image("me/painter", layers=(400_000_000,)))

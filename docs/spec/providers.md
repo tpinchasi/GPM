@@ -551,7 +551,7 @@ hosted` host and catalog builds.
   (D183): the machine is the build's image, started by the build's `start` (an argument list) after
   the dead-man timer, on the build's `port`; no agent is put on it, and it is ready when
   `GET /health` answers, `GET /v1/models` lists a model and, where the build gives an `example`,
-  one `/v1/predict` with it answers (D-IMAGE-CHECK). A plug-in's status words that say the
+  one `/v1/predict` with it answers (D331). A plug-in's status words that say the
   machine's Docker was refused the image (a manifest unknown, pull access denied, no linux/amd64
   manifest) end the machine and remember the image as failed (supervisor §8); a plug-in that
   relays no such words leaves it to the start-up limit. `rented.image`, `engine_start`, `engine_port` and `engine_options` are
