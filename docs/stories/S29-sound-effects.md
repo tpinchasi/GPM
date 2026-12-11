@@ -1,0 +1,604 @@
+# S29 — Sound: effects and cues from words, sound for a finished clip, and a recording made better
+
+> Status: **proposed** (2026-12-11). Nothing in it is specification until its decisions are
+> recorded. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
+> D265), S21 (hosted pictures and speech: D224, D225, D228), S24 (speech: D253, D266, D268, D269,
+> D319), S25 (video as a job: D256 to D259, D264, D297, D340), S27 (a speech track on a job: D337,
+> D338) and S23 (a clip read in a fenced child: D250, D334).
+>
+> **The owner's ask** (2026-12-11): "cant any of the models we are using generate sound effects?";
+> told that only the video models make sound, and only inside a clip (Kandinsky 6 on the pool's
+> machines, Gemini Omni Flash hosted), "yes write S29". Then: "are there model that can take audio
+> file and improve it to sound better?", and "yes add it to S29".
+
+## The story
+
+An app wants sound that is not speech. Three cases came up:
+
+- **(a) Sound from words.** "Rain on a tin roof, distant thunder", "a door creaks open, then slams",
+  "a two-second rising synth cue". Words in, a sound file out.
+- **(b) Sound for a finished clip.** The pool makes silent clips — Wan's, a clip made from a FLUX
+  picture. The app wants the same clip
+  back with sound that fits what it shows: steps where someone walks, surf where there is sea.
+  This is called video-to-audio, or foley.
+- **(c) A recording made better.** A voice note recorded in a noisy café, a lecture recorded with a
+  phone at the back of a hall, a narrow-band phone call. A recording in; the same recording out,
+  cleaner: noise and echo taken out, a voice pulled out of music, or the high frequencies a cheap
+  microphone lost put back.
+
+Today the pool does none of these on its own. Two video models make sound, but only inside a clip
+they draw themselves; no path takes words and answers with a sound, and none takes a recording and
+answers with a better one.
+
+## Why
+
+- **The owner asked** (2026-12-11).
+- **The pool's video work wants it.** Most clips the pool makes are silent (D264: a clip is frames
+  alone unless its build makes sound, D297). A clip with fitting sound is what an app shows a
+  person.
+- **(c) helps paths the pool already has.** Transcription is only as good as what it hears (the
+  pool transcribes Hebrew with Whisper builds); a voice sample for speech (D253, D319) clones its
+  noise along with the voice. A cleaner recording helps both.
+- **The models matured unevenly** (below): sound from words is in the engine's own library today;
+  sound for a clip is not, and every open model for it carries a licence the pool's default catalog
+  must not recommend; recordings are improved by small models, none in the engine's libraries.
+
+## What the research found (2026-12-11)
+
+Read on the pages named, on 2026-12-11. What could not be confirmed is under
+[Unverified](#unverified). "In the engine's library" means diffusers 0.43.0, the engine's locked
+version (the locked sets, `agent/src/gpm_agent/pytorch_sets/`).
+
+### (a) Sound from words: open models
+
+**diffusers 0.43.0 registers four text-to-audio pipelines** in its own auto-pipeline table
+(`AUTO_TEXT2AUDIO_PIPELINES_MAPPING`): `AudioLDM2Pipeline`, `StableAudioPipeline`,
+`StableAudio3Pipeline` — and **`LongCatAudioDiTPipeline`, which speaks**: text to speech, MIT, 24
+kHz [^diffusers-auto]. A task that took the whole registry would take a speech model with it (§3).
+Its ACE-Step pipeline makes songs and is not in the registry; AudioLDM 1 and MusicLDM were moved to
+its deprecated folder (still run, no longer tested) [^diffusers-deprecated]. Every class Stable
+Audio Open 1.0's pipeline names — `StableAudioDiTModel`, `StableAudioProjectionModel`,
+`AutoencoderOobleck`, `T5EncoderModel`, `EDMDPMSolverMultistepScheduler` — is already on the
+engine's class list, `pytorch_classes.json` (D236).
+
+| Model | Licence: code / weights | Size | In diffusers 0.43.0 | Output | Good at | Mac (MPS) |
+|---|---|---|---|---|---|---|
+| **Stable Audio Open 1.0** (Stability AI, 2024) [^sao] | Code MIT (`stable-audio-tools`), Apache-2.0 (diffusers); **weights the Stability AI Community License**, gated on the hub [^community] | 1.21B parameters; about 5.3 GB of diffusers-format files | **Yes**, `StableAudioPipeline` (since 0.30.0) | 44.1 kHz stereo, **up to 47 s** | Sound effects, field recordings, short music; English prompts | No report found |
+| Stable Audio Open Small (2025) [^sao-small] | Same Community License, gated | 497M; 1.68 GB | No | 44.1 kHz stereo, up to 11 s | Sound effects better than music, by its card | An Arm CPU port (TFLite) |
+| **Stable Audio 3** small-sfx, small-music, medium (Stability AI, 2026) [^sa3] [^sa3-doc] | Code MIT by its repository's licence file, though its README points to the Community License; weights the Community License, gated; the hub's gate adds Gemma's terms for its T5Gemma text encoder | Medium: 1.4B transformer (about 2.3B with the rest), 10.4 GB; small: 433M (about 0.57B), 3.5 GB | `StableAudio3Pipeline` (and inpaint and audio-to-audio pipelines) — **but no diffusers-format weights are published**: its docs convert the checkpoint locally, and loading by repository id answers 404; the docs name only the medium checkpoints | 44.1 kHz stereo; medium up to 380 s, small up to 120 s | Medium: music and effects; a small model each for effects and for music | Diffusers says use float32 on MPS ("float16 on MPS produces noise"); small runs on a Mac's CPU in its own code |
+| **MOSS-SoundEffect v2.0** (OpenMOSS, 2026-05, updated 2026-11-28) [^moss] | **Apache-2.0**; text encoder from Qwen3-1.7B (Apache-2.0) | 1.4B; 11.2 GB | **No**: the hub tags it `diffusers`, but its `model_index.json` names its own classes (`MossSoundEffectPipeline`, `WanAudioModel`, `DAC`, `Qwen3TextEncoder`), from its own package built on DiffSynth | 48 kHz; up to 30 s | Sound effects; English and Chinese prompts | Not stated; pins its own torch and Triton CUDA graphs |
+| AudioLDM 2 (2023) [^audioldm2] | **CC BY-NC-SA 4.0** (non-commercial) | 1.1B (large 1.5B) | Yes, `AudioLDM2Pipeline`, not deprecated | 16 kHz mono, about 10 s by default | Effects, music | — |
+| AudioGen, MAGNeT, MusicGen (Meta) [^audiocraft] | Code MIT, **weights CC BY-NC 4.0** | 0.3–3.3B | No (MusicGen is in transformers) | 16 kHz effects; 32 kHz music | Effects (AudioGen), music | — |
+| Tango 2, TangoFlux [^tango] | **Non-commercial** (CC BY-NC-SA / research only; TangoFlux also bound by the Community License and an academic-only dataset) | Tango 2 0.87B; TangoFlux 515M without its text encoder, 4.1 GB | No | TangoFlux 44.1 kHz, up to 30 s | Effects | — |
+| AudioX, Woosh (Sony AI, 2026) [^audiox] [^woosh] | **Weights CC BY-NC** | 6 GB; about 1.3 GB | No | — | Anything to audio; effects | — |
+| Make-An-Audio 2 [^maa2] | MIT (by its hub tag) | 7.3 GB | No | — | Effects | Inactive since 2024-05 |
+
+**The Stability AI Community License** [^community]: free use, commercial included, **while the
+user's annual revenue is under US$1,000,000**; past it the licence ends unless Stability grants a
+paid one. Commercial users must register with Stability; a product built on it must show "Powered by
+Stability AI"; the model and its outputs may not be used to create or improve another foundational
+generative model; an acceptable-use policy Stability may change applies.
+
+So: **the only effects models the engine can load today carry the Community License; the only
+permissive effects model (MOSS-SoundEffect, Apache-2.0) needs its own package.** Every other open
+model found is non-commercial.
+
+### (b) Sound for a finished clip: open models
+
+**No video-to-audio pipeline is in diffusers** — not in 0.43.0, not on its main branch, and no open
+pull request was found for one [^diffusers-auto]. The only "v2a" in its source is inside LTX-2's
+transformer, which draws picture and sound together. Kandinsky 6, which the pool runs (D297), makes
+its sound with classes named `MMAudioVAE` and `MMAudioVocoder` — MMAudio's parts inside a video
+model, not a pipeline that takes a clip.
+
+| Model | Licence: code / weights / parts it needs | Size, memory | How it takes the clip | Output | Mac (MPS) |
+|---|---|---|---|---|---|
+| **MMAudio** (2024–25) [^mmaudio] | Code MIT; **weights CC BY-NC 4.0**; needs Apple's DFN5B CLIP, **research use only** [^dfn5b] | From 157M parameters; large 4.1 GB plus about 3.3 GB of parts; about 6 GB on the card in 16 bits | Frames at 8 fps (384 px) and 25 fps (224 px); trained on 8 s, longer allowed; prompt optional | 44.1 kHz mono; its demo writes the clip again with PyAV (AAC) | Falls back to `mps` in its demo; its author has no Mac; a fix for MPS is an open pull request |
+| **HunyuanVideo-Foley** (Tencent, 2025-08) [^hvf] | Code and weights the **Tencent Hunyuan Community License: not valid in the EU, UK or South Korea**; a licence to request past 100M monthly users. Its parts (SigLIP2, CLAP, Synchformer) are Apache or MIT | XXL 10.3 GB (20 GB on the card, 12 with offloading); XL 5.9 GB (16 GB, 8) | 8 fps and 25 fps; 1–15 s; text up to 100 tokens | 48 kHz; muxed with the `ffmpeg` program | Its script accepts `mps`; an MLX port reports 116 s for an 8 s clip in PyTorch on MPS |
+| ThinkSound, PrismAudio (Alibaba, 2025–26) [^thinksound] | ThinkSound tagged Apache-2.0 on the hub (no licence file in its repository), PrismAudio tagged MIT, **but the README says research and education only, "commercial use is not permitted"**; needs MetaCLIP (CC BY-NC) | 1.3B; 21 GB (light 5.7 GB) | 8 fps and 25 fps, 224 px; about 9 s; a caption required | 44.1 kHz stereo; `ffmpeg` program | Hard-coded `cuda:0` |
+| FoleyCrafter (2024) [^foleycrafter] | Apache-2.0, **but needs Auffusion (CC BY-NC-SA)** | — | Up to 150 frames, 10 s | 16 kHz mono | Hard-coded `cuda` |
+| Kling-Foley [^klingfoley] | **Not released**: a README and a project page only | | | | |
+| Newer (2026): ControlFoley, Woosh, Omni2Sound, AudioX-Turbo; Foley-Omni (MIT weights, but it needs DFN5B and MMAudio's parts); LTX-2.3's foley adapter (the LTX-2 Community License: a paid licence from US$10M revenue) [^v2a-newer] | All non-commercial, or as noted | | | | |
+
+**No open video-to-audio model is free of a licence trap** for a public framework's default catalog,
+and none is in the engine's library: each would come as its own repository, as a container build
+(D180) on rented NVIDIA cards at best.
+
+### Hosted APIs that make sound
+
+| API | What | Shape | Length, output | Price | Output's licence |
+|---|---|---|---|---|---|
+| **ElevenLabs sound effects** [^el-sfx] | Text to sound | `POST /v1/sound-generation`, JSON, answered with the audio; `text`, `duration_seconds`, `prompt_influence`, `loop`, `model_id` (v2 deprecated, removed 2027-03-01; v3) | 0.5–30 s by the API reference (0.1–30 s by its capabilities page), or the model's choice; MP3, Opus, PCM and WAV at several rates (44.1 kHz WAV on the Pro plan and up) | **Two figures disagree**: $0.12 a minute on its API pricing page; 40 credits a second in its docs, a credit's dollar value by plan [^el-pricing] | Commercial use on paid plans; the free plan requires attribution and allows no commercial use [^el-licence] |
+| ElevenLabs video to music [^el-v2m] | A clip to music, with effects at the cuts (`add_sfx`) | `POST /v1/music/video-to-music`, multipart | Up to 10 clips, 200 MB, 600 s | Not stated | — |
+| **Stability AI, Stable Audio 3 and 2.5** [^stability-api] | Text to audio; audio to audio | `POST /v2beta/audio/stable-audio/text-to-audio`: **a job** (202, then poll); Stable Audio 2.x's path is synchronous | 1–380 s (2.x: 1–190 s); MP3 or WAV, 44.1 kHz stereo; English prompts | **A flat 8 credits a generation, $0.08**, for 3.0 and 2.5 (2.0: 20 credits by default; 1 credit = $0.01) [^stability-pricing]; a failed one is not charged, by its API pages | Commercial use where the output infringes no one's copyright; trained on "fully licensed material" [^stability-faq] |
+| **Google Lyria** (Gemini API) [^lyria] | Music: its guide describes music alone, and points to speech elsewhere | `generateContent` on the Gemini API (the pool's `gemini-api` engine speaks it); also Vertex AI's `lyria-002` | `lyria-3-clip-preview` always 30 s; `lyria-3.5` a song of a couple of minutes; MP3 (WAV on 3.5), 44.1 kHz stereo; every output carries a SynthID watermark | $0.04 (Clip) or $0.08 (3.5), priced "per song" [^gemini-pricing] | Not stated on the pages read |
+| Gemini Omni Flash (the pool's hosted video, D340) [^omni] | Draws a clip with its own sound; **does not add sound to a given clip** ("any audio in a reference video is ignored"; audio input unsupported) | — | 3–15 s | about $0.07 a second at 720p | — |
+| OpenAI [^openai-audio] | **Speech only**: no effects or music API; Sora 2 and Sora 2 Pro, which drew clips with sound, were shut down on 2026-09-24 | | | | |
+| Resellers (fal.ai) [^fal] | MMAudio v2 ($0.001 a second); Mirelo SFX 2.0, video to sound ($0.015 a second; $0.010 on offer until 2026-12-13) | Another key, another shape | | | MMAudio's weights are non-commercial whoever runs them |
+
+### (c) A recording made better
+
+None of these is in diffusers or transformers as a ready pipeline; each is its own package or
+repository.
+
+| Model | Licence: code / weights | Size | Package | Rates, length | Speed, where it runs |
+|---|---|---|---|---|---|
+| **NVIDIA NemotronLabs RE-USE** (2026-10-22) [^reuse] | Weights **OpenMDW-1.1, "ready for commercial use"** (its research version is non-commercial) | **9.6M parameters, 38.6 MB, safetensors on the hub** | None on PyPI: its code is the hub repository's own scripts, which need `mamba-ssm` (CUDA kernels) | Any of 8–48 kHz in and out, mono; trained on clips under 10 s, a script in chunks for longer | **NVIDIA (Ampere) on Linux**, by its card |
+| **DeepFilterNet 3** [^dfn] | Code **and weights MIT or Apache-2.0** | About 2.1M parameters; **weights a zip in its GitHub repository, loaded with `torch.load` (a pickle)**; no hub repository of its makers | `deepfilternet` 0.5.6 (2023-08) and a Rust wheel for its features; pins `numpy<2`; its import of `torchaudio.backend` breaks on newer torchaudio | 48 kHz | Real time on one CPU thread (0.19 of real time on a laptop i5) |
+| **ClearerVoice-Studio** — MossFormer2_SE_48K, FRCRN (Alibaba) [^clearvoice] | Code and weights **Apache-2.0** | 222 MB; 161 MB — **a `.pt` checkpoint (a pickle)**, not safetensors | `clearvoice` 0.1.2 (2025-07); pins older librosa and soundfile and `numpy<2`, adds OpenCV and more | 48 kHz or 16 kHz; also a 48 kHz speech super-resolution model | Not reported |
+| SpeechBrain MetricGAN+ [^speechbrain] | Apache-2.0 / Apache-2.0 | 7.6 MB | `speechbrain` 1.1.2 (2026-10), maintained | **16 kHz** only | — |
+| Sidon v0.1 (speech restoration) [^sidon] | MIT / MIT (its dialogue variants non-commercial) | About 1 GB (w2v-BERT 2.0 plus a 210 MB decoder) | None on PyPI | Output rate not stated | "Up to 500× real time" on one GPU |
+| Resemble Enhance [^resemble] | MIT / MIT | 713 MB | Pins torch 2.1.1, DeepSpeed, Gradio | 44.1 kHz | Quiet since 2024-12 |
+| VoiceFixer [^voicefixer] | Code MIT; weights' licence not stated | — | Pulls Streamlit, GitPython | 44.1 kHz out | — |
+| Meta Denoiser; NVIDIA NeMo's enhancement models [^denoiser] | **Non-commercial** (CC BY-NC; CC BY-NC-SA) | | | | Denoiser archived |
+| **Separation** — Demucs 4 [^demucs]; Open-Unmix [^openunmix]; SAM Audio (Meta, 2025-12) [^samaudio] | Demucs: code MIT, **weights' licence "not clear"** by its maintainer; Open-Unmix's default model **CC BY-NC-SA** (its older `umxhq` MIT, its speech model `umxse` unstated); SAM Audio a **custom licence** (commercial use not excluded; field-of-use bans, indemnity), gated | Demucs 3–7 GB on a card; SAM Audio 5–15 GB | `demucs` 4.1.0 (2026-07); SAM Audio from its repository only | 44.1 kHz stereo music stems; SAM Audio prompted by text | Demucs on a CPU at about 1.5× the track's length |
+| **Wider frequencies** — AudioSR [^audiosr]; AP-BWE [^apbwe] | AudioSR: code MIT, weights Apache-2.0; AP-BWE: MIT / MIT | AudioSR 6.2 GB; AP-BWE small | AudioSR pins transformers 4.30 and `numpy<=1.23.5`; AP-BWE a requirements file | Any rate → 48 kHz | AP-BWE 18× real time on a CPU |
+
+Hosted [^el-iso] [^adobe] [^auphonic] [^cleanvoice]:
+
+- **ElevenLabs Voice Isolator**: `POST /v1/audio-isolation`, multipart; files up to 500 MB and an
+  hour, audio or video; "1000 characters for every minute" of audio, $0.12 a minute on its API
+  pricing page; not meant for music.
+- **Adobe Podcast's Enhance Speech has no public API** (an Adobe reply of 2025-02; nothing newer).
+- Auphonic (an API on every plan, noise and echo reduction among its steps) and Cleanvoice (REST,
+  about $0.90–2.20 an hour) are services for whole productions; Dolby's media enhancement API's
+  status in 2026 is unclear.
+
+### What this means
+
+- **(a) is nearly free to build**: Stable Audio Open 1.0's pipeline and every class it names are in
+  the engine's library; the pool needs a kind, a path and a task. Its licence is the catch — fine
+  for an operator under a million dollars a year who accepts it, wrong as a framework's default.
+- **(b) has no clean model.** Every open model is non-commercial, research-only or excludes the EU;
+  no first-party hosted API adds sound to a given clip. A first answer can be built from (a): a
+  description of the clip, a sound from words, put beside the frames — fitting in mood, not in
+  timing.
+- **(c) has clean, tiny models, but none meets the engine's rules as published.** A build is one hub
+  repository of safetensors, pinned, run by a library's or an admitted package's code, never the
+  repository's (D236, D265). DeepFilterNet's and ClearerVoice's weights are pickles outside the hub;
+  RE-USE's are safetensors on the hub, but its code is the repository's scripts and needs CUDA
+  kernels.
+
+## Design (proposed)
+
+### 1. What to build first
+
+| Part | What the pool gains | Clean licence available | In the engine's library | Mac | Effort | Recommendation |
+|---|---|---|---|---|---|---|
+| (a) Sound from words | A kind, a path, a task | Only MOSS-SoundEffect (own package); in-library ones are Community License | **Yes** (Stable Audio Open 1.0) | Likely (1.2B parameters) | Smallest: a synchronous request like speech's | **First** |
+| (c) A recording made better | A kind, a path, a task with its model's code | **Yes**: RE-USE, DeepFilterNet 3, ClearerVoice | No; and **none meets the build rules as published** (pickled weights off the hub, or code only in scripts) | DeepFilterNet runs on a CPU; RE-USE needs CUDA kernels as published | A model's code carried or a package admitted, and weights in a hub repository of safetensors (§7) | **Second** |
+| (b) Sound for a clip | A job input; decoding the clip; putting sound beside its frames | **No** | No | Unknown | Largest: a model in a container, a clip decoded in a fence | **Third**: first as (a) plus an SDK helper, a model only when a clean one exists |
+
+What it gives up: (b) — the case the owner raised on hearing that only video models make sound —
+waits; and the first sound model a pool runs is under a revenue-capped licence unless the operator
+chooses otherwise.
+
+### 2. (a) The kind, the path and the request
+
+**A new kind, `sound`**: non-speech sound made from words. Kinds are the router's words for what a
+request asks (D142); `speech` stays text spoken in a voice. A build of a sound model serves `sound`
+only — not `predict`, as a speech build serves only the speech path (D268), so its bounds are held
+on one path — and since no pipeline that speaks is admitted to its task (§3), a sound request never
+reaches a voice model.
+
+**The path**: `POST /v1/audio/generations` (and `/w/<name>/…`), the pool's own — OpenAI has no
+sound-effects path. The name follows `/v1/images/generations`, beside OpenAI's other `/v1/audio/…`
+paths, so an app writer guesses it.
+
+| Option | Gives | Gives up |
+|---|---|---|
+| **`/v1/audio/generations`** (recommended) | Read as images' twin; under `/v1/audio/` | If OpenAI later defines the same path differently, the pool's and OpenAI's would clash, and a hosted `openai-api` build could not serve it as OpenAI meant |
+| `/v1/audio/sounds` | Clearly the pool's own | A path no app writer would guess |
+| `/v1/predict` only | No new path | Not the request an app writer looks for; no hosted API could serve it |
+
+**Synchronous, answered with the sound's own bytes**, as speech is (D269): the request waits, and
+the answer is the file, typed by its format. A sound of up to 30 s takes seconds on a card and, on a
+Mac, probably under a minute (unmeasured) — as a picture takes today on the same request path. A
+job, like video, is not proposed: it adds a store and a fetch for something that comes back in
+seconds.
+
+The request, JSON:
+
+| Field | Meaning | Bounds |
+|---|---|---|
+| `model` | A build that serves `sound` | — |
+| `prompt` | What to hear, in words | 1 to 2,000 characters (Stable Audio Open's text encoder reads English) |
+| `seconds` | The length | A number from 0.5 to `sounds.max_seconds`; left out, `sounds.default_seconds` (proposed 10) |
+| `response_format` | `wav` (default), `flac`, `mp3`, `opus` | Speech's formats (D269), written in the sound's own channels (§3); no FFmpeg |
+| `seed` | The same seed, build and machine give the same sound | 0 to 2³¹−1, as speech's |
+| `negative_prompt`, `steps`, `guidance` | As a picture's (D326, D327): a build's catalog entry may state its steps | Refused by name where the build takes none |
+
+**`sounds.max_seconds`**, the operator's, proposed 30 by default; the model's own limit still holds
+on its engine (Stable Audio Open: 47 s) and a longer request is refused there by name, as S27's
+track is. One sound a request (`n` over 1 refused, as D228). The answer says what was made in
+headers: `X-GPM-Seconds`, `X-GPM-Sample-Rate`, and `X-GPM-Seed` where the app sent none, so a sound
+it liked can be asked again. A field only one hosted API takes (ElevenLabs' `loop`) is added with
+that engine, if it is built (§5).
+
+**Size**: 30 s of 44.1 kHz stereo 16-bit WAV is about 5.3 MB — well inside an answer.
+
+### 3. (a) The engine: a `text-to-audio` task
+
+- **Its pipelines are named on the task, each a decision — a departure from D236 (1)**, which
+  admits a task's whole registry (`text-to-image` takes all 56 of diffusers' picture pipelines with
+  no list kept by hand, as the owner asked). The text-to-audio registry holds
+  `LongCatAudioDiTPipeline`, which speaks: taken whole, a `sound` build could say any words, with no
+  watermark (D266) and outside the voice rules. So the task names its pipelines as `text-to-video`
+  does (D262), and `tools/pytorch-classes` records the registry beside it so a test fails when a
+  new library version adds one, for a decision. First: **`StableAudioPipeline`**.
+  `AudioLDM2Pipeline` is left out (its published weights are non-commercial); `StableAudio3Pipeline` waits until its weights are published
+  in the library's format, since a build is a hub repository pinned by revision, never a folder
+  converted on a machine. Question 14.
+- **Text in only.** The audio-to-audio and inpainting pipelines (Stable Audio 3's) take a recording
+  and remake it; they are not admitted to this task. A sound task that took a recording would be a
+  way to remake a voice outside the voice rules (§8).
+- **Its inputs**, as the engine reads them: `prompt`, `negative_prompt`, `seconds`, `seed`, `steps`,
+  `guidance`; outputs the samples and their rate. The pipeline's own length argument
+  (`audio_end_in_s` for Stable Audio Open) is set from `seconds`. A step event a line while it runs,
+  and stopping at the scheduler's step when the caller goes (D310's way).
+- **Memory**: counted as a picture build's is, by its weights and what a run adds beside them,
+  measured on its first run. 1.2B parameters in float32 — the precision Stable Audio's docs ask
+  for on MPS — is about 5 GB: small beside the Mac's budget.
+- **Encoding**: the speech path's writer (D269) **widened to two channels**. Today it writes one:
+  its WAV by Python's `wave` module with one channel, its other formats by `soundfile`, and its
+  resampler works along the last axis of a one-channel array. Stable Audio Open answers stereo, so
+  the writer takes channels as the model gives them and resamples each along time. Opus is written
+  at 48 kHz, so a 44.1 kHz sound is resampled for it.
+- **Served as**: a `pytorch` build of `text-to-audio` serves `sound` alone, translated from the
+  path to the build's own inputs as a picture is (D228).
+
+A catalog entry:
+
+```yaml
+- tag: sound-open
+  engine: pytorch
+  task: text-to-audio
+  dtype: float32
+  steps: 100
+  weights: { hub: stabilityai/stable-audio-open-1.0, revision: <40 hex digits> }
+```
+
+The repository is gated: the operator accepts Stability's licence on the hub with the account whose
+token the agent reads (D307). GPM's documentation names the model with its licence beside it and
+never as a default; GPM ships no catalog that includes it.
+
+### 4. (a) Which model, where
+
+| Where | Model | Licence | Fit |
+|---|---|---|---|
+| **The Mac** | **Stable Audio Open 1.0** | Community License (under US$1M revenue) | In the library; about 5 GB; the Mac test (question 4) |
+| Rented NVIDIA | The same; later **MOSS-SoundEffect v2.0** as an admitted package (D265's way) or a container build (D180) | Apache-2.0 | 11.2 GB; its package pins its own torch and uses Triton, so the locked set may not take it |
+| Hosted | ElevenLabs, or Stable Audio 3 through Stability's API (§5) | The output's, on a paid plan | A key and a price |
+
+### 5. (a) Hosted sound
+
+No hosted API the pool speaks today makes sound effects: OpenAI makes none, and Google describes
+Lyria for music alone. Three choices, none needed for the first build:
+
+| Option | Gives | Gives up |
+|---|---|---|
+| **ElevenLabs**, a new hosted engine (`elevenlabs-api`) translating the path to `/v1/sound-generation` (recommended, later) | Synchronous, as the path is; 0.5–30 s; the same engine would serve (c)'s Voice Isolator | A third API format to keep; its price per second is the operator's to type — its two published figures disagree, and a credit's value is by plan |
+| Stability's API | A flat $0.08 a sound, known before it is sent; up to 380 s | Its current path is a job polled for its result: the router would hold the request open while it polls, or the path would need a job form |
+| **Lyria on the `gemini-api` engine** | An engine the pool has; $0.04 a 30 s clip | Music only; always 30 s; a SynthID mark on everything |
+
+A hosted sound is held at its worst case before it goes — `seconds` × the per-second price, or the
+price a call — and charged that, as speech is (D225), within the hosted budget.
+
+### 6. (b) Sound for a finished clip
+
+**First, without a video-to-audio model.** Everything is already in reach of an app:
+
+```
+ clip (from the pool or anywhere)
+   ├─► frames  ── the SDK's video_frames (D250) ──► a chat model with pictures: "describe the sound of this scene in one line"
+   │                                               └─► POST /v1/audio/generations {prompt, seconds = clip's length}
+   └─► the clip's frames, untouched, + that sound ──► put together on the app's machine (gpm-client[video], PyAV)
+```
+
+- **An SDK helper**, `add_sound(clip, sound_model, describe_model=…, prompt=None)`: frames read by
+  the SDK's existing decoder, a prompt written by a chat model (or the app's own), a sound of the
+  clip's length, and the clip written again in its own container with **its video stream copied,
+  never decoded or encoded**, and the sound encoded by FFmpeg's own encoders — AAC in MP4 or MOV,
+  Opus in WebM or Matroska, the only containers the SDK's reader takes (D250) — no x264, no GPL part
+  used, though PyAV's wheel carries them (D250, D264). It runs on the app's machine, from the
+  optional `video` extra. The pool sees two ordinary requests.
+- **What it gives up**: the sound fits the scene's mood, **not its timing** — a door slam will not
+  land on the frame the door shuts. Ambience, weather, crowds and music-like cues work; footsteps
+  and impacts do not. That is what a video-to-audio model is for.
+
+**Later, a video-to-audio model as a job.** When a model with a clean licence exists (none does
+today), the pool gains it as an input on its existing video jobs, not a new path:
+
+- `POST /v1/videos` with **`source_video`: the id of a finished job of the same app key**, a
+  `prompt` (optional, as the model allows), and `model` a video-to-audio build. The answer is a job;
+  its content is the same clip with the sound beside it — the job paths, the sealed store and its
+  24 hours (D256 to D259) unchanged. A job id spares the app sending the clip back (a clip of tens
+  of megabytes can pass `pool.max_request_mb`).
+- **The clip is still anyone's bytes.** A job's clip may have been made by a hosted API (D340), or
+  encoded on a rented machine, a third party's; and D258's seal is to a public key kept in the job's
+  row, so it keeps the clip secret but does not prove who wrote it. So the source clip is decoded as
+  an uploaded one would be: **in D334's fenced child** — on macOS only in this release, while every
+  video-to-audio model needs a rented NVIDIA card on Linux, where the fence is not built — **or
+  inside a container build** (D180), which reads it in its own isolated process and hands back the
+  finished clip, its sound put in by the container. Either way the pool's own processes never parse
+  it. An uploaded clip is then the same work, later.
+- **It amends D258.** The router opens the source clip with the key the request presents and keeps
+  it in the new job's row while the job may run, as a job's picture and track are kept (D257 (1),
+  D337) — so a clip sealed to its app is readable by the operator again for that time. Question 9.
+- **The sound beside the copied video stream**: the video stream copied, never re-encoded; the sound
+  encoded as a clip's own is (D297: AAC in an MP4, Opus in a WebM), cut to the frames.
+- **Bounds**: the source clip at most `videos.foley.max_seconds`, set with the model chosen (the
+  models found were trained on 8 to 9 s clips), and 16 MB (D334's bound for a clip read).
+- **The app chains** the clip and its sound, as S27's speech and clip are chained (D337): no job
+  runs a second model on its own.
+
+An operator may still list a non-commercial model (MMAudio, say) in their own catalog for their own
+use, as a container build; the pool does not police an operator's licences, but GPM's documentation
+and examples will not name one.
+
+### 7. (c) A recording made better
+
+**A new kind, `enhance`, on its own path: `POST /v1/audio/enhancements`** (and `/w/<name>/…`),
+`multipart/form-data` as transcription is: `file`, `model`, `response_format`. Synchronous; the
+answer is the recording's own bytes, cleaner.
+
+| Option | Gives | Gives up |
+|---|---|---|
+| **Its own kind and path** (recommended) | One meaning a path; any client sends a file and gets one; builds of it serve nothing else | One more path |
+| An option on transcription (`enhance: true`) | One call to clean and transcribe | Two builds in one request — the chain S27 declined (D337); and nothing to hand back the cleaned recording |
+| An option on voice registration | A cleaner voice | Ties enhancement to voices; a cleaned sample hides what was recorded (§8) |
+
+- **The recording**: WAV, FLAC or MP3 by its first bytes, read from its header and never decoded in
+  the router (the header reader of voices and speech tracks, D253, D337); 8 to 48 kHz; one or two
+  channels; at least 0.5 s and at most `enhancements.max_seconds` (proposed 120). A minute of
+  48 kHz, 16-bit WAV is 5.76 MB in one channel, so 120 s is about 11.5 MB — within
+  `pool.max_request_mb`'s 24, which itself holds about four minutes of one channel or two of two. A
+  link or a video file is refused.
+- **What comes back**: the same length, **one channel** — the models found are all one-channel, so
+  a two-channel recording is mixed down first, said in `X-GPM-Channels` — at the model's own rate
+  (RE-USE answers at the rate sent; DeepFilterNet 3 at 48 kHz); `response_format` `wav` (default),
+  `flac`, `mp3` or `opus`, written as speech's is, so the answer is no larger than the recording at
+  48 kHz. Kept nowhere: not cached (as an inline voice sample is not, D319).
+- **The engine**: a task, `enhance-audio`. **Its builds keep the engine's rules**: one hub
+  repository of safetensors pinned by revision, run by a library's or an admitted package's code,
+  never code from the repository (D236, D265). **No candidate meets them as published**:
+  DeepFilterNet 3's weights are a zip in its GitHub repository, loaded with `torch.load` (a pickle),
+  and ClearerVoice's are a `.pt` pickle; RE-USE's are safetensors on the hub, but its code is the
+  repository's own scripts and needs `mamba-ssm`'s CUDA kernels. A recording longer than the model's
+  window is run in chunks that overlap, by the server.
+- **Which first, and how**:
+
+  | Option | Gives | Gives up |
+  |---|---|---|
+  | **RE-USE, its small network's code carried by GPM** in the engine, as GPM carries its own 8-bit code (D292) (recommended, if it runs) | Weights already safetensors on the hub; commercial use; any rate 8–48 kHz; the best scores among those found, by its makers' table | Mamba's scan must run in plain PyTorch on MPS and CPU, unproven; else NVIDIA only, with `mamba-ssm` weighed for the CUDA sets; the scripts' own licence to read |
+  | DeepFilterNet 3, its weights converted to safetensors in a hub repository | MIT or Apache allow it; real time on one CPU thread; 48 kHz | Someone publishes the converted weights — the operator, or GPM under an account of its own; its package pins `numpy<2` and a removed torchaudio module, and its features are made by a Rust wheel, so its code may have to be carried too |
+  | The hosted Voice Isolator (§5's engine) | No model to admit | A paid API; the recording leaves for a third party |
+
+  A first stage checks, on a CPU, whether RE-USE's network runs in plain PyTorch (38.6 MB of
+  weights). Question 11.
+- **Separation** (a voice pulled out of music) and **wider frequencies** are the same path with
+  other models, later: Demucs's weights have no clear licence and SAM Audio's licence is custom and
+  gated; AP-BWE (MIT) is the clean one for frequencies.
+- **Hosted**: ElevenLabs' Voice Isolator, by the same engine as §5's, priced per minute.
+- **The app chains** a cleaning and a transcription: two requests; the SDK may offer a helper.
+
+### 8. Safety: voices, copyright, marks
+
+- **No voice is cloned or remade through these paths.** (a)'s task takes text only: no pipeline
+  that takes a recording, and none that speaks, is admitted to it (§3). (c) changes no words and
+  makes no new speech, but a generative restorer (Sidon, Resemble Enhance) re-synthesises the voice,
+  and separation pulls one person's voice out of someone else's recording — the raw material for a
+  clone. So:
+  - **(c) is never a way around the voice rules.** A recording it cleaned is, to the pool, any
+    recording: registering it as a voice or sending it as a sample passes D253's and D319's checks —
+    the operator's switch, the app's attestation of consent, the daily cap — exactly as the raw one
+    would. (c) never registers a voice, never speaks, and keeps nothing.
+  - **Separation is not in the first build**: it is the step that turns a film's soundtrack into a
+    voice sample, and its clean models are few.
+  - **No attestation for cleaning a recording**, proposed: it makes no one say anything new, and
+    attesting each noisy voice note would be friction for nothing. **But a switch, off by default**,
+    `enhancements.enabled` (and `shared` for the shared workload's keys): (c) hands anyone's
+    recording to libsndfile in the `pytorch` engine's process, which today is reached only behind
+    the voice and speech-track switches, both off by default (D253, D319, D337). Transcription takes
+    anyone's recording too, but decodes it in vLLM's or whisper.cpp's process. Question 12.
+  - **A restorer that re-synthesises speech** (Sidon, Resemble Enhance, VoiceFixer) makes new audio
+    in a person's voice; a model that only takes noise out of the samples does not. A build of a
+    re-synthesising model marks its output with D266's watermark, as speech the pool made is; each
+    model's admission decides which it is. Question 15.
+- **Music and copyright.** Stable Audio Open was trained on Creative Commons recordings (Freesound
+  and the Free Music Archive), by its card; Stability says its API's models were trained on "fully
+  licensed material". The pool cannot judge whether a made sound resembles a work; the prompt is the app's, the
+  model and its licence the operator's. No filter is proposed.
+- **No mark on made sound**, proposed: D266 marks speech, the thing a person could be fooled by; the
+  owner declined a mark on a talking clip's sound (S27, question 6); AudioSeal's detector is made
+  for speech, and how it holds on effects is unknown. Lyria marks its own (SynthID).
+- **Nothing reaches the router's request path that is slow**: every sound and cleaning is a request
+  to a build, as pictures and speech are.
+
+### 9. Tests, with no GPU and no cloud account
+
+- **(a)**: the router's reading of `/v1/audio/generations` — each field's bounds and refusal by name
+  (`seconds` 0 and past the bound; a 2,001-character prompt; `n` 2; a speech model named →
+  `kind_not_served`; a sound model on `/v1/audio/speech` → `kind_not_served`); a fake `pytorch`
+  engine answering samples, encoded in each format at the right rate and length; the seed sent and
+  said back; a hosted fake held at `seconds` × price and charged it; a stopped request stopping the
+  fake pipeline; a two-channel sound written in each format; the same build refused on
+  `/v1/predict`. On the CPU, `StableAudioPipeline`'s own classes with tiny random weights make a WAV
+  through the server's own code, as D297's stock check did.
+- **(b)**: the SDK helper against a fake pool and small clips made in the test, MP4 and WebM: the
+  video stream's packets byte-for-byte the same, the sound the clip's length in the container's own
+  codec, the prompt from the fake chat model; another container refused.
+- **(c)**: the header reader's bounds; the switch off → refused by name; a two-channel recording
+  mixed to one; a fake model answering a known transform; chunks overlapping and joined at the right
+  length; a re-synthesising fake build's output marked, a denoising one's not; nothing cached; a
+  voice registered from a cleaned recording asking consent as any.
+
+## What it gives up
+
+- **The default sound model is the operator's choice** under a revenue-capped licence; GPM ships
+  none.
+- **Sound for a clip fits its mood, not its timing**, until a clean video-to-audio model exists; an
+  uploaded clip waits for D334's Linux fence.
+- **Hosted sound needs a third API format**, ElevenLabs', or stays off.
+- **Cleaning a recording needs a model's code carried by GPM or a package admitted**, and weights
+  that meet the engine's rules — none of the clean candidates does as published.
+- **Cleaning sits behind a switch off by default**, though it makes no voice: an operator must turn
+  it on before any app can use it.
+- **The sound task keeps a list of its pipelines**, unlike the picture task (D236): a new audio
+  pipeline in the library waits for a decision.
+- **One more kind each** for (a) and (c), and two paths of the pool's own.
+- **No separation** of a voice from music in the first build.
+- **A video-to-audio model, when one comes, needs a fence on Linux or a container**, and amends
+  D258: its source clip is readable by the operator while its job may run.
+
+## Unverified
+
+- Stable Audio Open 1.0 on MPS at all, its peak and its time for 10 s; its diffusers-format files'
+  exact classes (the repository is gated; read through the pipeline's signature, not its files).
+- Whether `StableAudio3Pipeline` loads the small effects checkpoint, and whether diffusers-format
+  weights will be published.
+- MOSS-SoundEffect's channels, its behaviour on MPS, and whether its package can join a locked set.
+- The licence text of the Gemma terms on Stable Audio 3's text encoder, read only from the hub's
+  gate.
+- ElevenLabs' current price (a minute's $0.12 or 40 credits a second) and a credit's value by plan;
+  whether v3 costs as v2; the price and stage of its video-to-music path.
+- Lyria's and Omni's output licence; `lyria-3.5`'s longest song.
+- HunyuanVideo-Foley's channels (its code says two, a port says one) and parameter counts;
+  MMAudio's parts' own licences apart from the repository's.
+- DeepFilterNet's package with numpy 2.5 and torchaudio 2.11; whether RE-USE's Mamba network runs
+  in plain PyTorch on a CPU or MPS, without `mamba-ssm`'s kernels; the licence of RE-USE's scripts
+  (OpenMDW names the weights); whether RE-USE is a re-synthesising model or only takes noise out
+  (§8); Sidon's output rate; any enhancement model's speed on MPS.
+- The licences of VoiceFixer's and Open-Unmix `umxse`'s weights.
+- Stability's own figure for a failed generation (read on its API pages, not its pricing page).
+- That AudioSeal's detector reads a mark on non-speech sound (only relevant if question 7 is yes).
+- How long a 30 s sound takes on the Mac (§2's "under a minute" is a guess).
+
+## Open questions for the owner
+
+1. **Build order: (a) sound from words first, then (c) cleaning a recording, then (b) sound for a
+   clip** — (b) first as an SDK helper on top of (a), a video-to-audio model only when one has a
+   clean licence? *yes / another order* — **recommended: yes** (§1).
+2. **The kind and path**: kind `sound`, `POST /v1/audio/generations`, synchronous, answered with
+   the sound's bytes? *yes / `/v1/audio/sounds` / predict only* — **recommended: yes** (§2).
+3. **Length**: `sounds.max_seconds` 30 by default (the operator's; the model's own limit still
+   holds), `seconds` 10 when unsaid? *yes / other numbers* — **recommended: yes** (§2).
+4. **The first model and the Mac test**: Stable Audio Open 1.0 (about 5 GB, under Stability's
+   Community License — free under US$1M revenue, registration and "Powered by Stability AI" for
+   commercial use, gated), one 10 s sound through the pool, named in the documentation with its
+   licence and never shipped as a default? *yes / no* — **recommended: yes** (§3, §4).
+5. **MOSS-SoundEffect v2.0** (Apache-2.0, its own package, CUDA-minded) as the licence-clean model,
+   rented first? *later / never* — **recommended: later** (§4).
+6. **Hosted sound**: *none now / ElevenLabs as a new engine / Stability's API / Lyria for music
+   cues on the Gemini engine* — **recommended: none now; ElevenLabs later**, serving (c)'s Voice
+   Isolator too (§5).
+7. **No mark on made sound** (D266 stays speech's)? *yes / mark it* — **recommended: yes** (§8).
+8. **Text in only for (a)**: no pipeline that takes a recording (Stable Audio 3's audio-to-audio and
+   inpainting) on the sound task? *yes / no* — **recommended: yes** (§3, §8).
+9. **(b) first as the SDK helper** (frames described by a chat model, a sound from words, the clip
+   written again with its video copied, on the app's machine) — and, when a model is built,
+   `source_video` naming the app's own finished job, decoded only in D334's fence or inside a
+   container, and kept readable in the new job's row while it may run (amending D258)? *yes / no* —
+   **recommended: yes** (§6).
+10. **(c) its own kind and path**: kind `enhance`, `POST /v1/audio/enhancements`, a form as
+    transcription's, synchronous, recordings up to 120 s, answered in one channel? *yes / an option
+    on transcription / other bounds* — **recommended: yes** (§7).
+11. **(c)'s first model**: RE-USE, its weights as published and its small network's code carried by
+    GPM, if a first check finds it runs in plain PyTorch on a CPU and the Mac; else DeepFilterNet 3
+    with its weights converted to safetensors in a hub repository (published by whom?); or the
+    hosted Voice Isolator first? *RE-USE / DeepFilterNet 3 / hosted* — **recommended: RE-USE,
+    checked first** (§7).
+12. **(c)'s rules**: no attestation; a switch off by default (`enhancements.enabled`), since it
+    exposes the engine's audio decoder to any key; it keeps nothing and makes no voice; a cleaned
+    recording meets D253's and D319's checks as any; no separation in the first build? *yes / no
+    switch / allow separation* — **recommended: yes** (§8).
+13. **The app chains** cleaning and transcription (no `enhance` option on transcription), with an
+    SDK helper? *yes / no* — **recommended: yes** (§7).
+14. **The sound task names its pipelines**, each a decision, departing from D236 (1)'s "a task's
+    pipelines are the ones its library registers", because diffusers' text-to-audio registry holds
+    a speech model (`LongCatAudioDiTPipeline`)? *yes / the whole registry but that one / the whole
+    registry* — **recommended: yes** (§3).
+15. **A re-synthesising restorer's output carries D266's mark**, a denoiser's not, decided at each
+    model's admission? *yes / mark every cleaned recording / mark none* — **recommended: yes**
+    (§8).
+
+## Build stages
+
+Every stage's tests run with no GPU and no money: fake engines and pipelines, as S25's and S27's
+did. Live checks on the Mac run one at a time, each on the owner's word; anything paid or rented
+waits for the owner's word and cap.
+
+1. **The kind and the path for (a).** `sound` in the kinds; `/v1/audio/generations` read, bounded
+   and refused by name; a build serving `sound` chosen as any; the answer's bytes and headers;
+   settings `sounds.max_seconds` and `sounds.default_seconds`. *Tests*: §9's router tests against a
+   fake engine. *Live check*: on the owner's pool, a request refused `kind_not_served` (no build
+   yet) — no model loaded.
+2. **The `text-to-audio` task and Stable Audio Open.** The task's own list (question 14), the
+   registry recorded by `tools/pytorch-classes` for its test; `StableAudioPipeline` admitted; its
+   inputs, the writer widened to two channels, seed, steps, stopping; the translation from the path;
+   refused on `/v1/predict`. *Tests*: §9's engine tests, the tiny-weights run on the CPU. *Live
+   check*: **the Mac test** (question 4) — the licence accepted on the hub by the owner, about 5 GB
+   downloaded, one 10 s sound, its time and peak recorded.
+3. **(c)'s path and its first model.** First the check of question 11 (RE-USE's network in plain
+   PyTorch, on a CPU); then `enhance` and `/v1/audio/enhancements` behind their switch; the model's
+   code or package, its decision recorded before code (D265's way); mixing to one channel; chunks;
+   the mark where the model re-synthesises. *Tests*: §9's. *Live check*: a noisy Hebrew voice note
+   cleaned on the Mac, then transcribed, against the raw one's transcript.
+4. **(b) as the SDK helper.** `add_sound` in both clients (the `video` extra). *Tests*: §9's. *Live
+   check*: a 5 s Wan clip from the pool given a sound, played back.
+5. **Hosted** (question 6), if chosen: the ElevenLabs engine for sound and isolation, priced by the
+   operator. *Live check*: one 5 s sound and one 30 s isolation, under a cap the owner sets.
+6. **Later**: MOSS-SoundEffect (question 5); Stable Audio 3 when its weights are published;
+   separation and wider frequencies for (c); a video-to-audio model on `source_video` when one has a
+   clean licence — in a container, or in D334's fence once it exists on Linux.
+
+[^diffusers-auto]: diffusers v0.43.0 (released 2026-11-12), `src/diffusers/pipelines/auto_pipeline.py`, `AUTO_TEXT2AUDIO_PIPELINES_MAPPING` (audioldm2, stable-audio, stable-audio-3, longcat-audio-dit) — https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/pipelines/auto_pipeline.py; the pipelines folder at v0.43.0 and on main, read through GitHub's API; no pull request found for "MMAudio", "foley" or "video-to-audio".
+[^diffusers-deprecated]: diffusers PR #13157 (2026-04-01, first in v0.38.0) moved `audioldm` and `musicldm` to `pipelines/deprecated/`.
+[^sao]: https://huggingface.co/stabilityai/stable-audio-open-1.0 (licence "other": the Community License; gated; 1,213M parameters; up to 47 s; trained on Freesound and Free Music Archive recordings under Creative Commons licences); diffusers' `StableAudioPipeline` at v0.43.0 — https://github.com/huggingface/diffusers/blob/v0.43.0/src/diffusers/pipelines/stable_audio/pipeline_stable_audio.py (`EDMDPMSolverMultistepScheduler`, `audio_end_in_s`).
+[^sao-small]: https://huggingface.co/stabilityai/stable-audio-open-small (497M parameters; gated; up to 11 s).
+[^sa3]: https://github.com/Stability-AI/stable-audio-3 (models, lengths, timings, memory; its LICENSE file MIT, its README pointing to the Community License); paper arXiv 2605.17991 — https://arxiv.org/abs/2605.17991.
+[^sa3-doc]: https://huggingface.co/docs/diffusers/main/en/api/pipelines/stable_audio_3 ("not published in diffusers format … loading by repo id returns a 404"; "float16 on MPS produces noise"; inpaint and audio-to-audio pipelines).
+[^community]: Stability AI Community License Agreement, last updated 2024-07-05 — https://stability.ai/community-license-agreement.
+[^moss]: https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0 (Apache-2.0; 1,416M parameters; base model Qwen3-1.7B) and its `model_index.json` (`MossSoundEffectPipeline`, `WanAudioModel`, `DAC`, `Qwen3TextEncoder`, `FlowMatchScheduler`; `sample_rate` 48000; `max_inference_seconds` 30); code at https://github.com/OpenMOSS/MOSS-TTS.
+[^audioldm2]: https://huggingface.co/cvssp/audioldm2 (CC BY-NC-SA 4.0); https://huggingface.co/docs/diffusers/v0.43.0/en/api/pipelines/audioldm2.
+[^audiocraft]: https://github.com/facebookresearch/audiocraft (code MIT; "models weights … CC-BY-NC 4.0").
+[^tango]: https://github.com/declare-lab/tango (LICENSE.md); https://huggingface.co/declare-lab/TangoFlux.
+[^audiox]: https://github.com/ZeyueT/AudioX ("strictly for non-commercial use only").
+[^woosh]: https://github.com/SonyResearch/Woosh (weights CC BY-NC; v1.0.0 published 2026-03-16).
+[^maa2]: https://huggingface.co/ByteDance/Make-An-Audio-2 (MIT by its hub tag).
+[^mmaudio]: https://github.com/hkchengrex/MMAudio (README "License": code MIT, weights CC BY-NC 4.0; `demo.py`, `mmaudio/data/av_utils.py`; issue #17, pull request #26) and https://huggingface.co/hkchengrex/MMAudio; paper arXiv 2412.15322.
+[^dfn5b]: https://huggingface.co/apple/DFN5B-CLIP-ViT-H-14-378 (Apple's licence: research purposes only, no commercial exploitation).
+[^hvf]: https://huggingface.co/tencent/HunyuanVideo-Foley (LICENSE: "does not apply in the European Union, United Kingdom and South Korea"; file sizes) and https://github.com/Tencent-Hunyuan/HunyuanVideo-Foley (memory, inputs, `ffmpeg` muxing); the MLX port's figures: https://huggingface.co/mlx-community/HunyuanVideo-Foley-XXL-mlx-8bit.
+[^thinksound]: https://github.com/FunAudioLLM/ThinkSound (README's research-only note; `third_party/LICENSE_StabilityAI.md`); https://huggingface.co/FunAudioLLM/ThinkSound; https://huggingface.co/FunAudioLLM/PrismAudio; MetaCLIP: https://huggingface.co/facebook/metaclip-h14-fullcc2.5b (CC BY-NC 4.0).
+[^foleycrafter]: https://github.com/open-mmlab/FoleyCrafter; Auffusion: https://huggingface.co/auffusion/auffusion-full-no-adapter (CC BY-NC-SA 4.0).
+[^klingfoley]: https://github.com/klingfoley/Kling-Foley (a README and a project page; no code or weights); paper arXiv 2506.19774.
+[^v2a-newer]: https://huggingface.co/YJX-Xiaomi/ControlFoley; https://huggingface.co/CocoBro/Foley-Omni; https://github.com/Lightricks/LTX-2 (`LICENSE-2`, the LTX-2 Community License).
+[^el-sfx]: ElevenLabs, text to sound effects — https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert; capabilities and the v2 removal date — https://elevenlabs.io/docs/overview/capabilities/sound-effects.
+[^el-pricing]: https://elevenlabs.io/pricing/api (sound effects $0.12 a minute; voice isolator $0.12 a minute; plan prices).
+[^el-licence]: https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform.
+[^el-v2m]: https://elevenlabs.io/docs/api-reference/music/video-to-music.md.
+[^stability-api]: https://docs.stability.ai/api-reference/stable-audio/text-to-audio.md, https://docs.stability.ai/api-reference/stable-audio/audio-to-audio.md, https://docs.stability.ai/api-reference/stable-audio-2/text-to-audio.md.
+[^stability-pricing]: https://docs.stability.ai/pricing (3.0 and 2.5: 8 credits; 1 credit $0.01); Stable Audio 2.0's cost and "failed generations are not charged": https://docs.stability.ai/api-reference/stable-audio-2/text-to-audio.md.
+[^stability-faq]: https://docs.stability.ai/faq.md ("fully licensed material").
+[^lyria]: https://aistudio.google.com/docs/music-generation (models, lengths, formats, SynthID; Lyria RealTime deprecated, to shut down on 2026-12-15); Vertex AI `lyria-002` — https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models/lyria/lyria-002.
+[^gemini-pricing]: https://aistudio.google.com/docs/pricing.
+[^omni]: https://aistudio.google.com/docs/omni.md.txt ("Uploading audio inputs … is unsupported"; "any audio in a reference video is ignored").
+[^openai-audio]: https://developers.openai.com/api/docs/guides/audio; https://developers.openai.com/api/docs/models; https://developers.openai.com/api/docs/models/sora-2 ("shut down on September 24, 2026").
+[^fal]: https://fal.ai/models/fal-ai/mmaudio-v2; https://fal.ai/models/mirelo-ai/sfx2.0/video-to-audio/playground.
+[^reuse]: https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE (OpenMDW-1.1; 9.6M parameters; `mamba-ssm`; rates; Linux on Ampere); the research version: https://huggingface.co/nvidia/RE-USE.
+[^dfn]: https://github.com/Rikorose/DeepFilterNet (licences, last push 2026-11-06; `models/DeepFilterNet3.zip`; `df/checkpoint.py` loads with `torch.load`); https://pypi.org/pypi/deepfilternet/json (0.5.6, 2023-08-31); paper arXiv 2305.08227 (real-time factor).
+[^clearvoice]: https://github.com/modelscope/ClearerVoice-Studio; https://huggingface.co/alibabasglab/MossFormer2_SE_48K (`last_best_checkpoint.pt`); https://pypi.org/pypi/clearvoice/json (0.1.2).
+[^speechbrain]: https://huggingface.co/speechbrain/metricgan-plus-voicebank; https://pypi.org/pypi/speechbrain/json (1.1.2).
+[^sidon]: https://github.com/sarulab-speech/Sidon; https://huggingface.co/sarulab-speech/sidon-v0.1.
+[^resemble]: https://github.com/resemble-ai/resemble-enhance.
+[^voicefixer]: https://github.com/haoheliu/voicefixer.
+[^denoiser]: https://github.com/facebookresearch/denoiser (CC BY-NC 4.0, archived); https://huggingface.co/nvidia/se_den_sb_16k_small (CC BY-NC-SA 4.0).
+[^demucs]: https://github.com/adefossez/demucs (the maintained fork; the weights' licence "not clear"); https://pypi.org/pypi/demucs/json (4.1.0).
+[^openunmix]: https://github.com/sigsep/open-unmix-pytorch; https://zenodo.org/records/3370489.
+[^samaudio]: https://github.com/facebookresearch/sam-audio (and its LICENSE); paper arXiv 2512.18099.
+[^audiosr]: https://github.com/haoheliu/versatile_audio_super_resolution; https://huggingface.co/haoheliu/audiosr_basic.
+[^apbwe]: https://github.com/yxlu-0102/AP-BWE (`weights_LICENSE.txt`).
+[^el-iso]: https://elevenlabs.io/docs/api-reference/audio-isolation/convert; the price: https://elevenlabs.io/pricing/api.
+[^adobe]: Adobe Community, Enhance Speech API question (staff reply, 2025-02) — https://community.adobe.com/ (thread 15176775); Firefly's Enhance Speech — https://helpx.adobe.com/firefly/.
+[^auphonic]: https://auphonic.com/pricing.
+[^cleanvoice]: https://cleanvoice.ai/pricing; https://docs.cleanvoice.ai.
