@@ -17,7 +17,7 @@ from typing import Any, ClassVar, Iterable, Literal, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from . import run_limits
 from .hosted_prices import PRICE_LIST_URL
@@ -2147,6 +2147,24 @@ class OfferPolicy(BaseModel):
     #: Hardware names to refuse by substring, case-insensitive — a mining card passes every
     #: numeric filter and will not run the engine.
     exclude_hardware: list[str] = Field(default_factory=list)
+    #: The least CUDA version, "major.minor", a machine is **placed at** where its provider places
+    #: machines by CUDA version and says no driver (D-RUNPOD-CUDA) — set by the pool from the
+    #: driver floors of the images the machine may start from, never by a file (`placed_at_cuda`).
+    #: Not a hard filter: an offer that reports its driver is judged by it, as before; only the
+    #: search asks for it (`OfferQuery.min_cuda_version`), so such a provider's offers say the
+    #: CUDA they would be placed at, and the machine is created held to it.
+    _placement_cuda: Optional[str] = PrivateAttr(default=None)
+
+    @property
+    def placement_cuda_version(self) -> Optional[str]:
+        """The CUDA version a machine is placed at by a provider that places by it (D-RUNPOD-CUDA)."""
+        return self._placement_cuda
+
+    def placed_at_cuda(self, version: Optional[str]) -> "OfferPolicy":
+        """This policy, with the CUDA a machine is placed at set (D-RUNPOD-CUDA): a copy."""
+        copied = self.model_copy()
+        copied._placement_cuda = version
+        return copied
 
     @model_validator(mode="after")
     def _a_machine_can_pass(self) -> "OfferPolicy":

@@ -355,6 +355,13 @@ rented:
     - { image: "vastai/vllm:v0.29.0-cuda-12.9", min_driver: "550", capabilities: [audio-decoding] }
 ```
 
+A machine whose offer reports no driver but says the CUDA version it runs (`Offer.cuda_version`) is
+matched by that CUDA (D-RUNPOD-CUDA): an image fits where the CUDA is at or above the least CUDA
+major whose least driver is not below the image's `min_driver` (580 at 13.0; 550 at 13.0 too —
+held to the next major, never looser). The search asks a provider that places machines by CUDA for
+the least CUDA an image runs at, and the machine is created held to the CUDA its offer said. An
+offer that says neither fits nothing.
+
 With neither `images` nor `image` named — or `image: latest` — rented hosts start from **the
 rented engine's newest release, kept current** (D177, `engine_images.py`): the supervisor asks
 Docker Hub's tag list of the engine's official image every six hours, off every request's and
