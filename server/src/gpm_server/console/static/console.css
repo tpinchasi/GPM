@@ -216,6 +216,13 @@ ol.stepper li.done span { background: var(--tag); color: var(--ok); }
 .keep-models.is-disabled input { cursor: not-allowed; }
 #key-form button[type=submit] { width: 100%; }
 header#top .right button { white-space: nowrap; }
+/* The stream's state keeps the width of its longest word: "live" after "disconnected" reflowed a
+   wrapped header one line shorter and moved the page under the operator (found in CI, 36px). The
+   two words are laid out at no height and hidden, from a screen reader too. */
+#link-state { white-space: nowrap; text-align: center; }
+#link-state::before, #link-state::after { display: block; height: 0; overflow: hidden; visibility: hidden; }
+#link-state::before { content: "disconnected"; }
+#link-state::after { content: "reconnecting"; }
 
 /* Providers: hosted model APIs (S13) */
 h2.section { margin: 26px 0 10px; font-size: 18px; }

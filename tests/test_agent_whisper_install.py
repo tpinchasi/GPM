@@ -954,6 +954,15 @@ async def test_out_of_service_its_keeper_starts_no_server_even_before_the_memory
         work = work_on(rig, client, state_path)
         await work.apply({"tags": [TAG], "residency": "pinned"})
         await work._task
+        # Its give-back held: it starts on a task of its own, which ran — and stopped the server —
+        # while the set's answer waited on the server's, when CI was busy (`_current()` was None).
+        give_back, held = work._give_back, asyncio.Event()
+
+        async def held_give_back(*args, **kwargs):
+            await held.wait()
+            await give_back(*args, **kwargs)
+
+        work._give_back = held_give_back
         await work.apply({"tags": [TAG], "residency": "pinned", "out_of_service": True})
         work._giving_back.cancel()  # its give-back has not run
         os.kill(rig.engine._current()["pid"], signal.SIGKILL)  # and the server dies meanwhile

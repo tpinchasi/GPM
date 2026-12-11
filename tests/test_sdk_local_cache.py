@@ -334,13 +334,23 @@ def test_the_directory_is_swept_once_in_a_while_and_never_on_the_callers_time(tm
     now = [1000.0]
     local = LocalAnswers(tmp_path / "kept", ttl_s=60, clock=lambda: now[0])
     old = local.name("p", KEY, "/v1/embeddings", {"content-type": "application/json"}, b'{"input": 0}')
-    local.put(old, {}, b"old")
+    ran_on, sweep = [], local.sweep
+    local.sweep = lambda *a, **k: ran_on.append(threading.current_thread()) or sweep(*a, **k)
+    local.put(old, {}, b"old")  # the cache's first write: a sweep starts, on a thread of its own
+
+    def background_sweep_done() -> None:
+        # The lock is taken in put() before its thread starts and given back when the sweep ends.
+        assert local._sweeping.acquire(timeout=30), "the background sweep never finished"
+        local._sweeping.release()
+
+    # Found in CI: on a busy machine that first sweep was still running when the clock moved on,
+    # so the write below found the lock taken and started none — and the old entry stayed.
+    background_sweep_done()
     now[0] += 61
     fresh = local.name("p", KEY, "/v1/embeddings", {"content-type": "application/json"}, b'{"input": 1}')
-    local.put(fresh, {}, b"new")  # sixty seconds on: a sweep starts, on a thread of its own
-    deadline = time.monotonic() + 30  # a busy machine (CI's runners, in parallel) starts the thread late
-    while (local.own / old[:2] / old).exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    local.put(fresh, {}, b"new")  # sixty seconds on: another sweep starts, on a thread of its own
+    background_sweep_done()
+    assert len(ran_on) == 2 and threading.current_thread() not in ran_on, "each sweep ran, on a thread of its own"
     assert not (local.own / old[:2] / old).exists() and local.get(fresh) is not None
     from gpm_client import LocalAnswers as exported
 

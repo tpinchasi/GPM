@@ -5251,7 +5251,13 @@ function trainedPanel(status) {
   const registryLogins = () => {
     if (trained.logins === null) {
       trained.logins = [];
-      api.registryLogins().then((r) => { trained.logins = r.logins || []; redraw(); }).catch(() => {});
+      // Their answer draws the screen again, as the hub's tokens' does — but never under a field
+      // being typed into, which would lose its focus: the operator may begin to type before it
+      // comes (found in CI). The next status update shows them once the field is left.
+      api.registryLogins().then((r) => {
+        trained.logins = r.logins || [];
+        if (state.screen === "models" && !typingOnScreen()) render();
+      }).catch(() => {});
     }
     const save = busy("saving the login", async () => {
       await api.saveRegistryLogin({ ...trained.login });

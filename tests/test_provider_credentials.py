@@ -708,6 +708,30 @@ def test_the_page_stays_where_the_operator_scrolled_while_it_updates(pool):
 
 @pytest.mark.skipif(a_browser() is None, reason="no browser here")
 @pytest.mark.timeout(180)
+def test_the_header_keeps_its_height_whatever_the_stream_says(pool):
+    """Found in CI: the test above failed by 36px. Scrolled to the bottom while the stream's state
+    still said "disconnected", the page moved when it said "live": at some widths the shorter word
+    let the wrapped header take one line less, and the page shrank under the operator."""
+    supervisor, market, base, path, database = pool
+    with open_page(f"{base}/ui/#providers") as page:
+        page.until("(document.getElementById('key-dialog') || {}).open === true", within=60, what="the page")
+        page.js(f"document.getElementById('key-input').value = {json.dumps(ADMIN_KEY)};"
+                "document.getElementById('key-form').requestSubmit(); true")
+        page.until("!!document.querySelector('.provider-card')", within=30, what="the card")
+        # In one evaluation, so the stream changing the state meanwhile is not measured.
+        moved = page.js("""(() => { const top = document.getElementById('top'), moved = [];
+            for (let width = 600; width <= 1400; width += 10) {
+              top.style.width = width + 'px';
+              const heights = [['disconnected', 'muted'], ['reconnecting', 'warn'], ['live', 'ok']].map(([text, kind]) => {
+                document.getElementById('link-state').replaceWith(pillState(text, kind)); return top.offsetHeight; });
+              if (new Set(heights).size > 1) moved.push([width, heights]);
+            }
+            top.style.width = ''; return JSON.stringify(moved); })()""")
+        assert moved == "[]", f"the header's height moved with the stream's state, at [width, heights]: {moved}"
+
+
+@pytest.mark.skipif(a_browser() is None, reason="no browser here")
+@pytest.mark.timeout(180)
 def test_signing_in_is_kept_for_the_tab_or_the_browser_and_sign_out_forgets_it(pool):
     """The owner: "every refresh, I need to log in again" (D137)."""
     supervisor, market, base, path, database = pool
