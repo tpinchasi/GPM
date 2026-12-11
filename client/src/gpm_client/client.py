@@ -1016,7 +1016,7 @@ class PoolClient:
         12 minutes of sound are sent (`sound_cut` says where it went on).
 
         `as_video=True` sends the clip itself, for a build that reads a clip as video (S23 step 2,
-        D-VIDEO-READ): its frames are the model's own choice, and its sound — which such a build
+        D334): its frames are the model's own choice, and its sound — which such a build
         never reads — is transcribed here as above. Where no build of `model` reads a clip, the pool
         says so (`input_not_accepted`) and the clip is asked about as its frames instead
         (`VideoAnswer.as_video` says which). Without `transcribe_model` it needs no decoder until then.

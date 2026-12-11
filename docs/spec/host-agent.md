@@ -544,7 +544,7 @@ refused; what it took is kept nowhere. A build with no such component answers `4
 questions in words`, before it is loaded. A build's remembered figures are kept under a digest of the
 fields that decide how it is loaded and of no other, so a new ability never forgets them.
 
-**A clip, read as video** (D-VIDEO-READ). Where the build's reader is one the task lists as reading a
+**A clip, read as video** (D334). Where the build's reader is one the task lists as reading a
 clip (`answers.video.readers`) and its processor's folder holds its video processor's settings
 (`video_preprocessor_config.json`), the plan bounds a clip in `messages` (`video`: `max_bytes`
 16,000,000, `max_seconds` 60, `max_frames` 120, `max_pixels` 4,194,304), and the server's row for the
@@ -1844,7 +1844,7 @@ keeps this without the switch: it loads weights as data, through classes the age
 fixes, so that nothing in a build or a repository can name code for it to import — §2.1 says how,
 as built. Its remaining risk is a bug in a parser that reads those files — safetensors,
 tokenizers, sentencepiece, image decoding — the same kind of risk ONNX Runtime's carries (threat
-model T43). One more kind of untrusted input, a clip an app asks about (D-VIDEO-READ), is parsed
+model T43). One more kind of untrusted input, a clip an app asks about (D334), is parsed
 by FFmpeg's demuxers and decoders, and never in the server's own process: in a child given the
 clip's bytes alone and nothing of the server's environment, its container and decoders forced from short lists,
 sandboxed on macOS from nothing allowed (its own Python and the system's libraries read; no

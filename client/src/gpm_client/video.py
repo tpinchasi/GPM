@@ -1,5 +1,5 @@
 """Questions about a video, asked as pictures and words the pool already takes (S23 step 1, D250),
-or — to a build that reads a clip as video — as the clip itself (S23 step 2, D-VIDEO-READ).
+or — to a build that reads a clip as video — as the clip itself (S23 step 2, D334).
 
 No chat request carries video in a standard way, and a picture build's reader (D243) takes pictures.
 So a clip is asked about as its **frames** — taken here, on the app's own machine, one a second or
@@ -99,7 +99,7 @@ class VideoAnswer:
     #: Seconds of sound transcribed, and whether the clip's sound went on past them.
     heard_s: Optional[float] = None
     sound_cut: bool = False
-    #: Whether the clip itself was sent and read as video (S23 step 2, D-VIDEO-READ) — `frames_at`
+    #: Whether the clip itself was sent and read as video (S23 step 2, D334) — `frames_at`
     #: then empty and `duration_s` None, the frames being the build's own choice — rather than
     #: frames taken here.
     as_video: bool = False
@@ -363,7 +363,7 @@ _CLIP_TYPES = {"mov": "video/mp4", "matroska": "video/webm"}
 
 def clip_part(data: bytes) -> dict[str, Any]:
     """A whole clip as a chat content part, inline (`video_url`, a `data:` address: D224) — for a
-    build that reads a clip as video (S23 step 2, D-VIDEO-READ). Only an MP4, MOV, MKV or WebM file,
+    build that reads a clip as video (S23 step 2, D334). Only an MP4, MOV, MKV or WebM file,
     by its first bytes; nothing of it is decoded here, and no decoder is needed."""
     for name, starts in _CONTAINERS:
         if starts(data[:16]):

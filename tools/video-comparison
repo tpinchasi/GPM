@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Ask the same questions about the same clips two ways through a pool, and set the answers side by
-side (S23 step 2, D-VIDEO-READ): as **frames** taken on this machine (step 1, D250) and as the
+side (S23 step 2, D334): as **frames** taken on this machine (step 1, D250) and as the
 **clip itself**, read as video by the build. Both go to the same model, with the same transcript of
 what is said in the clip, so the one difference is how the reader is shown the pictures.
 

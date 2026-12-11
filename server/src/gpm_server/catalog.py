@@ -125,7 +125,7 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     nothing of it is read as taking it, so no build is refused guidance for what was not said.
 
     What is sent only to a build said to take it (`SAID_ONLY_INPUTS`: a clip read as video,
-    D-VIDEO-READ) needs its entry's word, and — where the engine's word is read (`engine_read`:
+    D334) needs its entry's word, and — where the engine's word is read (`engine_read`:
     `seen` None then means it said nothing) — its engine's too: without either, False."""
     if inputs & SAID_ONLY_INPUTS and (accepts is None or (engine_read and seen is None)):
         return False
@@ -177,7 +177,7 @@ def select_variant(
     pictures, then to one nobody has said about, never to one that leaves them out — the
     catalog's word narrowed by what the host's engine reports. Guidance goes to every build but
     one said to draw without it (D326); a clip read as video only to a build both say reads one
-    (D-VIDEO-READ). And a build serves only the kinds it is for (D142).
+    (D334). And a build serves only the kinds it is for (D142).
     """
     usable = [
         variant

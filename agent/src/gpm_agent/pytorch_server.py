@@ -77,7 +77,7 @@ for the clip from the build's own loaded components — the same modules, no mem
 a pipeline that draws what reference pictures show into a new scene (D284) takes up to three of
 them, or none: each is counted as the frames its pipeline draws it as, ahead of the clip's.
 
-**A clip a conversation asks about** (D-VIDEO-READ), sent to a build whose reader's processor reads
+**A clip a conversation asks about** (D334), sent to a build whose reader's processor reads
 one as video, is never decoded in this process: this file is run again as a child (`--read-clip`),
 with an empty environment, in the system's sandbox where there is one (on macOS: no network, no file
 written, no process started, nothing of the home folder read but its own Python), handed the clip's bytes on its input — never a path — its container
@@ -437,7 +437,7 @@ def read_messages(value: Any, name: str, rule: dict[str, Any]) -> list[dict[str,
     """A conversation to answer (D243): a list of `{"role", "content", "images"}` — the roles three,
     the words text, the pictures a user's alone and read as reference pictures are — held to the
     shape's most messages, characters and pictures, and ending with the user's. Where the shape
-    says the build reads a clip (`video`, D-VIDEO-READ), one user message may carry one, as base64,
+    says the build reads a clip (`video`, D334), one user message may carry one, as base64,
     in a conversation that shows no picture: its bytes are held here, and nothing of it is read."""
     most = int(rule.get("max") or 32)
     if not isinstance(value, list) or not 1 <= len(value) <= most:
@@ -488,7 +488,7 @@ def read_messages(value: Any, name: str, rule: dict[str, Any]) -> list[dict[str,
     return out
 
 
-# --- a clip, read as video (D-VIDEO-READ) ---
+# --- a clip, read as video (D334) ---
 
 #: The decoders a clip's pictures may be read by — H.264, HEVC (a phone's own), VP8 and VP9 (a
 #: browser's recording), AV1 (by dav1d) — by the name FFmpeg's decoder goes by. Any other is refused
@@ -551,7 +551,7 @@ CLIP_FENCES = ("limits", "sandbox", "processes", "platform")
 
 
 class Clip:
-    """A clip a conversation shows (D-VIDEO-READ): its bytes, held to the shape's size, and what its
+    """A clip a conversation shows (D334): its bytes, held to the shape's size, and what its
     reader found in its header once it has read it (`facts`: the decoder, the size of its pictures,
     its frames, its seconds, and whether it has sound)."""
 
@@ -561,7 +561,7 @@ class Clip:
 
 
 def clip_rule_of(entry: dict[str, Any]) -> Any:
-    """How a planned build's plan bounds a clip its reader reads as video (D-VIDEO-READ), or None
+    """How a planned build's plan bounds a clip its reader reads as video (D334), or None
     where it reads none."""
     answers = entry.get("answers")
     inputs = answers.get("inputs") if isinstance(answers, dict) else None
@@ -570,7 +570,7 @@ def clip_rule_of(entry: dict[str, Any]) -> Any:
 
 
 def reads_clips(entry: dict[str, Any]) -> bool:
-    """Whether a planned build's reader reads a clip as video: its plan bounds one (D-VIDEO-READ)."""
+    """Whether a planned build's reader reads a clip as video: its plan bounds one (D334)."""
     return isinstance(clip_rule_of(entry), dict)
 
 
@@ -612,7 +612,7 @@ def read_clip_bytes(data: Any, name: str, rule: dict[str, Any]) -> bytes:
 
 
 def clip_counted(facts: dict[str, Any], rule: dict[str, Any]) -> int:
-    """What a clip is counted at before it runs (D-VIDEO-READ): its frames as pictures — the most
+    """What a clip is counted at before it runs (D334): its frames as pictures — the most
     a reader may be handed of it, at their own size on the grid each is padded to, held to
     `max_pixels`. Never less than it is handed: fewer frames, each no larger, together no more."""
     frames = min(int(facts["frames"]), int(rule.get("max_frames") or facts["frames"]))
@@ -671,7 +671,7 @@ def clip_reader_reads() -> tuple[list[str], list[str]]:
 
 
 def clip_sandbox_profile() -> str:
-    """The macOS sandbox the clip's reader runs in (D-VIDEO-READ), built from nothing allowed: its
+    """The macOS sandbox the clip's reader runs in (D334), built from nothing allowed: its
     own interpreter started, and nothing else run; what `clip_reader_reads` names read and mapped,
     and the names of the folders above them seen; the system's settings read. No network, no file
     written, no process started, no service of the system's looked up — not the pasteboard, not
@@ -704,7 +704,7 @@ _CLIP_FENCED: dict[str, Any] = {}
 
 def clip_fences_missing() -> Optional[str]:
     """Why a clip's reader here would not be fenced as a child reading untrusted bytes must be, in
-    words — or None where it is. A build that reads clips says so only where it is (D-VIDEO-READ):
+    words — or None where it is. A build that reads clips says so only where it is (D334):
     on a Mac whose sandbox a reader was seen to run in — one child, asked only whether it is
     fenced — and whose memory can be watched. Not on Linux in this release: it needs a seccomp
     filter, not built (`CLIP_NOT_HERE`). Found fenced, it is kept so; found not, it is said in the
@@ -729,7 +729,7 @@ def clip_fences_missing() -> Optional[str]:
         except (BadInput, ModelFault) as exc:
             why = f"a clip's reader could not be run in its sandbox: {exc}"
     if why and why != _CLIP_FENCED.get("said"):
-        log.warning("this engine reads no clip as video (D-VIDEO-READ): %s", why)
+        log.warning("this engine reads no clip as video (D334): %s", why)
         _CLIP_FENCED["said"] = why
     _CLIP_FENCED.update(why=why, at=now)
     return why
@@ -775,7 +775,7 @@ def process_memory(pid: int) -> Optional[int]:
 
 def clip_refusal(kind: Any, asked: dict[str, Any]) -> str:
     """Why a clip could not be read, in the server's own words for the reason its reader named —
-    with the bounds the server itself asked it to hold — never in the reader's (D-VIDEO-READ)."""
+    with the bounds the server itself asked it to hold — never in the reader's (D334)."""
     pixels, ratio = asked.get("most_pixels", 0) / 1e6, asked.get("most_ratio", 0)
     words = {
         "asked": "the clip's reader was asked something it does not do",
@@ -813,7 +813,7 @@ def _ended(child: Any) -> bool:
 
 def run_clip_reader(asked: dict[str, Any], data: bytes, seconds: float, most_out: int,
                     check: Callable[[], None] = lambda: None, queued: bool = True) -> tuple[dict[str, Any], bytes]:
-    """One run of the clip's reader (D-VIDEO-READ): this file in a child process — one at a time in
+    """One run of the clip's reader (D334): this file in a child process — one at a time in
     this server — with nothing of the server's environment, in a process group of its own, handed
     what is asked and the clip's bytes — never a path — on its input; its answer a JSON line, and for
     frames their bytes after it. **Killed**, with anything it started, past `seconds`, past the
@@ -914,7 +914,7 @@ def _run_clip_reader(asked: dict[str, Any], payload: bytes, seconds: float, most
         named = said["unfenced"] if isinstance(said["unfenced"], list) else []
         missing = [name for name in CLIP_FENCES if name in named] or ["some"]
         raise ModelFault("a clip's reader here could not fence itself: " + ", ".join(missing)
-                         + " not held (D-VIDEO-READ)")
+                         + " not held (D334)")
     if isinstance(said, dict) and "refused" in said:
         raise BadInput(clip_refusal(said["refused"], asked))
     if not isinstance(said, dict) or child.returncode != 0:
@@ -987,7 +987,7 @@ def _clip_metadata(**fields: Any) -> Any:
 
 def clip_for_reader(processor: Any, clip: Clip, rule: dict[str, Any],
                     check: Callable[[], None] = lambda: None) -> tuple[Any, Any]:
-    """A clip as a reader is handed it (D-VIDEO-READ): the frames its own video processor's sampling
+    """A clip as a reader is handed it (D334): the frames its own video processor's sampling
     picks — its own rate and its own most, from the clip's frames and frames a second — at most the
     shape's `max_frames`, evenly among them; decoded by the clip's reader at one size, scaled down
     alike so that together they hold `max_pixels`, never up; and the metadata the processor reads
@@ -1172,7 +1172,7 @@ def _clip_decode(av: Any, data: bytes, asked: dict[str, Any]) -> tuple[dict[str,
 
 
 def read_clip_main(source: Any = None, sink: Any = None, limited: bool = True) -> int:
-    """The clip's reader (D-VIDEO-READ): this file run with `--read-clip` as a child of the server —
+    """The clip's reader (D334): this file run with `--read-clip` as a child of the server —
     never inside it — that reads a clip from untrusted bytes. It fences itself first
     (`_clip_reader_fences`; `limited` is only ever left out by a test that calls it in its own
     process) and reads nothing where a fence did not hold — answering which — then reads what is
@@ -2773,7 +2773,7 @@ def answer_in_words(drawing: Any, entry: dict[str, Any], inputs: dict[str, Any],
     model, processor = components.get(spec["model"]), components.get(spec["processor"])
     if model is None or processor is None:
         raise ModelFault("the build's answering component is not loaded")
-    # A clip (D-VIDEO-READ): its frames as the processor's own sampling picks them, decoded by the
+    # A clip (D334): its frames as the processor's own sampling picks them, decoded by the
     # clip's reader, handed to its video processor with the times it writes them at; its sound
     # unread, and said to be.
     started = time.monotonic()
@@ -5054,14 +5054,14 @@ class Server:
                     + int(checked.get("max_tokens") or ANSWER_TOKENS)
                 # A clip, its header read by its reader before the build is loaded — a clip it
                 # cannot read, or past the shape's bounds, refused here — is counted as the
-                # pictures it is handed as, at most (D-VIDEO-READ).
+                # pictures it is handed as, at most (D334).
                 clip_rule = clip_rule_of(build.entry) or {}
                 clips = [message["video"] for message in checked["messages"] if "video" in message]
                 if clips and clip_reader_missing():
                     raise ModelFault("this engine's environment holds no PyAV to read a clip by: a build that reads "
                                      "a clip needs a PyTorch set that holds it (D264)")
                 if clips and clip_fences_missing():
-                    raise ModelFault(f"this engine reads no clip: {clip_fences_missing()} (D-VIDEO-READ)")
+                    raise ModelFault(f"this engine reads no clip: {clip_fences_missing()} (D334)")
                 read = [probe_clip(clip, clip_rule, self._stepper(deadline, gone)) for clip in clips]
                 seen = reference_pixels(shown) + sum(clip_counted(facts, clip_rule) for facts in read)
                 pixels, named = max(seen + words * ANSWER_PIXELS_A_TOKEN, ANSWER_PIXELS_LEAST), True
@@ -5386,7 +5386,7 @@ class Server:
         """Before a request runs: the machine must have available, beyond the reserve and what
         requests running in other builds may take, what this one needs beyond what its build
         holds idle — and `beside` it, what a process it runs takes of the machine's memory where that
-        is the device's (a clip's reader, D-VIDEO-READ) — else `does_not_fit`, with the numbers,
+        is the device's (a clip's reader, D334) — else `does_not_fit`, with the numbers,
         rather than run it into swap (D220). A
         request running in another build is counted at its whole share, what it has taken already
         included: Metal's figure is the process's, so what each has taken cannot be told apart.
@@ -5504,7 +5504,7 @@ class Server:
                         # (D326). Said beside `inputs`, of the same plan.
                         row["unguided"] = True
                 elif build.fault is None and reads_clips(build.entry) and reads:
-                    # A build whose reader reads a clip as video (D-VIDEO-READ), where its reader is
+                    # A build whose reader reads a clip as video (D334), where its reader is
                     # fenced: the pool sends a clip only to a build that says so — and its
                     # pictures, as to any reader (D243).
                     row["inputs"] = ["image", "video"]
@@ -5816,7 +5816,7 @@ def serve(server: Server, port: int) -> ThreadingHTTPServer:
 
 def main(argv: Optional[list[str]] = None) -> int:
     if (sys.argv[1:] if argv is None else argv) == [READ_CLIP]:
-        return read_clip_main()  # a clip's reader, as the server's child (D-VIDEO-READ): nothing else of it runs
+        return read_clip_main()  # a clip's reader, as the server's child (D334): nothing else of it runs
     parser = argparse.ArgumentParser(prog="gpm-pytorch-server", description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--plan", required=True, help="the agent's plan: each build's directory, classes and memory")

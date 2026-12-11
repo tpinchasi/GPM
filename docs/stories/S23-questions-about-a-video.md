@@ -1,7 +1,7 @@
 # S23 — Questions about a video, answered on the pool's own machines
 
 > Status: **Step 1 built** (2026-12-04): D249 (up to 16 pictures in an answer) and D250 (the SDK's
-> video helpers). **Step 2 built for the comparison** (2026-12-11, D-VIDEO-READ; the owner: "lets test
+> video helpers). **Step 2 built for the comparison** (2026-12-11, D334; the owner: "lets test
 > video in S23"): the FLUX 3 reader reads a clip as video, decoded by PyAV in a fenced child of the
 > engine; the SDK's `ask_about_video(..., as_video=True)` and `tools/video-comparison` ask the same
 > clips both ways. Not yet run on the real model — the live comparison is next. Part of the [feature list](README.md). Builds on D243 (a picture build's own reader answers
@@ -69,7 +69,7 @@ sends them as pictures in one chat message, with the times they were taken in th
 
 ### Step 2 — video as video, on the pool's own builds
 
-**Built (D-VIDEO-READ)** with the **FLUX 3 reader** as the first build that reads a clip — its
+**Built (D334)** with the **FLUX 3 reader** as the first build that reads a clip — its
 processor already holds Qwen3-VL's video processor, so nothing is downloaded. Qwen3.5-4B and MiniCPM-V
 stay options, decided after the comparison. As built: a `video_url` part with a `data:` address,
 one clip a conversation and no picture beside it; sent only to a build whose catalog entry lists
@@ -206,7 +206,7 @@ bare `video_url` gets an answer about what is seen only, said so by `X-GPM-Dropp
    soundtrack's timed transcript, one answer.
 3. The model comparison through the pool (after the downloads are approved), frames against video
    where a candidate takes video by its own processor — and the dedicated model as a build.
-4. Step 2, built ahead of the comparison so it can be run (the owner, 2026-12-10; D-VIDEO-READ): PyAV
+4. Step 2, built ahead of the comparison so it can be run (the owner, 2026-12-10; D334): PyAV
    and the hardened child decoder, the video part, `inputs: [image, video]`, `X-GPM-Dropped: audio`,
    the fit count, tests against fakes. Kept only if the comparison shows video as video answering
    better than frames.

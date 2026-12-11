@@ -180,7 +180,7 @@ def _answering(task: dict[str, Any], modular: dict[str, Any], files: Iterable[st
     messages by, and the shape of what it is asked (D243) — None where it keeps no such pair. Where
     the component is a reader whose processor also reads a clip, and the processor's folder among
     the build's `files` holds its video processor's settings, its conversation takes one clip, held
-    to the task's bounds (D-VIDEO-READ)."""
+    to the task's bounds (D334)."""
     spec = task.get("answers") or {}
     video = spec.get("video") or {}
     components = modular.get("components") or {}
@@ -1163,7 +1163,7 @@ class PytorchFacts:
                 answers = _answering(task, checked.modular, checked.files)
                 if answers is not None and not turns:
                     # One of its components also answers in words (D243): which, and by which processor
-                    # — and about a clip, where that processor reads one (D-VIDEO-READ).
+                    # — and about a clip, where that processor reads one (D334).
                     builds[tag]["answers"] = answers
         self._in_turns = in_turns
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}

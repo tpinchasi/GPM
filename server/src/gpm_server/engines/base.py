@@ -276,7 +276,7 @@ IMAGE, SPEECH, REALTIME, VIDEO = "image", "speech", "realtime", "video"
 KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO})
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
 #: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
-#: about, read as video (D-VIDEO-READ).
+#: about, read as video (D334).
 INPUTS = frozenset({"image", "audio", "reference_images", "video"})
 #: What a catalogue variant may declare it takes (`inputs`, D143): reference pictures are said only
 #: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
@@ -290,7 +290,7 @@ GUIDANCE = "guidance"
 #: A word an older router ignores: it never asks for it.
 UNGUIDED = "unguided"
 #: What a build is sent only where its catalogue entry and its engine both say it takes it
-#: (D-VIDEO-READ): a clip is never sent to a build nobody has said reads one, as a picture may be.
+#: (D334): a clip is never sent to a build nobody has said reads one, as a picture may be.
 SAID_ONLY_INPUTS = frozenset({"video"})
 
 

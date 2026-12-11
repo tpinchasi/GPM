@@ -739,7 +739,7 @@ def chat_to_answer_request(body: bytes, *, lenient: bool = False, default_max_to
                            name_clip_sound: bool = False) -> tuple[bytes, list[str]]:
     """An OpenAI chat request as `{"model", "ask": "answer", "inputs": {"messages", "max_tokens"}}`
     for a build that answers in words about what it is shown (D243) — a user message's clip, a
-    `video_url` part, as its `video` (D-VIDEO-READ). A stream, a tool, a picture or clip
+    `video_url` part, as its `video` (D334). A stream, a tool, a picture or clip
     not inside the request, or a message of a role it does not read is refused whatever the app
     allows; a sampling setting is refused by name, or dropped where the app allows: such a build
     answers the same to the same. `name_clip_sound`: a clip's sound, which such a build never reads,
@@ -828,7 +828,7 @@ class AnswerTranslation:
         self.include_usage = False
 
     def request(self, body: bytes) -> bytes:
-        # A clip's sound is never read, and said so (D-VIDEO-READ).
+        # A clip's sound is never read, and said so (D334).
         out, self.dropped = chat_to_answer_request(body, lenient=self.lenient, default_max_tokens=self.default_max_tokens,
                                                    name_clip_sound=True)
         return out

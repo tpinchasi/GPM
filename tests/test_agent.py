@@ -162,7 +162,7 @@ def test_the_agent_never_runs_a_shell_or_a_command_it_was_given():
                     # the command line only: checked in test_agent_startup.py. The pytorch server
                     # (D215, D251) reads macOS's `kern.memorystatus_level` and `vm_stat`, literal
                     # argument lists, and starts one more process: its own file, as a clip's reader
-                    # (D-VIDEO-READ), from an argument list of its own making, with an environment
+                    # (D334), from an argument list of its own making, with an environment
                     # of its own constants — nothing else.
                     assert path.name in (
                         "facts.py", "vllm_launch.py", "platform.py", "startup.py", "pytorch_server.py",

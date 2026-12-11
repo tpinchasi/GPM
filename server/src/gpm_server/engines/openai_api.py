@@ -195,7 +195,7 @@ def with_model(body: bytes, tag: str) -> bytes:
 _TEXT_PARTS = frozenset({"text", "input_text", "output_text", "refusal"})
 _IMAGE_PARTS = frozenset({"image_url", "input_image"})
 _AUDIO_PARTS = frozenset({"input_audio"})
-#: A clip a chat asks about, read as video (D-VIDEO-READ): sent only to a build said to read one.
+#: A clip a chat asks about, read as video (D334): sent only to a build said to read one.
 _VIDEO_PARTS = frozenset({"video_url"})
 
 

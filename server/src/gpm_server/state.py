@@ -585,7 +585,7 @@ class RouterState:
                 if GUIDANCE in need.inputs and self._said_unguided(holder.tag):
                     continue  # its build draws without guidance on any machine, a rented one too
                 if need.inputs & SAID_ONLY_INPUTS:
-                    continue  # no machine is rented for a clip read as video (D-VIDEO-READ)
+                    continue  # no machine is rented for a clip read as video (D334)
                 return False
             if not reaches_shared:
                 continue
@@ -599,7 +599,7 @@ class RouterState:
             seen = host.observed_inputs.get(holder.tag)
             # Its engine says nothing, or says it takes it — guidance too, unless it says otherwise
             # (D326): it may be the one that takes it. A clip read as video only where its engine
-            # has said so (D-VIDEO-READ).
+            # has said so (D334).
             if takes(need.inputs, holder.accepts, holder.unguided, seen, engine_read=True) is not False:
                 return False
         return True

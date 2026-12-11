@@ -1,5 +1,5 @@
 """A clip a chat asks about, read as video by a build whose reader's processor reads one (S23 step 2,
-D-VIDEO-READ).
+D334).
 
 No model, no GPU: the reader and its processor are stand-ins that record what they were handed. The
 clip's reader is the real one — this server's own file run as a child process, reading tiny clips
@@ -683,9 +683,9 @@ def test_only_a_pytorch_reader_may_say_it_takes_a_clip():
     reader = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype": "float16",
               "weights": {"hub": "owner/drawing-model", "revision": "a" * 40}, "serves": ["predict", "image", "chat"]}
     assert Variant(**reader, inputs=["image", "video"]).accepts() == frozenset({"image", "video"})
-    with pytest.raises(ValueError, match="D-VIDEO-READ"):
+    with pytest.raises(ValueError, match="D334"):
         Variant(**{**reader, "serves": ["predict", "image"]}, inputs=["video"])
-    with pytest.raises(ValueError, match="D-VIDEO-READ"):
+    with pytest.raises(ValueError, match="D334"):
         Variant(tag="owner/vision", engine="vllm", inputs=["image", "video"])
     with pytest.raises(ValueError):
         Variant(**reader, inputs=["audio"])

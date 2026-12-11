@@ -512,7 +512,7 @@ class Variant(BaseModel):
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
     #: `video` — a clip a chat asks about, read as video — is never sent to a build that does not
-    #: list it, and only a `pytorch` text-to-image build that answers in words may (D-VIDEO-READ).
+    #: list it, and only a `pytorch` text-to-image build that answers in words may (D334).
     inputs: Optional[list[Literal["image", "audio", "video"]]] = None
     #: What a hosted build costs (D164): required for one, meaningless elsewhere. Which provider
     #: serves it is said with `requires`, matched against a hosted host's `capabilities`.
@@ -649,7 +649,7 @@ class Variant(BaseModel):
                                  "`container` or `pytorch`)")
             if self.inputs is not None and "video" in self.inputs:
                 raise ValueError(f"{self.tag!r}: `video` among `inputs` is a pytorch text-to-image build's that answers "
-                                 "in words (D-VIDEO-READ): the pool reads a clip as video on its own engine alone")
+                                 "in words (D334): the pool reads a clip as video on its own engine alone")
             return self
         if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_SPEECH:
             if self.serves is not None and set(self.serves) != {"speech"}:
@@ -664,7 +664,7 @@ class Variant(BaseModel):
         answers = self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE and "chat" in (self.serves or ())
         if self.inputs is not None and not (answers and set(self.inputs) <= {"image", "video"}):
             raise ValueError(f"{self.tag!r}: `inputs` are not a {self.engine} build's, but a pytorch text-to-image "
-                             "build's that serves `chat` (D243), of `image` and `video` (D-VIDEO-READ)")
+                             "build's that serves `chat` (D243), of `image` and `video` (D334)")
         if self.price is not None or self.enforces_schema is not None:
             raise ValueError(f"{self.tag!r}: `price` and `enforces_schema` are not a {self.engine} build's")
         if self.accelerators is not None:
