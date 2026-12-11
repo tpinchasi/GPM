@@ -1,4 +1,4 @@
-"""A machine whose provider says no driver is judged by the CUDA version it is placed at (D-RUNPOD-CUDA).
+"""A machine whose provider says no driver is judged by the CUDA version it is placed at (D339).
 
 Found live on 2026-12-11: the pool refused every RunPod offer for a vLLM machine before renting —
 "driver: this machine reports nothing, and no release of the engine runs on it

@@ -2148,7 +2148,7 @@ class OfferPolicy(BaseModel):
     #: numeric filter and will not run the engine.
     exclude_hardware: list[str] = Field(default_factory=list)
     #: The least CUDA version, "major.minor", a machine is **placed at** where its provider places
-    #: machines by CUDA version and says no driver (D-RUNPOD-CUDA) — set by the pool from the
+    #: machines by CUDA version and says no driver (D339) — set by the pool from the
     #: driver floors of the images the machine may start from, never by a file (`placed_at_cuda`).
     #: Not a hard filter: an offer that reports its driver is judged by it, as before; only the
     #: search asks for it (`OfferQuery.min_cuda_version`), so such a provider's offers say the
@@ -2157,11 +2157,11 @@ class OfferPolicy(BaseModel):
 
     @property
     def placement_cuda_version(self) -> Optional[str]:
-        """The CUDA version a machine is placed at by a provider that places by it (D-RUNPOD-CUDA)."""
+        """The CUDA version a machine is placed at by a provider that places by it (D339)."""
         return self._placement_cuda
 
     def placed_at_cuda(self, version: Optional[str]) -> "OfferPolicy":
-        """This policy, with the CUDA a machine is placed at set (D-RUNPOD-CUDA): a copy."""
+        """This policy, with the CUDA a machine is placed at set (D339): a copy."""
         copied = self.model_copy()
         copied._placement_cuda = version
         return copied

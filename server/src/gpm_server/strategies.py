@@ -497,7 +497,7 @@ def driver_below(reported: Optional[str], floor: str) -> Optional[bool]:
 def cuda_for_driver(floor: Optional[str]) -> Optional[str]:
     """The least CUDA version, "major.0", that every NVIDIA driver at or above `floor` is known to
     run beneath — so a machine whose driver runs that CUDA or later runs a driver at or above
-    `floor` — or None where no CUDA major the pool knows is (D-RUNPOD-CUDA).
+    `floor` — or None where no CUDA major the pool knows is (D339).
 
     A driver runs CUDA M.0 and later of that major from the least driver of M on
     (`CUDA_DRIVER_FLOORS`, NVIDIA's own figures), so the answer is the least known major whose
@@ -518,7 +518,7 @@ def meets_driver_floor(offer: Offer, floor: str) -> Optional[bool]:
     """Does this machine run a driver at or above `floor`? None where it cannot be told.
 
     By the driver its offer reports, where it reports one (D81). Where it reports none, by the CUDA
-    version its offer says it runs (D-RUNPOD-CUDA): the newest its driver runs, or — from a provider
+    version its offer says it runs (D339): the newest its driver runs, or — from a provider
     that places a machine by CUDA version — the least it would be placed at, the machine then being
     created held to it. That CUDA meets the floor where it is at or above `cuda_for_driver(floor)`.
     """
@@ -538,7 +538,7 @@ def image_for(offer: Offer, images: Sequence[EngineImage]) -> Optional[EngineIma
 
     Listed newest first, so "first that fits" is also "best that fits". A machine whose driver
     the provider does not report is judged by the CUDA version its offer says it runs, where it
-    says one (D-RUNPOD-CUDA, `meets_driver_floor`); one that says neither is **not** given the
+    says one (D339, `meets_driver_floor`); one that says neither is **not** given the
     benefit of the doubt: the same reasoning as the driver floor itself (D81), where an unknown
     driver on an 80GB card turned out to be an engine quietly serving from the processor at an
     accelerator's price.
@@ -577,7 +577,7 @@ def _driver_refusal(offer: Offer, policy: OfferPolicy) -> Optional[str]:
     `min_driver_version`, NVIDIA's numbering — never one maker's number against the other's. A
     machine that does not say its driver is refused where its maker's floor is set: an unknown
     driver is not a pass — unless, on NVIDIA's cards, its offer says the CUDA version it runs, which
-    tells the driver (`meets_driver_floor`, D-RUNPOD-CUDA)."""
+    tells the driver (`meets_driver_floor`, D339)."""
     amd = offer.accelerator == "rocm"
     floor = policy.min_rocm_driver_version if amd else policy.min_driver_version
     if floor is None:
@@ -589,7 +589,7 @@ def _driver_refusal(offer: Offer, policy: OfferPolicy) -> Optional[str]:
                 "would sit idle while the CPU serves")
     if below is None and offer.driver_version is None:
         if offer.accelerator == "cuda" and offer.cuda_version is not None:
-            # NVIDIA's driver, said by the CUDA it runs where the offer says no driver (D-RUNPOD-CUDA).
+            # NVIDIA's driver, said by the CUDA it runs where the offer says no driver (D339).
             if meets_driver_floor(offer, floor):
                 return None
             least = cuda_for_driver(floor)

@@ -356,7 +356,7 @@ rented:
 ```
 
 A machine whose offer reports no driver but says the CUDA version it runs (`Offer.cuda_version`) is
-matched by that CUDA (D-RUNPOD-CUDA): an image fits where the CUDA is at or above the least CUDA
+matched by that CUDA (D339): an image fits where the CUDA is at or above the least CUDA
 major whose least driver is not below the image's `min_driver` (580 at 13.0; 550 at 13.0 too —
 held to the next major, never looser). The search asks a provider that places machines by CUDA for
 the least CUDA an image runs at, and the machine is created held to the CUDA its offer said. An

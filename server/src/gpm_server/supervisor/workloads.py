@@ -651,7 +651,7 @@ class Workloads:
         # provider leaves out no card a group would take — and each group's own is checked again
         # where it is priced.
         platforms = list(dict.fromkeys(a for p in needs for a in (p.accelerators or [])))
-        # The CUDA a machine is placed at (D-RUNPOD-CUDA) likewise: the least any group's is, and
+        # The CUDA a machine is placed at (D339) likewise: the least any group's is, and
         # none where a group's is none — a group on AMD's cards, or one whose image needs no driver.
         placed = [p.placement_cuda_version for p in needs]
         search = needs[0].model_copy(update={
