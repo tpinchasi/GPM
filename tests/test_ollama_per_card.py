@@ -194,7 +194,7 @@ def test_a_machine_without_an_nvidia_card_is_unchanged():
     """An Apple-silicon Mac, an AMD card, the processor: `nvidia-smi` is not there to answer."""
     assert ollama_cards.nvidia_cards({"CUDA_VISIBLE_DEVICES": "0,1"}, lambda command: None, which=lambda name: None) == []
     # Installed and not answering — slow, failing, a run of it stopped before still alive — is not
-    # read, never no card (D-PROBE-LIMIT).
+    # read, never no card (D330).
     assert ollama_cards.nvidia_cards({}, lambda command: None, which=lambda name: "/usr/bin/" + name) is None
 
 
@@ -730,7 +730,7 @@ def test_the_pools_start_runs_the_launcher_on_several_cards_and_the_one_server_o
     start = get_engine("ollama").default_start_command(port=11434, models_dir="/m", agent_archive="/a.pyz", proxy=False)
     head, single = start.split(" else ")
     assert head.startswith("if [ -f /a.pyz ] && ") and "nvidia-smi -L" in head and "-gt 1" in head
-    # Or AMD's cards as a container is given them: ROCm's compute node and their render nodes (D-AMD-CARDS).
+    # Or AMD's cards as a container is given them: ROCm's compute node and their render nodes (D329).
     assert "[ -e /dev/kfd ]" in head and "'^renderD'" in head
     assert "python3 /a.pyz ollama-start --port 11434 --pinned; then :;" in head
     # The one server where the launcher does not run — or could start nothing.
@@ -1007,7 +1007,7 @@ async def test_the_agents_card_memory_wins_over_the_offers(ollama_fleet):
 
 
 async def test_a_machine_of_amds_cards_gets_a_server_per_card_and_its_cards_are_counted_as_amds(ollama_fleet):
-    """D309, then D-AMD-CARDS: an Ollama machine rented on AMD's cards counts its platform's cards
+    """D309, then D329: an Ollama machine rented on AMD's cards counts its platform's cards
     — never NVIDIA's — and is asked for a server per card as an NVIDIA machine is, its agent
     pinning each by `ROCR_VISIBLE_DEVICES`. AMD's cards of more than one product stay one server,
     said once in the log: the agent's launcher splits AMD's only where they are all one."""
@@ -1076,7 +1076,7 @@ async def test_a_router_found_not_running_has_the_engine_started_again_a_few_tim
 
 
 async def test_a_card_list_nvidia_smi_did_not_answer_keeps_the_servers_per_card(tmp_path):
-    """A slow or stuck `nvidia-smi` as the runner looks at its cards again (D-PROBE-LIMIT): its cards
+    """A slow or stuck `nvidia-smi` as the runner looks at its cards again (D330): its cards
     and their memory stand, so the servers per card are not folded into one server and back —
     two restarts that would cut the requests in flight. Asked again a minute later, not five."""
     said: dict = {"cards": ["0", "1"], "bytes": 24 * GIB}

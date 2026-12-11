@@ -1,4 +1,4 @@
-"""The card tools' output read up to a limit, and the cards looked at off the facts call (D-PROBE-LIMIT).
+"""The card tools' output read up to a limit, and the cards looked at off the facts call (D330).
 
 A probe reads at most `OUTPUT_LIMIT_BYTES` of what a program prints, or of a system file, and a
 program past that is stopped: its answer is none. The cards are looked at in a thread of their own,
@@ -180,7 +180,7 @@ def test_a_tool_that_cannot_be_killed_is_never_started_twice_while_it_lives():
 
 def test_a_run_stopped_at_its_time_that_died_is_asked_again_at_once():
     """An `nvidia-smi` slow after boot, stopped at five seconds: the agent of `auto` asks again,
-    patiently, and is not refused for the run before (D-PROBE-LIMIT never holds a command back)."""
+    patiently, and is not refused for the run before (D330 never holds a command back)."""
     tools = agent_facts.ToolRuns()
     assert ran("import time; time.sleep(120)", timeout_s=0.3, tools=tools)[0] is None
     said, _, _ = ran("import time; time.sleep(120)", timeout_s=0.3, tools=tools)

@@ -67,7 +67,7 @@ class OllamaEngine:
         any provider. Where the image started one already, this one finds the port taken and
         exits, and the image's goes on serving. `rented.engine_start` still replaces it.
 
-        **One server per card** (D190, D-AMD-CARDS): on a machine with more than one card —
+        **One server per card** (D190, D329): on a machine with more than one card —
         `nvidia-smi -L` lists more than one NVIDIA card, or ROCm's compute node `/dev/kfd` is there
         beside more than one render node, AMD's cards as a container is given them — once the
         agent's archive is there (the pool asks for this script again after putting the agent on

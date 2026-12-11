@@ -110,7 +110,7 @@ async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before(mon
     """The facts gpm-agent 0.55.0 gave for an Ollama over the fake engine, frozen: the same now,
     with `protocols` and `id` beside `protocol` (D214 (4)), `cards_unread_by_kind` beside
     `cards_unread` (D302), `out_of_service` (D306), and how old the look at the cards is
-    (`cards_read_age_s`, D-PROBE-LIMIT)."""
+    (`cards_read_age_s`, D330)."""
     # The machine of the answer has no card maker's tool on its PATH, whatever this one has: a
     # driver there with no card read is said of each kind (D302).
     monkeypatch.setattr(agent_app.shutil, "which", lambda *_, **__: None)

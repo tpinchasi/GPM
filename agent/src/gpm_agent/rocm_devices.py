@@ -1,4 +1,4 @@
-"""AMD's cards as ROCm's runtime numbers them — what pins a program to one card (D-AMD-CARDS).
+"""AMD's cards as ROCm's runtime numbers them — what pins a program to one card (D329).
 
 ROCm's runtime takes `ROCR_VISIBLE_DEVICES` as a list of its devices, each by its place in the
 runtime's own numbering or by its UUID (AMD's guide to isolating cards), and Ollama on Linux pins

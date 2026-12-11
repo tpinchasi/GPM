@@ -6,7 +6,7 @@ one card while the others idle. vLLM runs a copy of each model on each card behi
 router; this does the same for Ollama:
 
 - **A server per card.** `ollama serve` once per card, each pinned to its card — an NVIDIA card with
-  `CUDA_VISIBLE_DEVICES`, an AMD card with `ROCR_VISIBLE_DEVICES` (D-AMD-CARDS) — each on its own
+  `CUDA_VISIBLE_DEVICES`, an AMD card with `ROCR_VISIBLE_DEVICES` (D329) — each on its own
   loopback port — the ports just above the engine's — and the router (`proxy --engine ollama`) on
   the engine's port in front of them. Each is given its share of the host's workers
   (`OLLAMA_NUM_PARALLEL` divided by the servers, rounded up).
@@ -18,7 +18,7 @@ router; this does the same for Ollama:
   must fit the smallest card, by the vLLM launcher's own arithmetic (D104): weights and a tenth,
   and 3 GiB for each model's cache, within nine tenths of the card. Otherwise one server spans every
   card, as Ollama always ran: it spreads a model too large for one card across them itself.
-- **AMD's cards** (D-AMD-CARDS): on Linux, where no NVIDIA card is listed, the AMD cards the
+- **AMD's cards** (D329): on Linux, where no NVIDIA card is listed, the AMD cards the
   agent's facts list (D302), each pinned by its ROCm UUID — else its place in ROCm's own numbering,
   read from the kernel's files (`rocm_devices`) — and only where they are all one product, so a
   processor's own graphics is never given a server of its own; and never where the machine's
@@ -94,7 +94,7 @@ START_TIMEOUT_S = 30.0
 MOST_CARDS = 16
 
 #: What pins a server to one card: CUDA's own variable for an NVIDIA card (D190); for an AMD card
-#: the ROCm runtime's, the one Ollama's ROCm runner is pinned by on Linux (D-AMD-CARDS).
+#: the ROCm runtime's, the one Ollama's ROCm runner is pinned by on Linux (D329).
 NVIDIA_PIN = "CUDA_VISIBLE_DEVICES"
 AMD_PIN = "ROCR_VISIBLE_DEVICES"
 #: What limits the AMD cards a program sees, as ROCm reads it: the runtime's own list, then HIP's
@@ -196,7 +196,7 @@ def nvidia_cards(
     none: a machine without an NVIDIA card (a Mac, the processor alone) is unchanged (D190), and
     one of AMD's cards is asked about apart (`amd_cards`). None where `nvidia-smi` is installed and
     gave no answer — slow, failing, or a run of it stopped before still alive: not read, which is
-    never taken for no card (D-PROBE-LIMIT)."""
+    never taken for no card (D330)."""
     said = run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader,nounits"])
     if said is None:
         return None if which("nvidia-smi") is not None else []
@@ -227,7 +227,7 @@ class Cards:
 
 
 def amd_cards(env: Mapping[str, str], probes: Optional[machine_facts.Probes] = None) -> Cards:
-    """The AMD cards to put a server on (D-AMD-CARDS): on Linux, those the agent's facts list (D302)
+    """The AMD cards to put a server on (D329): on Linux, those the agent's facts list (D302)
     that ROCm's runtime computes on, in the runtime's order, each pinned by its UUID — else by its
     place in the runtime's numbering (`rocm_devices`) — and the smallest one's memory. A listed card
     with no compute node is one the runtime does not compute on, and gets no server.
@@ -369,7 +369,7 @@ def plan(
 ) -> Layout:
     """A server per card where the machine has more than one card — NVIDIA's, else AMD's — and the
     models held fit the smallest (D191); otherwise one server across every card, as where the cards
-    are not to be split at all (`why_not`, D-AMD-CARDS). A model not on disk yet is counted once it
+    are not to be split at all (`why_not`, D329). A model not on disk yet is counted once it
     is: the layout is looked at again as models land."""
     if len(cards) < 2:
         return Layout((), "one card" if cards else "no card to put a server on")
@@ -436,7 +436,7 @@ class OllamaCards:
         self.state = state_dir(models_path, self.port)
         self.foreign_reason = self.single.foreign_reason
         #: NVIDIA's cards and the smallest one's memory; AMD's, asked only where no NVIDIA card is
-        #: listed, judged against the environment the servers run with (D-AMD-CARDS).
+        #: listed, judged against the environment the servers run with (D329).
         self._cards = cards or (lambda: nvidia_cards(os.environ))
         self._card_bytes = card_bytes or smallest_card_bytes
         self._amd = amd or (lambda: amd_cards(self.environment()))
@@ -469,7 +469,7 @@ class OllamaCards:
     # --- the machine, and the plan ---
 
     def _look_now(self) -> tuple[Cards, bool]:
-        """The cards — NVIDIA's, else AMD's (D-AMD-CARDS) — and the smallest one's memory, and
+        """The cards — NVIDIA's, else AMD's (D329) — and the smallest one's memory, and
         whether they were read now. A machine with an NVIDIA card is planned on NVIDIA's alone, as
         it always was. Runs `nvidia-smi` and reads the kernel's files: never on the agent's event
         loop but the first time (`look_at_cards`).
@@ -477,7 +477,7 @@ class OllamaCards:
         NVIDIA's cards that `nvidia-smi` did not answer for — slow, failing, a run of it stopped
         before still alive — are not taken for none: the cards of the last look stand, and so does
         their memory where only it went unanswered, so a slow tool never folds the servers per card
-        into one server and back (D-PROBE-LIMIT)."""
+        into one server and back (D330)."""
         previous = self._looked[1] if self._looked is not None else None
         kept = previous if previous is not None and previous.variable == NVIDIA_PIN and previous.pins else None
         listed = self._cards()
@@ -501,7 +501,7 @@ class OllamaCards:
 
     async def look_at_cards(self) -> Cards:
         """Look at the cards again, in a thread, once the last look is old — so a slow `nvidia-smi`
-        never holds up the agent's other work (D-PROBE-LIMIT). Called before each start and each
+        never holds up the agent's other work (D330). Called before each start and each
         check of the layout (`wants_restart`)."""
         now = self.clock()
         if self._looked is not None:

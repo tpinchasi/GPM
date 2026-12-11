@@ -1351,7 +1351,7 @@ folder an owner-only access list whose owner, for an agent run elevated, is the 
 group, leaving it unreadable to the same user afterwards (D163). An agent run with administrator
 rights says so as it starts.
 
-## 2.4 One Ollama server per card (D190–D192, D-AMD-CARDS)
+## 2.4 One Ollama server per card (D190–D192, D329)
 
 On a machine with more than one NVIDIA card, or more than one AMD card of one product, Ollama runs
 **once per card**: `ollama serve` pinned to its card — NVIDIA's with `CUDA_VISIBLE_DEVICES`, AMD's
@@ -1452,7 +1452,7 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
 
-**What a probe reads** (D-PROBE-LIMIT): every program a probe runs — `nvidia-smi`, AMD's tools,
+**What a probe reads** (D330): every program a probe runs — `nvidia-smi`, AMD's tools,
 `sysctl` — is a literal command with no input, started leading a process group of its own and
 given its time limit (five seconds); at most 1 MiB of what it prints is read, as it comes and
 without blocking, and a program past that or past its time is killed with everything it started,
@@ -1466,7 +1466,7 @@ starts waits for the run to die, within its sixty seconds. A probe's program lea
 of its own, so a group kill of the agent's does not reach it: the agent kills it itself. A system
 file a probe reads is none where it is longer than 1 MiB or not text.
 
-**The cards are looked at off the facts call** (D-PROBE-LIMIT). One look at the cards —
+**The cards are looked at off the facts call** (D330). One look at the cards —
 `accelerators`, and whether each maker's driver is here while that look read none of its cards
 (`cards_unread_by_kind`, below) — runs in a thread of its own: begun as the agent starts and by each
 facts call that finds no look under way, never two at once. A facts call waits for the look at most

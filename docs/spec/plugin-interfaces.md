@@ -385,7 +385,7 @@ loopback at the pool's port, through the restart script — since a provider's l
 an image's own start. On a machine with more than one NVIDIA card, or more than one AMD card
 (ROCm's `/dev/kfd` beside more than one render node), once the agent's archive is there, the same
 script runs the agent's `ollama-start` instead: a server per card behind the router (D190,
-D-AMD-CARDS, host-agent §2.4), or the one server where the models do not fit a card (D191) or AMD's
+D329, host-agent §2.4), or the one server where the models do not fit a card (D191) or AMD's
 cards are not all one product. `rented.engine_start` replaces both.
 
 An image's `capabilities` say what it carries beyond the engine — `audio-decoding` for vLLM's

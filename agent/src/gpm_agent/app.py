@@ -288,7 +288,7 @@ def _unread_by_kind(
 
     `here_and_unread`, where given, is whether each kind's driver is here while its cards went
     unread, as judged with the look that read `machine`'s cards (`read_cards`): the two belong to
-    one moment, however long ago the look was made (D-PROBE-LIMIT)."""
+    one moment, however long ago the look was made (D330)."""
     kinds = {card.get("kind") for card in machine.get("accelerators") or [] if isinstance(card, dict)}
     nvidia_read = "cuda" in kinds or any(work.cards_read for work in works)
     amd_read = "rocm" in kinds or any(work.amd_cards_read for work in works)
@@ -322,7 +322,7 @@ def _here_and_unread(
     return {"cuda": _cards_unread(probes, machine, which), "rocm": _amd_cards_unread(probes, machine, which)}
 
 
-# --- the cards, read off the facts call (D-PROBE-LIMIT) ---
+# --- the cards, read off the facts call (D330) ---
 
 #: How long a facts call waits for the look at the cards it began before it answers with the last
 #: whole one: well inside the four seconds the pool waits for the whole answer, so a card tool that
@@ -364,7 +364,7 @@ def read_cards(
 
 
 class CardReader:
-    """The machine's cards, looked at in a thread of their own, one look at a time (D-PROBE-LIMIT).
+    """The machine's cards, looked at in a thread of their own, one look at a time (D330).
 
     A look is begun as the agent starts, and by every facts call that finds none under way — so
     the cards are read as often as they were, once a call, and never by two looks at once. The call
@@ -637,7 +637,7 @@ class EngineUnit:
             await installer.ensure_running()
             look_at_cards = getattr(installer.server, "look_at_cards", None)
             if look_at_cards is not None:
-                await look_at_cards()  # off the loop: `nvidia-smi`, and AMD's kernel files (D-PROBE-LIMIT)
+                await look_at_cards()  # off the loop: `nvidia-smi`, and AMD's kernel files (D330)
             wants_restart = getattr(installer.server, "wants_restart", None)
             if wants_restart is not None and wants_restart():
                 with contextlib.suppress(Refused):  # busy, or not installed yet: the next look
@@ -838,7 +838,7 @@ def create_app(
     only = next(iter(units.values())) if len(units) == 1 else None
     protocols = PROTOCOLS if only is not None else ("2",)
 
-    #: The machine's cards, looked at off the facts call (D-PROBE-LIMIT).
+    #: The machine's cards, looked at off the facts call (D330).
     cards = CardReader(probes)
 
     #: The machine's identity, kept once read: it does not change while this agent runs (D273).
@@ -923,7 +923,7 @@ def create_app(
             "cards_unread": any(unread.values()),
             "cards_unread_by_kind": unread,
             # How long ago, in seconds, the look these cards — and the two flags above — come from
-            # ended (D-PROBE-LIMIT): a look whose tools were slow is answered with the last whole one.
+            # ended (D330): a look whose tools were slow is answered with the last whole one.
             "cards_read_age_s": round(max(0.0, cards.clock() - reading.at), 1),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
@@ -1170,7 +1170,7 @@ def create_app(
     )
     #: Each engine this agent runs, by name (D214 (5)).
     app.state.engines = units
-    #: The machine's cards, looked at off the facts call (D-PROBE-LIMIT) — what a test reaches for.
+    #: The machine's cards, looked at off the facts call (D330) — what a test reaches for.
     app.state.cards = cards
     # The one engine's, where it runs one — what a test reaches for.
     app.state.work = only.work if only is not None else None

@@ -1,4 +1,4 @@
-"""One Ollama server per AMD card (D-AMD-CARDS).
+"""One Ollama server per AMD card (D329).
 
 A machine of several NVIDIA cards runs an Ollama on each, pinned by `CUDA_VISIBLE_DEVICES` (D190).
 A machine of several AMD cards now does too, each pinned by `ROCR_VISIBLE_DEVICES` — the variable

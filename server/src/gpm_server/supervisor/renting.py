@@ -108,7 +108,7 @@ log = logging.getLogger("gpm.renting")
 #: The most of a provider's own words kept with an event or a log line.
 PROVIDER_WORDS_MAX = 300
 
-#: The platforms whose cards the agent pins an Ollama server to one each (D190, D-AMD-CARDS), and by what.
+#: The platforms whose cards the agent pins an Ollama server to one each (D190, D329), and by what.
 PIN_VARIABLES = {"cuda": "CUDA_VISIBLE_DEVICES", "rocm": "ROCR_VISIBLE_DEVICES"}
 
 
@@ -4688,7 +4688,7 @@ class Fleet:
         for a host rented before that was kept — as its agent lists them (D302): an AMD machine's
         cards are counted as its own (D309), and the machine's card count from its offer stands in
         where its agent lists none. A server is pinned to each card — an NVIDIA card by
-        `CUDA_VISIBLE_DEVICES`, an AMD card by `ROCR_VISIBLE_DEVICES` (D-AMD-CARDS) — and to AMD's
+        `CUDA_VISIBLE_DEVICES`, an AMD card by `ROCR_VISIBLE_DEVICES` (D329) — and to AMD's
         only where they are all one product, by the device id its agent gives each — as its agent
         judges them: it gives a processor's own graphics no server, and runs one server across cards
         that differ or whose device id it could not read."""

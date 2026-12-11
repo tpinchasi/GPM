@@ -33,7 +33,7 @@ from .platform import CREATE_NO_WINDOW, program_environment
 
 _TIMEOUT_S = 5
 
-#: The most of a probe's output that is read — a program's, or one of the system's files (D-PROBE-LIMIT).
+#: The most of a probe's output that is read — a program's, or one of the system's files (D330).
 #: Every answer a probe is asked for is a few lines, a card's or a file's; a program that prints
 #: without end — a tool caught in a loop — is stopped once it passes this, and its answer is none,
 #: so it can never grow the agent by more than this while it runs.
@@ -51,7 +51,7 @@ DEV = "/dev"
 
 class ToolRuns:
     """The programs the probes run, while they run and after one could not be stopped
-    (D-PROBE-LIMIT).
+    (D330).
 
     A run that does not end in time, or prints past the limit, has its whole process group
     killed. A program that does not die even then — `nvidia-smi` stuck in the kernel once a card
@@ -269,7 +269,7 @@ def _run(
     the pool: every command this module runs is a literal written here. `timeout_s` is longer only
     where an agent of `auto` asks again, as it starts, about cards it could not read (`app`).
 
-    At most `limit_bytes` of what it prints is read (D-PROBE-LIMIT): past that, or past its time,
+    At most `limit_bytes` of what it prints is read (D330): past that, or past its time,
     the program and everything it started are killed and the answer is none — a list of cards cut
     short is not a list of the cards. A command whose stopped run is still alive is not run again
     while it lives (`ToolRuns`). What it prints on its error stream is not read at
@@ -685,7 +685,7 @@ def _amd_cards_given(
 def amd_cards_given(probes: Probes) -> list[dict[str, Any]]:
     """The AMD cards of this Linux machine as the kernel's files alone say them — the cards
     `amd_cards` lists, in the same order, without asking AMD's tools for a name or a target: what
-    is to put an engine on each card needs only which cards, and their memory (D-AMD-CARDS)."""
+    is to put an engine on each card needs only which cards, and their memory (D329)."""
     if probes.system() != "Linux":
         return []
     return [card for card, _ in _amd_cards_given(probes, _amd_kernel_cards(probes.sysfs))]
@@ -937,7 +937,7 @@ def machine(probes: Probes) -> dict[str, Any]:
 
 def machine_with(probes: Probes, found: Optional[list[dict[str, Any]]]) -> dict[str, Any]:
     """What the machine is, with the accelerators a look already made found (`accelerators`) —
-    the agent's facts read the cards apart from the call that answers them (D-PROBE-LIMIT)."""
+    the agent's facts read the cards apart from the call that answers them (D330)."""
     return {
         "os": probes.system(),
         "arch": probes.machine(),

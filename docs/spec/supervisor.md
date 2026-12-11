@@ -786,7 +786,7 @@ changes, its figures aside — not for a machine already on its way, nor with no
    unset, `cuda`), read for rented machines alone; one that requires `rocm` without saying its
    image is built for it has no rented machine (refused when the file loads). A platform per
    pinned image is not built. **A machine of AMD's cards for Ollama runs a server per card as
-   NVIDIA's does** (D190, D-AMD-CARDS): the per-card choice (D191) counts the cards of the host's
+   NVIDIA's does** (D190, D329): the per-card choice (D191) counts the cards of the host's
    platform from its agent's facts — an NVIDIA machine's or an AMD machine's own — and sizes the
    set against the smallest; where AMD's cards are not all one product (their `device_id`s differ,
    a processor's graphics among them, or one was not read), it says once in the log (`engine_one_server`) that
