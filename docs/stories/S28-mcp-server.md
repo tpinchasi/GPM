@@ -1,7 +1,12 @@
 # S28 — The pool's abilities as MCP tools: one small server any agent can start
 
-> Status: **proposed** (2026-12-11). Nothing in it is specification until its decisions are
-> recorded. Part of the [feature list](README.md). Builds on the app contract
+> Status: **accepted** (2026-12-11): the owner answered all twelve questions "yes", every
+> recommendation standing as written — recorded as D-MCP-SERVER (questions 1–3, 11, 12),
+> D-MCP-FILES (4–6), D-MCP-VIDEO-CONSENT (7–9) and D-MCP-DISCOVERY (10); the specification is
+> [../spec/mcp-server.md](../spec/mcp-server.md). **Stage 1 built** (2026-12-11, gpm-mcp 0.1.0,
+> gpm-client 0.24.0): the package, `list_models`, `ask`, `draw_picture`, `transcribe` — tested
+> against fakes only; its live check in Claude Code still to run, on the owner's word. Part of the
+> [feature list](README.md). Builds on the app contract
 > ([../spec/app-contract.md](../spec/app-contract.md)) and its SDK (§4), S21 (pictures and speech),
 > S24 (speech in a voice: D253, D319), S25 (video as a job: D256 to D259), S27 (a picture made to
 > speak: D337) and D193 (named app keys).
@@ -125,7 +130,7 @@ Read on the pages named, on 2026-12-11; what could not be confirmed is under [Un
   environment [^mcpb]. The extension's client list marks tasks supported by Claude Code and
   Claude on the web, **not by Claude Desktop** [^matrix].
 
-## Design (proposed)
+## Design (accepted)
 
 ### 1. The shape: a stdio server that is an app
 
@@ -202,7 +207,9 @@ into the conversation, and so to whoever runs the client's model.**
   steered by something it read (a web page, a document) could otherwise name `~/.ssh/id_ed25519` as
   a "picture". Unset, the folder the client started the server in — **unless that is the file
   system's root or the home folder itself**, which are never taken implicitly (a client may start a
-  server in either). Links are followed only to files inside a named folder.
+  server in either). Links are followed only to files inside a named folder. *(As built, D-MCP-FILES:
+  of the output folder only the files the server wrote there are read, and an output folder that is
+  the root, the home folder or holds it is refused at start.)*
 - **Held to its kind by its first bytes before anything is sent**: a picture is PNG, JPEG or WebP
   (and a speech track or voice sample WAV, FLAC or MP3), as the pool will hold it; a recording to
   transcribe is one of the audio containers the transcription path takes. A file that is not what
@@ -449,52 +456,62 @@ server driven by the official SDK's in-memory client, and one test over a real s
 - **Whether Claude Code shows a server's progress messages** to the person; its page says progress
   keeps an idle call alive, not that it is shown.
 - **Whether any Claude client gives its model `audio` content.**
-- **That `mcp` 2.x's stdio server answers handshake-era clients** (Claude Code's earlier runtime,
-  which it still picks in some sessions, and Claude Desktop): the migration guide speaks of
-  2025-11-25 sessions as still served, without a list of revisions.
-- The Python version `mcp` needs (3.10 on PyPI, 3.11 in its README).
+- ~~**That `mcp` 2.x's stdio server answers handshake-era clients**~~ — *checked 2026-12-11 (stage
+  1)*: `mcp` 2.3.0's stdio server runs `serve_dual_era_loop`, "serving the legacy handshake era and
+  the modern per-request-envelope era (the client's first request decides which)", and lists
+  2024-11-05, 2025-03-26, 2025-06-18 and 2025-11-25 as its handshake revisions beside 2026-07-28
+  (`mcp_types/version.py`); a test lists and calls the tools over a real stdio child in both eras.
+- ~~The Python version `mcp` needs~~ — *checked*: the 2.3.0 wheel's metadata says `Requires-Python
+  >=3.10`; `gpm-mcp` asks 3.11, as the client does.
+- **Found while building stage 1** (`mcp` 2.3.0's source): `MCPServer` answers an unknown tool, and
+  arguments its schema refuses, as tool errors (`isError: true`), not the JSON-RPC errors §5
+  expected; it logs a raised `ToolError`'s words to stderr, so the server returns its refusals as
+  results instead of raising; and it configures the root logger at `INFO` unless one is configured
+  first, which would put the HTTP client's line for every request on stderr — the server configures
+  its own log first. In 2026-07-28 the server's name and version travel in each result's `_meta`
+  (`io.modelcontextprotocol/serverInfo`), and in the handshake's `serverInfo`.
 - Whether a `.mcpb` bundle's `sensitive` setting is kept in the system's keychain.
 - The client list's Claude Desktop entry for tasks (read by the research pass, not read again).
 - Claude Code's tasks support beyond its documentation (not tried).
 
-## Open questions for the owner
+## Open questions for the owner (answered 2026-12-11)
 
 1. **A package of its own, `gpm-mcp`**, a fourth workspace member built on `gpm-client` and the
-   official `mcp` SDK — not a `gpm-client[mcp]` extra? *yes / no* — **recommended: yes** (§10).
+   official `mcp` SDK — not a `gpm-client[mcp]` extra? *yes / no* — **recommended: yes** (§10). **Answer (owner, 2026-12-11): yes.**
 2. **stdio only, no HTTP transport**: an app on another machine calls the pool itself? *yes / later,
-   on 127.0.0.1 with its own token* — **recommended: yes** (§9).
+   on 127.0.0.1 with its own token* — **recommended: yes** (§9). **Answer (owner, 2026-12-11): yes.**
 3. **The first eight tools** — `list_models`, `ask` (with pictures), `draw_picture` (and edits),
    `speak`, `transcribe`, `make_video`, `video_status`, `delete_video` — with embeddings, ranking,
    `predict`, live voice, registering voices and questions about a clip left to the SDK? *yes /
-   add …* — **recommended: yes** (§2).
+   add …* — **recommended: yes** (§2). **Answer (owner, 2026-12-11): yes.**
 4. **Files in and out**: inputs by path (or a small `data:` address) read only from named folders
    and the output folder, held to their kind by their first bytes; every result written to
-   `~/gpm-output`; speech and clips never inline? *yes / no* — **recommended: yes** (§3).
+   `~/gpm-output`; speech and clips never inline? *yes / no* — **recommended: yes** (§3). **Answer (owner, 2026-12-11): yes.**
 5. **The folders read when none are named**: *the folder the client started the server in, never
-   the root or home folder / none until named* — **recommended: the start folder** (§3).
+   the root or home folder / none until named* — **recommended: the start folder** (§3). **Answer (owner, 2026-12-11): yes.**
 6. **A picture also inline**, so the agent's model sees it, up to 1,024 KB of file (the rest by path
-   alone)? *yes / never inline / another bound* — **recommended: yes** (§3).
+   alone)? *yes / never inline / another bound* — **recommended: yes** (§3). **Answer (owner, 2026-12-11): yes.**
 7. **The talking picture as two calls** — `speak` to a file, then `make_video` with it as
    `speech_track` — with no chained tool in the server; and **`create_video` gaining `input_audio`
    and `consent`, its `prompt` optional**, departing from S27's answer 11 ("GPM's client gains
-   nothing")? *yes / two calls, the server sending the job itself* — **recommended: yes** (§7).
+   nothing")? *yes / two calls, the server sending the job itself* — **recommended: yes** (§7). **Answer (owner, 2026-12-11): yes.**
 8. **Video as a handle**: `make_video` answers at once; `video_status` may wait up to 1,500 s with
    progress, and with no id lists the key's jobs; the tasks extension waits until the Python SDK
    implements it? *yes / one blocking call / build the extension ourselves* — **recommended: yes**
-   (§4).
+   (§4). **Answer (owner, 2026-12-11): yes.**
 9. **Consent for a voice sample or a speech track**: off unless the server's own setting turns it
    on; then asked of the person on each call by elicitation, refused where the client cannot ask,
    the model never able to say it? *yes / the switch alone, the model's argument passed* —
-   **recommended: yes** (§7).
+   **recommended: yes** (§7). **Answer (owner, 2026-12-11): yes.**
 10. **Discovery as a contract addition**: `GET /pool/status` gains each model's kinds and inputs
     from the catalog, so the server offers only the tools the pool serves and names the models for
     each? *yes, as stage 3 / no, a default model per tool in the server's settings* —
-    **recommended: yes** (§6).
+    **recommended: yes** (§6). **Answer (owner, 2026-12-11): yes.**
 11. **The key**: `GPM_API_KEY` or `GPM_API_KEY_FILE`; admin, provisioning, workload and agent keys
     refused at start; plain `http` off loopback refused; a named app key per installation in the
-    documentation? *yes / no* — **recommended: yes** (§8).
+    documentation? *yes / no* — **recommended: yes** (§8). **Answer (owner, 2026-12-11): yes.**
 12. **Waiting for capacity**: up to 600 s — shorter than the SDK's 30 minutes — its reason sent as
-    progress? *yes / a number* — **recommended: yes** (§5).
+    progress? *yes / a number* — **recommended: yes** (§5). **Answer (owner, 2026-12-11): yes.**
 
 ## Build stages
 

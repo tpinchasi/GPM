@@ -226,6 +226,7 @@ if labelled).
 |---|---|
 | [client/](client/) | `gpm_client` — the SDK an app depends on. One dependency: `httpx`. **[How to use it](client/README.md)** |
 | [agent/](agent/) | `gpm_agent` — the optional host agent: tells the pool what a machine is. [Design](docs/spec/host-agent.md) |
+| [mcp-server/](mcp-server/) | `gpm_mcp` — an MCP server over stdio that gives an agent the pool's abilities as tools, with one URL and one app key. **[How to use it](mcp-server/README.md)** |
 | [examples/](examples/) | Small programs against a pool: a question about a picture, speech to text, ranking, the OpenAI client with the pool's waiting |
 | [server/](server/) | `gpm_server` — the router, the engine adapters, the `pool` command |
 | [tests/](tests/) | The default suite against a fake engine and a fake provider, the opt-in suite against a real Ollama, and [the simulation](docs/simulation.md) |
@@ -249,10 +250,12 @@ adopter.
 | [docs/on-prem.md](docs/on-prem.md) | A pool over GPU servers you own, on a network without internet: hosts from an inventory, the pool's lookups off, each agent's internal mirrors |
 | [docs/trained-models.md](docs/trained-models.md) | Serving models you trained — an ONNX file or a container image — with their inputs and outputs declared |
 | [client/README.md](client/README.md) | The client SDK, for application developers |
+| [mcp-server/README.md](mcp-server/README.md) | The MCP server: the pool's abilities as tools for an agent, and how to register it |
 | [STATUS.md](STATUS.md) | Where the project stands, what is decided, what is open, what to do next, session log |
 | [docs/overview.md](docs/overview.md) | The concepts in one read: pool, hosts, workers, model set, routing priority, leases, the two processes, the SDK, the console |
 | [docs/models-beyond-chat.md](docs/models-beyond-chat.md) | Speech to text, pictures in chat and ranking: which engine serves what, setting each up — whisper.cpp on a Mac included — and what an operator is told when a configuration cannot work |
 | [docs/spec/app-contract.md](docs/spec/app-contract.md) | What an app relies on: the engine API plus a small pool dialect, keys, the client SDK and its default wait-and-retry, the time budget |
+| [docs/spec/mcp-server.md](docs/spec/mcp-server.md) | The MCP server, `gpm-mcp`: its tools, settings, the key's rules, files in and out, errors and waiting |
 | [docs/spec/hosts-routing-capacity.md](docs/spec/hosts-routing-capacity.md) | Host kinds, transports and states; workers per host; the pool's model set; logical model names resolved by host capability; runtime classes; routing |
 | [docs/spec/supervisor.md](docs/spec/supervisor.md) | Process layout, leases, cost controls and spend reconciliation, renting, bidding, evictions, the dead-man timer, preparing a host on request, tear-down, configuration sketch |
 | [docs/spec/plugin-interfaces.md](docs/spec/plugin-interfaces.md) | The three extension points — provider, engine, strategy — with guarantees, declared capabilities and the fake provider |
