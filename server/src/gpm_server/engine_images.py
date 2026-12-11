@@ -22,6 +22,12 @@ the version before on that platform, or to the engine's shipped version where th
 never take the dropped one again on their own, saying so. Hosts already running keep their image;
 rented hosts are short-lived, so the pool turns over by itself.
 
+A line the engine no longer publishes releases of is **pinned** (`PINNED`, D-CU129-PINNED): its
+last release, named by its digest, after the followed lines and matched to a machine's driver as
+they are — never asked about, never on trial, never dropped, never moved to a newer release.
+vLLM's CUDA 12.9 build (`-cu129`) is one: a machine whose driver is below the plain line's floor
+but at or above its own starts from `v0.32.0-cu129`, and what vLLM 0.32 cannot serve it does not.
+
 A pool that names an image (`rented.image`, `rented.images`) is held to it: nothing here runs.
 """
 
@@ -67,9 +73,9 @@ class Track:
     platform: Optional[str] = None
 
 
-#: The official image lines of each engine. Newest driver line first: a machine of the engine's
-#: first platform gets the first whose driver floor it meets (D92); a line for another platform
-#: after them.
+#: The official image lines of each engine that are followed. Newest driver line first: a machine
+#: of the engine's first platform gets the first whose driver floor it meets (D92); a line for
+#: another platform after them. A line no longer published is pinned instead (`PINNED`).
 TRACKS: dict[str, tuple[Track, ...]] = {
     "ollama": (
         Track("ollama", "ollama/ollama", r"^(\d+)\.(\d+)\.(\d+)$", note="Ollama's own image"),
@@ -77,14 +83,52 @@ TRACKS: dict[str, tuple[Track, ...]] = {
     "vllm": (
         Track("vllm", "vllm/vllm-openai", r"^v(\d+)\.(\d+)\.(\d+)$", min_driver="580",
               note="vLLM's own image, CUDA 13"),
-        Track("vllm-cu129", "vllm/vllm-openai", r"^v(\d+)\.(\d+)\.(\d+)-cu129$", min_driver="550",
-              note="vLLM's own image, CUDA 12.9, for older drivers"),
         # vLLM's ROCm build: its own repository, the same release tags; `vX.Y.Z` is its default ROCm
         # (also tagged `vX.Y.Z-rocm<N>`), x86-64 alone (D332).
         Track("vllm-rocm", "vllm/vllm-openai-rocm", r"^v(\d+)\.(\d+)\.(\d+)$",
               note="vLLM's own ROCm image", platform="rocm"),
     ),
 }
+
+
+@dataclasses.dataclass(frozen=True)
+class Pinned:
+    """An image line of an engine's first platform that is no longer followed (D-CU129-PINNED):
+    the engine publishes no newer release of it, so its last release is used as it is — named by
+    its digest, never asked about, never on trial, never dropped. Matched to a machine's driver
+    after the followed lines: its floor is below each of theirs."""
+
+    key: str
+    repo: str
+    #: The release as the engine published it, kept in the name so every reason says which it is.
+    tag: str
+    #: The digest Docker Hub's public API gave for the tag (its multi-platform index): what a
+    #: machine pulls, the tag beside it not read.
+    digest: str
+    min_driver: str
+    note: str = ""
+
+    @property
+    def image(self) -> str:
+        return f"{self.repo}:{self.tag}@{self.digest}"
+
+
+#: The pinned lines of each engine's first platform, newest driver first.
+PINNED: dict[str, tuple[Pinned, ...]] = {
+    "vllm": (
+        # vLLM's CUDA 12.9 build, for drivers below the plain line's 580: vLLM published no `-cu129`
+        # release after v0.32.0 (2026-10-18), so it is held there; no later vLLM's feature is
+        # brought to it (owner, 2026-12-11).
+        Pinned("vllm-cu129", "vllm/vllm-openai", "v0.32.0-cu129",
+               "sha256:bc0445dac61accbf1c3b17fbb524a71eee0b1b32f55ba45952095e3be8991c3f", min_driver="550",
+               note="vLLM 0.32.0's own image, CUDA 12.9, for older drivers — pinned: vLLM publishes no newer "
+                    "CUDA 12.9 release, so what vLLM 0.32 cannot serve, these machines do not"),
+    ),
+}
+
+
+def pinned(engine: str) -> tuple[Pinned, ...]:
+    return PINNED.get(engine, ())
 
 
 def tracked(engine: str) -> tuple[Track, ...]:
@@ -204,7 +248,10 @@ class ImageTracker:
             data = json.loads(rows[0]["value"]) if rows else {}
             if not isinstance(data, dict):
                 return {}
-            return {key: _upgraded(line) for key, line in data.items() if isinstance(line, dict)}
+            # A line no longer followed (`vllm-cu129`, pinned since D-CU129-PINNED) is let go.
+            followed = {track.key for tracks in TRACKS.values() for track in tracks}
+            return {key: _upgraded(line) for key, line in data.items()
+                    if isinstance(line, dict) and key in followed}
         except Exception:  # noqa: BLE001 - a state that cannot be read is started afresh
             return {}
 
@@ -362,14 +409,15 @@ class ImageTracker:
     def images(self, engine: str, fallback: list[tuple[str, Optional[str], str]]) -> list[tuple[str, Optional[str], str]]:
         """(image, min_driver, note) for each line with a version, newest driver first, for the
         engine's first platform; `fallback` — the engine's shipped images — for a pool whose
-        registry has never answered."""
+        registry has never answered. Then each pinned line (D-CU129-PINNED), whose floor is below
+        every followed line's: a machine that meets a followed line's floor gets that line."""
         out = []
         for track in first_platform_tracks(engine):
             state = self.line(track)
             if state["tag"]:
                 out.append((f"{track.repo}:{state['tag']}", track.min_driver,
                             track.note + ("" if state["proven"] else " — new, on trial")))
-        return out or fallback
+        return (out or fallback) + [(p.image, p.min_driver, p.note) for p in pinned(engine)]
 
     def platform_image(self, engine: str, suffix: str, platform: Optional[str] = None) -> Optional[tuple[str, str]]:
         """The image a machine of another of the engine's platforms starts from (D309, D316): that

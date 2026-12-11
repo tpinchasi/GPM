@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from .. import run_limits, whole_answer
+from .. import engine_images, run_limits, whole_answer
 from ..app_keys import AppKeyRefused, AppKeyStore
 from ..catalog import variants_for_host
 from ..config import (
@@ -1221,14 +1221,18 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if not setup.tracks_latest:
             return {"tracked": False, "engine": engine,
                     "pinned": [i.image for i in setup.images] or [config.rented_image(engine)]}
+        # A line no longer published, held to its last release (D-CU129-PINNED), beside those followed.
+        held = [{"line": p.key, "image": p.image, "min_driver": p.min_driver, "note": p.note}
+                for p in engine_images.pinned(engine)]
         fleet = supervisor.fleet
         if fleet is None:
-            return {"tracked": True, "engine": engine, "lines": [], "shipped": config.rented_image(engine)}
+            return {"tracked": True, "engine": engine, "lines": [], "pinned_lines": held,
+                    "shipped": config.rented_image(engine)}
         shipped = config.rented_image(engine)
         return {"tracked": True, "engine": engine,
                 "lines": fleet.image_tracker.view(engine, config.rented_image_suffixes(engine), shipped,
                                                   platforms=config.rented_platforms_apart(engine)),
-                "shipped": shipped, "problem": fleet.image_tracker.problem}
+                "pinned_lines": held, "shipped": shipped, "problem": fleet.image_tracker.problem}
 
     def _rentable_engines() -> list[str]:
         """Every installed engine a rented machine can run (D211): not a hosted API, not `auto`,

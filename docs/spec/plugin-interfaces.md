@@ -390,11 +390,19 @@ offer that says neither fits nothing.
 With neither `images` nor `image` named — or `image: latest` — rented hosts start from **the
 rented engine's newest release, kept current** (D177, `engine_images.py`): the supervisor asks
 Docker Hub's tag list of the engine's official image every six hours, off every request's and
-pass's way, and takes the highest release tag built for x86-64 — `ollama/ollama:X.Y.Z`; for vLLM
-two lines, `vllm/vllm-openai:vX.Y.Z` (CUDA 13, driver 580+) and `vX.Y.Z-cu129` (driver 550+),
-matched per machine as `images` are. Never `latest`, a nightly, a release candidate or another
-accelerator's build. **Each platform follows its own release** (D316): where a search may rent the
-engine's machines on a platform whose image it names apart (`image_tag_suffix`: Ollama's `-rocm`),
+pass's way, and takes the highest release tag built for x86-64 — `ollama/ollama:X.Y.Z`,
+`vllm/vllm-openai:vX.Y.Z` (CUDA 13, driver 580+). Never `latest`, a nightly, a release candidate or
+another accelerator's build. **A line the engine no longer publishes is pinned**
+(`engine_images.PINNED`, D-CU129-PINNED): its last release, named by tag and digest, listed after
+the followed lines and matched per machine as `images` are — never asked about, on trial, dropped
+or moved. vLLM's CUDA 12.9 build is one: a machine whose driver is 550 or later but below 580
+starts from `vllm/vllm-openai:v0.32.0-cu129@sha256:bc0445dac61a…`, and serves only what vLLM 0.32
+can — the pool does not judge which vLLM version a build needs, only what an image carries
+(`image_needs`, D146), and the pinned image, vLLM's own, carries nothing said. A machine that says
+no driver meets its 550 at CUDA 13.0 (D339), so is never given it. Until the registry first
+answers, the shipped image (no driver floor) is taken first, as below.
+
+**Each platform follows its own release** (D316): where a search may rent the engine's machines on a platform whose image it names apart (`image_tag_suffix`: Ollama's `-rocm`),
 that image is a line of its own — the newest release whose image for the platform is listed for
 x86-64 (`ollama/ollama:X.Y.Z-rocm`) — and the engine's first platform's line takes the newest
 release of its own image, never waiting on another's. One listing serves every platform; the
@@ -418,10 +426,11 @@ whether it is on trial, the one before and anything dropped — a platform's `im
 machines start from the shipped version's, which its `shipped` names, its `repo` the repository its
 line follows, and `same_release` false where they run another release than the first platform's
 (`platform_images`: those followed; a line of a platform's own repository is listed under the
-engine's first line alone, with `suffix` empty); `GET /pool/status` carries it as
-`renting.images`. Events `engine_image_new`, `engine_image_proven` and `engine_image_dropped` name the
-platform (`numbers.platform`), and say what another platform's machines start from where it is
-another release. Changing engine never leaves the other engine's image behind (D147).
+engine's first line alone, with `suffix` empty), and each pinned line (`pinned_lines`: `line`,
+`image`, `min_driver`, `note`) once a release is followed; `GET /pool/status` carries it as
+`renting.images`, `pinned_lines` always. Events `engine_image_new`, `engine_image_proven` and
+`engine_image_dropped` name the platform (`numbers.platform`), and say what another platform's
+machines start from where it is another release. Changing engine never leaves the other engine's image behind (D147).
 
 **Ollama is started by the pool** on a rented host (D177): `ollama serve` in the background, on
 loopback at the pool's port, through the restart script — since a provider's launch mode may skip

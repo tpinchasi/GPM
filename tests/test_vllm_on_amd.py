@@ -53,6 +53,7 @@ ROCM_SHIPPED = "vllm/vllm-openai-rocm:" + SHIPPED.rsplit(":", 1)[1]
 ON_AMD = {"accelerators": ["rocm"]}
 TAG = BUILDS["vllm"]["tag"]
 NVIDIA_LINE, ROCM_LINE = engine_images.TRACKS["vllm"][0], engine_images.platform_track("vllm", "rocm")
+PINNED_IMAGE = engine_images.PINNED["vllm"][0].image
 MIB = 1024 * 1024
 
 
@@ -83,8 +84,8 @@ def test_the_rocm_line_takes_vllms_plain_release_tags_from_its_own_repository():
                   "v0.34.0")
     assert newest(listed, ROCM_LINE)[0] == "v0.34.0"
     assert newest(tags("v0.35.0", arch="arm64") + tags("v0.34.0"), ROCM_LINE)[0] == "v0.34.0", "x86-64 builds only"
-    assert engine_images.first_platform_tracks("vllm") == engine_images.TRACKS["vllm"][:2], \
-        "NVIDIA's machines are matched by driver to their two lines, never to AMD's"
+    assert engine_images.first_platform_tracks("vllm") == engine_images.TRACKS["vllm"][:1], \
+        "NVIDIA's machines are matched by driver to their own line (and the pinned one), never to AMD's"
     assert engine_images.platform_track("ollama", "rocm") is None, "Ollama's ROCm image is a suffix of its own line"
 
 
@@ -114,7 +115,7 @@ def test_the_rocm_line_is_followed_only_where_a_search_may_rent_amds_cards(tmp_p
         assert not images.due(["vllm"], platforms=amd)
         assert images.platform_image("vllm", "", "rocm") == ("vllm/vllm-openai-rocm:v0.33.0",
                                                              "vLLM's own ROCm image — new, on trial")
-        assert [i[0] for i in images.images("vllm", [])] == ["vllm/vllm-openai:v0.34.0", "vllm/vllm-openai:v0.34.0-cu129"], \
+        assert [i[0] for i in images.images("vllm", [])] == ["vllm/vllm-openai:v0.34.0", PINNED_IMAGE], \
             "NVIDIA's machines are matched to their own lines alone"
         (said,) = [e for e in EventLog(db).recent(20) if e["kind"] == "engine_image_new"
                    and e["numbers"]["platform"] == "rocm"]
@@ -140,9 +141,8 @@ def test_the_status_shows_amds_line_under_nvidias_with_the_image_its_machines_st
     images, db = tracker(tmp_path, fetch)
     try:
         images.line(NVIDIA_LINE).update(tag="v0.35.0", proven=True)
-        (first, older) = images.view("vllm", shipped=SHIPPED, platforms=("rocm",))
+        (first,) = images.view("vllm", shipped=SHIPPED, platforms=("rocm",))
         (amd,) = first["platforms"]
-        assert older["platforms"] == [], "listed once, under the engine's first line"
         assert (amd["platform"], amd["suffix"], amd["repo"], amd["image"], amd["shipped"], amd["same_release"]) == (
             "rocm", "", "vllm/vllm-openai-rocm", None, ROCM_SHIPPED, False)
         images.line(ROCM_LINE).update(tag="v0.35.0", previous="v0.34.0", dropped=["v0.35.1"])
@@ -163,7 +163,7 @@ def test_a_repository_that_cannot_be_asked_holds_back_its_own_lines_alone(tmp_pa
     amd = {"vllm": ("rocm",)}
     try:
         asyncio.run(images.refresh(["vllm"], platforms=amd))
-        assert [i[0] for i in images.images("vllm", [])] == ["vllm/vllm-openai:v0.34.0", "vllm/vllm-openai:v0.34.0-cu129"]
+        assert [i[0] for i in images.images("vllm", [])] == ["vllm/vllm-openai:v0.34.0", PINNED_IMAGE]
         assert images.platform_image("vllm", "", "rocm") is None, "AMD's machines keep the shipped version's"
         assert images.problem == ("the registry could not be asked about vllm/vllm-openai-rocm (KeyError); "
                                   "the images in use are kept")
@@ -272,11 +272,12 @@ async def test_the_status_says_amds_vllm_line_where_a_search_may_rent_amds_cards
         app = create_control_app(supervisor, supervisor.config)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://pool") as client:
             status = (await client.get("/pool/status", headers={"Authorization": f"Bearer {ADMIN_KEY}"})).json()
-        first, older = status["renting"]["images"]["lines"]
+        (first,) = status["renting"]["images"]["lines"]
         (amd,) = first["platforms"]
         assert (amd["platform"], amd["repo"], amd["image"], amd["shipped"]) == (
             "rocm", "vllm/vllm-openai-rocm", None, ROCM_SHIPPED)
-        assert older["platforms"] == []
+        (held,) = status["renting"]["images"]["pinned_lines"]
+        assert (held["image"], held["min_driver"]) == (PINNED_IMAGE, "550"), "the pinned CUDA 12.9 line beside it"
     finally:
         database.close()
 
