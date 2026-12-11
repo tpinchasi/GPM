@@ -1,4 +1,4 @@
-"""A talking picture (S27 stage 1, D-TALK-AUDIO): a video job that carries a speech track.
+"""A talking picture (S27 stage 1, D337): a video job that carries a speech track.
 
 The track is read from its header and never decoded in the router; the clip is the track's length,
 under the track's own bound; a job carrying one needs the operator's switch and an attestation, is
@@ -423,7 +423,7 @@ RENTS_TALK = {"provider": "fake", "engine": "pytorch", "workers": 1, "models": [
 
 def test_a_machine_the_pool_could_rent_is_never_counted_for_a_track(monkeypatch):
     """Whether a build follows a speech track is read from its files by its engine, never from the
-    catalog (D-TALK-AUDIO), and no machine to be rented has said it: a machine the pool could rent for
+    catalog (D337), and no machine to be rented has said it: a machine the pool could rent for
     the model does not count for a job carrying one — so a job no ready machine takes is refused now
     rather than renting a machine for it (from review). Nothing opens a lease here."""
     with talking_pool(monkeypatch, rented=RENTS_TALK) as pool:

@@ -223,7 +223,7 @@ def _draws_unguided(task: dict[str, Any], checked: pytorch_builds.Checked) -> bo
     """Whether a build is distilled to draw without guidance: its model_index.json names a scheduler
     on its task's `unguided` list (D297)."""
     schedulers = (task.get("unguided") or {}).get("schedulers") or ()
-    # A modular pipeline's kept components too (D-TALK-ENGINE): its scheduler is among them.
+    # A modular pipeline's kept components too (D338): its scheduler is among them.
     return any(library == "diffusers" and name in schedulers for library, name in checked.components)
 
 
@@ -293,7 +293,7 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
         raise ValueError(f"{tag}: the role is not one {task} takes")
     tiles = said.get("decode_in_tiles")
     if tiles is not None and (tiles is not True or task != "text-to-video"):
-        # A clip's decoder decoding in tiles (D-TALK-ENGINE): said as true, of a clip's build only.
+        # A clip's decoder decoding in tiles (D338): said as true, of a clip's build only.
         raise ValueError(f"{tag}: decode_in_tiles is true, or unset, and only a text-to-video build's")
     include = repository.get("include")
     if include is not None and (
@@ -1220,17 +1220,17 @@ class PytorchFacts:
                     builds[tag]["picture_pipeline"] = checked.picture_pipeline
             if _draws_unguided(task, checked) or pytorch_builds.speech_driven(spec["task"], checked.class_name):
                 # Distilled to draw without guidance (D297): its scheduler on the task's list. A
-                # speech-driven build too (D-TALK-ENGINE): its blocks take no guidance — a guided one
+                # speech-driven build too (D338): its blocks take no guidance — a guided one
                 # draws at its guider's own — so the pool is told, and sends it none (D326).
                 builds[tag]["unguided"] = True
             if turns:
                 builds[tag]["turns"] = list(checked.encoders)
             if pytorch_builds.speech_driven(spec["task"], checked.class_name) is not None:
-                # Its clip follows a speech track (D-TALK-ENGINE): the server's own list says how it
+                # Its clip follows a speech track (D338): the server's own list says how it
                 # is told one. Its sound is the track as sent, unmarked (the owner, 2026-12-11).
                 builds[tag]["speech_driven"] = True
             if spec.get("decode_in_tiles"):
-                # Its decoder decodes the clip in tiles, as its catalog entry says (D-TALK-ENGINE).
+                # Its decoder decodes the clip in tiles, as its catalog entry says (D338).
                 builds[tag]["decode_in_tiles"] = True
             if spec.get("quantized"):
                 # Its diffusers models' 8-bit linear layers, loaded by the server's own code (D292).

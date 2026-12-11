@@ -80,7 +80,7 @@ def modular_text_to_image(modular: Mapping[str, Mapping[str, Any]]) -> dict[str,
 
 
 def modular_text_to_video(modular: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Of diffusers' modular pipelines, those that make a picture speak (D-TALK-ENGINE): their
+    """Of diffusers' modular pipelines, those that make a picture speak (D338): their
     blocks give `videos`, require a speech track (`audio`), and need nothing a caller must give but
     it, a picture and a prompt. Read as `modular_text_to_image` reads its own; which of them the
     engine loads is the task's `speech_driven` list, each a decision."""

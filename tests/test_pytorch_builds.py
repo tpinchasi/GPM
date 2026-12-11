@@ -789,7 +789,7 @@ def test_a_clip_task_is_on_the_list_with_its_own_deadline_pipelines_and_bounds()
     task = pytorch_builds.tasks()["text-to-video"]
     assert task["pipelines"] == ["WanPipeline", "WanImageToVideoPipeline", "WanVACEPipeline", "Kandinsky6TI2VAPipeline"]
     assert task["deadline_s"] == 24 * 3600 and task["in_turns"]["always"] is True, "D293: a clip of hours"
-    # A speech-driven pipeline (D-TALK-ENGINE) is a modular one: it starts from its picture too.
+    # A speech-driven pipeline (D338) is a modular one: it starts from its picture too.
     assert set(task["start_picture"]["pipelines"]) <= set(task["pipelines"]) | set(task["speech_driven"]["pipelines"])
     assert set(task["reference_pictures"]["pipelines"]) <= set(task["in_turns"]["pipelines"]), \
         "a build that takes reference pictures is one loaded in turns (D284)"
@@ -1255,7 +1255,7 @@ def test_the_tool_reads_each_class_by_what_it_is():
             "SpeakModularPipeline": {"blocks": "SpeakBlocks", "inputs": ["audio", "image", "prompt"],
                                      "required": ["audio", "image"], "made": ["video_processor"], "steps": [step]}}}}, \
         "D239: a modular pipeline that gives pictures from a prompt alone; not one of film, nor one that needs a " \
-        "picture — and D-TALK-ENGINE: one that gives a clip from a picture and a speech track, not from a clip"
+        "picture — and D338: one that gives a clip from a picture and a speech track, not from a clip"
     assert found["classes"]["diffusers"] == {"StepScheduler": "scheduler", "UNetThing": "model"}, \
         "models and schedulers by what they are"
     assert found["classes"]["transformers"] == {"OldPictureExtractor": "image", "PictureProcessor": "image",

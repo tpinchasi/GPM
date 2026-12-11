@@ -1284,7 +1284,7 @@ class Supervisor:
         for row in refused:
             for model in models(row["model"]):
                 asked.setdefault(model, [0, 0])[0] += int(row["n"])
-        # A job carrying a speech track — its row records an attestation (D-TALK-AUDIO) — asks for no
+        # A job carrying a speech track — its row records an attestation (D337) — asks for no
         # machine: only an engine says a build follows one, which no machine to be rented has said.
         queued = self.db.query("SELECT model, COUNT(*) AS n FROM video_jobs WHERE status = 'queued' "
                                "AND consent IS NULL GROUP BY model")

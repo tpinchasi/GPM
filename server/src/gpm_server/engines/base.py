@@ -277,12 +277,12 @@ KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REAL
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
 #: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
 #: about, read as video (D334), and a speech track a clip's frames follow (`SPEECH_TRACK`,
-#: D-TALK-AUDIO).
+#: D337).
 INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track"})
 #: What a video job carries where it sends a speech track for its clip to follow (`input_audio`,
-#: D-TALK-AUDIO) — never a chat's `audio`, which is a sound a model is asked about.
+#: D337) — never a chat's `audio`, which is a sound a model is asked about.
 SPEECH_TRACK = "speech_track"
-#: What a build is sent only where its engine itself says it takes it — a speech track (D-TALK-AUDIO):
+#: What a build is sent only where its engine itself says it takes it — a speech track (D337):
 #: read from the build's own pipeline, never stated in a catalog entry, so it cannot be claimed of a
 #: build that would ignore it.
 ENGINE_SAID_INPUTS = frozenset({SPEECH_TRACK})

@@ -598,7 +598,7 @@ class Variant(BaseModel):
     #: they load, and raises it to what the machine measured the build to need in turns. Unset:
     #: the estimate, as before. A build loaded whole is not counted by it.
     memory_in_turns_gb: Optional[float] = Field(default=None, ge=LEAST_MEMORY_IN_TURNS_GB, le=MOST_MEMORY_IN_TURNS_GB)
-    #: A `pytorch` text-to-video build whose decoder decodes a clip in tiles (D-TALK-ENGINE): a
+    #: A `pytorch` text-to-video build whose decoder decodes a clip in tiles (D338): a
     #: lower peak for its decoder's pass, at the cost of faint seams. `true` or unset. Sent to its
     #: agent, since it changes what the engine does: an agent too old to know it refuses the set's
     #: declarations, as for `quantized` (D292), rather than decode a clip whole.
@@ -793,7 +793,7 @@ class Variant(BaseModel):
             raise ValueError(f"{self.tag!r}: `steps` is the steps a picture or clip is drawn at where a request names "
                              f"none (D327), and a {self.task} build draws neither")
         if self.decode_in_tiles is not None and self.task != TEXT_TO_VIDEO:
-            raise ValueError(f"{self.tag!r}: `decode_in_tiles` says a clip's decoder decodes in tiles (D-TALK-ENGINE), "
+            raise ValueError(f"{self.tag!r}: `decode_in_tiles` says a clip's decoder decodes in tiles (D338), "
                              f"and a {self.task} build makes no clip")
         if self.unguided is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
             raise ValueError(f"{self.tag!r}: `unguided` says a picture's or clip's build draws without guidance "
@@ -1600,7 +1600,7 @@ class VoicesConfig(BaseModel):
 
 
 class SpeechDrivenConfig(BaseModel):
-    """Clips whose frames follow a speech track the job carries (`input_audio`, S27, D-TALK-AUDIO):
+    """Clips whose frames follow a speech track the job carries (`input_audio`, S27, D337):
     a picture made to speak. Off unless the operator turns it on, by a switch of its own — turning
     voices on (D253, D319) does not turn this on — and then for the shared workload's keys where
     `shared` names them (video jobs take no workload's key in this release). Each job attests
@@ -1683,7 +1683,7 @@ class VideoJobsConfig(BaseModel):
     max_running: int = Field(default=8, ge=1, le=1000)
     #: How often the runner looks for a queued job and says its running ones are alive.
     poll_s: float = Field(default=1.0, ge=0.02, le=60)
-    #: Clips that follow a speech track the job carries (D-TALK-AUDIO): off unless turned on.
+    #: Clips that follow a speech track the job carries (D337): off unless turned on.
     speech_driven: SpeechDrivenConfig = Field(default_factory=SpeechDrivenConfig)
 
     @field_validator("default_size")
@@ -1844,7 +1844,7 @@ class PoolSettings(BaseModel):
         # A speech track and the picture it animates (at most 4 MiB, video_jobs.MAX_PICTURE_BYTES),
         # each as base64 — a third more — and a little for the rest, must fit one request: a track the
         # operator allows that no request could carry would be refused for its size, not its bound
-        # (D-TALK-AUDIO: nothing caps a track below what the operator set without saying so).
+        # (D337: nothing caps a track below what the operator set without saying so).
         carried_mb = (speech.max_audio_mb + 4 * 2**20 / 1e6) * 4 / 3 + 0.064
         if speech.enabled and carried_mb > self.max_request_mb:
             raise ValueError(
@@ -4809,7 +4809,7 @@ class PoolConfig(BaseModel):
                     said["needs"] = variant.needs.model_dump(exclude_none=True)
                 if variant.weights is not None:
                     said["weights"] = variant.weights_said()
-                # A pytorch build's (D216, D292, D-TALK-ENGINE): each sent only where set, so an older
+                # A pytorch build's (D216, D292, D338): each sent only where set, so an older
                 # agent is sent nothing new for a build that does not use it.
                 for key in ("task", "dtype", "variant", "quantized", "decode_in_tiles"):
                     if getattr(variant, key) is not None:

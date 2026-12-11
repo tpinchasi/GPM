@@ -2,7 +2,7 @@
 
 > Status: **proposed** (2026-12-11); **the owner answered its open questions on 2026-12-11** (see
 > [The owner's answers](#the-owners-answers-2026-12-11)). **Stages 1 and 2 built** (2026-12-11,
-> D-TALK-AUDIO and D-TALK-ENGINE): `input_audio` on a video job, and the engine's speech-driven
+> D337 and D338): `input_audio` on a video job, and the engine's speech-driven
 > pipelines with Kandinsky S2V's — tested against fakes only; the Mac test (question 3) still to
 > run, by the owner. Nothing else in it is specification until its decisions are recorded. Part of
 > the [feature list](README.md). Builds on S24 (speech in a voice

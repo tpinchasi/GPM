@@ -128,7 +128,7 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     D334) needs its entry's word, and — where the engine's word is read (`engine_read`:
     `seen` None then means it said nothing) — its engine's too: without either, False.
 
-    What only a build's engine may say it takes (`ENGINE_SAID_INPUTS`: a speech track, D-TALK-AUDIO)
+    What only a build's engine may say it takes (`ENGINE_SAID_INPUTS`: a speech track, D337)
     is never judged by a catalog entry: where the engine's word is read it needs it (False without),
     and where it is not, nothing is said of it (None, unless the rest is refused)."""
     if inputs & SAID_ONLY_INPUTS and (accepts is None or (engine_read and seen is None)):

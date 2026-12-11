@@ -524,7 +524,7 @@ CREATE TABLE IF NOT EXISTS video_jobs (
 CREATE INDEX IF NOT EXISTS video_jobs_status ON video_jobs (status, not_before, created_at);
 CREATE INDEX IF NOT EXISTS video_jobs_owner ON video_jobs (owner, status);
 
--- How many speech-driven video jobs each app started, each UTC day (D-TALK-AUDIO): counted against
+-- How many speech-driven video jobs each app started, each UTC day (D337): counted against
 -- `pool.videos.speech_driven.max_per_day`, as samples sent with speech are (D319). Counts alone,
 -- and only the last few days, pruned as each job is counted.
 CREATE TABLE IF NOT EXISTS speech_clip_days (
@@ -774,7 +774,7 @@ _ADDED_COLUMNS = {
         ("read_at", "REAL"),
     ],
     "video_jobs": [
-        # A job carrying a speech track (D-TALK-AUDIO): `attested` — its app said the people pictured
+        # A job carrying a speech track (D337): `attested` — its app said the people pictured
         # and heard agreed, or are not real people — and the UTC day it was counted on against its
         # app's daily cap, given back where no engine was ever sent it. NULL for every other job.
         ("consent", "TEXT"),

@@ -134,7 +134,7 @@ def tasks() -> dict[str, dict[str, Any]]:
     registers no pipelines for (`text-to-video`: diffusers keeps no registry of video pipelines)
     names its own, each a decision (D262); a name the library does not ship loads nothing. Its
     modular pipelines are the library's — narrowed, where the task names its own (`speech_driven`,
-    D-TALK-ENGINE), to those it names."""
+    D338), to those it names."""
     shipped = library()
     found = {}
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
@@ -429,7 +429,7 @@ def check_quantized(quantized: Optional[str], layouts: Mapping[str, Optional[int
 
 
 def speech_driven(task: str, class_name: str) -> Optional[dict[str, Any]]:
-    """What the task says of a pipeline whose clip follows a speech track (D-TALK-ENGINE) — its
+    """What the task says of a pipeline whose clip follows a speech track (D338) — its
     rate and the frames it draws at a time — or None for any other."""
     spec = (tasks().get(task) or {}).get("speech_driven") or {}
     found = (spec.get("pipelines") or {}).get(class_name)

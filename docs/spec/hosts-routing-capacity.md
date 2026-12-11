@@ -761,10 +761,10 @@ PyAV. A clip no build of the model could take is refused `400 input_not_accepted
 holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip, nor
 counted as one that would read it (none reads one off a Mac in this release).
 
-**A speech track a video job's clip follows** (`speech_track`, D-TALK-AUDIO) is the one input only
+**A speech track a video job's clip follows** (`speech_track`, D337) is the one input only
 an **engine** may say a build takes: a catalog entry never states it — `inputs` does not list it — so
 no operator's word can send a track to a build that would ignore it. The `pytorch` engine's agent says
-it of a speech-driven build (host-agent §2.1, D-TALK-ENGINE). A job carrying one goes only to a build
+it of a speech-driven build (host-agent §2.1, D338). A job carrying one goes only to a build
 whose ready host's engine says it; where none does, it is refused `400 input_not_accepted` when it
 is asked for, nothing written. **No machine is rented for one in this release**: a machine the pool
 could rent never counts as one that would follow a track, and a queued job carrying one — its row
@@ -1005,7 +1005,7 @@ catalog:
     unguided: true                    # a job asking for guidance goes to another build, or is refused
     weights: { hub: owner/video-model-distilled, revision: <the commit, 40 hex digits> }
   ```
-- **`decode_in_tiles`** is optional (D-TALK-ENGINE): `true` says the build's decoder decodes a
+- **`decode_in_tiles`** is optional (D338): `true` says the build's decoder decodes a
   clip in tiles — a lower peak for that pass, at the cost of faint seams. Said only as `true` (leave
   it out otherwise), only on a `pytorch` build of `text-to-video`; elsewhere it is refused, and two
   entries naming one build must say the same. It changes what the engine does, so it is sent to the
@@ -1029,7 +1029,7 @@ catalog:
     weights: { hub: kandinskylab/Kandinsky-S2V-1.0-Lite-distill-Diffusers, revision: <the commit, 40 hex digits> }
   ```
 
-  The jobs that carry a track are the operator's to allow, apart from voices (D-TALK-AUDIO), in
+  The jobs that carry a track are the operator's to allow, apart from voices (D337), in
   the pool's file:
 
   ```yaml

@@ -322,7 +322,7 @@ presenting it opens the clip, and the pool cannot. Started with an app key only 
 workload's key is `403 workload_key`. Nothing is held against a budget: no hosted API makes video
 through the pool yet.
 
-**A picture made to speak** (S27, D-TALK-AUDIO, D-TALK-ENGINE; an addition — the contract version is
+**A picture made to speak** (S27, D337, D338; an addition — the contract version is
 unchanged). A job may carry **`input_audio`**, one speech track its clip follows: in JSON a
 `data:audio/…;base64,` address, in a form a file part — never a link (`400 media_not_inline`). It is
 WAV, FLAC or MP3 by its first bytes, read from its header and never decoded by the router: 8 to 48
@@ -407,12 +407,12 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `registrations_per_day` | This app registered as many voices in the last 24 hours as the pool allows (`pool.voices.max_registrations_per_day`), deleted ones counted | raise `PoolRequestError`; register later |
 | `429` | `inline_samples_per_day` | This app sent a voice's sample with as many speech requests today (UTC) as the pool allows (`pool.voices.max_inline_per_day`, D319) | raise `PoolRequestError`; send later, or register the voice |
 | `507` | `app_voices_full`, `store_full`, `store_unwritable` | This app keeps as many voices, or bytes of them, as the pool allows it; the pool's store of voices is full; or the sample could not be written. Nothing is removed to make room: delete a voice first | raise `PoolRequestError` |
-| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D-TALK-AUDIO) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
+| `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
 | `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
-| `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D-TALK-AUDIO); `detail` names the setting | raise `PoolRequestError` |
-| `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D-TALK-AUDIO) | raise `PoolRequestError` |
+| `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
+| `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
 | `404` | `unknown_path` | The path is not an inference path of any engine this pool runs (§2: only those exact paths are forwarded). A path some engine serves, but none this pool runs, is `400 kind_not_served` instead | raise `PoolRequestError` |
 | `404` | `model_not_in_pool` | The model is not in this pool's declared set; it will not be loaded on demand | raise `PoolRequestError` |
 | `503` | `queue_timeout` | All workers busy for longer than the queue limit. Where a hosted API had answered busy, the body's `provider` says what it last said — `{host, status, message}` — and `detail` repeats it (D229); so does `no_eligible_host` where a provider's refusal left no host | wait and retry |

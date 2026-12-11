@@ -595,7 +595,7 @@ class RouterState:
                 if need.inputs & SAID_ONLY_INPUTS:
                     continue  # no machine is rented for a clip read as video (D334)
                 if SPEECH_TRACK in need.inputs:
-                    continue  # no machine is rented for a speech track in this release (D-TALK-AUDIO)
+                    continue  # no machine is rented for a speech track in this release (D337)
                 return False
             if not reaches_shared:
                 continue

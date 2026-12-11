@@ -1,4 +1,4 @@
-"""A talking picture's engine (S27 stage 2, D-TALK-ENGINE): the `text-to-video` task's
+"""A talking picture's engine (S27 stage 2, D338): the `text-to-video` task's
 `speech_driven` list, Kandinsky S2V's modular pipelines and `decode_in_tiles`. The clip's sound is
 the track as sent, never marked (the owner, 2026-12-11).
 
