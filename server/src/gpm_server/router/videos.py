@@ -14,6 +14,9 @@ stream that ends with no clip — loses the job with it: queued again, a bounded
 failed naming why. A router that stops gives its jobs back as it goes; one that dies is found quiet
 by another, which queues them again. The app deleting its job takes it from the runner, which closes
 the engine's connection — the engine stops between steps (D216).
+
+A model whose clips a hosted API makes (D340) is run by `hosted_videos` instead: started at
+the provider with a worker held only to start it, then read there by its operation's name.
 """
 
 from __future__ import annotations
@@ -32,11 +35,12 @@ import anyio
 import httpx
 from fastapi.responses import JSONResponse, Response
 
-from .. import clip_store, pytorch_builds, run_limits, sealing, video_jobs
+from .. import clip_store, hosted_video, pytorch_builds, run_limits, sealing, video_jobs
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
 from ..engines import GUIDANCE, SPEECH_TRACK, VIDEO, kinds_of
+from . import hosted_videos
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
 log = logging.getLogger("gpm.router.videos")
@@ -126,10 +130,16 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     nothing written. The job's key pair is derived here, from the key presented, and only its
     public half kept."""
     settings = state.config.pool.videos
+
+    def limits_of(model: str) -> Optional[hosted_video.Limits]:
+        engine = state.hosted_clips(model)[0]
+        return engine.video_limits() if engine is not None else None
+
     try:
-        # Its frames at its model's own frame rate, where its catalog entry states one (D296).
+        # Its frames at its model's own frame rate, where its catalog entry states one (D296); a
+        # hosted API's clip within what that API makes (D340).
         asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient,
-                                        fps_of=state.config.video_fps)
+                                        fps_of=state.config.video_fps, limits_of=limits_of)
     except video_jobs.VideoRefused as refused:
         # A speech track where the operator has not turned them on is this key's to be refused (403).
         return _error(refused.status, "forbidden" if refused.status == 403 else "bad_request", refused.reason,
@@ -140,7 +150,12 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
-    if asked.carries and (refused := refused_now(
+    hosted_engine, hosted_builds = state.hosted_clips(asked.model)
+    if hosted_engine is not None:
+        refused_here = _hosted_refusal(state, asked, hosted_builds)
+        if refused_here is not None:
+            return refused_here
+    elif asked.carries and (refused := refused_now(
             state, Need(model=asked.model, kind=VIDEO, inputs=asked.carries, engines=video_engines(state)))):
         # Every ready machine that holds a build of it says the build takes no picture to start a clip
         # from (D143, D282), or no reference pictures (D284), or draws without guidance (D326),
@@ -187,6 +202,37 @@ _CARRIED = {"image": "a picture to start a clip from", "reference_images": "refe
             GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
                       "guidance takes neither)",
             SPEECH_TRACK: "a speech track for its clip to follow"}
+
+
+def _hosted_refusal(state: Any, asked: video_jobs.VideoRequest, builds: list[Any]) -> Optional[JSONResponse]:
+    """A hosted API's clip the pool could never pay for, refused before it is written (D340):
+    the shared workload has no hosted budget; no build's price names a rate for its size; or its worst
+    case is past the budget's `per_request`, `per_day` or `per_month` — a hold no day or month could
+    take. A budget only full for today is not refused: the job waits, as one waits for a machine."""
+    burst = state.hosted_burst_for(None)
+    if burst is None:
+        return _error(503, "no_capacity", "no_allowed_source",
+                      f"{asked.model!r}'s clips are made by a hosted API, and the pool's shared workload has no hosted "
+                      "budget to pay for one (pool.bursts.hosted)")
+    pictures = (1 if asked.inputs.get("image") is not None else 0) + len(asked.inputs.get("images") or [])
+    worst = [held for held in (hosted_video.worst_case(state.price_of(v.tag), asked.seconds, asked.size,
+                                                       str(asked.inputs.get("prompt") or ""), pictures)
+                               for v in builds if state.price_of(v.tag) is not None) if held is not None]
+    if not worst:
+        return _error(400, "bad_request", "invalid_field",
+                      f"`size`: {asked.model!r}'s price names no rate a second for clips {asked.size} "
+                      f"({hosted_video.short_side(asked.size)} pixels on the shorter side, `video_per_second`); "
+                      "ask a size it prices")
+    least = min(held.total for held in worst)
+    for level in ("per_request", "per_day", "per_month"):
+        # A worst case past any of its limits could never be held: the job would only wait out
+        # videos.max_queued_s. One past what is left of today's waits, as one waits for a machine.
+        limit = getattr(burst.budget, level, None)
+        if limit is not None and least > limit:
+            return _error(503, "no_capacity", "no_allowed_source",
+                          f"a clip of {asked.seconds} s at {asked.size} could cost up to ${least:.2f}, past the hosted "
+                          f"budget's {level} (${limit:g}); ask a shorter or smaller clip")
+    return None
 
 
 def _carried_words(carries: frozenset[str]) -> str:
@@ -286,9 +332,14 @@ class _HeldResponse(Response):
 
 async def delete(state: Any, token: str, job_id: str) -> Response:
     """`DELETE /v1/videos/{id}`: the job removed, whatever its state, and its clip with it."""
-    gone = await asyncio.to_thread(video_jobs.VideoJobs(state.db).delete_for, video_jobs.owner_of(token), job_id)
+    charged: list[float] = []
+    gone = await asyncio.to_thread(video_jobs.VideoJobs(state.db).delete_for, video_jobs.owner_of(token), job_id,
+                                   charged)
     if not gone:
         return _not_found(job_id)
+    for amount in charged:
+        # A hosted API's clip being made: charged its hold as it went (D340), counted here at once.
+        state.budgets.settle(state.budgets.hold_again(None, amount, capped=True), None)
     await asyncio.to_thread(store_for(state).remove, job_id)
     return _answer({"id": job_id, "object": "video.deleted", "deleted": True})
 
@@ -308,9 +359,14 @@ class _Failed(Exception):
         self.code, self.message, self.status_code = code, message, status_code
 
 
+#: The longest a stopping router waits for its runs to end.
+SHUTDOWN_S = 60.0
+
+
 class VideoRunner:
     """Claims queued jobs, runs each on an engine, and keeps what they make — one task per job, at
-    most `videos.max_running` at once — and removes what is past its time."""
+    most `videos.max_running` on machines and `videos.max_hosted_running` at hosted APIs at once —
+    and removes what is past its time."""
 
     def __init__(self, state: Any):
         self.state = state
@@ -324,6 +380,15 @@ class VideoRunner:
         #: How many clips are being opened for their apps now (MOST_FETCHES).
         self.fetching = asyncio.Semaphore(MOST_FETCHES)
         self._swept = 0.0
+        #: The router is stopping: a hosted API's clip is left being made, for the next runner.
+        self.closing = False
+        #: (host, build) pairs whose key a provider said may not use the build, said once as an
+        #: event by this router — until a clip of it is made (D340).
+        self.no_access_said: set[tuple[str, Optional[str]]] = set()
+        #: The jobs among `running` a hosted API makes, counted against `videos.max_hosted_running`
+        #: rather than `max_running`; and when each hosted host may next be sent a request about them.
+        self.hosted: set[str] = set()
+        self.pace = hosted_videos.ProviderPace()
 
     @property
     def settings(self) -> Any:
@@ -355,6 +420,7 @@ class VideoRunner:
         for job_id, task in list(self.running.items()):
             if task.done():
                 self.running.pop(job_id, None)
+                self.hosted.discard(job_id)
                 self.stopping.discard(job_id)
             elif job_id not in held and job_id not in self.settling and job_id not in self.stopping:
                 self.stopping.add(job_id)
@@ -370,8 +436,17 @@ class VideoRunner:
         if time.monotonic() - self._swept >= SWEEP_EVERY_S:
             self._swept = time.monotonic()
             await asyncio.to_thread(self.sweep)
-        while len(self.running) < settings.max_running:
-            row = await asyncio.to_thread(self.jobs.claim, self.router)
+        while True:
+            # A hosted API's clips and the machines' are counted apart: minutes-long operations at a
+            # provider, holding no worker, never take a machine's job's place, nor the reverse.
+            hosted_now = len(self.hosted)
+            hosted_room = hosted_now < settings.max_hosted_running
+            machine_room = len(self.running) - hosted_now < settings.max_running
+            if not hosted_room and not machine_room:
+                break
+            row = await asyncio.to_thread(self.jobs.claim, self.router, None,
+                                          hosted=None if hosted_room and machine_room else hosted_room,
+                                          hosted_models=self._hosted_models())
             if row is None:
                 break
             if row["id"] in self.running:
@@ -379,7 +454,26 @@ class VideoRunner:
                 # writes are guarded by this router's claim alone, so the job waits for it to end.
                 await asyncio.to_thread(self.jobs.unclaim, row["id"], self.router, time.time() + 1.0)
                 break
+            if self._hosted(row):
+                self.hosted.add(row["id"])
             self.running[row["id"]] = asyncio.create_task(self._run(row), name=f"video {row['id']}")
+
+    def _hosted_models(self) -> frozenset[str]:
+        """The names a job may ask for whose clips a hosted API makes: each such model and its builds'
+        tags."""
+        names: set[str] = set()
+        for name in self.state.config.catalog:
+            engine, builds = self.state.hosted_clips(name)
+            if engine is not None:
+                names.add(name)
+                names.update(v.tag for v in builds)
+        return frozenset(names)
+
+    def _hosted(self, row: Any) -> bool:
+        """Whether a hosted API makes this job's clip: one it started, or one for a model whose clip
+        builds are hosted."""
+        started = row["provider_job"] if "provider_job" in row.keys() else None
+        return bool(started) or self.state.hosted_clips(row["model"])[0] is not None
 
     def sweep(self) -> None:
         """Jobs past their time removed with their clips; jobs that waited too long for a machine
@@ -391,17 +485,30 @@ class VideoRunner:
 
     async def aclose(self) -> None:
         """Stop every job this router runs, and give them back at once — one an engine had is lost
-        with it and queued again for the next router."""
-        tasks = list(self.running.values())
-        for job_id, task in self.running.items():
-            if job_id not in self.settling:  # one settling ends on its own, in moments
-                task.cancel()
-        for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self.running.clear()
-        with contextlib.suppress(Exception):
-            await asyncio.to_thread(self.jobs.abandon, self.router, self.settings)
+        with it and queued again for the next router; one a hosted API is making goes on being made,
+        and the next router reads it by its operation's name (D340)."""
+        self.closing = True
+        try:
+            tasks = list(self.running.values())
+            for job_id, task in self.running.items():
+                if job_id not in self.settling:  # one settling ends on its own, in moments
+                    task.cancel()
+            if tasks:
+                # Waited for at most SHUTDOWN_S: a run still going then is left — a hosted API's job
+                # it held is charged by whichever transition ends it (D340), never by its run.
+                done, pending = await asyncio.wait(tasks, timeout=SHUTDOWN_S)
+                for task in done:
+                    if not task.cancelled():
+                        task.exception()  # read: what it ended with is said by its run
+                if pending:
+                    log.warning("video runner: %d runs still going after %g s; left as the router stops",
+                                len(pending), SHUTDOWN_S)
+            self.running.clear()
+            self.hosted.clear()
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.jobs.abandon, self.router, self.settings)
+        finally:
+            self.closing = False
 
     async def _run(self, row: dict[str, Any]) -> None:
         job_id = row["id"]
@@ -423,6 +530,11 @@ class VideoRunner:
         sent = row.pop("request", None) or "{}"
         inputs = await asyncio.to_thread(json.loads, sent)
         state = self.state
+        if self._hosted(row):
+            # A hosted API makes its clip (D340): started there — or, started already, read
+            # there by its operation's name — holding no worker while it is made.
+            await hosted_videos.HostedRun(self, job_id, row, inputs, len(sent)).run()
+            return
         # What it carries besides text — a picture to start from, reference pictures (D284), guidance
         # (D326) — so it goes only to a build that takes them (D143).
         need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
@@ -658,11 +770,13 @@ class VideoRunner:
             raise _Failed("bad_output", "its engine's clip is empty")
         return clip, media_type
 
-    async def _keep(self, job_id: str, row: dict[str, Any], clip: bytes, media_type: str) -> str:
+    async def _keep(self, job_id: str, row: dict[str, Any], clip: bytes, media_type: str,
+                    charge: Optional[video_jobs.Charge] = None) -> str:
         """Sealed to the job's public key — the runner can write it and never read it — written
         whole under a name of its own, and given its job's name in the transaction that completes
         the job: a job removed meanwhile keeps nothing. `kept`, `gone` (removed meanwhile), or why
-        the job failed: `store_full`, `store_unwritable`."""
+        the job failed: `store_full`, `store_unwritable`. A hosted API's clip is charged in the
+        transaction that ends its job, kept or not (`charge`, D340)."""
         store = store_for(self.state)
 
         def keep() -> str:
@@ -670,13 +784,15 @@ class VideoRunner:
             try:
                 staged = store.stage(job_id, sealed)
             except OSError as exc:
+                if charge is not None:
+                    charge.outcome, charge.reason = "failed", "store_unwritable"
                 self.jobs.fail(job_id, self.router, "store_unwritable",
                                f"the clip could not be written to the pool's store: {exc.__class__.__name__}",
-                               self.settings)
+                               self.settings, charge=charge)
                 return "store_unwritable"
             try:
                 return self.jobs.complete(job_id, self.router, len(sealed), media_type, self.settings,
-                                          lambda: store.commit(staged, job_id))
+                                          lambda: store.commit(staged, job_id), charge=charge)
             finally:
                 staged.unlink(missing_ok=True)  # gone already where it was kept
 

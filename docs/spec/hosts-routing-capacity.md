@@ -650,7 +650,10 @@ left untouched — it names the tag that really ran — and the router adds `X-G
 million tokens, `per_minute` for transcription — and, for what its kind is held at (D225): a picture
 model `per_image` (its dearest picture), with `per_image_in`, `image_input` and `image_output` where
 the provider prices so; a voice `per_million_characters` or `per_second`; a live session `audio_input`
-and `audio_output` beside `input` and `output` (and `cached_audio_input`) — or `plan: true` — paid by the provider's plan, with
+and `audio_output` beside `input` and `output` (and `cached_audio_input`); a clip model
+`video_per_second` — dollars a second of clip, by the clip's shorter side in pixels (`{720: 0.0695,
+1080: 0.1043}`), a size it names no rate for refused — beside `input` and `output`, which its prompt,
+pictures and thinking are charged at (D340) — or `plan: true` — paid by the provider's plan, with
 no charge per token (D176): its answers cost nothing against a budget, and the plan's own limit is
 the cap, met as any provider's "out of money" is. A hosted variant without one is refused, since
 the budget that pays for it could not be counted (D166); a provider with peak and off-peak rates is
@@ -1291,7 +1294,8 @@ effect is visible.
 
 A video (app-contract.md §2) is not a request the router holds while the app waits: it is written to
 the `video_jobs` table when it is accepted and answered at once. A **job runner**, a task of each
-router's process, looks every `videos.poll_s`, and while it runs fewer than `videos.max_running`:
+router's process, looks every `videos.poll_s`, and while it runs fewer than `videos.max_running` on
+machines (a hosted API's clips have their own room, below):
 
 1. **Claims** the oldest queued job no runner holds, in one guarded update — a job runs once,
    whichever router asks first — and takes a worker for it through the same dispatch as any request
@@ -1330,6 +1334,95 @@ giving the worker back and the log row finish, keeping nothing for a job removed
 is a row of the request log (§6), kind `video`. Once a minute the runner also removes jobs past their
 time with their clips, and any file in the store no job keeps. A clip is opened whole to be served,
 so a router opens and sends at most 4 at once.
+
+**A clip a hosted API makes** (D340). A model's clip builds are all hosted — on one engine
+that makes clips, `gemini-api` today — or all the pool's machines' (§4.1 refuses a mix): a job is
+read against the engine's own sizes, lengths and frame rate when it is accepted (`video_limits`), and
+a hosted API is never a machine's overflow for clips. It is refused there too, `503
+no_allowed_source`, where the shared workload has no hosted budget or its worst case is past the
+budget's `per_request`, `per_day` or `per_month` — a hold no day or month could take; one only past
+what is left of today waits. Such jobs run apart from the machines': at most
+`videos.max_hosted_running` (4) at once per router, never counted against `videos.max_running`, which
+is the machines' alone — the claim itself chooses which kind it has room for, so jobs of one kind
+queued ahead never keep the other's out. For such a job the runner:
+
+1. **Starts it.** It takes a worker of a hosted host that serves the model through the same
+   dispatch, with the job's worst case held against the shared workload's hosted budget
+   (`pool.bursts.hosted`, D166): its seconds at its size's `video_per_second`, its prompt (a token for
+   every 3 bytes) and each picture (10 000 tokens) at the input price, and 8 192 tokens of thinking at
+   the output price. **Before it sends anything** it writes the job `in_progress`, one attempt more,
+   its operation `STARTING` and what is held (`provider_job`, `provider_at`, `held_usd`). It sends the
+   engine's start (`video_start`: for `gemini-api`, `POST interactions` with `background: true`) —
+   shielded, so a router stopping meanwhile still learns the answer — writes the operation's name in
+   place of `STARTING` (tried again, four times, where the database is busy; never written, the
+   operation is cancelled and removed there by the name the run holds, and the job fails
+   `provider_lost`, charged as held), and lets the worker go. No worker is held while the clip is
+   made.
+2. **Reads it by its name** (`video_path`) until it ends, or the job's run limit — counted from
+   `provider_at`, by the same rule as a machine's run — passes: then it is cancelled at the provider
+   (`video_cancel_path`) and fails `deadline`. Reads are 10 s apart; one the provider does not answer
+   (the connection, a `5xx`, a rate limit) is read again after as long as its `retry-after` asks, else
+   twice the last wait, up to 120 s — never at once.
+3. **Keeps** a made clip exactly as a machine's, and charges it: the seconds asked — what the
+   provider bills, for the `duration` it was asked, whatever length the file says — at its size's
+   rate, and its input and thinking at what the provider's usage says — the whole hold where nothing
+   is known. **No charge passes its hold** (the hold is `capped`). Once the job has ended here, the
+   operation is removed from the provider's store (`DELETE`) — stopped first where it ended in a
+   status no clip's does; a run broken off before (keeping the clip failed, say) leaves it there for
+   the next runner to read and keep.
+
+**The provider's pace.** Each router sends one hosted host's clip operations at most
+`videos.hosted_requests_per_minute` (6, below the lowest paid tier's 8) requests a minute, across all
+its clips there: reads book their turns and wait for them; a start goes at once where no other start
+went to that host in the last turn's time, else back to the queue untried until it may — never holding
+a worker while it waits — and, like a cancel or a removal, takes the next read's turn. Routers do not
+share a pace: two routers on one key may send twice it.
+
+What the provider refuses at the start, or says when the operation fails (`video_refusal`,
+`video_failure`), decides the rest: **any `5xx` to the start** (a gateway's, or the provider's own
+after it made the operation) — it may have started it, exactly as when its answer is lost: the job
+fails `provider_lost`, charged as held, and is never sent again; **busy** (a `429`) — the job goes
+back to the queue untried (its first
+`queued_at` still counting toward `max_queued_s`), the host not cooled, since the limit is the clip
+model's; **out of money** — the host is taken out (D164) and the job waits for another; **no access**
+— the job fails `no_access`, and the router says it once per host and build as an event
+`hosted_no_access`, until a clip of that build is made; **an operation the provider failed by its own
+fault** — run again as a lost host's job is; **anything else** — the job's own (`engine_refused`, `engine_failed`: its app
+reads the provider's words, the operator only the code, D259 (4)). Everywhere else the job and the
+event say it in the pool's words, naming at most the provider's status and error code. A start whose
+answer was lost after it was sent fails `provider_lost`, charged as held, and is not started again.
+
+**Never started twice.** A router that stops, goes quiet or whose run breaks off leaves such a job
+`in_progress`, its claim let go. The next runner to claim it reads it by its name and holds its hold
+again — nothing checked, since the provider is making it — never starting it a second time nor
+counting an attempt; one still `STARTING` — its start sent, its name never written — is failed
+`provider_lost`, charged as held, and never started again. Writing `STARTING`, sending the start and
+writing its name are one shielded piece, waited for however often the run is told to stop.
+**Each operation is charged once, by the transition that ends it.** A run charges nothing itself:
+the job's write that ends its operation charges it in the same transaction — the clip kept (the
+seconds asked, never past its hold), the job failed (as held where what was made is not known;
+nothing where no start was sent or the provider refused it), started over or lost (what the
+provider says was made), or **removed by its app or the operator — whichever router holds it, or
+none** (its hold). That transaction marks the job charged (`charged_at`, `charged_usd`) and writes
+the request log's row that says so; a write that finds the job charged already, taken, ended or
+removed charges nothing. A run's hold in its router's budget is settled at what its own writes
+charged and let go otherwise; the router an app removed the job through counts the removal's charge
+at once, and every other router counts any charge from the log at its next start — a router does not
+see another's charges until then. A run that leaves its operation for another (stopping, or broken
+off with the job still being made) logs `router_stopped` or `runner_error`, charging nothing; **a
+run whose write finds the job held by another runner** — its own went quiet, and the job was taken
+over — logs `job_taken`, charging nothing, and neither cancels nor removes at the provider what that
+runner reads (one whose name only it knew it does stop). A job removed while a run reads it is
+cancelled and removed at the provider by that run; one removed while no runner holds it is not
+cancelled there. A stopping router waits at most 60 s for its runs; one still writing then is left,
+and whatever ends its job charges it. A charge is counted only once its transaction has committed.
+An ending write is tried again while the database is busy (five times), so a provider's definite "nothing
+made" is charged nothing; one never written leaves the job `STARTING` for the next runner, which
+fails it charged as held. A transition given no charge charges a started operation its hold. The
+start's request is built before the job is written `STARTING`; what stops it before it leaves the
+pool (its client closed, the connection refused, no connection free in time) sends the job back
+untried and charges nothing. An answer the pool cannot read as an operation fails the job
+`bad_output`.
 
 ## 6. Request log
 

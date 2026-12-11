@@ -779,6 +779,17 @@ _ADDED_COLUMNS = {
         # app's daily cap, given back where no engine was ever sent it. NULL for every other job.
         ("consent", "TEXT"),
         ("counted_day", "TEXT"),
+        # A clip a hosted API makes (D340): the provider's name for the operation making it
+        # — what a router that takes the job over reads it by, never starting it again; when it was
+        # started there, which its run limit counts from; and what its start held against the hosted
+        # budget, held again by the router that takes it over. NULL: none started.
+        ("provider_job", "TEXT"),
+        ("provider_at", "REAL"),
+        ("held_usd", "REAL"),
+        # When, and what, its operation was charged — by the transition that ended it, once, in the
+        # same transaction as the request log's row of it. NULL: not yet charged.
+        ("charged_at", "REAL"),
+        ("charged_usd", "REAL"),
     ],
     "host_counters": [
         # Of `busy`, how many serve a workload's request on a lent host (D115): load the shared

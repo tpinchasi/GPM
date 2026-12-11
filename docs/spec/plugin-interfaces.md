@@ -269,6 +269,31 @@ D148), **`onnx`** (prediction: an ONNX file on the pool's own server, D179) and 
 (prediction: an operator's image answering the predict contract, D180) — both run by the host's
 agent, which every host holding them must carry.
 
+**A hosted engine that makes clips** (D340) claims `video` in `kinds` and has these members,
+which the router's job runner calls — never a request's path. Each is pure: it builds a path and a
+body, or reads an answer; the runner sends them with the host's own client, under its base URL, and
+follows no address a provider gives. `gemini-api` has them, over Google's Interactions API.
+
+```python
+    def video_limits(self) -> hosted_video.Limits: ...      # sizes, default size, least/most seconds, fps,
+                                                            # fields it takes, reference pictures
+    def video_start(self, tag, inputs, seconds, size) -> tuple[str, dict]: ...   # the path and body that start it
+    def video_path(self, name) -> str | None: ...           # where it is read and removed; None: not a name
+    def video_cancel_path(self, name) -> str | None: ...
+    def video_read(self, answer) -> hosted_video.Operation: ...   # name, running/done/failed/cancelled/other,
+                                                            # the clip as base64, its media type, usage, errors
+    def video_refusal(self, status: int, body: bytes) -> str: ... # busy | out_of_funds | no_access |
+    def video_failure(self, errors) -> str: ...             #   transient | refused
+```
+
+| Member | Guarantee |
+|---|---|
+| `video_limits` | What a job for its builds may ask, read before the job is written: a job outside it is refused `400` and nothing is sent. Its frame rate is the provider's, never the pool's `videos.fps` |
+| `video_start` | Starts the clip as an operation the provider runs on its own — answered at once with its name, not when the clip is made — so the runner holds a worker only for the start |
+| `video_path`, `video_cancel_path` | None for a name that is not one: nothing a provider answers is put in a path unchecked (no `/`, no dot-only name) |
+| `video_read` | Reads a start's answer and a read's alike. A clip named only by an address is no clip. Its usage says whether the provider gave its output by kind (`by_kind`): without that, no output is taken for words or thinking but the thinking said apart |
+| `video_refusal`, `video_failure` | What a refused start, or a failed operation, means for the job: **busy** and **out of money** — nothing was made, the job is started again later, untried; **no access** — this key may never use this build as it stands (D229's rule); **transient** — the provider's own fault, run again as a lost host's job; **refused** — the job's own |
+
 ### Why occupancy exists
 
 Worker slots are exact for an engine that serves one request per slot, and misleading for one

@@ -18,6 +18,9 @@ What is different about such a host:
   (D223); a picture's by its modalities (`picture_usage`).
 - **Nothing is pulled, loaded or launched.** Health and the models it has come from `models`, which
   spends nothing; their ids are `models/<id>`.
+- **Clips are operations of its Interactions API** (D340), run by the router's job runner,
+  never on a request's path: the `video_*` members translate a job to the request that starts one
+  and the provider's answers about it back (`translate_gemini_video`).
 """
 
 from __future__ import annotations
@@ -26,9 +29,9 @@ from typing import Any, ClassVar, Optional
 
 import httpx
 
-from .. import translate_gemini
+from .. import hosted_video, translate_gemini, translate_gemini_video
 from . import openai_api
-from .base import CHAT, EMBED, IMAGE, Health
+from .base import CHAT, EMBED, IMAGE, VIDEO, Health
 from .hosted import HostedOpenAIEngine
 
 #: Models listed per page, at most (Gemini's own most).
@@ -49,8 +52,8 @@ def _metadata(tail: bytes) -> Optional[dict[str, Any]]:
 
 class GeminiHostedEngine(HostedOpenAIEngine):
     name: ClassVar[str] = "gemini-api"
-    #: Chat, embeddings and pictures — what its builds serve is said per build (D142).
-    kinds: ClassVar[frozenset[str]] = frozenset({CHAT, EMBED, IMAGE})
+    #: Chat, embeddings, pictures and clips — what its builds serve is said per build (D142).
+    kinds: ClassVar[frozenset[str]] = frozenset({CHAT, EMBED, IMAGE, VIDEO})
     #: Its picture models think before they draw, billed as output: a picture's hold covers it.
     pictures_think: ClassVar[bool] = True
 
@@ -127,6 +130,35 @@ class GeminiHostedEngine(HostedOpenAIEngine):
     def picture_usage(tail: bytes) -> Optional[dict[str, Any]]:
         metadata = _metadata(tail)
         return translate_gemini.picture_usage(metadata) if metadata is not None else None
+
+    # --- clips, for the job runner (D340) ---
+
+    @staticmethod
+    def video_limits() -> hosted_video.Limits:
+        return translate_gemini_video.LIMITS
+
+    @staticmethod
+    def video_start(tag: str, inputs: dict[str, Any], seconds: int, size: str) -> tuple[str, dict[str, Any]]:
+        return translate_gemini_video.start(tag, inputs, seconds, size)
+
+    @staticmethod
+    def video_path(name: str) -> Optional[str]:
+        return translate_gemini_video.operation_path(name)
+
+    @staticmethod
+    def video_cancel_path(name: str) -> Optional[str]:
+        return translate_gemini_video.cancel_path(name)
+
+    @staticmethod
+    def video_read(answer: Any) -> hosted_video.Operation:
+        return translate_gemini_video.read(answer)
+
+    def video_refusal(self, status: int, body: bytes) -> str:
+        return translate_gemini_video.refusal(status, body, self.refusal(status, body))
+
+    @staticmethod
+    def video_failure(errors: tuple[tuple[str, str], ...]) -> str:
+        return translate_gemini_video.failure(errors)
 
     # --- probe path: nothing here spends ---
 

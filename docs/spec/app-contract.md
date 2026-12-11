@@ -95,7 +95,7 @@ the kinds it can, and a pool may run several engines (D93):
 | chat, by a picture model's own reader | `/v1/chat/completions` (D243) | a `pytorch` text-to-image build that says `serves: [predict, image, chat]`, where its pipeline holds a model that answers in words: the conversation, with pictures as `data:` addresses in a user's message, answered whole and without sampling, with its usage. At most 32 messages, 16,000 characters and 16 pictures, their pixels together held to four of 1 MP — scaled down alike where they pass it, so a video's frames go as they are (D249); or, where the build reads a clip as video (D334), one clip — a `video_url` part with a `data:` address in a user's message, MP4/MOV or MKV/WebM, H.264, HEVC, VP8, VP9 or AV1, at most 16 MB and 60 s, and no picture beside it — its frames taken by the model's own sampling and its sound not read (`X-GPM-Dropped: audio`); a limit the app does not name is the build's own (512 tokens), one above 2,048 is carried as 2,048. A stream, tools, a link and any role but `system`, `user`, `assistant` are refused; sampling settings are refused by name or dropped where the app allows. OpenAI's chat path alone: the build's own `predict` carries the same request as `ask: answer` wherever the build is served |
 | speech | `/v1/audio/speech` — text spoken, answered as the audio's own bytes (D224) | hosted APIs (`openai-api`), in their own voices by name — a `voice` object is always the pool's (D269); a `pytorch` text-to-speech build on the pool's own machines, by translation (D269; below) — the only one that speaks in a voice the app registered or sends (D319) |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
-| video | `POST /v1/videos`, `GET /v1/videos`, `GET`/`DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content` — a **job**, started and fetched later (D256; below) | a `pytorch` build whose task is `text-to-video` (that task ships with S25 stage 2; until then nothing serves it) |
+| video | `POST /v1/videos`, `GET /v1/videos`, `GET`/`DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content` — a **job**, started and fetched later (D256; below) | a `pytorch` build whose task is `text-to-video`; a hosted build that says `serves: [video]` on an engine that makes clips — `gemini-api` (D340) |
 
 Only these exact paths are forwarded. A model name resolves to a build that serves the kind
 asked for; a name with no such build is refused `400 kind_not_served`.
@@ -319,8 +319,29 @@ removes a job whatever its state — a running one is stopped, its machine's eng
 and `GET /v1/videos` lists the key's own. **A job is the key's that started it**: another key's is
 `404`, exactly as one that never was, and its clip is sealed to that key (D258): only a request
 presenting it opens the clip, and the pool cannot. Started with an app key only in this release; a
-workload's key is `403 workload_key`. Nothing is held against a budget: no hosted API makes video
-through the pool yet.
+workload's key is `403 workload_key`.
+
+**A clip a hosted API makes** (D340; an addition — the contract version is unchanged): a
+model the operator gives a hosted build that serves video (today Google's, through `gemini-api`) is
+asked on the same paths, the same way, and read against that API's own limits before the job is
+written: its sizes — `640x360`, `1280x720`, `1920x1080`, `3840x2160` and their portrait turns
+(`720x1280`, …), within `videos.max_side`; `1280x720` where the job names none — 3 to 15 seconds
+(within `videos.max_seconds`; unsaid, `videos.default_seconds`, brought within them), at 24 frames a
+second; a picture to start from or up to 3 reference pictures, not both. `seed`, `negative_prompt`,
+`steps` and `guidance` are `400 unsupported_feature` (or dropped with `X-GPM-Unsupported: drop`); a
+size its price names no rate for is `400 invalid_field`. It is paid from the pool's hosted budget
+(`pool.bursts.hosted`, D165): where there is none, or the clip's worst case is past its
+`per_request`, `per_day` or `per_month`, the job is `503 no_allowed_source` — waiting cannot help; a budget full for today
+leaves it `queued` until there is room, or `no_capacity`. The clip comes with the sound the model
+makes. Its `progress` stays 0 while the provider makes it — the provider says none. Besides the codes
+above, such a job may fail `no_access` (the provider said the pool's key may not use the model — its
+tier or its billing: the message names the provider's status and error code), `provider_lost` (the
+provider no longer has the clip it was making, answered starting it with a server error, or the pool
+could not learn or keep the name of what it started: it may have started it, so it is never started
+again, and it is charged as held) or `provider_cancelled`; one the
+provider is busy for, or whose account is out of money, waits `queued`. Removing a job a router is running, or its
+run limit passing, stops it at the provider too; a removed job that was being made is charged what it
+held.
 
 **A picture made to speak** (S27, D337, D338; an addition — the contract version is
 unchanged). A job may carry **`input_audio`**, one speech track its clip follows: in JSON a
@@ -426,7 +447,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `503` | `host_lost` | The host serving this was taken away before any of the response reached you; nothing partial was sent (§5.1) | wait and retry |
 | `503` | `uploads_full` | The pool is holding as many request bytes as it allows (`pool.max_held_request_mb`) | wait and retry |
 | `503` | `hosted_budget_spent` | Only a hosted API could take the request now, and the budget it is paid from — the pool's shared one, or the workload's — has no room left for its worst case (D166); a machine freeing serves it | wait and retry |
-| `503` | `no_allowed_source` | No source that the request's options (or the plan's defaults) and the plan's rules allow serves this model in this workload — a `batch` request for a model only hosted APIs serve, say. `detail` names the option or rule. Waiting cannot help (D201) | **fail fast** with `PoolUnavailable`; send other options or ask the operator |
+| `503` | `no_allowed_source` | No source that the request's options (or the plan's defaults) and the plan's rules allow serves this model in this workload — a `batch` request for a model only hosted APIs serve, say; or a video job for a model a hosted API makes, with no hosted budget to pay for it or a worst case past its `per_request`, `per_day` or `per_month` (D340). `detail` names the option or rule. Waiting cannot help (D201) | **fail fast** with `PoolUnavailable`; send other options or ask the operator |
 | `504` | `deadline_exceeded` | The request's `X-GPM-Deadline` had passed when the request arrived, or passed while it waited for a worker | **fail fast** — the app already said the answer would be useless |
 | `504` | `generation_timeout` | The whole request was sent, and the engine did not answer in time: an answer that comes back whole, within its wait on the host that took it (§5 rule 7) — the detail names the build, the host, the wait and where it came from; a stream, within the longest an engine may stay silent before its first byte (`pool.upstream_read_timeout_s`). Not a host failure: it is not re-run on another host | **fail fast** — sending it again would take as long again |
 | `504` | `run_limit_exceeded` | The model ran past the longest one run of it may take — its workload's `max_run_s` for that model (workloads.md §1) — counted from when the pool sent the request to an engine. The pool stopped it and did not run it again. A stream already begun is not answered so: it is cut (§5 rule 6). An addition (D314): the contract version is unchanged | **fail fast** — sending it again would take as long again |
