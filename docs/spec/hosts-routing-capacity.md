@@ -761,6 +761,17 @@ PyAV. A clip no build of the model could take is refused `400 input_not_accepted
 holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip, nor
 counted as one that would read it (none reads one off a Mac in this release).
 
+**A speech track a video job's clip follows** (`speech_track`, D-TALK-AUDIO) is the one input only
+an **engine** may say a build takes: a catalog entry never states it — `inputs` does not list it — so
+no operator's word can send a track to a build that would ignore it. The `pytorch` engine's agent says
+it of a speech-driven build (host-agent §2.1, D-TALK-ENGINE). A job carrying one goes only to a build
+whose ready host's engine says it; where none does, it is refused `400 input_not_accepted` when it
+is asked for, nothing written. **No machine is rented for one in this release**: a machine the pool
+could rent never counts as one that would follow a track, and a queued job carrying one — its row
+records an attestation — asks the shared lease for no machine (D315), since the supervisor reads the
+catalog, which never says it. A build whose agent reports nothing of what it takes (an older agent)
+is never judged to take a track.
+
 ```yaml
 catalog:
   my-speech-model:
@@ -993,6 +1004,43 @@ catalog:
     steps: 10                         # drawn at 10 steps where a job names none
     unguided: true                    # a job asking for guidance goes to another build, or is refused
     weights: { hub: owner/video-model-distilled, revision: <the commit, 40 hex digits> }
+  ```
+- **`decode_in_tiles`** is optional (D-TALK-ENGINE): `true` says the build's decoder decodes a
+  clip in tiles — a lower peak for that pass, at the cost of faint seams. Said only as `true` (leave
+  it out otherwise), only on a `pytorch` build of `text-to-video`; elsewhere it is refused, and two
+  entries naming one build must say the same. It changes what the engine does, so it is sent to the
+  agent — only where set, so an older agent is sent nothing new for a build that does not use it, and
+  an agent too old to know it refuses the set's declarations rather than decode a clip whole. A
+  decoder that cannot decode in tiles fails the build's load.
+
+  A picture made to speak (S27): Kandinsky S2V's Lite distilled build — every component in its one
+  repository (MIT), its speech encoder hearing at most 300 s, a clip drawn 125 frames (5 s) at a
+  time. Whether a build follows a speech track is never stated here: its engine says so.
+
+  ```yaml
+  - tag: talking-lite
+    engine: pytorch
+    task: text-to-video
+    dtype: bfloat16
+    fps: 25                           # the model's own rate: a track's seconds at 25 frames a second
+    steps: 16                         # the distilled build's own
+    unguided: true                    # distilled: a job asking for guidance is refused or steered
+    decode_in_tiles: true             # its decoder in tiles, for a smaller peak
+    weights: { hub: kandinskylab/Kandinsky-S2V-1.0-Lite-distill-Diffusers, revision: <the commit, 40 hex digits> }
+  ```
+
+  The jobs that carry a track are the operator's to allow, apart from voices (D-TALK-AUDIO), in
+  the pool's file:
+
+  ```yaml
+  pool:
+    videos:
+      speech_driven:
+        enabled: false                # off unless turned on: a track is refused 403 speech_driven_off
+        shared: false                 # the app key and the named app keys may send one
+        max_seconds: 20               # the longest track, and so clip; no ceiling of the pool's
+        max_audio_mb: 12              # with a 4 MiB picture, as base64, within pool.max_request_mb
+        max_per_day: 100              # per app and UTC day: past it, 429 video_limit
   ```
 - **The check of a repository** (`pytorch_builds.check_repository`) holds a repository's file list
   and JSON files to the task. It is pure, with no network of its own: its caller reads the hub. In
