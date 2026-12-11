@@ -532,20 +532,27 @@ def test_the_models_screen_is_not_drawn_again_under_a_field_being_typed_into(ren
         _sign_in(page)
         page.js(PAGE)
         page.until("!!__panel('Add a trained model') && !!__field('Comes as')", within=30, what="the page")
+        # The container form asks for the saved registry logins as it is first drawn, and their
+        # answer drew the screen again — under a field the operator had begun to type into, when
+        # it came late. Found in CI, about one run in several. Here it is held, and given only
+        # once the field is in use.
+        page.js("window.__logins = null; api.registryLogins = () => new Promise((answer) => {"
+                " window.__logins = () => answer({ logins: [{ registry: 'ghcr.io', username: 'me' }] }); }); true")
         page.js("__pick(__field('Comes as').querySelector('select'), 'container')")
-        page.until("!!__field('Image, by digest')", within=30, what="the container form")
+        page.until("!!__field('Image, by digest') && !!window.__logins", within=30, what="the container form")
         # A headless page is not always the focused one, and a field in an unfocused page does not
-        # become the active element reliably — this test failed about one run in two, here and in
-        # CI. The browser is told to treat the page as focused, and the field is waited for.
+        # become the active element reliably. The browser is told to treat the page as focused,
+        # and the field is asked again until it has the focus.
         page.call("Emulation.setFocusEmulationEnabled", enabled=True)
-        # Asked for again each time it is looked at: in CI the page is sometimes not yet the focused
-        # one when it is first asked, and the screen may be drawn once more before the field is in
-        # use — after which the field looked for is a new one that was never asked.
         page.until("(() => { const field = __field('Image, by digest'); const input = field && field.querySelector('input');"
                    " if (!input) return false; input.focus(); return document.activeElement === input; })()", within=30,
                    what="the field to take the focus")
+        page.js("window.__typed = __field('Image, by digest').querySelector('input'); window.__logins(); true")
+        page.until("Array.isArray(trained.logins) && trained.logins.length === 1", within=10, what="the logins' answer")
         page.js("handleFrame('event: status\\ndata: ' + JSON.stringify(state.status)); true")
-        assert page.js("document.activeElement === __field('Image, by digest').querySelector('input')")
+        assert page.js("document.activeElement === window.__typed && window.__typed.isConnected"), \
+            "the field being typed into was drawn over"
         page.js("document.activeElement.blur(); window.__before = __panel('Add a trained model');"
                 "handleFrame('event: status\\ndata: ' + JSON.stringify(state.status)); true")
         page.until("__panel('Add a trained model') !== window.__before", within=10, what="drawn again once nothing is typed")
+        assert "ghcr.io" in page.js("__panel('Add a trained model').innerText"), "the logins are shown once it is drawn again"
