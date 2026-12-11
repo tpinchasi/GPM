@@ -1,8 +1,8 @@
 # S28 — The pool's abilities as MCP tools: one small server any agent can start
 
 > Status: **accepted** (2026-12-11): the owner answered all twelve questions "yes", every
-> recommendation standing as written — recorded as D-MCP-SERVER (questions 1–3, 11, 12),
-> D-MCP-FILES (4–6), D-MCP-VIDEO-CONSENT (7–9) and D-MCP-DISCOVERY (10); the specification is
+> recommendation standing as written — recorded as D342 (questions 1–3, 11, 12),
+> D343 (4–6), D344 (7–9) and D345 (10); the specification is
 > [../spec/mcp-server.md](../spec/mcp-server.md). **Stage 1 built** (2026-12-11, gpm-mcp 0.1.0,
 > gpm-client 0.24.0): the package, `list_models`, `ask`, `draw_picture`, `transcribe` — tested
 > against fakes only; its live check in Claude Code still to run, on the owner's word. Part of the
@@ -207,7 +207,7 @@ into the conversation, and so to whoever runs the client's model.**
   steered by something it read (a web page, a document) could otherwise name `~/.ssh/id_ed25519` as
   a "picture". Unset, the folder the client started the server in — **unless that is the file
   system's root or the home folder itself**, which are never taken implicitly (a client may start a
-  server in either). Links are followed only to files inside a named folder. *(As built, D-MCP-FILES:
+  server in either). Links are followed only to files inside a named folder. *(As built, D343:
   of the output folder only the files the server wrote there are read, and an output folder that is
   the root, the home folder or holds it is refused at start.)*
 - **Held to its kind by its first bytes before anything is sent**: a picture is PNG, JPEG or WebP

@@ -4,7 +4,7 @@
 terminal, a desktop chat client, an agent framework — a pool's abilities as tools. It is **an app
 of the pool and nothing more**: it knows one URL, one app key and the [app contract](app-contract.md),
 and reaches the pool only through the client SDK (`gpm-client`, app contract §4). The decisions are
-D-MCP-SERVER, D-MCP-FILES, D-MCP-VIDEO-CONSENT and D-MCP-DISCOVERY; the reasoning and the build
+D342, D343, D344 and D345; the reasoning and the build
 plan are [S28](../stories/S28-mcp-server.md). What `gpm-mcp` 0.1.0 does is marked **built**; what is
 decided and comes with a later stage says so.
 
