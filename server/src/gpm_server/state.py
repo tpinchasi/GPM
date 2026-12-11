@@ -380,6 +380,17 @@ class RouterState:
             return [self._by_tag[name]]
         return [Variant(tag=name)]
 
+    def hosted_clips(self, name: str) -> tuple[Optional[Engine], list[Variant]]:
+        """The hosted engine a model's clips are made by, and its builds that make them
+        (D340); (None, []) where the pool's own machines make them, or nothing does. A
+        model's clip builds are all hosted or none, on one engine (`PoolConfig`'s rule)."""
+        builds = [v for v in self._builds_of(name) if v.hosted and "video" in v.kinds()
+                  and self._engine_takes(v.engine, v)]
+        engine = self.engines.get(builds[0].engine) if builds and builds[0].engine else None
+        if engine is None or not callable(getattr(engine, "video_limits", None)):
+            return None, []
+        return engine, builds
+
     def _engine_takes(self, engine: Optional[str], variant: Variant) -> bool:
         return engine in self._engine_kinds and for_engine(variant, engine) and bool(
             variant.kinds() & self._engine_kinds[engine]

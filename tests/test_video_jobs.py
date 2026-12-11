@@ -616,8 +616,8 @@ def test_a_job_held_with_no_task_running_it_is_given_back(monkeypatch):
         real = runner.jobs.claim
         dropped: list = []
 
-        def claim(router, now=None):
-            row = real(router, now)
+        def claim(router, now=None, **kwargs):
+            row = real(router, now, **kwargs)
             if row is not None and not dropped:
                 dropped.append(row["id"])  # claimed, but no task ever runs it
                 return None

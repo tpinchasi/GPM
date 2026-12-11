@@ -40,7 +40,10 @@ def period_starts(when: Optional[float] = None) -> tuple[float, float]:
 class Hold:
     """Dollars held for one request until its answer says what it cost — against one budget of
     its workload (`budget_id`; "" the one a workload without a serving plan has) and, always, the
-    workload's hosted total. `route` is the role and source that paid (S19), where a plan says."""
+    workload's hosted total. `route` is the role and source that paid (S19), where a plan says.
+    `capped`: what it is charged is never more than it holds — for a charge the pool works out from
+    what a provider sends back (a clip's length, D340), where the hold is the most the
+    provider bills; a provider's own usage of tokens is charged as it says, past its hold or not."""
 
     workload: Optional[str]
     amount: float
@@ -49,6 +52,7 @@ class Hold:
     settled: bool = False
     budget_id: str = ""
     route: Optional[str] = None
+    capped: bool = False
 
 
 def days_in_month(when: Optional[float] = None) -> int:
@@ -99,7 +103,8 @@ class HostedBudgets:
 
     def hold(self, workload: Optional[str], budget: Optional[Budget], amount: float,
              now: Optional[float] = None, *, budget_id: str = "",
-             total: Optional[dict[str, float]] = None, route: Optional[str] = None) -> Optional[Hold]:
+             total: Optional[dict[str, float]] = None, route: Optional[str] = None,
+             capped: bool = False) -> Optional[Hold]:
         """Hold `amount` against every limit of `budget` (kept as `budget_id`) and of the
         workload's hosted `total`, where it has one; or None where any would be passed."""
         if budget is None:
@@ -123,13 +128,28 @@ class HostedBudgets:
                 for held_id in ids:
                     key = (workload, held_id, period)
                     self._held[key] = self._held.get(key, 0.0) + amount
-        return Hold(workload, amount, day, month, budget_id=budget_id, route=route)
+        return Hold(workload, amount, day, month, budget_id=budget_id, route=route, capped=capped)
+
+    def hold_again(self, workload: Optional[str], amount: float, now: Optional[float] = None, *,
+                   budget_id: str = "", capped: bool = False) -> Hold:
+        """Hold again what a hosted API's clip was held at when it was started (D340), by a
+        router taking it over: the provider is making it whatever the budget says now, so nothing is
+        checked — what it costs is charged when it ends, as every hold is settled."""
+        day, month = day_and_month(now)
+        with self._lock:
+            for period in (day, month):
+                for held_id in {budget_id, self._TOTAL}:
+                    key = (workload, held_id, period)
+                    self._held[key] = self._held.get(key, 0.0) + amount
+        return Hold(workload, amount, day, month, budget_id=budget_id, capped=capped)
 
     def settle(self, hold: Hold, cost: Optional[float]) -> float:
         """Replace the hold with what the answer cost — the hold itself where it could not be
         read (a stream cut before its usage) — and return what was charged. `cost` of 0: refused
-        by the provider, nothing spent."""
+        by the provider, nothing spent. A `capped` hold is charged at most what it holds."""
         charged = hold.amount if cost is None else max(0.0, cost)
+        if hold.capped:
+            charged = min(charged, hold.amount)
         with self._lock:
             if hold.settled:
                 return 0.0

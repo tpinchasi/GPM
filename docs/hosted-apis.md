@@ -114,6 +114,28 @@ The model's name goes in `pool.model_set` too; no machine is ever asked to hold 
 hosted API serves. A hosted build needs a price, or `price: { plan: true }`. Prices are per million tokens; a
 transcription model's is per minute.
 
+**Clips** (`POST /v1/videos`) can come from a Gemini host: give the clip model a build that says
+`serves: [video]`, priced by the second at each size it makes, keyed by the clip's shorter side in
+pixels, beside its token prices:
+
+```yaml
+  clips:
+    variants:
+      - tag: models/<provider's clip model id>
+        engine: gemini-api
+        serves: [video]
+        # USD, from the provider's price page. These figures are only an example.
+        price: { input: 1.50, output: 9.00, video_per_second: { 360: 0.0232, 720: 0.0695, 1080: 0.1043 } }
+```
+
+A job is held at its worst case against the pool's hosted budget when it starts and charged the
+seconds it asked once it is made (what the provider bills), never more than it held; the pool holds no worker while the provider makes it. A size the
+price leaves out is refused, and so is a clip whose worst case is past the budget's `per_request`,
+`per_day` or `per_month`. A router runs at most `videos.max_hosted_running` (4) such clips at once and
+sends one host at most `videos.hosted_requests_per_minute` (6) requests about them a minute — below
+the provider's lowest paid tier. Whether your key may use the clip model at all is the provider's
+account's to say: the first job tells you, in its error and in the console's events.
+
 ## When a provider refuses
 
 - **Busy** (429, 503, 529): the pool waits as long as the provider says, and the request takes

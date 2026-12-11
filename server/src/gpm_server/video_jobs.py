@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -22,10 +23,11 @@ import math
 import re
 import secrets
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from . import audio_header
 from .engines import GUIDANCE, SPEECH_TRACK, multipart, openai_api
+from .hosted_video import Limits
 
 #: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
 PATH = "/v1/videos"
@@ -80,6 +82,35 @@ _SHOWN = ("id, owner, app, model, status, progress, seconds, size, public_key, c
 #: Failures whose words are the engine's, which may repeat what the app sent: the operator sees
 #: only their code.
 ENGINE_WORDS = frozenset({"engine_refused", "engine_failed"})
+#: A hosted API's clip whose start is being sent (D340): its `provider_job` until the
+#: provider's name for the operation is written — no name a provider gives, which never has a `/`.
+STARTING = "/starting"
+
+
+@dataclasses.dataclass
+class Charge:
+    """What a hosted API's operation is charged by the transition that ends it (D340): in
+    that transaction, once — a job whose operation was started (`provider_job` set) and is not yet
+    charged (`charged_at` NULL) is charged `amount` (None: its `held_usd`; never more than it), and
+    the request log gets the row that says so, with these fields. A transition that finds the job
+    not started, or charged already, charges nothing. `charged`: what the write charged, set once its
+    transaction has committed — readable even by a run stopped while the write was in its thread; a
+    transaction rolled back leaves it unset. A transition given no charge charges a started operation
+    its hold: nothing is ever ended uncharged."""
+
+    amount: Optional[float]
+    outcome: str
+    reason: Optional[str]
+    status_code: Optional[int] = None
+    latency_ms: Optional[float] = None
+    request_bytes: Optional[int] = None
+    charged: Optional[float] = None
+    #: What `_charge` wrote in the transaction still open; `charged` once it commits.
+    pending: Optional[float] = dataclasses.field(default=None, repr=False)
+
+
+#: The fields every job is read for; what else a hosted API's clip takes, its limits say.
+_ALWAYS = frozenset({"model", "prompt", "seconds", "size"})
 
 
 class VideoRefused(Exception):
@@ -434,7 +465,8 @@ def _from_form(content_type: str, body: bytes) -> dict[str, Any]:
 
 
 def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool = False,
-                 fps_of: Optional[Callable[[str], int]] = None, speech_off: Optional[str] = "") -> VideoRequest:
+                 fps_of: Optional[Callable[[str], int]] = None, speech_off: Optional[str] = "",
+                 limits_of: Optional[Callable[[str], Optional[Limits]]] = None) -> VideoRequest:
     """A job's request, read once (D141): its model, prompt, length, size and what it is drawn from —
     a picture to start from, reference pictures (D284), a speech track its clip follows
     (D337) — JSON, or a form as OpenAI's client sends one. Every value is held to the pool's
@@ -444,7 +476,12 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     the pool's `videos.fps` (D296) — or, with a track, the track's seconds at it.
 
     `speech_off` says why the key presented may not send a speech track (None: it may); unsaid, as
-    `videos.speech_driven` says of the shared workload's keys."""
+    `videos.speech_driven` says of the shared workload's keys.
+
+    A model whose clips a hosted API makes is read against that API's own limits too (`limits_of`,
+    D340): its sizes, its shortest and longest clip, its frame rate, and the fields it takes
+    — so a job it could not make is refused here, before any call, and never held or charged. It
+    takes no speech track: one sent is refused, never dropped."""
     kind = content_type.split(";")[0].strip().lower()
     form = kind == "multipart/form-data"
     fields = _from_form(content_type, body) if form else _from_json(body)
@@ -456,6 +493,12 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     model = fields.get("model")
     if not isinstance(model, str) or not model:
         raise VideoRefused(400, "model_missing", "the request names no model")
+    limits = limits_of(model) if limits_of is not None else None
+    if limits is not None:
+        if fields.get("input_audio") is not None:
+            raise VideoRefused(400, "input_not_accepted", f"{model!r}'s clips are made by a hosted API, which takes no "
+                                                          "speech track (D337)")
+        unknown = unknown + _beyond(model, fields, limits, lenient)
     speech = settings.speech_driven
     if speech_off == "":
         speech_off = None if speech.allows(None) else speech.why_off(None)
@@ -495,17 +538,24 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
                 raise VideoRefused(400, "invalid_field", f"`seconds` ({asked}) is shorter than the speech track "
                                                          f"({facts.seconds:.1f} s): the clip is the track's length — "
                                                          "leave `seconds` out")
-    else:
+    elif limits is None:
         seconds = _whole(fields.get("seconds", settings.default_seconds), "seconds", 1, settings.max_seconds)
-    size = fields.get("size", settings.default_size)
+    else:
+        seconds = _hosted_seconds(model, fields.get("seconds"), settings, limits)
+    size = fields.get("size", settings.default_size if limits is None else limits.default_size)
     shape = _SIZE.match(size) if isinstance(size, str) else None
     if shape is None:
         raise VideoRefused(400, "invalid_field", "`size` is `WIDTHxHEIGHT`, in pixels")
     width, height = int(shape.group(1)), int(shape.group(2))
-    if width % 16 or height % 16 or not (64 <= width <= settings.max_side and 64 <= height <= settings.max_side):
+    if limits is not None:
+        made = sorted((s for s in limits.sizes if max(_sides(s)) <= settings.max_side), key=_sides)
+        if f"{width}x{height}" not in made:
+            raise VideoRefused(400, "invalid_field", f"`size`: {model!r}'s clips are made at "
+                                                     f"{', '.join(made) or 'no size within videos.max_side'}")
+    elif width % 16 or height % 16 or not (64 <= width <= settings.max_side and 64 <= height <= settings.max_side):
         raise VideoRefused(400, "invalid_field",
                            f"`size`: each side a multiple of 16, from 64 to {settings.max_side} pixels")
-    fps = fps_of(model) if fps_of is not None else settings.fps
+    fps = limits.fps if limits is not None else fps_of(model) if fps_of is not None else settings.fps
     if facts is not None:
         # The whole clip's frames, the track's seconds at its model's rate: bounded by the track's own
         # bound, never by `videos.max_frames`, which keeps bounding every other clip (D337).
@@ -539,6 +589,45 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     return VideoRequest(model=model, seconds=seconds, size=f"{width}x{height}", inputs=inputs,
                         dropped=tuple(unknown), track_seconds=None if facts is None else facts.seconds,
                         consent=None if facts is None else ATTESTED)
+
+
+def _sides(size: str) -> tuple[int, int]:
+    width, _, height = size.partition("x")
+    return int(width), int(height)
+
+
+def _beyond(model: str, fields: dict[str, Any], limits: Limits, lenient: bool) -> list[str]:
+    """A hosted API's clip: the fields a job may name that it takes none of (`seed`, say) refused by
+    name, or dropped where the app allows drops — and the pictures it carries held to what it takes.
+    The names dropped."""
+    beyond = sorted(k for k in fields if k in FIELDS and k not in _ALWAYS | limits.takes and fields[k] is not None)
+    if beyond and not lenient:
+        raise VideoRefused(400, "unsupported_feature",
+                           f"{model!r}'s clips are made by a hosted API that takes no "
+                           f"{', '.join(f'`{k}`' for k in beyond)}; remove it, or send `X-GPM-Unsupported: drop` "
+                           "to have it dropped")
+    for key in beyond:
+        del fields[key]
+    references = fields.get("reference_images") or []
+    if len(references) > limits.most_references:
+        raise VideoRefused(400, "invalid_field", f"`reference_images`: {model!r} takes at most "
+                                                 f"{limits.most_references} reference pictures")
+    if references and "input_reference" in fields and not limits.picture_with_references:
+        raise VideoRefused(400, "invalid_field", f"{model!r} takes a picture to start from or reference pictures, "
+                                                 "not both in one job")
+    return beyond
+
+
+def _hosted_seconds(model: str, asked: Any, settings: Any, limits: Limits) -> int:
+    """A hosted API's clip's length: what it makes, within the pool's `videos.max_seconds`; unsaid,
+    the pool's `videos.default_seconds`, brought within what it makes."""
+    most = min(limits.most_seconds, settings.max_seconds)
+    if most < limits.least_seconds:
+        raise VideoRefused(400, "invalid_field", f"{model!r}'s clips are {limits.least_seconds} s or longer, past this "
+                                                 f"pool's videos.max_seconds ({settings.max_seconds})")
+    if asked is None:
+        return min(max(settings.default_seconds, limits.least_seconds), most)
+    return _whole(asked, "seconds", limits.least_seconds, most)
 
 
 def video_object(row: Any) -> dict[str, Any]:
@@ -658,14 +747,61 @@ class VideoJobs:
             f"SELECT {_SHOWN} FROM video_jobs WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?) "
             "ORDER BY created_at DESC LIMIT ?", (owner, now, limit))]
 
-    def delete_for(self, owner: str, job_id: str) -> bool:
+    def delete_for(self, owner: str, job_id: str, charged: Optional[list[float]] = None) -> bool:
         """Remove the job: one queued is never run; one running is taken from its runner, which
-        stops its engine at its next look; one finished goes with its clip (the caller's to remove)."""
-        with self.db.transaction() as conn:
-            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).fetchone() is None:
-                return False
+        stops its engine at its next look; one finished goes with its clip (the caller's to remove).
+        A hosted API's clip being made — `STARTING` or named, whoever holds it — is charged its hold
+        in the same transaction (`_charge`), and what it was charged added to `charged`."""
+        charge = Charge(None, "cancelled", "job_removed")
+        with self._ending(charge) as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND owner = ? AND status = ?",
+                            (job_id, owner, IN_PROGRESS)).fetchone() is not None:
+                self._charge(conn, job_id, charge)
             self._uncount_speech(conn, job_id)
-            return conn.execute("DELETE FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).rowcount > 0
+            gone = conn.execute("DELETE FROM video_jobs WHERE id = ? AND owner = ?", (job_id, owner)).rowcount > 0
+        if gone and charge.charged and charged is not None:
+            charged.append(charge.charged)
+        return gone
+
+    @contextlib.contextmanager
+    def _ending(self, *charges: Optional[Charge]) -> Iterator[Any]:
+        """A transaction that may charge `charges` (`_charge`): each `charged` set only once it has
+        committed, so a transaction rolled back is never counted by the router that asked for it."""
+        for charge in charges:
+            if charge is not None:
+                charge.pending = None
+        with self.db.transaction() as conn:
+            yield conn
+        for charge in charges:
+            if charge is not None and charge.pending is not None:
+                charge.charged, charge.pending = charge.pending, None
+
+    @staticmethod
+    def _charge(conn: Any, job_id: str, charge: Optional[Charge], now: Optional[float] = None) -> None:
+        """Charge a hosted API's operation, once, in the transaction that ends it (D340):
+        where the job's operation was started and is not yet charged, mark it charged and write the
+        request log's row of it — every router's budget counts it from that row (at its next start;
+        the router whose run or removal wrote it, at once). Nothing for any other job, nor for one
+        charged already. Run inside `_ending`, which sets `charged` once the transaction commits."""
+        if charge is None:
+            return
+        found = conn.execute("SELECT * FROM video_jobs WHERE id = ? AND provider_job IS NOT NULL AND charged_at IS NULL",
+                             (job_id,)).fetchone()
+        if found is None:
+            return
+        held = found["held_usd"]
+        amount = float(held or 0.0) if charge.amount is None else max(0.0, float(charge.amount))
+        if held is not None:
+            amount = min(amount, float(held))
+        now = time.time() if now is None else now
+        conn.execute("UPDATE video_jobs SET charged_at = ?, charged_usd = ? WHERE id = ? AND charged_at IS NULL",
+                     (now, amount, job_id))
+        conn.execute("INSERT INTO request_log (ts, request_id, host_id, model_requested, model_served, outcome, reason, "
+                     "kind, cost_usd, app, status_code, latency_ms, request_bytes) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, 'video', ?, ?, ?, ?, ?)",
+                     (now, job_id, found["host_id"], found["model"], found["served_model"], charge.outcome, charge.reason,
+                      amount, found["app"], charge.status_code, charge.latency_ms, charge.request_bytes))
+        charge.pending = amount
 
     # --- the operator's side (the control API) ---
 
@@ -687,21 +823,41 @@ class VideoJobs:
                                  (COMPLETED,))[0]["stored"])
 
     def delete(self, job_id: str) -> bool:
-        with self.db.transaction() as conn:
+        """The operator's removal: as `delete_for`, a hosted API's clip being made charged its hold."""
+        charge = Charge(None, "cancelled", "job_removed")
+        with self._ending(charge) as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND status = ?", (job_id, IN_PROGRESS)).fetchone():
+                self._charge(conn, job_id, charge)
             self._uncount_speech(conn, job_id)
             return conn.execute("DELETE FROM video_jobs WHERE id = ?", (job_id,)).rowcount > 0
 
     # --- the runner's side (the router's job runner, off its loop) ---
 
-    def claim(self, router: str, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+    def claim(self, router: str, now: Optional[float] = None, *, hosted: Optional[bool] = None,
+              hosted_models: frozenset[str] = frozenset()) -> Optional[dict[str, Any]]:
         """The oldest queued job no runner holds, claimed by this router — once: two runners asking
-        at the same moment cannot both have it. Still `queued` to its app until an engine has it."""
+        at the same moment cannot both have it. Still `queued` to its app until an engine has it.
+        A hosted API's clip whose router stopped or went quiet while the provider made it is taken
+        over the same way (D340): `in_progress`, its `provider_job` written — read by that
+        name, or, where its start was sent and its name never written (`STARTING`), failed.
+        `hosted`: True, only a hosted API's clips — one started, or for one of `hosted_models`; False,
+        only the machines'; None, either — the runner's room for each, chosen in the query itself."""
         now = time.time() if now is None else now
-        for row in self.db.query("SELECT id FROM video_jobs WHERE status = ? AND claimed_by IS NULL AND not_before <= ? "
-                                 "ORDER BY created_at LIMIT 8", (QUEUED, now)):
+        which, extra = "", ()
+        marks = ",".join("?" for _ in hosted_models)
+        if hosted is True:
+            which = f" AND (provider_job IS NOT NULL{f' OR model IN ({marks})' if marks else ''})"
+            extra = tuple(sorted(hosted_models))
+        elif hosted is False:
+            which = f" AND provider_job IS NULL{f' AND model NOT IN ({marks})' if marks else ''}"
+            extra = tuple(sorted(hosted_models))
+        for row in self.db.query("SELECT id FROM video_jobs WHERE (status = ? OR (status = ? AND provider_job IS NOT NULL)) "
+                                 f"AND claimed_by IS NULL AND not_before <= ?{which} ORDER BY created_at LIMIT 8",
+                                 (QUEUED, IN_PROGRESS, now, *extra)):
             with self.db.transaction() as conn:
-                taken = conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ? WHERE id = ? AND status = ? "
-                                     "AND claimed_by IS NULL", (router, now, row["id"], QUEUED)).rowcount
+                taken = conn.execute("UPDATE video_jobs SET claimed_by = ?, heartbeat_at = ? WHERE id = ? AND "
+                                     "(status = ? OR (status = ? AND provider_job IS NOT NULL)) AND claimed_by IS NULL",
+                                     (router, now, row["id"], QUEUED, IN_PROGRESS)).rowcount
                 if taken:
                     return dict(conn.execute("SELECT * FROM video_jobs WHERE id = ?", (row["id"],)).fetchone())
         return None
@@ -731,21 +887,78 @@ class VideoJobs:
                 "host_id = ?, served_model = ?, progress = 0, heartbeat_at = ? WHERE id = ? AND claimed_by = ?",
                 (IN_PROGRESS, now, host_id, served_model, now, job_id, router)).rowcount > 0
 
+    def starting(self, job_id: str, router: str, host_id: str, served_model: str, held_usd: float,
+                 now: Optional[float] = None) -> bool:
+        """A hosted API's clip about to be started (D340), written before the request that
+        starts it is sent: `in_progress`, one attempt more, its operation `STARTING`, and what its
+        start holds. From here on it is never started again by anyone: a router that stops before
+        the operation's name is written leaves it to be failed `provider_lost` by the next, charged
+        as held. False where it was taken meanwhile."""
+        now = time.time() if now is None else now
+        with self.db.transaction() as conn:
+            return conn.execute(
+                "UPDATE video_jobs SET status = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?), "
+                "host_id = ?, served_model = ?, progress = 0, heartbeat_at = ?, provider_job = ?, provider_at = ?, "
+                "held_usd = ?, charged_at = NULL, charged_usd = NULL WHERE id = ? AND claimed_by = ? AND status = ?",
+                (IN_PROGRESS, now, host_id, served_model, now, STARTING, now, held_usd, job_id, router,
+                 QUEUED)).rowcount > 0
+
+    def named(self, job_id: str, router: str, provider_job: str) -> bool:
+        """The provider's name for the operation a `starting` job's request started: what a router
+        that takes it over reads it by. False where the job was taken or removed meanwhile."""
+        with self.db.transaction() as conn:
+            return conn.execute(
+                "UPDATE video_jobs SET provider_job = ? WHERE id = ? AND claimed_by = ? AND status = ? AND "
+                "provider_job = ?", (provider_job, job_id, router, IN_PROGRESS, STARTING)).rowcount > 0
+
+    def where(self, job_id: str) -> Optional[tuple[str, Optional[str]]]:
+        """A job's status and operation, or None where it is gone."""
+        rows = self.db.query("SELECT status, provider_job FROM video_jobs WHERE id = ?", (job_id,))
+        return (rows[0]["status"], rows[0]["provider_job"]) if rows else None
+
+    def started_over(self, job_id: str, router: str, why: str, not_before: float, *,
+                     charge: Optional[Charge] = None) -> bool:
+        """A hosted API's clip that its provider would not make now — busy, or out of money — after it
+        was started (D340): back to the queue untried, its operation forgotten (and charged,
+        `charge`; its hold where none is given), to be started again; `videos.max_queued_s` still counts
+        from when it was first queued."""
+        charge = charge if charge is not None else Charge(None, "redispatched", "started_over")
+        with self._ending(charge) as conn:
+            if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND claimed_by = ? AND status = ?",
+                            (job_id, router, IN_PROGRESS)).fetchone() is None:
+                return False
+            self._charge(conn, job_id, charge)
+            return conn.execute(
+                "UPDATE video_jobs SET status = ?, attempts = MAX(0, attempts - 1), claimed_by = NULL, "
+                "heartbeat_at = NULL, progress = 0, not_before = ?, error_message = ?, provider_job = NULL, "
+                "provider_at = NULL, held_usd = NULL WHERE id = ? AND claimed_by = ? AND status = ?",
+                (QUEUED, not_before, why[:500], job_id, router, IN_PROGRESS)).rowcount > 0
+
+    def holder(self, job_id: str) -> tuple[bool, Optional[str]]:
+        """Whether the job is still there, and which router holds it: what a run taken from its
+        runner reads to know whether the app removed its job, or another router took it over."""
+        rows = self.db.query("SELECT claimed_by FROM video_jobs WHERE id = ?", (job_id,))
+        return (True, rows[0]["claimed_by"]) if rows else (False, None)
+
     def progressed(self, job_id: str, router: str, progress: int) -> bool:
         with self.db.transaction() as conn:
             return conn.execute("UPDATE video_jobs SET progress = ? WHERE id = ? AND claimed_by = ? AND status = ?",
                                 (max(0, min(99, progress)), job_id, router, IN_PROGRESS)).rowcount > 0
 
     def lost(self, job_id: str, router: str, why: str, settings: Any, not_before: float,
-             now: Optional[float] = None) -> Optional[str]:
+             now: Optional[float] = None, *, charge: Optional[Charge] = None) -> Optional[str]:
         """Its host was lost mid-job: queued again, a bounded number of times, then failed naming
-        why. The status it is left in; None where it was taken meanwhile."""
+        why — a hosted API's operation that failed so charged first (`charge`). The status it is left
+        in; None where it was taken meanwhile. A hosted API's operation given no charge is charged its
+        hold."""
         now = time.time() if now is None else now
-        with self.db.transaction() as conn:
+        charge = charge if charge is not None else Charge(None, "redispatched", "host_lost")
+        with self._ending(charge) as conn:
             row = conn.execute("SELECT attempts FROM video_jobs WHERE id = ? AND claimed_by = ?",
                                (job_id, router)).fetchone()
             if row is None:
                 return None
+            self._charge(conn, job_id, charge, now)
             return self._lost(conn, job_id, int(row["attempts"]), why, settings, not_before, now)
 
     @staticmethod
@@ -756,9 +969,25 @@ class VideoJobs:
                            f"machine, or with the router running it; the last time: {why}", settings, now)
             return FAILED
         conn.execute("UPDATE video_jobs SET status = ?, claimed_by = NULL, heartbeat_at = NULL, progress = 0, "
-                     "not_before = ?, queued_at = ?, error_message = ? WHERE id = ?",
+                     "not_before = ?, queued_at = ?, error_message = ?, provider_job = NULL, provider_at = NULL, "
+                     "held_usd = NULL WHERE id = ?",
                      (QUEUED, not_before, now, why[:500], job_id))
         return QUEUED
+
+    @staticmethod
+    def _let_go(conn: Any, row: Any, why: str, settings: Any, not_before: float, now: float) -> None:
+        """A job its router lets go of — stopping, gone quiet, or its run broken off: one a hosted API
+        is making goes on being made, and is left `in_progress` for the next runner to read by its
+        operation's name (D340) — never started again, nor counted as an attempt; one a
+        machine had is lost with it; one only claimed goes back untried."""
+        if row["status"] == IN_PROGRESS and row["provider_job"]:
+            conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL, not_before = ? WHERE id = ?",
+                         (not_before, row["id"]))
+        elif row["status"] == IN_PROGRESS:
+            VideoJobs._lost(conn, row["id"], int(row["attempts"]), why, settings, not_before, now)
+        else:
+            conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL, not_before = ? WHERE id = ?",
+                         (not_before, row["id"]))
 
     @staticmethod
     def _end(conn: Any, job_id: str, status: str, code: Optional[str], message: Optional[str], settings: Any,
@@ -774,29 +1003,40 @@ class VideoJobs:
             (status, code, (message or "")[:1000] or None, now, now + settings.keep_s, *more.values(), job_id))
 
     def fail(self, job_id: str, router: str, code: str, message: str, settings: Any,
-             now: Optional[float] = None) -> bool:
+             now: Optional[float] = None, *, charge: Optional[Charge] = None) -> bool:
+        """Failed, where this router still holds it — and a hosted API's operation charged in the same
+        transaction (`charge`, `_charge`; its hold where none is given). False, charging nothing, where
+        it was taken or removed."""
         now = time.time() if now is None else now
-        with self.db.transaction() as conn:
+        charge = charge if charge is not None else Charge(None, "failed", code)
+        with self._ending(charge) as conn:
             if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND claimed_by = ?", (job_id, router)).fetchone() is None:
                 return False
+            self._charge(conn, job_id, charge, now)
             self._end(conn, job_id, FAILED, code, message, settings, now)
             return True
 
     def complete(self, job_id: str, router: str, clip_bytes: int, media_type: str, settings: Any,
-                 keep: Callable[[], None], now: Optional[float] = None) -> str:
+                 keep: Callable[[], None], now: Optional[float] = None, *, charge: Optional[Charge] = None) -> str:
         """The clip is made and sealed: `kept` — the job completed and `keep` (which gives the staged
         file its name) run inside the same transaction; `store_full` — the store has no room for it,
-        and the job failed so; `gone` — the job was taken meanwhile, and nothing is kept."""
+        and the job failed so; `gone` — the job was taken meanwhile, and nothing is kept. A hosted
+        API's operation is charged in the same transaction, kept or not (`charge`; its hold where none
+        is given)."""
         now = time.time() if now is None else now
-        with self.db.transaction() as conn:
+        charge = charge if charge is not None else Charge(None, "ok", None)
+        with self._ending(charge) as conn:
             if conn.execute("SELECT 1 FROM video_jobs WHERE id = ? AND claimed_by = ? AND status = ?",
                             (job_id, router, IN_PROGRESS)).fetchone() is None:
                 return "gone"
             if self._stored(conn) + clip_bytes > settings.store_max_mb * 1_000_000:
+                charge.outcome, charge.reason = "failed", "store_full"
+                self._charge(conn, job_id, charge, now)
                 self._end(conn, job_id, FAILED, "store_full",
                           "the pool's store of clips filled while this one was made (videos.store_max_mb)", settings, now)
                 return "store_full"
             keep()
+            self._charge(conn, job_id, charge, now)
             self._end(conn, job_id, COMPLETED, None, None, settings, now, clip_bytes=clip_bytes, media_type=media_type,
                       progress=100)
             return "kept"
@@ -808,13 +1048,9 @@ class VideoJobs:
         now = time.time() if now is None else now
         moved = []
         with self.db.transaction() as conn:
-            for row in conn.execute("SELECT id, status, attempts FROM video_jobs WHERE claimed_by IS NOT NULL AND "
-                                    "heartbeat_at < ?", (now - stale_s,)).fetchall():
-                if row["status"] == IN_PROGRESS:
-                    self._lost(conn, row["id"], int(row["attempts"]), "the router running it stopped", settings, now, now)
-                else:
-                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE id = ?",
-                                 (row["id"],))
+            for row in conn.execute("SELECT id, status, attempts, provider_job FROM video_jobs WHERE claimed_by IS NOT "
+                                    "NULL AND heartbeat_at < ?", (now - stale_s,)).fetchall():
+                self._let_go(conn, row, "the router running it stopped", settings, now, now)
                 moved.append(row["id"])
         return moved
 
@@ -823,13 +1059,10 @@ class VideoJobs:
         and queued again at once for the next router, rather than when this one is found quiet."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
-            rows = conn.execute("SELECT id, status, attempts FROM video_jobs WHERE claimed_by = ?", (router,)).fetchall()
+            rows = conn.execute("SELECT id, status, attempts, provider_job FROM video_jobs WHERE claimed_by = ?",
+                                (router,)).fetchall()
             for row in rows:
-                if row["status"] == IN_PROGRESS:
-                    self._lost(conn, row["id"], int(row["attempts"]), "the router running it stopped", settings, now, now)
-                else:
-                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL WHERE id = ?",
-                                 (row["id"],))
+                self._let_go(conn, row, "the router running it stopped", settings, now, now)
             return len(rows)
 
     def give_back(self, job_ids: set[str], router: str, settings: Any, not_before: float,
@@ -841,16 +1074,11 @@ class VideoJobs:
         given = 0
         with self.db.transaction() as conn:
             for job_id in sorted(job_ids):
-                row = conn.execute("SELECT status, attempts FROM video_jobs WHERE id = ? AND claimed_by = ?",
-                                   (job_id, router)).fetchone()
+                row = conn.execute("SELECT id, status, attempts, provider_job FROM video_jobs WHERE id = ? AND "
+                                   "claimed_by = ?", (job_id, router)).fetchone()
                 if row is None:
                     continue
-                if row["status"] == IN_PROGRESS:
-                    self._lost(conn, job_id, int(row["attempts"]), "its run broke off in the router", settings,
-                               not_before, now)
-                else:
-                    conn.execute("UPDATE video_jobs SET claimed_by = NULL, heartbeat_at = NULL, not_before = ? "
-                                 "WHERE id = ?", (not_before, job_id))
+                self._let_go(conn, row, "its run broke off in the router", settings, not_before, now)
                 given += 1
         return given
 

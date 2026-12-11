@@ -6,7 +6,10 @@
 > pipeline; gpm-server 0.90.0, gpm-agent 0.41.0): the `pytorch` engine's `text-to-video` task, its
 > own deadline, its steps streamed, its memory by pixels and frames, PyAV's encoder — D262 to D264;
 > H.264 in MP4, with PyAV's wheel as it is, at the owner's word (D264 (5)). Not yet run on a real model: stage 3,
-> the Mac test, is next. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
+> the Mac test, is next. **Build stage 6 built** (2026-12-10, against a fake Gemini; D340): a
+> job for a model a hosted `gemini-api` build serves is started on Google's Interactions API in the
+> background, read by its operation's name with no worker held, kept as a local clip is, held at its
+> worst case and charged the seconds it asked, once; not yet run against Google. Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine), D228 and D242
 > (a picture build answering OpenAI's picture paths, from words and from pictures), D245 (what the
 > pool keeps, sealed under the app's own key) and S1/S4 (renting machines).
 >
@@ -196,7 +199,10 @@ with a dollar cap the owner sets when it is run.
 - Diffusers' Wan pipelines taking what the task's runner sends (stage 2 was written against a fake).
 - Kandinsky 6's licence text.
 - Gemini Omni's background (create, then poll) mode, latency, rate limits, and the operator key's
-  access to it.
+  access to it. *Read 2026-12-10 (D340)*: background mode, its statuses and asynchronous
+  quota errors, and the rate limits (no free tier; tier 1: 8 a minute, 40 a day) are documented;
+  whether background mode is honoured for Omni itself, its latency and the key's access are not
+  known until the live check (decisions.md, Unverified assumptions).
 - Single-card timings for Wan 2.2 A14B.
 
 ## Build stages
@@ -215,7 +221,19 @@ built once the test says video is worth keeping.
 4. The chat app: "make a video" with a progress stage (moved here by the owner, 2026-12-05: right
    after the Mac test).
 5. The rental check, under a capped lease, and the supervisor reading the job table.
-6. Hosted Gemini Omni: the Interactions translation, its price and its hold — after its API is read.
+6. **Built** (D340, 2026-12-10, against a fake Gemini): hosted Gemini Omni — the
+   Interactions translation (words, words and a picture to start from, reference pictures; sizes,
+   3–15 s, its sound as it makes it), the runner starting it with a worker held only to start it and
+   reading it by name, resuming after a restart, cancel and expiry; never started twice (written
+   `STARTING` before its start is sent); reads backed off and paced per host
+   (`videos.hosted_requests_per_minute`), in room of their own (`videos.max_hosted_running`);
+   `price.video_per_second` by the clip's shorter side, held at the worst case and settled once at
+   the seconds asked (what Google bills; never past the hold) and the usage Google reports; a `5xx`
+   to a start never sent again; every started clip charged once, by the database write that ends its
+   job (kept, failed, started over, lost or removed), never by a run;
+   whether the key may use it, said on the job and once as an event. Its
+   API was read on 2026-12-10 (the decision row's sources); the live check — one 4 s 720p clip,
+   about $0.35 held and $0.28–0.31 charged — is the owner's to approve.
 7. **Built** (D325, 2026-12-10): the SDK's video calls, the console's jobs and
    storage, and Try a model. The SDK's start, look, fetch and removal, sync and async, with
    `wait_for_video` (2 s after a change, half as long again while nothing changes, up to 30 s; a

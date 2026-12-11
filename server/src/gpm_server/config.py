@@ -74,24 +74,52 @@ class Price(BaseModel):
     audio_input: Optional[float] = Field(default=None, ge=0)
     audio_output: Optional[float] = Field(default=None, ge=0)
     cached_audio_input: Optional[float] = Field(default=None, ge=0)
+    #: Clips (S25 §4, D340): dollars for each second of video made, by the shorter side of
+    #: the clip's size in pixels (`{720: 0.0696, 1080: 0.1043}`) — what a job is held at for the
+    #: seconds it asks, and charged at for them once it is made (what the provider bills). A size whose side it names no
+    #: rate for is refused: a clip the pool cannot price it cannot hold to a budget. `input` and
+    #: `output` beside it price the prompt and the pictures sent, and the model's thinking.
+    video_per_second: Optional[dict[int, float]] = None
     #: Paid by the provider's plan — a subscription with its own limit — not per token (D176).
     plan: bool = False
 
-    #: Every figure a price may name besides `plan`.
+    #: Every figure a price may name besides `plan` — each one number of dollars; `video_per_second`,
+    #: a figure for each size, is apart.
     FIGURES: ClassVar[tuple[str, ...]] = (
         "input", "cached_input", "cache_write", "output", "per_minute", "per_image", "per_image_in", "image_input",
         "image_output", "per_million_characters", "per_second", "audio_input", "audio_output", "cached_audio_input")
 
+    @field_validator("video_per_second")
+    @classmethod
+    def _a_rate_for_each_size(cls, value: Optional[dict[int, float]]) -> Optional[dict[int, float]]:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("video_per_second names at least one size: `{<shorter side in pixels>: <dollars a second>}`")
+        for side, rate in value.items():
+            if not 16 <= side <= 8192:
+                raise ValueError(f"video_per_second: {side} is no clip's shorter side in pixels (16 to 8192)")
+            if not rate >= 0:
+                raise ValueError(f"video_per_second: {side}'s rate is dollars a second, not negative")
+        return dict(sorted(value.items()))
+
     @model_validator(mode="after")
     def _says_something(self) -> "Price":
         if self.plan:
-            if any(getattr(self, f) is not None for f in self.FIGURES):
+            if any(getattr(self, f) is not None for f in (*self.FIGURES, "video_per_second")):
                 raise ValueError("a price paid by `plan` names no other price")
             return self
-        if not any(self.prices(kind) for kind in ("chat", "transcribe", "image", "speech", "realtime")):
+        if not any(self.prices(kind) for kind in ("chat", "transcribe", "image", "speech", "realtime", "video")):
             raise ValueError("a price names `input` and `output` (dollars per million tokens), `per_minute`, "
-                             "`per_image`, `per_million_characters` or `per_second`, or `plan: true`")
+                             "`per_image`, `per_million_characters`, `per_second` or `video_per_second`, or `plan: true`")
         return self
+
+    def video_rate(self, short_side: int) -> Optional[float]:
+        """Dollars a second of a clip whose shorter side is this many pixels: the rate named for it, or
+        None where none is (and $0 for a price paid by plan)."""
+        if self.plan:
+            return 0.0
+        return (self.video_per_second or {}).get(short_side)
 
     def prices(self, kind: str) -> bool:
         """Whether this price says what a request of this kind costs (S21): what a hosted build
@@ -107,6 +135,9 @@ class Price(BaseModel):
             return self.per_million_characters is not None or self.per_second is not None
         if kind == "realtime":
             return tokens and self.audio_input is not None and self.audio_output is not None
+        if kind == "video":
+            # The clip by the second; its prompt, pictures and the model's thinking by the token.
+            return tokens and bool(self.video_per_second)
         # Chat, embeddings and ranking: by tokens — or per minute, as a price could say before
         # kinds were priced apart, and is held so (`_worst_case`).
         return tokens or self.per_minute is not None
@@ -541,9 +572,10 @@ class Variant(BaseModel):
     #: What this build answers (D142). Unset: chat and embeddings — how every build behaved
     #: before kinds existed, so no catalog written then changes meaning.
     #: `image`, `speech` and `realtime` are hosted APIs' (S21) — and `image` a `pytorch`
-    #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`.
+    #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`. `video`
+    #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task.
     serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
-                                  "realtime"]]] = None
+                                  "realtime", "video"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
@@ -661,6 +693,15 @@ class Variant(BaseModel):
             raise ValueError("unguided is said only as true, of a build that draws without guidance; leave it "
                              "out otherwise")
         return value
+
+    @model_validator(mode="after")
+    def _video_is_a_hosted_builds_to_say(self) -> "Variant":
+        # A hosted API's clip model says it serves video (D340); the pool's own machines make
+        # clips by a `pytorch` build's task, and a build named for no engine could land on any.
+        if self.serves is not None and "video" in self.serves and self.engine not in HOSTED_ENGINES:
+            raise ValueError(f"{self.tag!r}: `serves: [video]` is a hosted API's build (an `engine` of "
+                             f"{sorted(HOSTED_ENGINES)}); a pytorch build makes clips by its task, `text-to-video`")
+        return self
 
     @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
@@ -1679,8 +1720,16 @@ class VideoJobsConfig(BaseModel):
     #: Where clips are kept — in a folder of the store's own inside it; unsaid, `video-clips/`
     #: beside the pool's database.
     directory: Optional[str] = None
-    #: Jobs one router runs at once, each holding one worker of its machine while it runs.
+    #: Jobs one router runs at once on the pool's machines, each holding one worker while it runs.
     max_running: int = Field(default=8, ge=1, le=1000)
+    #: Clips one router has hosted APIs make at once (D340), counted apart from
+    #: `max_running`: a provider's operation runs minutes holding no worker, and never takes a
+    #: machine's job's place.
+    max_hosted_running: int = Field(default=4, ge=1, le=1000)
+    #: Requests one router sends a hosted API's clip operations, per host, a minute at most —
+    #: starts and reads; a cancel or removal is counted, never made to wait. Below the lowest paid
+    #: tier's 8 a minute, so polling alone never meets the provider's rate limit.
+    hosted_requests_per_minute: float = Field(default=6.0, gt=0, le=6000)
     #: How often the runner looks for a queued job and says its running ones are alive.
     poll_s: float = Field(default=1.0, ge=0.02, le=60)
     #: Clips that follow a speech track the job carries (D337): off unless turned on.
@@ -2982,6 +3031,7 @@ class PoolConfig(BaseModel):
         self._containers_only_where_enabled()
         self._one_build_one_declaration()
         self._one_frame_rate_a_model()
+        self._clips_from_hosted_apis_or_machines()
         self._rented_images_carry_what_builds_need()
         # Declared models first: a host that declares one it cannot hold is refused naming it and
         # the build it lacks, not as a host with no usable build of anything.
@@ -4514,7 +4564,8 @@ class PoolConfig(BaseModel):
                 "ranking name `input` and `output` (dollars per million tokens); a picture model `per_image` "
                 "(dollars for one picture at its dearest size and quality) and `serves: [image]`; a voice "
                 "`per_million_characters` or `per_second`; a live session `input`, `output`, `audio_input` and "
-                "`audio_output`")
+                "`audio_output`; a clip model `video_per_second` (dollars a second, by the clip's shorter side), "
+                "`input` and `output`, and `serves: [video]`")
         if priced:
             raise ValueError(f"{priced} have a price but are not hosted builds (`engine: {HOSTED_ENGINE}` or "
                              f"`{ANTHROPIC_ENGINE}`); a machine's build costs nothing per token — remove `price`")
@@ -4777,6 +4828,22 @@ class PoolConfig(BaseModel):
                 raise ValueError(
                     f"{name!r} makes clips at {fps} fps: videos.default_seconds ({videos.default_seconds}) at it is "
                     f"{videos.default_seconds * fps} frames, past videos.max_frames ({videos.max_frames})")
+
+    def _clips_from_hosted_apis_or_machines(self) -> None:
+        """A model's clips are made by hosted APIs alone or by the pool's own machines alone
+        (D340): a job is read and held to its bounds when it is accepted, before any build is
+        chosen, and a hosted API's sizes, lengths and frame rate are its own — a job good for one may
+        not be for the other, and a hosted API is never a machine's overflow for clips."""
+        for name, entry in self.catalog.items():
+            clips = [v for v in entry.variants if "video" in v.kinds()]
+            if any(v.hosted for v in clips) and not all(v.hosted for v in clips):
+                raise ValueError(
+                    f"{name!r} has clip builds on hosted APIs and on the pool's own machines; a model's clips "
+                    "come from one or the other — give the hosted one a name of its own")
+            hosted = sorted({v.engine for v in clips if v.hosted and v.engine is not None})
+            if len(hosted) > 1:
+                raise ValueError(f"{name!r} has clip builds on {hosted}: a model's clips are asked of one hosted API's "
+                                 "kind, whose sizes and lengths its jobs are read against")
 
     def video_fps(self, name: str) -> int:
         """The frames a second a clip asked of `name` is asked and encoded at (D296): what the
