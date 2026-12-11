@@ -1351,24 +1351,49 @@ folder an owner-only access list whose owner, for an agent run elevated, is the 
 group, leaving it unreadable to the same user afterwards (D163). An agent run with administrator
 rights says so as it starts.
 
-## 2.4 One Ollama server per card (D190–D192)
+## 2.4 One Ollama server per card (D190–D192, D329)
 
-On a machine with more than one NVIDIA card, Ollama runs **once per card**: `ollama serve` pinned to
-its card with `CUDA_VISIBLE_DEVICES`, on its own loopback port — the engine port plus one, plus two,
-and so on — with the router (§2.2, `--engine ollama`) on the engine's port in front of them.
+On a machine with more than one NVIDIA card, or more than one AMD card of one product, Ollama runs
+**once per card**: `ollama serve` pinned to its card — NVIDIA's with `CUDA_VISIBLE_DEVICES`, AMD's
+with `ROCR_VISIBLE_DEVICES`, the variable Ollama pins its ROCm runner by on Linux — on its own
+loopback port — the engine port plus one, plus two, and so on — with the router (§2.2,
+`--engine ollama`) on the engine's port in front of them.
 
 - **Which cards.** Those `nvidia-smi` lists, or those the environment limits the machine to
-  (`CUDA_VISIBLE_DEVICES`); none where `nvidia-smi` lists none — an Apple-silicon Mac, an AMD card,
-  the processor alone — and then, as on one card or more than 16, the one server as before. A
-  machine the pool rents on AMD's cards for Ollama (D309) is one: the pool asks for no
-  server per card there, and the start's count of NVIDIA cards finds none. Pinning each AMD card
-  (`ROCR_VISIBLE_DEVICES`) waits on the order AMD's runtime numbers them in (D302 (5)).
+  (`CUDA_VISIBLE_DEVICES`). Where it lists none, AMD's cards the facts list (§3), on Linux: each
+  pinned by its ROCm UUID (`GPU-` and the 16 hex digits of its compute node's `unique_id`), or,
+  where its `unique_id` is 0, by its place in the ROCm runtime's own numbering — read from the
+  kernel's compute nodes (`/sys/class/kfd/kfd/topology/nodes/<n>`, in the order of `n`) as the
+  runtime reads it: processor nodes (`gpu_id` 0) left out; a card whose render node
+  (`/dev/dri/renderD<drm_render_minor>`) the agent was not given — not there, or its opening
+  refused with `EPERM`, as a container's device rules refuse it; the agent opens it for reading
+  and writing, as ROCm does, and closes it at once — left out before anything is numbered; each node left with compute units
+  numbered 0, 1, …, in that order; and each matched to
+  a card of the facts by its `domain` and `location_id` (bus, slot and function packed as
+  `bus << 8 | slot << 3 | function`). The servers are started in that order; a listed card with no
+  compute node is one ROCm does not compute on, and gets none. A machine with any NVIDIA card is
+  planned on NVIDIA's alone.
+- **AMD's cards stay under one server**, saying why:
+  - where the cards listed are not all one product (one PCI device id, every card's read): a
+    processor's own graphics is listed as a card (§3) and is never given a server of its own —
+    Ollama leaves most such graphics out, and its server would serve from the processor. The pool
+    judges a rented machine's cards the same way;
+  - where the servers' environment already sets `ROCR_VISIBLE_DEVICES`, `HIP_VISIBLE_DEVICES`,
+    `GPU_DEVICE_ORDINAL` or `CUDA_VISIBLE_DEVICES`: each narrows the cards ROCm shows, and a pin
+    per card would undo the owner's choice;
+  - where the numbering cannot be told for certain: a compute node at no listed card's address (a
+    partition of a card after the first, whose address the kernel offsets by its number), a card
+    with two nodes, a node's files unread, a render node that cannot be opened for any reason but
+    `EPERM`, a processor's node with compute units of its own.
+- None where neither maker's card is listed — an Apple-silicon Mac, the processor alone — and then,
+  as on one card or more than 16, the one server as before.
 - **Only where the models fit one card** (D191): the models held — the pool's set, on a machine the
   agent runs Ollama on (before the pool has said, every model in the store, and with none there the
   one server until it is told); every model on disk, on one the pool rents — as far as they are on disk,
   each its weights and a tenth plus a 3 GiB cache reserve, within nine tenths of the smallest card
-  (vLLM's arithmetic, D104). Sizes come from Ollama's own manifests in the store. Otherwise the one
-  server spans every card, and Ollama spreads a model too large for one across them itself.
+  (vLLM's arithmetic, D104) — NVIDIA's memory as `nvidia-smi` says it, AMD's as the facts do
+  (`memory_bytes`). Sizes come from Ollama's own manifests in the store. Otherwise the one server
+  spans every card, and Ollama spreads a model too large for one across them itself.
 - **One store.** Every server is given the same `OLLAMA_MODELS`. A model is pulled once, through the
   first server, which the agent dials directly (the router forwards no pull), and deleted through it;
   only the first prunes the store as it starts (`OLLAMA_NOPRUNE=1` on the others).
@@ -1379,7 +1404,8 @@ and so on — with the router (§2.2, `--engine ollama`) on the engine's port in
   the servers that hold it now. Under `on_demand`, each server loads a model on its first request and
   unloads it by its own keep-alive.
 - **Recorded beside the models directory**, never in it: `<models>.gpm-state/ollama-<port>/` holds
-  `copies.json` — the cards, a loopback URL each, and why this layout (`servers` empty where a choice
+  `copies.json` — the cards, each as it is pinned (an index, or an AMD card's UUID), a loopback URL
+  each, and why this layout (`servers` empty where a choice
   was made against them) — and each server's and the router's record and log (`card-N/`, `router/`).
 - **Facts** add `engine.layout` (`cards`, `servers`, `why`, `running`), `engine.copies` (each server: its
   card, whether it answers, what it holds) and `engine.models_loaded_anywhere`.
@@ -1396,8 +1422,11 @@ in the other layout when the models it holds stop or start fitting one card — 
 has said what it holds, after the agent starts. On a machine the pool
 rents, the pool's restart script runs **`gpm-agent ollama-start --port <port> --pinned`** from the
 agent's archive (its verbs are the script's, never the protocol's: no verb is added, D40) where the
-archive is there and `nvidia-smi -L` lists more than one card — else the one server, as before
-(§9). It stops what it started last time, never an Ollama it did not start (it then starts nothing,
+archive is there and `nvidia-smi -L` lists more than one card, or `/dev/kfd` is there with more than
+one `renderD` node in `/dev/dri` — AMD's cards as a container is given them — else the one server, as
+before (§9). The launcher reads the machine's cards as the agent's runner does, and runs the one
+server itself where the cards are not to be split. It stops what it started last time, never an
+Ollama it did not start (it then starts nothing,
 says so, and the script's one server finds the port taken), gives each try 30 s and stops what it
 started when it gives up, and gives its servers the start-up's
 environment less the hub's token, the shared store, `OLLAMA_NO_CLOUD=1`, and with `--pinned`
@@ -1422,6 +1451,37 @@ the running server computes, as it said when it started: on a card (`{gpu: true,
 "CUDA0"}`, or `Metal`, `Vulkan0`) or on the processor (`{gpu: false, backend: "CPU"}`, with the
 CUDA library's own line where it gave one), and nothing until it has said — a build made with CUDA
 can find no card it runs on.
+
+**What a probe reads** (D330): every program a probe runs — `nvidia-smi`, AMD's tools,
+`sysctl` — is a literal command with no input, started leading a process group of its own and
+given its time limit (five seconds); at most 1 MiB of what it prints is read, as it comes and
+without blocking, and a program past that or past its time is killed with everything it started,
+its output closed, and its answer is none, as for a program that fails (a list cut short is not
+the list); its error stream is not read. A command whose stopped run is still alive — one stuck
+in the kernel does not die of a kill — is not started again, by its same arguments, until that run
+dies; nothing else is held back. A run so withheld is no answer and is never taken for "no card":
+Ollama's runner keeps the cards and memory of its last look (§2.4), as it does wherever
+`nvidia-smi` is installed and gives no answer, and the patient re-ask of an agent of `auto` as it
+starts waits for the run to die, within its sixty seconds. A probe's program leads a process group
+of its own, so a group kill of the agent's does not reach it: the agent kills it itself. A system
+file a probe reads is none where it is longer than 1 MiB or not text.
+
+**The cards are looked at off the facts call** (D330). One look at the cards —
+`accelerators`, and whether each maker's driver is here while that look read none of its cards
+(`cards_unread_by_kind`, below) — runs in a thread of its own: begun as the agent starts and by each
+facts call that finds no look under way, never two at once. A facts call waits for the look at most
+2 s, then answers with the last whole look; the look goes on and a later call takes it. So a card
+tool that is slow or hangs never costs the pool its answer, nor holds up the agent's other verbs.
+An answer's cards and its flags always come from one look, judged together, however old:
+`cards_read_age_s` says how long ago, in seconds to a tenth, that look ended — about 0 for one that
+ended while this call waited for it. The agent's first look is waited for to its end, so no answer
+says it could not tell the cards for want of time; a first look that fails fails the call, and a
+later one that fails, or could not run a tool (above), leaves the last whole look standing, said
+once in the agent's log — a tool withheld for five minutes no longer: the look is then said as it
+is, that make's cards unread, so a card that died with its tool stuck is not hidden from the pool. The rest of the facts — memory, disk, each engine's part — is read at the
+call, the engines' while the cards are looked at. Ollama's runner looks at the cards for its layout
+(§2.4) in a thread as well. As the agent stops, the tools a look runs are killed and no other is
+started.
 
 **AMD cards** (D302), on Linux: every PCI device the kernel's `amdgpu` driver holds — a device
 under `/sys/bus/pci/devices` whose `vendor` is `0x1002` and whose `driver` link ends in `amdgpu` —
@@ -1463,7 +1523,7 @@ has no compute capability, and its `target` is never put in that field. A proces
 listed with the memory the kernel calls its own (`unified: false`): what it may borrow of the
 machine's memory is not counted.
 
-The kernel's files are read at every facts call, with no program and no privilege, so a machine
+The kernel's files are read at every look at the cards, with no program and no privilege, so a machine
 with none of AMD's tools — a container given a card — says the same of a card's memory. The tools
 are asked only where the kernel lists a card, and only for what it does not say: `amd-smi static
 --asic --bus --json`, each of its rows matched to a card by the row's PCI address (`bus.bdf`), and
@@ -1476,17 +1536,17 @@ again — neither changes while the machine runs — and what was learned of a c
 later asking that failed. Where a card was left without a name or a target they are asked again
 after one minute, and after twice as long each time nothing more is learned, up to an hour, and
 only the tool that may yet say what is missing — so no program is started at most looks, and a
-tool that hangs, or a card with no target to give, is not asked about every minute for ever. The
-tools run within the facts call, each under the probes' five seconds, and the pool waits four for
-the answer: a look that asks a tool slower than that is an answer the pool does not get — once,
-where the tool then answers whole. Their output is another program's: a key that is missing,
+tool that hangs, or a card with no target to give, is not asked about every minute for ever. A
+look that asks a slow tool is answered for by the look before it (above) until it ends. Their
+output is another program's: a key that is missing,
 renamed or of another shape, a value of `N/A`, an address given twice with different answers, or
 output that is not JSON or not text yields nothing for that field — never an error, never a guess
 — and what the kernel said stands.
 
 **The cards' order** is that of their PCI addresses — domain, bus, slot and function, as numbers —
-the same at every start. It is not established that ROCm numbers cards so for
-`ROCR_VISIBLE_DEVICES`, or HIP for `HIP_VISIBLE_DEVICES` (decisions, Unverified assumptions):
+the same at every start. It is not said to be the ROCm runtime's numbering, which
+`ROCR_VISIBLE_DEVICES` takes: that is read apart, from the kernel's compute nodes, where a card is
+to be pinned (§2.4), and
 nothing may choose a card for an engine by its place in this list. `pci_address` says which card
 an entry is.
 
@@ -1497,8 +1557,8 @@ its one engine stand side by side, as they always have: `disk`, `engine`, `allow
 `engine_environment`, `engine_settings` and `out_of_service` — whether it keeps its models unloaded
 as out of service (D306), said at every look so the pool tells an agent that knows the word from an
 older one — beside the machine's. In protocol 2 the machine's are
-said once — the system, memory, accelerators and capabilities, `cards_unread` and
-`cards_unread_by_kind`, `machine_id`,
+said once — the system, memory, accelerators and capabilities, `cards_unread`,
+`cards_unread_by_kind` and `cards_read_age_s`, `machine_id`,
 `min_free_disk_bytes`, `allows.delete` — and each engine's under its name in `engines`: its
 `disk`, `engine`, `allows`, `engine_environment`, `engine_settings` and `out_of_service`, as protocol 1
 says them.

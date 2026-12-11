@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import ctypes
+import io
 import ntpath
 import subprocess
 import sys
@@ -119,16 +120,23 @@ def test_facts_run_their_commands_without_a_console_window_on_windows():
     otherwise open a window on the owner's screen, `nvidia-smi` on every facts call."""
     calls = []
 
-    def run(argv, **options):
-        calls.append(options)
-        return subprocess.CompletedProcess(argv, 0, stdout="NVIDIA GeForce RTX 4090, 24564\n")
+    class Done:
+        """A program that printed one card and ended."""
+
+        def __init__(self, argv, **options):
+            calls.append(options)
+            self.stdout, self.returncode = io.BytesIO(b"NVIDIA GeForce RTX 4090, 24564\r\n"), 0
+
+        def wait(self, timeout=None):
+            return 0
 
     nvidia = ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]
-    found = agent_facts._run(nvidia, system=lambda: "Windows", which=lambda name: "C:\\nvidia-smi.exe", run=run)
+    found = agent_facts._run(nvidia, system=lambda: "Windows", which=lambda name: "C:\\nvidia-smi.exe", popen=Done)
     assert found == "NVIDIA GeForce RTX 4090, 24564\n"
     assert calls[-1]["creationflags"] == 0x08000000  # CREATE_NO_WINDOW
-    agent_facts._run(nvidia, system=lambda: "Linux", which=lambda name: "/usr/bin/nvidia-smi", run=run)
+    agent_facts._run(nvidia, system=lambda: "Linux", which=lambda name: "/usr/bin/nvidia-smi", popen=Done)
     assert "creationflags" not in calls[-1]  # refused off Windows unless 0
+    assert calls[-1]["stderr"] == subprocess.DEVNULL, "what a program says on its error stream is never read"
 
 
 def test_settings_load_on_windows_where_file_modes_mean_nothing_but_the_place_does(tmp_path, monkeypatch):

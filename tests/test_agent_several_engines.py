@@ -109,7 +109,8 @@ def test_a_settings_file_of_todays_shape_loads_as_it_did_and_is_written_back_as_
 async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before(monkeypatch):
     """The facts gpm-agent 0.55.0 gave for an Ollama over the fake engine, frozen: the same now,
     with `protocols` and `id` beside `protocol` (D214 (4)), `cards_unread_by_kind` beside
-    `cards_unread` (D302), and `out_of_service` (D306)."""
+    `cards_unread` (D302), `out_of_service` (D306), and how old the look at the cards is
+    (`cards_read_age_s`, D330)."""
     # The machine of the answer has no card maker's tool on its PATH, whatever this one has: a
     # driver there with no card read is said of each kind (D302).
     monkeypatch.setattr(agent_app.shutil, "which", lambda *_, **__: None)
@@ -118,6 +119,8 @@ async def test_an_agent_of_todays_shape_answers_protocol_1_exactly_as_before(mon
                      engine_transport=httpx.ASGITransport(app=fake.app))
     async with asgi(app) as http:
         body = (await http.get("/agent/v1/facts")).json()
+    age = body.pop("cards_read_age_s")
+    assert isinstance(age, float) and 0 <= age < 5, "a look begun by this very call"
     unset = None
     install = {"allowed": False, "engine": "ollama", "error": unset, "latest": unset, "latest_checked_at": unset,
                "previous": unset, "running": unset, "signature": unset, "staged": unset,

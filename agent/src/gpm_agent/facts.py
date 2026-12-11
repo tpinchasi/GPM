@@ -12,21 +12,35 @@ means "could not tell", and the pool does not derive a capability from silence.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import dataclasses
 import hashlib
+import io
 import json
 import os
 import platform
 import re
+import selectors
 import shutil
+import signal
 import subprocess
+import threading
 import time
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from .platform import CREATE_NO_WINDOW, program_environment
 
 _TIMEOUT_S = 5
+
+#: The most of a probe's output that is read — a program's, or one of the system's files (D330).
+#: Every answer a probe is asked for is a few lines, a card's or a file's; a program that prints
+#: without end — a tool caught in a loop — is stopped once it passes this, and its answer is none,
+#: so it can never grow the agent by more than this while it runs.
+OUTPUT_LIMIT_BYTES = 1024 * 1024
+#: How much of a program's output is taken at a time, and how long a stopped one is waited for.
+_CHUNK_BYTES = 65536
+_REAP_S = 2.0
 
 #: Where the kernel's files about this machine's devices are: always `/sys`, by the kernel's own
 #: rule for programs that read them. A test points a `Probes` at a tree of its own.
@@ -35,38 +49,278 @@ SYSFS = "/sys"
 DEV = "/dev"
 
 
+class ToolRuns:
+    """The programs the probes run, while they run and after one could not be stopped
+    (D330).
+
+    A run that does not end in time, or prints past the limit, has its whole process group
+    killed. A program that does not die even then — `nvidia-smi` stuck in the kernel once a card
+    has fallen off the bus — is kept here until it does, and the same command, its same
+    arguments, is not started again while it lives: a machine with a dead card does not pile them
+    up, look after look. Nothing else is held back — a run that was stopped and died is asked
+    again at once, as before. A run so withheld is no answer, and is noted for the thread that
+    asked (`noting`), so that it is never taken for "no card": a look at the cards answers with the
+    look before it, Ollama's runner keeps the cards it had, and a patient asking waits for it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        #: A command whose stopped run is still alive, by its arguments.
+        self._stuck: dict[tuple[str, ...], Any] = {}
+        #: Every run under way — stopped all at once as the agent stops (`stop_all`).
+        self._running: set[Any] = set()
+        self._closing = False
+        self._noted = threading.local()
+
+    def withheld(self, command: Sequence[str]) -> Optional[str]:
+        """Why `command` is not to be run now, or None."""
+        key = tuple(command)
+        with self._lock:
+            if self._closing:
+                return "the agent is stopping"
+            stuck = self._stuck.get(key)
+            if stuck is not None:
+                if stuck.poll() is None:
+                    return f"{os.path.basename(key[0])}, stopped before, is still running"
+                del self._stuck[key]
+            return None
+
+    def note_withheld(self, why: str) -> None:
+        noted = getattr(self._noted, "said", None)
+        if noted is not None:
+            noted.append(why)
+
+    def started(self, process: Any) -> bool:
+        """Count a run under way — or False where the agent began stopping meanwhile."""
+        with self._lock:
+            if self._closing:
+                return False
+            self._running.add(process)
+            return True
+
+    def ended(self, command: Sequence[str], process: Any, *, stopped: bool) -> None:
+        """A run is over: ended by itself, or stopped — and perhaps not dead even so."""
+        with self._lock:
+            self._running.discard(process)
+            if stopped and process.poll() is None:
+                self._stuck[tuple(command)] = process
+
+    def stop_all(self) -> None:
+        """Stop every run under way, and start no other until `reopen`: the agent is stopping."""
+        with self._lock:
+            self._closing = True
+            running = list(self._running)
+        for process in running:
+            _kill(process)
+
+    def reopen(self) -> None:
+        with self._lock:
+            self._closing = False
+
+    @contextlib.contextmanager
+    def noting(self) -> Iterator[list[str]]:
+        """What runs this thread asked for were withheld, while the block runs — said to any
+        block around it too."""
+        said: list[str] = []
+        before = getattr(self._noted, "said", None)
+        self._noted.said = said
+        try:
+            yield said
+        finally:
+            self._noted.said = before
+            if before is not None:
+                before.extend(said)
+
+
+#: The probes' own runs.
+TOOLS = ToolRuns()
+#: Whether a program's output is read by a thread of its own: where a pipe cannot be waited on
+#: without blocking (Windows).
+_READ_BY_THREAD = os.name == "nt"
+
+
+def _kill(process: Any) -> None:
+    """Kill a program a probe started and everything it started: its process group, on a POSIX
+    system, where it was started leading one of its own."""
+    group = getattr(process, "gpm_group", False)
+    try:
+        if group:
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except (OSError, AttributeError):
+        pass
+
+
+def _stop(process: Any) -> None:
+    """Kill a program a probe started, and reap it — never waiting long. It may outlive this, in
+    the kernel's hands (`ToolRuns`)."""
+    _kill(process)
+    try:
+        process.wait(timeout=_REAP_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _read_ready(fd: int, timeout_s: float, limit_bytes: int) -> Optional[bytes]:
+    """What a pipe gave until its end, waiting for each part at most until `timeout_s` from now —
+    or None, past the limit or the time. The pipe is read without blocking, so no reader is ever
+    left waiting on it however long the program, or a program it started, holds its other end."""
+    deadline = time.monotonic() + timeout_s
+    chunks: list[bytes] = []
+    taken = 0
+    os.set_blocking(fd, False)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            if not selector.select(remaining):
+                continue
+            try:
+                chunk = os.read(fd, _CHUNK_BYTES)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return b"".join(chunks)
+            taken += len(chunk)
+            if taken > limit_bytes:
+                return None
+            chunks.append(chunk)
+
+
+def _read_by_thread(stream: Any, timeout_s: float, limit_bytes: int) -> tuple[Optional[bytes], threading.Thread]:
+    """The same, where a pipe cannot be waited on without blocking (Windows): read by a thread of
+    its own, which ends once the program — killed, with what it started — closes its end. The
+    thread is given back: the stream is not to be closed while it still reads, since closing
+    waits for the read it is blocked in."""
+    chunks: list[bytes] = []
+    over = threading.Event()
+
+    def read() -> None:
+        taken = 0
+        try:
+            while True:
+                chunk = stream.read1(_CHUNK_BYTES)
+                if not chunk:
+                    return
+                taken += len(chunk)
+                if taken > limit_bytes:
+                    over.set()
+                    return
+                chunks.append(chunk)
+        except (OSError, ValueError):
+            over.set()  # the pipe broke: what was read is not the whole answer
+
+    reader = threading.Thread(target=read, name="gpm-agent:probe-output", daemon=True)
+    reader.start()
+    reader.join(timeout_s)
+    return (None if reader.is_alive() or over.is_set() else b"".join(chunks)), reader
+
+
+def _output(process: Any, timeout_s: float, limit_bytes: int) -> tuple[Optional[bytes], bool]:
+    """What `process` printed, once it has ended within `timeout_s`, and whether it had to be
+    stopped — None, and stopped, where it printed more than `limit_bytes` or did not end in time.
+    The program is killed before its output is closed, and the output closed here — but for a
+    reader thread still blocked on a program that would not die, which holds it."""
+    deadline = time.monotonic() + timeout_s
+    stream = process.stdout
+    fd: Optional[int] = None
+    if not _READ_BY_THREAD:
+        try:
+            fd = stream.fileno()
+        except (OSError, ValueError, AttributeError):
+            fd = None
+    reader: Optional[threading.Thread] = None
+    try:
+        if fd is not None:
+            output = _read_ready(fd, timeout_s, limit_bytes)
+        else:
+            output, reader = _read_by_thread(stream, timeout_s, limit_bytes)
+        if output is None:
+            _stop(process)
+            if reader is not None:
+                reader.join(_REAP_S)  # killed, its end of the pipe closes and the read ends
+    finally:
+        if reader is None or not reader.is_alive():
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+    if output is None:
+        return None, True
+    try:
+        process.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        _stop(process)  # it closed its output and went on running
+        return None, True
+    return output, False
+
+
 def _run(
     command: Sequence[str],
     *,
     system: Callable[[], str] = platform.system,
     which: Callable[[str], Optional[str]] = shutil.which,
-    run: Callable[..., Any] = subprocess.run,
+    popen: Callable[..., Any] = subprocess.Popen,
     timeout_s: float = _TIMEOUT_S,
+    limit_bytes: int = OUTPUT_LIMIT_BYTES,
+    tools: Optional[ToolRuns] = None,
 ) -> Optional[str]:
     """Output of a fixed, argument-list command, or None. Never a shell, never input from
     the pool: every command this module runs is a literal written here. `timeout_s` is longer only
     where an agent of `auto` asks again, as it starts, about cards it could not read (`app`).
 
+    At most `limit_bytes` of what it prints is read (D330): past that, or past its time,
+    the program and everything it started are killed and the answer is none — a list of cards cut
+    short is not a list of the cards. A command whose stopped run is still alive is not run again
+    while it lives (`ToolRuns`). What it prints on its error stream is not read at
+    all. The output is read as text in the system's own encoding, as Python reads a program's
+    text, so output that is not text raises `ValueError` as it did (AMD's tools are asked through
+    `_asked`, which takes that for no answer).
+
     On Windows with no console window: the agent started at logon runs under `pythonw.exe`, which
     has none, so each console program it starts — `nvidia-smi`, on every facts call — would open
     a window of its own on the owner's screen."""
+    tools = tools or TOOLS
     if which(command[0]) is None:
         return None
-    options: dict[str, Any] = {"creationflags": CREATE_NO_WINDOW} if system() == "Windows" else {}
-    try:
-        done = run(
-            list(command), capture_output=True, text=True, timeout=timeout_s, check=False, **options
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    why = tools.withheld(command)
+    if why is not None:
+        tools.note_withheld(why)
         return None
-    return done.stdout if done.returncode == 0 else None
+    windows = system() == "Windows"
+    options: dict[str, Any] = {"creationflags": CREATE_NO_WINDOW} if windows else {"start_new_session": True}
+    try:
+        process = popen(
+            list(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **options
+        )
+    except OSError:
+        return None
+    process.gpm_group = not windows and hasattr(os, "killpg")
+    if not tools.started(process):
+        _stop(process)
+        tools.ended(command, process, stopped=True)
+        return None
+    stopped = True
+    try:
+        output, stopped = _output(process, timeout_s, limit_bytes)
+    finally:
+        tools.ended(command, process, stopped=stopped)
+    if output is None or process.returncode != 0:
+        return None
+    # As `subprocess` reads a program's text: the locale's encoding, every line ending as "\n".
+    return io.TextIOWrapper(io.BytesIO(output)).read()
 
 
 def _read(path: str) -> Optional[str]:
+    """One of the system's files, whole — or None where it cannot be read, or is longer than any
+    such file is (`OUTPUT_LIMIT_BYTES`), or is not text."""
     try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.read()
-    except OSError:
+        with open(path, "rb") as handle:
+            data = handle.read(OUTPUT_LIMIT_BYTES + 1)
+        if len(data) > OUTPUT_LIMIT_BYTES:
+            return None
+        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+    except (OSError, ValueError):
         return None
 
 
@@ -428,6 +682,15 @@ def _amd_cards_given(
             or any(os.path.exists(os.path.join(probes.dev, "dri", name)) for name in nodes[aside["home"]])]
 
 
+def amd_cards_given(probes: Probes) -> list[dict[str, Any]]:
+    """The AMD cards of this Linux machine as the kernel's files alone say them — the cards
+    `amd_cards` lists, in the same order, without asking AMD's tools for a name or a target: what
+    is to put an engine on each card needs only which cards, and their memory (D329)."""
+    if probes.system() != "Linux":
+        return []
+    return [card for card, _ in _amd_cards_given(probes, _amd_kernel_cards(probes.sysfs))]
+
+
 def _asked(probes: Probes, command: Sequence[str]) -> Optional[str]:
     """What one of AMD's tools printed, or None — also where what it printed is not text, which
     is raised as it is read."""
@@ -669,7 +932,12 @@ def machine_identity(probes: Probes) -> Optional[str]:
 
 def machine(probes: Probes) -> dict[str, Any]:
     """What the machine is, whatever engines it runs: its system, memory and accelerators."""
-    found = accelerators(probes)
+    return machine_with(probes, accelerators(probes))
+
+
+def machine_with(probes: Probes, found: Optional[list[dict[str, Any]]]) -> dict[str, Any]:
+    """What the machine is, with the accelerators a look already made found (`accelerators`) —
+    the agent's facts read the cards apart from the call that answers them (D330)."""
     return {
         "os": probes.system(),
         "arch": probes.machine(),

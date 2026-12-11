@@ -227,6 +227,8 @@ def choose_engine(
 #: driver bringing its cards up — just after the machine started — can take far longer than the
 #: look the facts take on every pass (5 s), and that look failing is no answer about the cards.
 PATIENT_PROBE_S = 60.0
+#: How often that patient asking looks again for a run of the same command stopped before to end.
+PATIENT_RETRY_S = 0.5
 
 #: What says an NVIDIA driver is installed even where `nvidia-smi` did not answer.
 NVIDIA_DRIVER_FILE = "/proc/driver/nvidia/version"
@@ -263,6 +265,7 @@ def _amd_cards_unread(probes: Probes, machine: Mapping[str, Any], which: Callabl
 
 def _unread_by_kind(
     probes: Probes, machine: Mapping[str, Any], works: Sequence[Any], which: Callable[[str], Optional[str]],
+    here_and_unread: Optional[Mapping[str, bool]] = None,
 ) -> dict[str, Optional[bool]]:
     """For each kind of card whose driver this agent tells from none — NVIDIA's and AMD's, on
     Linux; none anywhere else — whether that driver is here while its cards, which this agent has
@@ -281,7 +284,11 @@ def _unread_by_kind(
     every engine's file — at every look, not only one that reads a card. So an engine added to the
     agent later, even while its cards cannot be read, or one whose file was carried over from an
     agent of one engine, does not make the machine forget its cards, nor does taking out the
-    engine that first read them."""
+    engine that first read them.
+
+    `here_and_unread`, where given, is whether each kind's driver is here while its cards went
+    unread, as judged with the look that read `machine`'s cards (`read_cards`): the two belong to
+    one moment, however long ago the look was made (D330)."""
     kinds = {card.get("kind") for card in machine.get("accelerators") or [] if isinstance(card, dict)}
     nvidia_read = "cuda" in kinds or any(work.cards_read for work in works)
     amd_read = "rocm" in kinds or any(work.amd_cards_read for work in works)
@@ -298,10 +305,152 @@ def _unread_by_kind(
             return False
         return True if read_before else None
 
+    flags = here_and_unread if here_and_unread is not None else _here_and_unread(probes, machine, which)
     return {
-        "cuda": unread("cuda", nvidia_read, _cards_unread(probes, machine, which)),
-        "rocm": unread("rocm", amd_read, _amd_cards_unread(probes, machine, which)),
+        "cuda": unread("cuda", nvidia_read, bool(flags.get("cuda"))),
+        "rocm": unread("rocm", amd_read, bool(flags.get("rocm"))),
     }
+
+
+def _here_and_unread(
+    probes: Probes, machine: Mapping[str, Any], which: Callable[[str], Optional[str]],
+) -> dict[str, bool]:
+    """On Linux, for NVIDIA's cards and AMD's: whether that make's driver is here while `machine`'s
+    look read none of its cards (or, of NVIDIA's, one not whole). Nothing anywhere else."""
+    if probes.system() != "Linux":
+        return {}
+    return {"cuda": _cards_unread(probes, machine, which), "rocm": _amd_cards_unread(probes, machine, which)}
+
+
+# --- the cards, read off the facts call (D330) ---
+
+#: How long a facts call waits for the look at the cards it began before it answers with the last
+#: whole one: well inside the four seconds the pool waits for the whole answer, so a card tool that
+#: is slow or hangs — each is given five — never costs the pool its answer.
+CARDS_WAIT_S = 2.0
+#: How long a look may be answered for by the one before it while a card tool it needs stays
+#: withheld — stopped before and still alive (`facts.ToolRuns`). Past this the look is said as it
+#: is: that make's cards unread, so a card that died is never hidden from the pool for good.
+STALE_LOOK_S = 300.0
+#: How long the agent, stopping, waits for a look at the cards under way once the tools it runs
+#: are killed: a look whose tool is killed ends at once, and one whose tool does not die gives it
+#: up two seconds after (`facts._stop`). Asyncio's own shutdown waits for the look's thread anyway.
+CARDS_CLOSE_WAIT_S = 5.0
+
+
+@dataclasses.dataclass(frozen=True)
+class CardReading:
+    """One whole look at the machine's cards: the accelerators found (`facts.accelerators` —
+    `nvidia-smi`, AMD's kernel files and tools, Apple silicon's), whether each make's driver is here
+    while that look read none of its cards, judged with it (`_here_and_unread`), and when it ended,
+    by the reader's clock — and why any tool it would have asked was not run (`facts.ToolRuns`)."""
+
+    accelerators: Optional[list[dict[str, Any]]]
+    here_and_unread: dict[str, bool]
+    at: float
+    withheld: tuple[str, ...] = ()
+
+
+def read_cards(
+    probes: Probes, which: Optional[Callable[[str], Optional[str]]] = None,
+    clock: Callable[[], float] = time.monotonic, tools: Optional[facts_module.ToolRuns] = None,
+) -> CardReading:
+    """One look at the machine's cards — the only part of the facts that runs the card tools.
+    `which` finds a program on the PATH: `shutil.which`, as it is when the look is made."""
+    with (tools or facts_module.TOOLS).noting() as withheld:
+        found = facts_module.accelerators(probes)
+        unread = _here_and_unread(probes, {"accelerators": found}, which or shutil.which)
+    return CardReading(found, unread, clock(), tuple(withheld))
+
+
+class CardReader:
+    """The machine's cards, looked at in a thread of their own, one look at a time (D330).
+
+    A look is begun as the agent starts, and by every facts call that finds none under way — so
+    the cards are read as often as they were, once a call, and never by two looks at once. The call
+    waits for the look at most `CARDS_WAIT_S`, and past that answers with the last whole look,
+    saying how long ago it ended: no tool that is slow or hangs holds the answer, or the agent's
+    other verbs, which shared the one thread the facts were read in. The look goes on, and the next
+    call takes it. A look that could not run a tool — one stopped before and still alive
+    (`facts.ToolRuns`) — leaves the last whole look standing, said once in the log, for
+    `STALE_LOOK_S` at most: past that it is said as it is, that tool's cards unread. Only the first look, with none before it to answer with, is waited for to its end: an
+    answer that could not tell its cards would have the pool resolve the machine's set without them,
+    and its agent delete the builds that need them (D289)."""
+
+    def __init__(
+        self, probes: Probes, *, which: Optional[Callable[[str], Optional[str]]] = None,
+        wait_s: float = CARDS_WAIT_S, clock: Callable[[], float] = time.monotonic,
+        tools: Optional[facts_module.ToolRuns] = None,
+    ) -> None:
+        self.probes, self.which, self.wait_s, self.clock = probes, which, wait_s, clock
+        self.tools = tools or facts_module.TOOLS
+        #: The last whole look — set by the thread that made it.
+        self.last: Optional[CardReading] = None
+        self._looking: Optional[asyncio.Future[CardReading]] = None
+        #: Whether a look's failure has been said, so a tool failing at every look is said once.
+        self._failure_said = False
+        #: Likewise a tool withheld at every look.
+        self._withheld_said = False
+
+    def _look(self) -> CardReading:
+        reading = read_cards(self.probes, self.which, self.clock, self.tools)
+        if reading.withheld and self.last is not None:
+            # A tool not run — one stopped before and still alive — is not a look that read no
+            # card: the last whole look stands, its age growing, for `STALE_LOOK_S` at most.
+            age = reading.at - self.last.at
+            if age < STALE_LOOK_S:
+                if not self._withheld_said:
+                    self._withheld_said = True
+                    log.warning("answering with the last whole look at the cards: %s", "; ".join(reading.withheld))
+                return self.last
+            log.warning("a card tool has not answered for %.0fs (%s): the cards it reads are said unread",
+                        age, "; ".join(reading.withheld))
+        self._withheld_said = False
+        self.last = reading
+        return reading
+
+    def _ended(self, look: asyncio.Future[CardReading]) -> None:
+        if look.cancelled():
+            return
+        problem = look.exception()  # retrieved here, so a look no call waited for is never left unread
+        if problem is None:
+            self._failure_said = False
+        elif not self._failure_said:
+            self._failure_said = True
+            log.warning("the cards could not be looked at: %s", str(problem) or type(problem).__name__)
+
+    def begin(self) -> asyncio.Future[CardReading]:
+        """A look at the cards, begun now unless one is under way."""
+        if self._looking is None or self._looking.done():
+            self._looking = asyncio.ensure_future(asyncio.to_thread(self._look))
+            self._looking.add_done_callback(self._ended)
+        return self._looking
+
+    async def latest(self) -> CardReading:
+        """A look begun now and ended within `wait_s` — else the last whole one. The first is waited
+        for to its end, and a failure of it raised, as the facts call raised one before."""
+        looking = self.begin()
+        if self.last is None:
+            return await asyncio.shield(looking)
+        try:
+            return await asyncio.wait_for(asyncio.shield(looking), self.wait_s)
+        except TimeoutError:
+            return self.last
+        except Exception:  # noqa: BLE001 - said once by `_ended`; the last whole look stands, with its age
+            return self.last
+
+    async def aclose(self) -> None:
+        """As the agent stops: kill the tools a look under way runs, start no other, and wait a
+        while for the look to end — its thread cannot be stopped, and the agent's loop is what it
+        reports to."""
+        looking = self._looking
+        if looking is None or looking.done():
+            return
+        self.tools.stop_all()
+        try:
+            await asyncio.wait({looking}, timeout=CARDS_CLOSE_WAIT_S)
+        finally:
+            self.tools.reopen()
 
 
 def _patient(probes: Probes) -> Probes:
@@ -312,7 +461,14 @@ def _patient(probes: Probes) -> Probes:
     deadline = time.monotonic() + PATIENT_PROBE_S
 
     def patiently(command: Sequence[str]) -> Optional[str]:
-        return facts_module._run(command, timeout_s=max(1.0, deadline - time.monotonic()))
+        # A run of the same command stopped before and still alive (`facts.ToolRuns`) is waited
+        # for, within the same patience, rather than taken for no answer.
+        while True:
+            with facts_module.TOOLS.noting() as withheld:
+                said = facts_module._run(command, timeout_s=max(1.0, deadline - time.monotonic()))
+            if said is not None or not withheld or time.monotonic() + PATIENT_RETRY_S >= deadline:
+                return said
+            time.sleep(PATIENT_RETRY_S)
 
     return dataclasses.replace(probes, run=patiently)
 
@@ -479,6 +635,9 @@ class EngineUnit:
             if self.hand_over is not None and not await self.hand_over.settle():
                 return
             await installer.ensure_running()
+            look_at_cards = getattr(installer.server, "look_at_cards", None)
+            if look_at_cards is not None:
+                await look_at_cards()  # off the loop: `nvidia-smi`, and AMD's kernel files (D330)
             wants_restart = getattr(installer.server, "wants_restart", None)
             if wants_restart is not None and wants_restart():
                 with contextlib.suppress(Refused):  # busy, or not installed yet: the next look
@@ -679,6 +838,9 @@ def create_app(
     only = next(iter(units.values())) if len(units) == 1 else None
     protocols = PROTOCOLS if only is not None else ("2",)
 
+    #: The machine's cards, looked at off the facts call (D330).
+    cards = CardReader(probes)
+
     #: The machine's identity, kept once read: it does not change while this agent runs (D273).
     #: One not read is read again with the next facts — a probe may fail once.
     identity: list[str] = []
@@ -693,6 +855,8 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        # The first look at the cards, begun now, so the pool's first facts call finds it made.
+        cards.begin()
         keepers = [asyncio.create_task(unit.keep_running(), name=f"gpm-agent:keeping:{unit.name}")
                    for unit in units.values() if unit.installer is not None]
         # What the machine's hub token may do, asked once as the agent starts (D216 (5)).
@@ -710,6 +874,7 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await cards.aclose()
             # Every engine closed, whatever another's closing raised; the first such error is
             # still raised, as an agent of one engine's always was.
             failed: Optional[BaseException] = None
@@ -734,11 +899,12 @@ def create_app(
             return _error(401, "unauthorized", "unknown agent key")
         return None
 
-    def machine_facts() -> dict[str, Any]:
-        """The machine's part of the facts, whatever engines it runs."""
-        found = facts_module.machine(probes)
+    def machine_facts(reading: CardReading) -> dict[str, Any]:
+        """The machine's part of the facts, whatever engines it runs — its cards as `reading`, a
+        whole look at them, found them."""
+        found = facts_module.machine_with(probes, reading.accelerators)
         works = [unit.work for unit in units.values() if unit.work is not None]
-        unread = _unread_by_kind(probes, found, works, shutil.which)
+        unread = _unread_by_kind(probes, found, works, shutil.which, reading.here_and_unread)
         if any(unread.values()) and found.get("capabilities"):
             # Cards of one make read while another make's could not be (D302): what this look did
             # read is not said as all the machine has — the pool would take the rest for gone.
@@ -756,6 +922,9 @@ def create_app(
             # engine it runs.
             "cards_unread": any(unread.values()),
             "cards_unread_by_kind": unread,
+            # How long ago, in seconds, the look these cards — and the two flags above — come from
+            # ended (D330): a look whose tools were slow is answered with the last whole one.
+            "cards_read_age_s": round(max(0.0, cards.clock() - reading.at), 1),
             # Which machine this is, as a hash (D273): the pool takes hosts that report the same
             # one for engines sharing a machine's memory. None where it cannot be read.
             "machine_id": machine(),
@@ -765,21 +934,25 @@ def create_app(
     async def facts_in(protocol: str) -> dict[str, Any]:
         """The facts as `protocol` gives them. 1: today's — the machine and its one engine, side by
         side. 2: the machine, and each engine by name under `engines`."""
+
+        async def engines_part() -> dict[str, Any]:
+            if protocol == "1":
+                # The machine and its one engine side by side, as they always were.
+                return await only.facts()
+            # Each engine apart: one whose facts cannot be read says so in its own section, and
+            # the others' stand as they are (D214 (5)).
+            parts = await asyncio.gather(*(unit.facts_or_failure() for unit in units.values()))
+            return {"allows": {"delete": settings.allow_delete}, "engines": dict(zip(units, parts, strict=True))}
+
+        # The cards are looked at while the engines are asked: neither waits on the other.
+        reading, engines = await asyncio.gather(cards.latest(), engines_part())
         body: dict[str, Any] = {
             # The protocol of this answer, and every one this agent speaks (D214 (4)); its identity.
             "agent": {"version": __version__, "protocol": protocol, "protocols": list(protocols),
                       "id": settings.agent_id},
-            **machine_facts(),
+            **machine_facts(reading),
         }
-        if protocol == "1":
-            # The machine and its one engine side by side, as they always were.
-            body.update(await only.facts())
-        else:
-            # Each engine apart: one whose facts cannot be read says so in its own section, and
-            # the others' stand as they are (D214 (5)).
-            parts = await asyncio.gather(*(unit.facts_or_failure() for unit in units.values()))
-            body["allows"] = {"delete": settings.allow_delete}
-            body["engines"] = dict(zip(units, parts, strict=True))
+        body.update(engines)
         return body
 
     async def facts_v1(request: Request) -> JSONResponse:
@@ -997,6 +1170,8 @@ def create_app(
     )
     #: Each engine this agent runs, by name (D214 (5)).
     app.state.engines = units
+    #: The machine's cards, looked at off the facts call (D330) — what a test reaches for.
+    app.state.cards = cards
     # The one engine's, where it runs one — what a test reaches for.
     app.state.work = only.work if only is not None else None
     app.state.installer = only.installer if only is not None else None

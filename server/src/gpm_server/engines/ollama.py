@@ -67,20 +67,24 @@ class OllamaEngine:
         any provider. Where the image started one already, this one finds the port taken and
         exits, and the image's goes on serving. `rented.engine_start` still replaces it.
 
-        **One server per card** (D190): on a machine with more than one NVIDIA card, once the
-        agent's archive is there — the pool asks for this script again after putting the agent
-        on the machine, before any model is pulled — the agent's launcher starts an Ollama on each
+        **One server per card** (D190, D329): on a machine with more than one card —
+        `nvidia-smi -L` lists more than one NVIDIA card, or ROCm's compute node `/dev/kfd` is there
+        beside more than one render node, AMD's cards as a container is given them — once the
+        agent's archive is there (the pool asks for this script again after putting the agent on
+        the machine, before any model is pulled), the agent's launcher starts an Ollama on each
         card behind the router (`ollama-start`), or the one server where the models do not fit a
-        card (D191). At boot, on one card, without the archive, or where the launcher could start
-        nothing, the one server as before."""
+        card (D191) or the cards are not to be split. At boot, on one card, without the archive, or
+        where the launcher could start nothing, the one server as before."""
         # The one server forgets any servers per card recorded before — a machine started again by
         # its provider keeps its disk, not its processes (D106) — so nothing dials them.
         single = (f'rm -f "$HOME/.ollama/models.gpm-state/ollama-{int(port)}/copies.json"; '
                   f'OLLAMA_HOST="${{OLLAMA_HOST:-127.0.0.1:{int(port)}}}" '
                   "nohup ollama serve >/var/log/ollama.log 2>&1 &")
         archive = shlex.quote(agent_archive)
+        several = ("{ [ \"$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ')\" -gt 1 ] || "
+                   "{ [ -e /dev/kfd ] && [ \"$(ls /dev/dri 2>/dev/null | grep -c '^renderD')\" -gt 1 ]; }; }")
         return (
-            f"if [ -f {archive} ] && [ \"$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ')\" -gt 1 ] "
+            f"if [ -f {archive} ] && {several} "
             f"&& python3 {archive} ollama-start --port {int(port)} --pinned; then :; else {single} fi"
         )
 
