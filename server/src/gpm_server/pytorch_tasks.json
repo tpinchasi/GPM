@@ -17,11 +17,18 @@
       "answers": {
         "about": "A build whose pipeline holds a model that also answers in words about what it is shown (D243): asked with `ask: answer`, it answers from that one loaded component. `readers` names each such model class with the processor classes it is given its messages by — each read to be a whole generating model, each a decision. A conversation's pictures are held together to `max_pixels` (D249): up to `max_pictures` of them, each scaled down alike where they would pass it — as many frames of a video, or a few large pictures.",
         "readers": {"Qwen3VLForConditionalGeneration": ["Qwen3VLProcessor"]},
+        "video": {
+          "about": "Readers whose processor also reads a clip as video, by its own video processor (D-VIDEO-READ): each read to be one, each a decision. A build whose answering component is one of these, and whose processor's folder holds `processor_file` — its video processor's settings — takes one clip, `video` in a user's message of a conversation that shows no picture, held to `clip`: its bytes and seconds, and the frames the model's own sampling picks of it, at most `max_frames`, their pixels together held to `max_pixels` as a conversation's pictures are (D249) — scaled down alike, and counted as pictures. It is read by PyAV in a child process of the engine, never in the engine's own; its sound is not read.",
+          "readers": ["Qwen3VLForConditionalGeneration"],
+          "processor_file": "video_preprocessor_config.json",
+          "clip": {"max_bytes": 16000000, "max_seconds": 60, "max_frames": 120, "max_pixels": 4194304}
+        },
         "inputs": {
           "messages": {"type": "messages", "required": true, "max": 32, "max_characters": 16000, "max_pictures": 16, "max_pixels": 4194304, "max_bytes": 4194304},
           "max_tokens": {"type": "integer", "min": 1, "max": 2048}
         },
-        "outputs": {"text": "text", "prompt_tokens": "integer", "completion_tokens": "integer", "stopped": "stop or length", "seconds": "number"}
+        "outputs": {"text": "text", "prompt_tokens": "integer", "completion_tokens": "integer", "stopped": "stop or length", "seconds": "number",
+                    "dropped": "what of a clip was not read: [\"audio\"] where it had sound (D-VIDEO-READ); left out otherwise"}
       },
       "files": ["*.safetensors", "*.json"],
       "predict": {

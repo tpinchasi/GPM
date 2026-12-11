@@ -10,7 +10,7 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Sequence
 
 from .config import HOSTED_ENGINE, TRAINED_ENGINES, CatalogEntry, Variant
-from .engines.base import GUIDANCE, UNGUIDED
+from .engines.base import GUIDANCE, SAID_ONLY_INPUTS, UNGUIDED
 
 if TYPE_CHECKING:
     from .config import PoolConfig
@@ -113,7 +113,7 @@ _UNLISTED = (frozenset({"chat", "embed"}), None, False)
 
 
 def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: bool = False,
-          seen: Optional[frozenset[str]] = None) -> Optional[bool]:
+          seen: Optional[frozenset[str]] = None, *, engine_read: bool = False) -> Optional[bool]:
     """Whether a build takes what a request carries (D143): True where it is said to, None where
     nothing is said of the media it carries — a build still usable, after those said to take them —
     and False where its catalog entry or its engine says it does not.
@@ -122,7 +122,13 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     host's engine says, narrows it (D143, D282). **Guidance** (`GUIDANCE`: a `guidance` over 1 or a
     negative prompt, D326) is taken by every build but one its entry (`unguided`) or its
     engine (`UNGUIDED` among what it says it takes) says draws without it: an engine that says
-    nothing of it is read as taking it, so no build is refused guidance for what was not said."""
+    nothing of it is read as taking it, so no build is refused guidance for what was not said.
+
+    What is sent only to a build said to take it (`SAID_ONLY_INPUTS`: a clip read as video,
+    D-VIDEO-READ) needs its entry's word, and — where the engine's word is read (`engine_read`:
+    `seen` None then means it said nothing) — its engine's too: without either, False."""
+    if inputs & SAID_ONLY_INPUTS and (accepts is None or (engine_read and seen is None)):
+        return False
     if seen is not None:
         unguided = unguided or UNGUIDED in seen
         said = seen - {UNGUIDED}
@@ -170,7 +176,8 @@ def select_variant(
     The same rule holds for what a request carries (D143): a picture goes to a build that takes
     pictures, then to one nobody has said about, never to one that leaves them out — the
     catalog's word narrowed by what the host's engine reports. Guidance goes to every build but
-    one said to draw without it (D326). And a build serves only the kinds it is for (D142).
+    one said to draw without it (D326); a clip read as video only to a build both say reads one
+    (D-VIDEO-READ). And a build serves only the kinds it is for (D142).
     """
     usable = [
         variant
@@ -184,12 +191,14 @@ def select_variant(
             said_to, unstated = [], []
             for variant in usable:
                 trait = traits(variant.tag)
-                said = takes(inputs, trait[1], trait[2], (observed or {}).get(variant.tag))
+                said = takes(inputs, trait[1], trait[2], (observed or {}).get(variant.tag), engine_read=True)
                 if said is None:
                     unstated.append(variant)
                 elif said:
                     said_to.append(variant)
             usable = said_to + unstated
+    elif inputs & SAID_ONLY_INPUTS:
+        return None  # nobody's word read: what only a build said to take it is sent, goes nowhere
     if not wants_schema:
         return usable[0] if usable else None
     known = [v for v in usable if v.enforces_schema is True]

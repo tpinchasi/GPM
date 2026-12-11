@@ -195,6 +195,8 @@ def with_model(body: bytes, tag: str) -> bytes:
 _TEXT_PARTS = frozenset({"text", "input_text", "output_text", "refusal"})
 _IMAGE_PARTS = frozenset({"image_url", "input_image"})
 _AUDIO_PARTS = frozenset({"input_audio"})
+#: A clip a chat asks about, read as video (D-VIDEO-READ): sent only to a build said to read one.
+_VIDEO_PARTS = frozenset({"video_url"})
 
 
 def inputs_of_content(content: Any) -> set[str]:
@@ -221,6 +223,13 @@ def inputs_of_content(content: Any) -> set[str]:
             if not (isinstance(audio, dict) and isinstance(audio.get("data"), str) and "url" not in audio):
                 raise MediaNotInline("a sound given by link rather than inside the request")
             found.add("audio")
+        elif kind in _VIDEO_PARTS:
+            url = part.get("video_url")
+            if isinstance(url, dict):
+                url = url.get("url")
+            if not (isinstance(url, str) and url.startswith("data:")):
+                raise MediaNotInline("a clip given by link rather than inside the request")
+            found.add("video")
         else:
             raise MediaNotInline("a part of a type the pool does not accept")
     return found

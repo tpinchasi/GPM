@@ -161,15 +161,21 @@ def test_the_agent_never_runs_a_shell_or_a_command_it_was_given():
                     # startup.py runs the owner's own `init` and `startup` commands (D154), from
                     # the command line only: checked in test_agent_startup.py. The pytorch server
                     # (D215, D251) reads macOS's `kern.memorystatus_level` and `vm_stat`, literal
-                    # argument lists, and nothing else.
+                    # argument lists, and starts one more process: its own file, as a clip's reader
+                    # (D-VIDEO-READ), from an argument list of its own making, with an environment
+                    # of its own constants — nothing else.
                     assert path.name in (
                         "facts.py", "vllm_launch.py", "platform.py", "startup.py", "pytorch_server.py",
                     ), f"{path.name} can start a process"
                     if path.name == "pytorch_server.py":
                         text = path.read_text()
+                        reader = ("subprocess.Popen(clip_reader_argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,"
+                                  "\n                                 stderr=subprocess.DEVNULL, env=dict(CLIP_READER_ENV), "
+                                  "close_fds=True,\n                                 start_new_session=True, bufsize=0)")
+                        assert text.count(reader) == 1
                         assert text.count("subprocess.") == text.count('subprocess.run(["vm_stat"]') + \
                             text.count('subprocess.run(["sysctl", "-n", "kern.memorystatus_level"]') + \
-                            text.count("subprocess.SubprocessError") == 4
+                            text.count("subprocess.SubprocessError") + 4 * text.count(reader) == 8
         text = path.read_text()
         assert "os.system" not in text and "os.popen" not in text and "create_subprocess_shell" not in text
         if "create_subprocess_exec" in text:

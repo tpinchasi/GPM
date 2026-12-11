@@ -596,8 +596,9 @@ class RouterState:
                 continue  # not on this host, and nothing fetches it because a request asked (D39)
             seen = host.observed_inputs.get(holder.tag)
             # Its engine says nothing, or says it takes it — guidance too, unless it says otherwise
-            # (D326): it may be the one that takes it.
-            if seen is None or takes(need.inputs, holder.accepts, holder.unguided, seen) is not False:
+            # (D326): it may be the one that takes it. A clip read as video only where its engine
+            # has said so (D-VIDEO-READ).
+            if takes(need.inputs, holder.accepts, holder.unguided, seen, engine_read=True) is not False:
                 return False
         return True
 

@@ -1,4 +1,5 @@
-"""Questions about a video, asked as pictures and words the pool already takes (S23 step 1, D250).
+"""Questions about a video, asked as pictures and words the pool already takes (S23 step 1, D250),
+or — to a build that reads a clip as video — as the clip itself (S23 step 2, D-VIDEO-READ).
 
 No chat request carries video in a standard way, and a picture build's reader (D243) takes pictures.
 So a clip is asked about as its **frames** — taken here, on the app's own machine, one a second or
@@ -18,6 +19,12 @@ A clip may come from anyone (a chat app's upload), so it is read with care:
 - its pictures' declared size is bounded before any is decoded, and decoded without frame threads,
   so a small file that declares a huge picture cannot take gigabytes;
 - its sound is decoded to a bounded length, what a transcription request can carry.
+
+Sent as video (`as_video=True`), the clip goes to the pool whole, inside the request, its container
+checked by its first bytes alone: the build's engine reads it, in a process of its own, and takes
+its frames at the model's own rate. Its sound is still transcribed here first where asked — the
+build reads pictures, never sound — and where no build of the model reads a clip, the pool says so
+(`input_not_accepted`) and the clip is asked about as its frames instead.
 """
 
 from __future__ import annotations
@@ -92,6 +99,10 @@ class VideoAnswer:
     #: Seconds of sound transcribed, and whether the clip's sound went on past them.
     heard_s: Optional[float] = None
     sound_cut: bool = False
+    #: Whether the clip itself was sent and read as video (S23 step 2, D-VIDEO-READ) — `frames_at`
+    #: then empty and `duration_s` None, the frames being the build's own choice — rather than
+    #: frames taken here.
+    as_video: bool = False
 
 
 def _av() -> Any:
@@ -344,6 +355,41 @@ def video_question(frames: list[Frame], question: str, *, transcript: Any = None
             "\nAnswer from what is seen and what is said together, as one answer."
     return [{"role": "user", "content": [{"type": "text", "text": intro}, *[f.part() for f in frames],
                                          {"type": "text", "text": question}]}]
+
+
+#: The media type a clip is sent as, by the container its first bytes say it is.
+_CLIP_TYPES = {"mov": "video/mp4", "matroska": "video/webm"}
+
+
+def clip_part(data: bytes) -> dict[str, Any]:
+    """A whole clip as a chat content part, inline (`video_url`, a `data:` address: D224) — for a
+    build that reads a clip as video (S23 step 2, D-VIDEO-READ). Only an MP4, MOV, MKV or WebM file,
+    by its first bytes; nothing of it is decoded here, and no decoder is needed."""
+    for name, starts in _CONTAINERS:
+        if starts(data[:16]):
+            encoded = base64.b64encode(data).decode("ascii")
+            return {"type": "video_url", "video_url": {"url": f"data:{_CLIP_TYPES[name]};base64,{encoded}"}}
+    raise VideoUnreadable("the clip is not an MP4, MOV, MKV or WebM file")
+
+
+def clip_question(data: bytes, question: str, *, transcript: Any = None,
+                  heard_s: Optional[float] = None) -> list[dict[str, Any]]:
+    """One chat message asking `question` about a clip sent whole, for a build that reads it as
+    video — its pictures alone, never its sound — with what is said in it, by time, where there is
+    a transcript (`heard_s`: where only the clip's first seconds were heard)."""
+    content: list[dict[str, Any]] = []
+    said = _said_lines(transcript) if transcript is not None else []
+    if said:
+        heard = f" (only its first {heard_s:.0f} seconds were heard)" if heard_s else ""
+        content.append({"type": "text", "text": f"What is said in the video, by time{heard}:\n" + "\n".join(said)
+                        + "\nAnswer from what is seen and what is said together, as one answer."})
+    return [{"role": "user", "content": [*content, clip_part(data), {"type": "text", "text": question}]}]
+
+
+def clip_sound(data: bytes) -> Optional[Sound]:
+    """A clip's sound as `prepare_video` reads it: its first 12 minutes, one channel at 16 kHz; None
+    where it has none."""
+    return _sound(data, SOUND_RATE, SOUND_MOST_S)
 
 
 def prepare_video(data: bytes, *, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,

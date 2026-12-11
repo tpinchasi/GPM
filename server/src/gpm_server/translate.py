@@ -702,42 +702,49 @@ _ANSWER_DEFAULTS = {"n": (1,), "stream": (False,), "stream_options": (None,), "t
 _ANSWER_HARMLESS = frozenset({"user", "metadata", "store"})
 
 
-def _answer_parts(content: Any, role: str, missing: _Missing) -> tuple[str, list[str]]:
-    """A message's words and its pictures (base64, from the `data:` addresses they were sent in).
-    A picture sent any other way is refused whatever the app allows: an answer about fewer
-    pictures than were sent is an answer about something else."""
+def _answer_parts(content: Any, role: str, missing: _Missing) -> tuple[str, list[str], Optional[str]]:
+    """A message's words, its pictures and its clip (base64, from the `data:` addresses they were
+    sent in). A picture or a clip sent any other way is refused whatever the app allows: an answer
+    about fewer pictures than were sent is an answer about something else."""
     if content is None:
-        return "", []
+        return "", [], None
     if isinstance(content, str):
-        return content, []
+        return content, [], None
     if not isinstance(content, list):
         raise ValueError(f"a {role} message's `content` is text or a list of parts")
     words: list[str] = []
     pictures: list[str] = []
+    clips: list[str] = []
     for part in content:
         kind = part.get("type") if isinstance(part, dict) else None
         if kind == "text" and isinstance(part.get("text"), str):
             words.append(part["text"])
-        elif kind == "image_url":
-            url = part.get("image_url")
+        elif kind in ("image_url", "video_url"):
+            url = part.get(kind)
             url = url.get("url") if isinstance(url, dict) else url
+            what = "picture" if kind == "image_url" else "clip"
             if not isinstance(url, str) or not url.startswith("data:") or ";base64," not in url:
-                raise Unsupported(["a picture not sent inside the request (send each as a `data:` address)"])
+                raise Unsupported([f"a {what} not sent inside the request (send each as a `data:` address)"])
             if role != "user":
-                raise Unsupported([f"a picture in a {role} message"])
-            pictures.append(url.split(";base64,", 1)[1])
+                raise Unsupported([f"a {what} in a {role} message"])
+            (pictures if kind == "image_url" else clips).append(url.split(";base64,", 1)[1])
         else:
             raise Unsupported([f"a {role} message's content part {kind!r}"])
-    return "\n".join(words), pictures
+    if len(clips) > 1:
+        raise Unsupported(["more than one clip in a message (a build reads one clip a conversation)"])
+    return "\n".join(words), pictures, (clips[0] if clips else None)
 
 
-def chat_to_answer_request(body: bytes, *, lenient: bool = False,
-                           default_max_tokens: int = DEFAULT_MAX_TOKENS) -> tuple[bytes, list[str]]:
+def chat_to_answer_request(body: bytes, *, lenient: bool = False, default_max_tokens: int = DEFAULT_MAX_TOKENS,
+                           name_clip_sound: bool = False) -> tuple[bytes, list[str]]:
     """An OpenAI chat request as `{"model", "ask": "answer", "inputs": {"messages", "max_tokens"}}`
-    for a build that answers in words about what it is shown (D243). A stream, a tool, a picture
+    for a build that answers in words about what it is shown (D243) — a user message's clip, a
+    `video_url` part, as its `video` (D-VIDEO-READ). A stream, a tool, a picture or clip
     not inside the request, or a message of a role it does not read is refused whatever the app
     allows; a sampling setting is refused by name, or dropped where the app allows: such a build
-    answers the same to the same."""
+    answers the same to the same. `name_clip_sound`: a clip's sound, which such a build never reads,
+    is named among what was dropped — for every clip, since the pool does not read one to know
+    whether it has any; never among what a strict request is refused for."""
     asked = json.loads(body)
     if not isinstance(asked, dict):
         raise ValueError("the body is not a JSON object")
@@ -758,8 +765,9 @@ def chat_to_answer_request(body: bytes, *, lenient: bool = False,
             raise Unsupported([f"a message of role {role!r}"])
         if message.get("tool_calls"):
             raise Unsupported(["an assistant message that calls tools"])
-        words, pictures = _answer_parts(message.get("content"), role, _Missing(lenient))
-        messages.append({"role": role, "content": words, **({"images": pictures} if pictures else {})})
+        words, pictures, clip = _answer_parts(message.get("content"), role, _Missing(lenient))
+        messages.append({"role": role, "content": words, **({"images": pictures} if pictures else {}),
+                         **({"video": clip} if clip is not None else {})})
     missing = _Missing(lenient)
     limit = asked.get("max_completion_tokens", asked.get("max_tokens"))
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
@@ -771,6 +779,8 @@ def chat_to_answer_request(body: bytes, *, lenient: bool = False,
             continue
         missing.add(key)
     dropped = missing.done()
+    if name_clip_sound and any("video" in message for message in messages):
+        dropped = [*dropped, "audio"]
     # No limit named is the build's own; one above the most it generates is carried as that most.
     inputs: dict[str, Any] = {"messages": messages}
     if limit is not None:
@@ -818,7 +828,9 @@ class AnswerTranslation:
         self.include_usage = False
 
     def request(self, body: bytes) -> bytes:
-        out, self.dropped = chat_to_answer_request(body, lenient=self.lenient, default_max_tokens=self.default_max_tokens)
+        # A clip's sound is never read, and said so (D-VIDEO-READ).
+        out, self.dropped = chat_to_answer_request(body, lenient=self.lenient, default_max_tokens=self.default_max_tokens,
+                                                   name_clip_sound=True)
         return out
 
     def response(self, body: bytes) -> bytes:

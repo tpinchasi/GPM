@@ -1005,7 +1005,7 @@ class PoolClient:
     def ask_about_video(
         self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
         language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
-        session_id: Optional[str] = None, cache: Optional[str] = "use", **chat: Any,
+        session_id: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
     ) -> "VideoAnswer":
         """A question about a clip — a path, bytes or a binary file object — answered by `model`
         from its frames, and, where `transcribe_model` is named and the clip has sound, from what is
@@ -1015,22 +1015,48 @@ class PoolClient:
         clip; it needs the decoder: `pip install "gpm-client[video]"`. At most the clip's first
         12 minutes of sound are sent (`sound_cut` says where it went on).
 
+        `as_video=True` sends the clip itself, for a build that reads a clip as video (S23 step 2,
+        D-VIDEO-READ): its frames are the model's own choice, and its sound — which such a build
+        never reads — is transcribed here as above. Where no build of `model` reads a clip, the pool
+        says so (`input_not_accepted`) and the clip is asked about as its frames instead
+        (`VideoAnswer.as_video` says which). Without `transcribe_model` it needs no decoder until then.
+
         With a `session_id`, the question is asked to be kept for the session (`cache="use"`,
         D245): the same question about the same clip is answered again without asking a host; the
         pool keeps nothing without a session. `cache=None` leaves it to the pool; `"off"` is passed
         to the transcription too, which the pool otherwise keeps by its own default.
         """
-        from .video import VideoAnswer, _sound_file, prepare_video, video_question
+        from .video import (
+            VideoAnswer,
+            _sound_file,
+            clip_question,
+            clip_sound,
+            prepare_video,
+            video_question,
+        )
 
         _, data = _read_source(video)
-        frames, length, sound = prepare_video(data, every_s=every_s, most=most, side=side,
-                                              sound=bool(transcribe_model))
+        frames, length = None, None
+        if not as_video:
+            frames, length, _ = prepare_video(data, every_s=every_s, most=most, side=side)
+        sound = clip_sound(data) if transcribe_model else None
         transcript = None
         if sound is not None:
             transcript = self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
                                          response_format="verbose_json", session_id=session_id,
                                          cache="off" if cache == "off" else None)
         heard = sound.seconds if sound is not None and sound.cut else None
+        if frames is None:
+            try:
+                reply = self.chat(model, clip_question(data, question, transcript=transcript, heard_s=heard),
+                                  session_id=session_id, cache=cache, **chat)
+                return VideoAnswer(text=reply.content, reply=reply, frames_at=[], duration_s=None,
+                                   transcript=transcript, heard_s=sound.seconds if sound else None,
+                                   sound_cut=bool(sound and sound.cut), as_video=True)
+            except PoolRequestError as refused:
+                if refused.reason != "input_not_accepted":
+                    raise
+            frames, length, _ = prepare_video(data, every_s=every_s, most=most, side=side)
         reply = self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
                                                 heard_s=heard),
                           session_id=session_id, cache=cache, **chat)
@@ -1387,20 +1413,40 @@ class AsyncPoolClient:
     async def ask_about_video(
         self, model: str, video: Source, question: str, *, transcribe_model: Optional[str] = None,
         language: Optional[str] = None, every_s: float = 1.0, most: int = 16, side: Optional[int] = None,
-        session_id: Optional[str] = None, cache: Optional[str] = "use", **chat: Any,
+        session_id: Optional[str] = None, cache: Optional[str] = "use", as_video: bool = False, **chat: Any,
     ) -> "VideoAnswer":
         """See `PoolClient.ask_about_video`. The clip is read and decoded on a worker thread."""
-        from .video import VideoAnswer, _sound_file, prepare_video, video_question
+        from .video import (
+            VideoAnswer,
+            _sound_file,
+            clip_question,
+            clip_sound,
+            prepare_video,
+            video_question,
+        )
 
         _, data = await asyncio.to_thread(_read_source, video)
-        frames, length, sound = await asyncio.to_thread(prepare_video, data, every_s=every_s, most=most, side=side,
-                                                        sound=bool(transcribe_model))
+        frames, length = None, None
+        if not as_video:
+            frames, length, _ = await asyncio.to_thread(prepare_video, data, every_s=every_s, most=most, side=side)
+        sound = await asyncio.to_thread(clip_sound, data) if transcribe_model else None
         transcript = None
         if sound is not None:
             transcript = await self.transcribe(transcribe_model, _sound_file(sound.wav), language=language,
                                                response_format="verbose_json", session_id=session_id,
                                                cache="off" if cache == "off" else None)
         heard = sound.seconds if sound is not None and sound.cut else None
+        if frames is None:
+            asked = await asyncio.to_thread(clip_question, data, question, transcript=transcript, heard_s=heard)
+            try:
+                reply = await self.chat(model, asked, session_id=session_id, cache=cache, **chat)
+                return VideoAnswer(text=reply.content, reply=reply, frames_at=[], duration_s=None,
+                                   transcript=transcript, heard_s=sound.seconds if sound else None,
+                                   sound_cut=bool(sound and sound.cut), as_video=True)
+            except PoolRequestError as refused:
+                if refused.reason != "input_not_accepted":
+                    raise
+            frames, length, _ = await asyncio.to_thread(prepare_video, data, every_s=every_s, most=most, side=side)
         reply = await self.chat(model, video_question(frames, question, transcript=transcript, duration_s=length,
                                                       heard_s=heard),
                                 session_id=session_id, cache=cache, **chat)

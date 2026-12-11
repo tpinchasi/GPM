@@ -544,6 +544,59 @@ refused; what it took is kept nowhere. A build with no such component answers `4
 questions in words`, before it is loaded. A build's remembered figures are kept under a digest of the
 fields that decide how it is loaded and of no other, so a new ability never forgets them.
 
+**A clip, read as video** (D-VIDEO-READ). Where the build's reader is one the task lists as reading a
+clip (`answers.video.readers`) and its processor's folder holds its video processor's settings
+(`video_preprocessor_config.json`), the plan bounds a clip in `messages` (`video`: `max_bytes`
+16,000,000, `max_seconds` 60, `max_frames` 120, `max_pixels` 4,194,304), and the server's row for the
+build says `inputs: ["image", "video"]` where its environment holds PyAV **and the child below can
+be fenced** (on a Mac alone in this release) — else the server logs why and the row says nothing of video. One user message
+may then carry `video`, a clip as base64 — one a conversation, and no picture beside it; elsewhere
+`400`, `this build reads no clip: send its frames as pictures`. The clip is never decoded in the
+server's process: the server runs its own file again as a child (`python -I -B server.py
+--read-clip`), one at a time in the server, in a process group of its own, with nothing of its
+environment (two variables that keep a numerical library from starting threads), and hands it the
+clip's bytes on its input, never a path. **Its fences:**
+
+- **macOS, the one platform in this release**: inside `sandbox-exec`, with a profile built from
+  `(deny default)`: its own interpreter started and nothing else run; read and mapped only its
+  Python — the real folders of `sys.prefix` and `sys.base_prefix`, whole (a conda base's holds
+  every environment made from it) — the server's file and the system's libraries; the names of the
+  folders above them seen; of the system's settings, only the five `os.uname` reads. What
+  `(deny default)` leaves open is refused by name: `process-info*` (another process's arguments
+  and environment, its path, the list of processes), `iokit-get-properties` (the serial number)
+  and `nvram*` (the firmware's variables). No network, no UNIX socket, no signal to another
+  process, no file written, no process started, no service of the system's looked up (the
+  pasteboard, the keychain, Launch Services), no other file read — not a request's temporary files,
+  not the home folder. The child asks the system whether it is sandboxed and reads nothing if not.
+  The server says a build reads clips only once one child, run in the sandbox and asked only that,
+  said it was; where it did not, the server logs why and tries again after five minutes.
+- **Linux: no clip is read in this release.** The server's log and a refusal say it needs a seccomp
+  filter, not built: a namespace and Landlock alone leave pathname UNIX sockets (a user's systemd
+  bus, which runs any command), signals and System V IPC open, and root steps out of a process
+  limit. That stage's filter refuses at least `socket`/`connect`, `unshare` and `clone` with
+  namespace flags, `ptrace`, `keyctl`, `bpf` and `io_uring`, and the reader refuses to run as root.
+- **Everywhere**: no file grows past nothing, no core dump and no process started. The server kills
+  the whole group past 20 s reading a header or 120 s decoding, past 1.5 GiB of memory (read every
+  20 ms; a child whose memory cannot be read is stopped), past the bytes asked for, or when the
+  caller goes or the deadline passes — and never waits on a pipe a process the child started may
+  hold. What the child says is held to the bounds again, its first line read within 4 KiB, and why
+  it would not read a clip is one name from a fixed list, which the server says in its own words.
+  The fence is judged by what the child can read — nothing secret — not by what it can say: a
+  compromised reader picks the pixels the model reads.
+
+The child forces the container from the clip's first bytes (MP4/MOV or Matroska/WebM), refuses any
+other file it would open, and reads only H.264, HEVC, VP8, VP9 and AV1, the decoder's name checked
+before a frame is decoded, by slices of a frame (at most four threads) and never by frames in
+flight; it answers a JSON line, then the frames' bytes. It runs **twice**: before the build is loaded, to read
+the clip's header and count its frames from its packets — a clip it cannot read, or past the bounds
+(a picture's size, D242; the seconds; 120 frames a second), refused `400` there — and, once the
+request runs, to decode the frames the reader's own video processor samples (its own rate and most,
+from the clip's frames and rate), thinned evenly to `max_frames` and scaled down alike so that
+together they hold `max_pixels`, turned upright as the clip says it is shown. They are handed to the
+processor as its video, with the metadata it writes their times from (`do_sample_frames: false`).
+The request is counted as the pictures its frames are handed as: the most it may be, held to
+`max_pixels` — and, where the machine's memory is the device's, the child's 1.5 GiB beside it. The clip's sound is never read: the answer says `dropped: ["audio"]` where it had any.
+
 **A clip, for a video job** (D257, D262). The router's job runner asks one run of a job as
 `POST /v1/predict` with `{"model", "inputs", "progress": true, "deadline_s"}`. The `text-to-video`
 task's pipelines are named on its list — `WanPipeline`, `WanImageToVideoPipeline`, the one that
@@ -1791,7 +1844,14 @@ keeps this without the switch: it loads weights as data, through classes the age
 fixes, so that nothing in a build or a repository can name code for it to import — §2.1 says how,
 as built. Its remaining risk is a bug in a parser that reads those files — safetensors,
 tokenizers, sentencepiece, image decoding — the same kind of risk ONNX Runtime's carries (threat
-model T43).
+model T43). One more kind of untrusted input, a clip an app asks about (D-VIDEO-READ), is parsed
+by FFmpeg's demuxers and decoders, and never in the server's own process: in a child given the
+clip's bytes alone and nothing of the server's environment, its container and decoders forced from short lists,
+sandboxed on macOS from nothing allowed (its own Python and the system's libraries read; no
+network, no file written, no process started, no system service, other process or hardware
+property reached) — not offered on Linux in this release, which needs a seccomp filter — and
+killed with anything it started by the server past its time or memory. Its remaining risk is a bug
+in those decoders that escapes the sandbox; and a compromised reader chooses what the model sees.
 
 **Several engines change none of it** (D214). Each engine's verbs are the same closed list, scoped
 by the engine's name — a name from the agent's own settings, never a path, a URL or a command — and

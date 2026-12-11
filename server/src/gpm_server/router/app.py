@@ -563,7 +563,8 @@ def _downstream_headers(
             headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
             headers["content-type"] = media_type
         if translation.dropped:
-            # Dropped only because the app asked for it (`X-GPM-Unsupported: drop`), and said here.
+            # Dropped only because the app asked for it (`X-GPM-Unsupported: drop`) — or a clip's
+            # sound, which a build reading the clip as video never reads (D-VIDEO-READ) — and said here.
             headers["X-GPM-Dropped"] = dropped_header(translation.dropped)
     headers["X-GPM-Served-Model"] = assignment.variant.tag
     if assignment.substituted_for is not None:
