@@ -557,7 +557,7 @@ def test_what_pytorch_needs_on_linux_and_never_installs_is_said_in_its_own_words
 def test_pytorchs_needs_are_named_in_its_own_words():
     assert prerequisites.title("nvidia card", "pytorch") == ("an NVIDIA card PyTorch's CUDA runs on (compute capability "
                                                              "7.5 or higher on x86_64, 8.0 on aarch64)")
-    floors = {s.platform: s.min_capability for s in load_sets() if s.system == "linux"}
+    floors = {s.platform: s.min_capability for s in load_sets() if (s.system, s.accelerator) == ("linux", "cuda")}
     assert f"{floors['x86_64']} or higher on x86_64, {floors['aarch64']} on aarch64" in prerequisites.title(
         "nvidia card", "pytorch"), "the title says the carried sets' own floors"
     assert prerequisites.title("glibc", "pytorch") == "a C library (glibc) as new as PyTorch's wheels need"

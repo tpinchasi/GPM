@@ -205,7 +205,7 @@ def test_a_machine_that_does_not_say_who_made_its_cards_is_refused_in_fixed_word
         "accelerator: rocm, not cuda"]
 
 
-def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_written():
+def test_a_list_of_platforms_that_no_machine_could_pass_is_refused_where_it_is_written(no_rocm_sets):
     with pytest.raises(ValueError, match="at least 1 item"):
         OfferPolicy(accelerators=[])
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
@@ -276,22 +276,24 @@ def rented_side_by_side(rent):
 
 @pytest.mark.parametrize("build", [rented_side_by_side(("chat", "draw")), rented_side_by_side(("draw", "chat")),
                                    workloads_only_drawing, the_lease_engine_beside_its_profiles])
-def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build, monkeypatch):
+def test_every_profiles_engine_is_checked_rented_beside_another_or_for_workloads_alone(build, monkeypatch,
+                                                                                         no_rocm_sets):
     """Several engines rented at once, each named by the list that leaves it no platform whichever
     comes first; and a profile no shared machine is rented as, which a workload still rents under
     the same search. Every engine says a platform (D303), so the one beside pytorch stands here
-    for an engine built for AMD's cards: a list either of them cannot pass is refused for it."""
-    monkeypatch.setattr(OllamaEngine, "accelerators", ("rocm",))
-    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine "
-                                         r"runs only on \['cuda'\]"):
-        build("rocm")
-    with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['cuda'\], and the ollama engine "
-                                         r"runs only on \['rocm'\]"):
-        build("cuda")
-    assert build("rocm", "cuda")
-    # As the engines are — every one on NVIDIA's cards — the list that names AMD's alone is
-    # refused for whichever is checked first, and one naming NVIDIA's loads.
-    monkeypatch.undo()
+    for an engine built for AMD's cards: a list either of them cannot pass is refused for it. The
+    agent here carries no ROCm set, so pytorch's machines are NVIDIA's alone."""
+    with monkeypatch.context() as patched:
+        patched.setattr(OllamaEngine, "accelerators", ("rocm",))
+        with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch "
+                                             r"engine runs only on \['cuda'\]"):
+            build("rocm")
+        with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['cuda'\], and the ollama "
+                                             r"engine runs only on \['rocm'\]"):
+            build("cuda")
+        assert build("rocm", "cuda")
+    # As the engines are, with no ROCm set carried, the list that names AMD's alone is refused for
+    # whichever is checked first, and one naming NVIDIA's loads.
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the (pytorch|ollama) "
                                          r"engine runs only on \['cuda'\]"):
         build("rocm")
@@ -376,7 +378,7 @@ async def test_the_disk_holds_the_install_the_agent_asks_room_for_beside_the_fre
     from gpm_agent import installs, settings
 
     fleet = make_fleet(config(SMALL_DRAWER), [card("good", min_bid_hourly=0.20)])
-    need = installs.newest_install_need_bytes("pytorch", "linux", "x86_64")
+    need = installs.newest_install_need_bytes("pytorch", "linux", "x86_64", "cuda")
     floor = next(f.default for f in dataclasses.fields(settings.Settings) if f.name == "min_free_disk_gb")
     assert (need / 1e9, floor) == (agent_install_gb("pytorch", CUDA), agent_floor_gb()), "the figures sizing reads"
     assert need >= 12_000_000_000, "the 12.9 GB the live check's agents asked for, or its successor's"
@@ -742,7 +744,8 @@ def test_the_pools_figures_are_the_agents():
     assert LEAST_HOST_MARGIN_GB * 1e9 == pytorch_server.LEAST_HOST_MARGIN
     assert tuple(int(n) for n in PytorchEngine.bfloat16_compute_capability.split(".")) \
         == pytorch_engine.BFLOAT16_CAPABILITY
-    linux = [s for s in pytorch_install.load_sets() if s.system == "linux" and s.platform == "x86_64"]
+    linux = [s for s in pytorch_install.load_sets()
+             if (s.system, s.platform, s.accelerator) == ("linux", "x86_64", "cuda")]
     newest = max(s.release for s in linux)
     for found in (s for s in linux if s.release == newest):
         major = int(found.cuda_runtime.split(".")[0])

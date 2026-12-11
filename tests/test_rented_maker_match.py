@@ -16,6 +16,7 @@ import types
 
 import httpx
 import pytest
+from gpm_server import sizing
 from gpm_server.catalog import workload_build
 from gpm_server.config import (
     OfferPolicy,
@@ -146,11 +147,11 @@ async def acquire_step(fleet):
 def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
     """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309), and
     vLLM's, from its own ROCm repository's (D332); the engines whose agent installs them from locked
-    sets also on AMD's, but rented there only once the agent carries a ROCm set for them
-    (D335, D336) — which this release does not."""
+    sets also on AMD's, rented there only where the agent carries a ROCm set for them (D335,
+    D336) — as this release does."""
     said = ("cuda", "rocm") if engine in ("ollama", "vllm", "pytorch", "onnx") else ("cuda",)
     assert get_engine(engine).accelerators == said
-    assert engine_accelerators(get_engine(engine)) == (("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",))
+    assert engine_accelerators(get_engine(engine)) == said
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -554,11 +555,18 @@ def test_rented_capabilities_cannot_name_a_platform_no_offer_says():
         config("ollama", capabilities=["apple-silicon"])
 
 
-def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_runs_on_is_refused():
+def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_runs_on_is_refused(monkeypatch):
     with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['rocm'\], and machines "
-                                         r"rented for onnx run on cuda \(the agent this release puts on rented machines has "
-                                         r"no locked onnx set for rocm cards yet\): no machine could be rented for it"):
-        config("onnx", capabilities=["rocm"])
+                                         r"rented for container run on cuda: no machine could be rented for it"):
+        config("container", capabilities=["rocm"])
+    assert config("onnx", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "its agent carries a ROCm set"
+    with monkeypatch.context() as patched:
+        patched.setattr(sizing, "agent_carries", lambda engine, platform: platform != "linux-x86_64-rocm")
+        with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['rocm'\], and machines "
+                                             r"rented for onnx run on cuda \(the agent this release puts on rented "
+                                             r"machines has no locked onnx set for rocm cards yet\): no machine could "
+                                             "be rented for it"):
+            config("onnx", capabilities=["rocm"])
     assert config("ollama", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "Ollama runs on it"
     assert config("vllm", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "and vLLM (D332)"
     # Judged once renting is set up (D172): an account added first rents nothing.
@@ -638,7 +646,8 @@ def test_a_platform_typed_in_rented_capabilities_narrows_the_search_and_makes_no
     assert both.rented_accelerators() == ("cuda", "rocm"), "the engine's order, whatever the list's"
     assert both.rented_capabilities() == {"cuda", "fp8"}, "never rocm: the machine searched for is NVIDIA's"
     assert config("vllm", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda", "rocm")
-    assert config("onnx", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda",)
+    assert config("onnx", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda", "rocm")
+    assert config("container", capabilities=["rocm", "cuda", "fp8"]).rented_accelerators() == ("cuda",)
 
 
 @pytest.mark.parametrize("engine", ["ollama", "container"])
@@ -684,22 +693,28 @@ NO_PLATFORM_FOR_OLLAMA = (
 
 def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads(monkeypatch):
     """D301's check, for every engine now: each says a platform, and one that says none is `cuda`.
-    Ollama and vLLM run on AMD's cards too (D309, D332): `[rocm]` loads for them alone."""
+    Ollama and vLLM run on AMD's cards too (D309, D332), and the engines the agent installs from
+    locked sets where it carries a ROCm set (D335, D336): `[rocm]` loads for them alone."""
     for engine in ENGINES:
         assert config(engine, policy={"accelerators": ["rocm", "cuda"]})
-        if engine in ("ollama", "vllm"):
+        if engine in ("ollama", "vllm", "pytorch", "onnx"):
             assert config(engine, policy={"accelerators": ["rocm"]}).rented_accelerators() == ("rocm",)
             continue
-        # The engines the agent installs say, too, that its ROCm set is not carried yet (D335).
-        waiting = (rf" \(the agent .* has no locked {engine} set for rocm cards yet\)" if engine in ("pytorch", "onnx")
-                   else "")
         with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} "
-                                             rf"engine runs only on \['cuda'\]{waiting}: no machine bought for its "
+                                             r"engine runs only on \['cuda'\]: no machine bought for its "
                                              "builds could pass"):
             config(engine, policy={"accelerators": ["rocm"]})
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
-        config("onnx", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,
-                                                "accelerators": ["rocm"]}})
+        config("container", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,
+                                                     "accelerators": ["rocm"]}})
+    # An agent carrying no ROCm set (every release before this one): the engines it installs say so.
+    with monkeypatch.context() as patched:
+        patched.setattr(sizing, "agent_carries", lambda engine, platform: platform != "linux-x86_64-rocm")
+        for engine in ("pytorch", "onnx"):
+            with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the "
+                                                 rf"{engine} engine runs only on \['cuda'\] \(the agent .* has no "
+                                                 rf"locked {engine} set for rocm cards yet\): no machine bought"):
+                config(engine, policy={"accelerators": ["rocm"]})
     monkeypatch.delattr(OllamaEngine, "accelerators")
     with pytest.raises(ValueError, match=r"and the ollama engine runs only on \['cuda'\]"):
         config("ollama", policy={"accelerators": ["rocm"]})

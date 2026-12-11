@@ -1,0 +1,74 @@
+{
+  "torch": "2.15.0",
+  "release": "2.15.0.3",
+  "python": "3.13",
+  "system": "linux",
+  "platform": "x86_64",
+  "accelerator": "rocm",
+  "glibc": "2.28",
+  "rocm_runtime": "10.0.0",
+  "index": "https://pypi.org/simple",
+  "extra_indexes": [
+    "https://download.pytorch.org/whl/rocm10.0"
+  ],
+  "versions": {
+    "torch": "2.15.0",
+    "diffusers": "0.43.0",
+    "transformers": "5.24.1",
+    "safetensors": "0.8.0",
+    "accelerate": "1.16.0",
+    "scipy": "1.18.1",
+    "sentencepiece": "0.2.3",
+    "protobuf": "7.36.2",
+    "pillow": "13.0.0",
+    "torchvision": "0.29.2",
+    "av": "19.0.2",
+    "voxcpm": "2.0.3",
+    "audioseal": "0.2.1"
+  },
+  "wheels": 79,
+  "size_bytes": 4526068452,
+  "requirements": "accelerate==1.16.0 \\\n    --hash=sha256:180885b6d7b05a19dc2dd6f722c5ce930f615e81e9e5f79d3ca910ddb9e6859e\nannotated-doc==0.0.7 \\\n    --hash=sha256:6bc31bbbec6dfaaedc1676dbc11dbda96fe22a2b5c400e9ebad113fec44a9dc6\nannotated-types==0.8.0 \\\n    --hash=sha256:f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0\nanyio==4.16.0 \\\n    --hash=sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026\naudioseal==0.2.1 \\\n    --hash=sha256:e51ee84850d5e2351346c52b1711373cdedb952676da91484fd0cff430236c25\nav==19.0.2 \\\n    --hash=sha256:9c1da7aad0fa6c13b4a5c1e7985be0d13f8526a96284573acaf3d55ead6d3fe8\ncertifi==2026.11.20 \\\n    --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f\ncffi==2.1.1 \\\n    --hash=sha256:a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2\ncharset-normalizer==3.5.3 \\\n    --hash=sha256:656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037\nclick==8.5.1 \\\n    --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37\ncloudpickle==3.1.3 \\\n    --hash=sha256:1654f4f18e416447210a63c5c25a135d65a292156aa5fa519dfa4baf7726dddb\ndecorator==5.3.2 \\\n    --hash=sha256:d3fb2a434ac31e231d14175ecbda823d83f26b7e45270cd7cd4d0350264b79e2\ndiffusers==0.43.0 \\\n    --hash=sha256:8afb8ff1b09d693854de0412d8bdc94fc9e6e6e4efefb2386c616f64a4dc9ac6\neinops==0.8.2 \\\n    --hash=sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193\nfilelock==4.3.2 \\\n    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b\nfsspec==2026.9.0 \\\n    --hash=sha256:8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f\nh11==0.16.0 \\\n    --hash=sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86\nhf-xet==1.8.0 \\\n    --hash=sha256:29dab7c904cd1914a0439c6e1306c12c7497c8bd32290fbe563ebf51ca4b6d6d\nhttpcore2==2.16.2 \\\n    --hash=sha256:16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a\nhttpx2==2.16.2 \\\n    --hash=sha256:f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5\nhuggingface-hub==2.5.0 \\\n    --hash=sha256:f8565260f2031f5a62301d01d8d80bf6f889390f3c3f1b1cfe6d7e10b5a02db8\nidna==3.20 \\\n    --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c\nimportlib-metadata==10.2.0 \\\n    --hash=sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51\njinja2==3.1.6 \\\n    --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67\njoblib==1.6.0 \\\n    --hash=sha256:3dbbf9f6e4b592a2357b854608e980fe6390d131d7a82f011a377ef2ebef7aba\nlazy-importer==0.1.0 \\\n    --hash=sha256:bd93fab7bef18e842eea02b839410954d37889140dc64ca4d9680aec6880c739\nlazy-loader==0.6 \\\n    --hash=sha256:77253be3391b06124a0e16105bd663b6c54470af1a9ca8e1cf026f38d58ed056\nlibrosa==1.0.1 \\\n    --hash=sha256:bc26f947ca08307c5ff116b219560372aa340213d7f3cc2cf1f3f02b4e251147\nllvmlite==0.50.0 \\\n    --hash=sha256:425845f415a06dc50db08db033c6b568e0d85c4937e932c605a4d49e1514b2da\nmarkdown-it-py==4.3.0 \\\n    --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa\nmarkupsafe==3.0.4 \\\n    --hash=sha256:434139499bb20b502ed3baa1f169e618f924a97e7a777fea1a49446d80106cf6\nmdurl==0.1.2 \\\n    --hash=sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8\nmpmath==1.3.0 \\\n    --hash=sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c\nmsgpack==1.2.4 \\\n    --hash=sha256:7fabd415c41e62006c6641fcdf5b3e866f581c4e11c58328c0d0f69584b9577d\nnarwhals==2.30.0 \\\n    --hash=sha256:b46b33de7b34d75af41bfcb1e1c4cebf9f0426e2c5d1a72a88e57adae9ffefba\nnetworkx==3.7 \\\n    --hash=sha256:e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0\nnumba==0.68.1 \\\n    --hash=sha256:4d1b544f37fc237d16698a4266bb3d5b3c40ec8aa4c925a191ff09ec6d115310\nnumpy==2.5.5 \\\n    --hash=sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4\nomegaconf==2.4.0 \\\n    --hash=sha256:f141a664c777582405e3cc6e0545ecc79429e79f844995b1a6e71c35946a025c\npackaging==26.4 \\\n    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2\npillow==13.0.0 \\\n    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582\nplatformdirs==4.14.9 \\\n    --hash=sha256:d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea\npooch==1.9.0 \\\n    --hash=sha256:f265597baa9f760d25ceb29d0beb8186c243d6607b0f60b83ecf14078dbc703b\nprotobuf==7.36.2 \\\n    --hash=sha256:89f23aa53c24553a2416fd4fd1ec06f74fa42b14b546d8883128813f775bbfd2\npsutil==7.2.2 \\\n    --hash=sha256:076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9\npycparser==3.12 \\\n    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e\npydantic==2.14.4 \\\n    --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc\npydantic-core==2.50.5 \\\n    --hash=sha256:cbfde3ad127786f1dea1a6cd89a5eb824a16203f24743ad2b4e07506f43bc844\npygments==2.21.0 \\\n    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9\npyyaml==6.0.4 \\\n    --hash=sha256:50588147ab2c6a59b5f990a4905db80899a6c2bd197e046a6201f1e67587e794\nregex==2026.11.25 \\\n    --hash=sha256:2e15e2991c4bcb5e52cbdd4660c60fc73d805671aa70b4cf5800167ed5e1caf9\nrequests==2.34.2 \\\n    --hash=sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0\nrich==15.0.0 \\\n    --hash=sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb\nrocm-sdk-core==10.0.0 \\\n    --hash=sha256:3bf4a72d11aa2a4ee1e90572c73630f937d38c1b7af4dda45b483b54655138a7\nrocm-sdk-libraries==10.0.0 \\\n    --hash=sha256:bbe83a550cb8ceeb306abf6d57df6617857a1b19384549526db2ec81a4374e57\nsafetensors==0.8.0 \\\n    --hash=sha256:fd6f3f93c9a0a7cc2788ee63fb763353d4bd2e89b0751bc78fcf7dda00bea774\nscikit-learn==1.9.1 \\\n    --hash=sha256:55e79d6e9b0923f1a978179822bd43d7f5543f45e970a00fe861f43486380aba\nscipy==1.18.1 \\\n    --hash=sha256:fdaf5ea890a6183d0565f51a61799d67081bd5b1cf03c5f4b3fd3732108625c9\nsentencepiece==0.2.3 \\\n    --hash=sha256:4d82f2a0f704f5d0cf027bc8cc5ad49e23c11a9cc0b5bd08ca51985917963bf5\nsetuptools==84.2.1 \\\n    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2\nshellingham==1.5.4 \\\n    --hash=sha256:7ecfff8f2fd72616f7481040475a65b2bf8af90a56c89140852d1120324e8686\nsoundfile==0.14.0 \\\n    --hash=sha256:1e38bac1853412871318e82a1ba69a8be677619b56025bbfcccdb41b6cafe82d\nsoxr==1.2.0 \\\n    --hash=sha256:51ac141ec3da8a540d6c2117d35e64f17d42f16f97961b7e82334504dbfaf2fb\nsympy==1.14.0 \\\n    --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5\nthreadpoolctl==3.8.0 \\\n    --hash=sha256:f1b49c82704d50f13ffae019c727b0fa4f6791a58f48f06a09c45face1be66da\ntokenizers==0.23.3 \\\n    --hash=sha256:376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87\ntorch==2.15.0+rocm10.0 \\\n    --hash=sha256:3e53163541689c5f0dd521df5707c2854be5b3e64c28628b89834c6706769359\ntorchaudio==2.11.1+rocm10.0 \\\n    --hash=sha256:5a9d88363d2b6222b4ca2597aaa2d0bdee3a8cae3de076ca5bb40d1442765cc9\ntorchvision==0.29.2+rocm10.0 \\\n    --hash=sha256:cea198e23587cbab3ca3493aaa9878f0820e709deba56a93e0d48aaeae865767\ntqdm==4.70.1 \\\n    --hash=sha256:c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73\ntransformers==5.24.1 \\\n    --hash=sha256:505b39d3e45a3715f3acb81b858eb245ce1a462373b7f99e26f0dcd41ed4cd0f\ntriton-rocm==3.9.0 \\\n    --hash=sha256:94e4c228ea90a4d6c79edc5063832993dceb35d82202d1c891e8ec8e2bf543c3\ntruststore==0.10.5 \\\n    --hash=sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c\ntyper==0.29.3 \\\n    --hash=sha256:1fd37275046faecc86caa2e0e313978c10db71533fc0fe1a48f4e03a60efc23c\ntyping-extensions==4.16.0 \\\n    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8\ntyping-inspection==0.4.5 \\\n    --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39\nurllib3==2.8.0 \\\n    --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3\nvoxcpm==2.0.3 \\\n    --hash=sha256:24da58a30d094a9e9a7ead450ae9cffda0d31eaeba620b61ad99179dd87e486b\nzipp==4.1.2 \\\n    --hash=sha256:b30cb6cd253122169c47de245ca24a86bac2a5d3802ba15bf7ba6414eb9e144d\n",
+  "devices": {
+    "gfx908": {
+      "requirements": "rocm-sdk-device-gfx908==10.0.0 \\\n    --hash=sha256:35fff75186b81ff46499522928abb4d46efe53cbe20b8e53c40941f28c62c7ec\n",
+      "size_bytes": 303798571
+    },
+    "gfx90a": {
+      "requirements": "rocm-sdk-device-gfx90a==10.0.0 \\\n    --hash=sha256:8bb0e955378aae4e7962ddd55661782e9e2843101b3c15dd6f9a0c7568d4b0bb\n",
+      "size_bytes": 471290620
+    },
+    "gfx942": {
+      "requirements": "rocm-sdk-device-gfx942==10.0.0 \\\n    --hash=sha256:636f4e4c3110e4e1ccc9eacb08ef39e08f635ba9472ead2b000bedd76bfea8bd\n",
+      "size_bytes": 1608140394
+    },
+    "gfx950": {
+      "requirements": "rocm-sdk-device-gfx950==10.0.0 \\\n    --hash=sha256:01604bedb4acec867e7bbc18c4580ed15aa056fc6b151d976746a43305a8a09e\n",
+      "size_bytes": 703892423
+    },
+    "gfx1030": {
+      "requirements": "rocm-sdk-device-gfx1030==10.0.0 \\\n    --hash=sha256:493cf38e23d970afab6e21df09a68ce678a5d28a8107d7fd2841c90a557369f6\n",
+      "size_bytes": 481324000
+    },
+    "gfx1100": {
+      "requirements": "rocm-sdk-device-gfx1100==10.0.0 \\\n    --hash=sha256:d44af24724dd1a104a973a8dbc2eb514c1a0c155ac2cf5bf38cc9ab5846f8f29\n",
+      "size_bytes": 227892228
+    },
+    "gfx1101": {
+      "requirements": "rocm-sdk-device-gfx1101==10.0.0 \\\n    --hash=sha256:3e5c648e0b0291863536732bc3e90198903b2a4907e2806d1b41e8fb4f9d4a2d\n",
+      "size_bytes": 221272364
+    },
+    "gfx1102": {
+      "requirements": "rocm-sdk-device-gfx1102==10.0.0 \\\n    --hash=sha256:dbfc6d85cd64c625555084714302467d8a46a98c05bba9f62f91b49e178af901\n",
+      "size_bytes": 220134635
+    },
+    "gfx1200": {
+      "requirements": "rocm-sdk-device-gfx1200==10.0.0 \\\n    --hash=sha256:3b638ed38afa08cc700c8853a7f1390e0e37175cc926fc0ecb743c1d772dc26d\n",
+      "size_bytes": 403651626
+    },
+    "gfx1201": {
+      "requirements": "rocm-sdk-device-gfx1201==10.0.0 \\\n    --hash=sha256:81856692c18e5d6ccce486193d0f4a54b368d2e84ff5a0811b644f6f788ed4b2\n",
+      "size_bytes": 343803456
+    }
+  }
+}

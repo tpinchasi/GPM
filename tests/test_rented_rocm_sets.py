@@ -50,7 +50,8 @@ def make_fleet(tmp_path):
 
 @pytest.fixture
 def carries_rocm(monkeypatch):
-    """The agent as it will be once a release carries the ROCm sets."""
+    """The agent carrying a ROCm set for every engine it installs from sets, as this release does
+    for `pytorch` and `onnx`."""
     monkeypatch.setattr(sizing, "agent_carries", lambda engine, platform: True)
 
 
@@ -60,11 +61,13 @@ def carries_rocm(monkeypatch):
 @pytest.mark.parametrize("engine", ["pytorch", "onnx"])
 def test_amds_cards_are_rented_for_an_engine_the_agent_installs_only_once_it_carries_a_rocm_set(engine, monkeypatch):
     assert get_engine(engine).accelerators == ("cuda", "rocm")
-    assert agent_carries(engine, CUDA) is True and agent_carries(engine, ROCM) is False, "this release carries none"
-    assert engine_accelerators(get_engine(engine)) == ("cuda",), \
-        "on an AMD card its agent would install nothing — or the processor's set, at the card's price"
-    monkeypatch.setattr(sizing, "agent_carries", lambda engine, platform: True)
+    assert agent_carries(engine, CUDA) is True and agent_carries(engine, ROCM) is True, "this release carries both"
     assert engine_accelerators(get_engine(engine)) == ("cuda", "rocm"), "NVIDIA's first, in the engine's order"
+    carried = sizing.agent_carries
+    monkeypatch.setattr(sizing, "agent_carries", lambda engine, platform: platform != ROCM and carried(engine, platform))
+    assert engine_accelerators(get_engine(engine)) == ("cuda",), \
+        "a release carrying no ROCm set: on an AMD card its agent would install nothing — or the processor's set, " \
+        "at the card's price"
 
 
 def test_an_engine_not_installed_from_sets_is_not_held_to_them():
@@ -72,7 +75,7 @@ def test_an_engine_not_installed_from_sets_is_not_held_to_them():
     assert engine_accelerators(get_engine("ollama")) == ("cuda", "rocm"), "Ollama's own ROCm image (D309)"
 
 
-def test_an_operator_asking_for_amds_cards_before_the_agent_carries_their_set_is_told_why():
+def test_an_operator_asking_for_amds_cards_before_the_agent_carries_their_set_is_told_why(no_rocm_sets):
     with pytest.raises(ValueError, match=r"rented.offer_policy.accelerators is \['rocm'\], and the pytorch engine runs "
                                          r"only on \['cuda'\] \(the agent this release puts on rented machines has no "
                                          r"locked pytorch set for rocm cards yet\): no machine bought for its builds "
@@ -147,8 +150,8 @@ def drawn(**rented):
 
 
 async def test_a_list_naming_both_makers_searches_amds_cards_after_nvidias_only_once_a_rocm_set_is_carried(
-        make_fleet, monkeypatch):
-    # No ROCm set in this release: the file loads, AMD's cards are said not searched, and why.
+        make_fleet, no_rocm_sets, monkeypatch):
+    # No ROCm set in the release: the file loads, AMD's cards are said not searched, and why.
     fleet = make_fleet(config(offer_policy=BOTH), [amd("amd", gpu_memory_gb=192.0)])
     assert fleet.platforms_searched(["drawing"]) == (["cuda"], {"rocm": NO_SET})
     lease = fleet.leases.open(workers=1, max_hours=4, max_spend=10.0, allow_rent=True,
@@ -186,7 +189,7 @@ def test_each_platform_searched_in_a_pass_is_sized_as_its_own(make_fleet, carrie
     assert fleet._sized_platform("pytorch", "rocm") == ROCM and fleet._sized_platform("pytorch") == CUDA
 
 
-async def test_a_profiles_own_list_is_held_to_the_sets_the_agent_carries(make_fleet, monkeypatch):
+async def test_a_profiles_own_list_is_held_to_the_sets_the_agent_carries(make_fleet, no_rocm_sets, monkeypatch):
     with pytest.raises(ValueError, match=r"rented.profile_accelerators.draw is \['rocm'\], and the pytorch engine "
                                          r"runs only on \['cuda'\] \(" + NO_SET + r"\): no machine bought for the "
                                          "profile could pass"):
@@ -207,7 +210,8 @@ async def test_a_profiles_own_list_is_held_to_the_sets_the_agent_carries(make_fl
 
 
 
-async def test_a_preview_asking_for_amds_cards_alone_says_why_in_the_words_the_file_would_be_refused_in(make_fleet):
+async def test_a_preview_asking_for_amds_cards_alone_says_why_in_the_words_the_file_would_be_refused_in(
+        make_fleet, no_rocm_sets):
     fleet = make_fleet(config(), [])
     preview = await fleet.market_preview(hours=1, offer_policy={"accelerators": ["rocm"]})
     said = [v for v in preview.values() if isinstance(v, str) and "no machine is searched" in v]
@@ -255,7 +259,8 @@ def test_a_hosts_figures_are_kept_by_its_cards_maker():
 
 
 def test_the_install_is_weighed_by_the_sets_of_the_machines_cards():
-    assert agent_install_gb("pytorch", ROCM) == 0.0, "no ROCm set carried: nothing to weigh"
     assert agent_install_gb("pytorch", CUDA) > 5, "the CUDA set, as before"
-    assert agent_install_gb("onnx", ROCM) == agent_install_gb("onnx", "linux-x86_64-cpu") > 0, \
-        "ONNX Runtime falls back to the processor's set where it carries no card's"
+    assert agent_install_gb("pytorch", ROCM) > 5 and agent_install_gb("pytorch", ROCM) != agent_install_gb(
+        "pytorch", CUDA), "the ROCm set's own, AMD's runtime and its largest target's libraries in it"
+    assert agent_install_gb("onnx", ROCM) > agent_install_gb("onnx", "linux-x86_64-cpu") > 0, \
+        "ONNX Runtime's ROCm set: the processor's, and AMD's provider and runtime beside it"

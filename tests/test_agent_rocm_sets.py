@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sys
 import types
 
@@ -720,7 +721,7 @@ def test_the_sets_carried_today_are_json_the_agent_reads():
 def test_once_a_rocm_set_is_carried_every_newer_release_carries_one_for_each_python():
     """An AMD machine is told the newest version (`latest`), as every machine is: a release whose CUDA
     set had no ROCm set beside it would leave AMD's cards none, and the pool would still rent them
-    (D335). Vacuous until the first ROCm set is committed."""
+    (D335)."""
     carried = pytorch_install.load_sets()
     rocm = {(s.version, s.python) for s in carried if s.accelerator == "rocm"}
     if not rocm:
@@ -730,3 +731,52 @@ def test_once_a_rocm_set_is_carried_every_newer_release_carries_one_for_each_pyt
         if (locked.system, locked.platform, locked.accelerator) == ("linux", "x86_64", "cuda") \
                 and installs.version_key(locked.version) >= first:
             assert (locked.version, locked.python) in rocm, f"PyTorch {locked.version} for Python {locked.python}"
+
+
+#: The LLVM targets every carried ROCm set has AMD's libraries for (D335 (1)): `tools/rocm-lock`'s.
+TARGETS = ("gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201", "gfx908", "gfx90a", "gfx942", "gfx950")
+PINNED = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+) \\\n    --hash=sha256:([0-9a-f]{64})$", re.MULTILINE)
+
+
+def pins_of(requirements):
+    """Each requirement of a set as (name, version, digest) — and the text holds nothing else."""
+    found = PINNED.findall(requirements)
+    assert len(found) == requirements.count("==") == requirements.count("--hash=sha256:"), "one digest a pin"
+    return found
+
+
+def test_the_rocm_sets_carried_are_whole_for_every_python_the_cuda_sets_are_and_every_target():
+    """The ROCm sets the agent ships (D335, D336): read by the agent as it reads every set, each
+    for every target, each target's wheel pinned to the digest read from AMD's index, the same file
+    and digest for every Python."""
+    carried = pytorch_install.load_sets()
+    rocm = [s for s in carried if s.accelerator == "rocm"]
+    assert rocm, "this release carries PyTorch's ROCm sets"
+    for release in {s.version for s in rocm}:
+        cuda = {s.python for s in carried if (s.version, s.platform, s.accelerator) == (release, "x86_64", "cuda")}
+        assert {s.python for s in rocm if s.version == release} == cuda, f"every Python {release}'s CUDA set has"
+    onnx = [s for s in onnx_install.load_sets() if s.accelerator == "rocm"]
+    assert {(s.onnxruntime, s.python) for s in onnx} == {("1.29.0", p) for p in ("3.11", "3.12", "3.13", "3.14")}, \
+        "the release AMD's provider is built for (D336 (2))"
+
+    for engine, sets, runtime, own in (
+            ("pytorch", rocm, "10.0.0", {"torch": "2.15.0+rocm10.0", "triton-rocm": "3.9.0"}),
+            ("onnx", onnx, "10.2.0", {"onnxruntime": "1.29.0", "onnxruntime-ep-migraphx": "1.0.0+rocm10.2.0",
+                                      "migraphx-libs": "2.19.0+rocm10.2.0"})):
+        digests = {}
+        for locked in sets:
+            assert (locked.system, locked.platform, locked.glibc, locked.rocm_runtime) == ("linux", "x86_64", "2.28",
+                                                                                        runtime)
+            assert all(index.startswith(("https://download.pytorch.org/whl/rocm", "https://stable.repo.amd.com/rocm/"))
+                       for index in locked.extra_indexes)
+            assert locked.targets() == tuple(sorted(TARGETS)), f"{engine} {locked.python}"
+            pins = {name: version for name, version, _ in pins_of(locked.requirements)}
+            assert {**pins, **own} == pins, f"{engine} {locked.python}: {own}"
+            assert pins["rocm-sdk-core"] == pins["rocm-sdk-libraries"] == runtime
+            assert not [name for name in pins if name.startswith(("nvidia-", "cuda-")) or name == "triton"]
+            for device in locked.devices:
+                [(name, version, digest)] = pins_of(device.requirements)
+                assert (name, version) == (f"rocm-sdk-device-{device.target}", runtime)
+                assert digests.setdefault(device.target, (digest, device.size_bytes)) == (digest, device.size_bytes), \
+                    "one file for every Python"
+            assert locked.size_bytes > max(device.size_bytes for device in locked.devices)

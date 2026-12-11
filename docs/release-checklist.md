@@ -176,8 +176,9 @@ Each line was re-checked against the code on 2026-09-19; the test that holds it 
       refused where it moves one of its versions or pulls in a CUDA package; ONNX Runtime's is the
       version AMD's MIGraphX provider is built for (1.29.0 for provider 1.0.0), whatever the other
       sets' version. **`--hash-unlisted` downloads several GB**: AMD's indexes give no digest, so
-      each of AMD's runtime wheels — a device wheel a target, 0.2 to 1.6 GB each — is read whole to
-      hash it, and nothing is kept; without it the tool says which wheels it would read and writes
+      each of AMD's runtime wheels — a device wheel a target, 0.2 to 2.1 GB each — is read whole to
+      hash it, once a run whatever the Pythons (about 5.5 GB for PyTorch's, 6.4 GB for ONNX Runtime's),
+      and nothing is written to disk; a read cut short stops the run, never hashing part of a file; without it the tool says which wheels it would read and writes
       nothing, and `--resolve-only` (PyTorch's) resolves and says the pins fetching no file. Before
       a new ROCm or PyTorch version, read AMD's compatibility matrix and set the tool's `ENGINES`
       runtime and its `TARGETS` to the discrete cards that ROCm supports — the tool writes no set
