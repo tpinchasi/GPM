@@ -1445,13 +1445,28 @@ def read_speech_track(data: Any, name: str, rule: dict[str, Any]) -> SpeechTrack
     return SpeechTrack(raw, name, kind, seconds, rate, channels)
 
 
+def channels_of(samples: Any) -> int:
+    """How many channels samples hold: one for a flat array, else its second axis's length — samples
+    are held as soundfile holds them, `(frames, channels)` (D347). Samples held the other way,
+    `(channels, frames)` as a pipeline answers them, are refused: transpose them first."""
+    import numpy
+
+    shape = numpy.shape(samples)
+    if len(shape) == 1:
+        return 1
+    if len(shape) == 2 and shape[1] in (1, 2):
+        return int(shape[1])
+    raise OutputFault("audio is one or two channels, its samples held `(frames, channels)`")
+
+
 def wav_bytes(samples: Any, rate: int) -> bytes:
-    """Samples from -1 to 1 as a WAV file: one channel, 16 bits a sample."""
+    """Samples from -1 to 1 as a WAV file, 16 bits a sample, in their own channels: one, or two held
+    `(frames, channels)` and written interleaved (D347)."""
     import wave
 
     out = io.BytesIO()
     with wave.open(out, "wb") as writer:
-        writer.setnchannels(1)
+        writer.setnchannels(channels_of(samples))
         writer.setsampwidth(2)
         writer.setframerate(int(rate))
         writer.writeframes(pcm16(samples))
@@ -3396,9 +3411,10 @@ DEFAULT_VOICE = "default"
 #: little-endian samples with no header. Never AAC: nothing in the engine writes it (D269).
 SPEECH_FORMATS = ("wav", "mp3", "opus", "flac", "pcm")
 PCM_RATE = 24_000
-#: soundfile's format and subtype for each kind it writes; Opus takes these rates only.
+#: soundfile's format and subtype for each kind it writes, in the samples' own channels.
 _WRITTEN_AS = {"mp3": ("MP3", "MPEG_LAYER_III"), "opus": ("OGG", "OPUS"), "flac": ("FLAC", "PCM_16")}
-_OPUS_RATES = (8000, 12000, 16000, 24000, 48000)
+#: The rate Opus is written at, its own: every Opus answer is at it (D347).
+OPUS_RATE = 48_000
 
 #: The most patches of speech VoxCPM2 generates for one request: 1 000 of 160 ms, 160 s — ample for
 #: the task's 500 characters (about 40 s spoken), and a bound on a runaway generation, which the
@@ -4159,23 +4175,33 @@ def stretch(samples: Any, speed: float) -> Any:
 
 
 def resample(samples: Any, rate: int, to: int) -> Any:
-    """Samples at another rate, by torchaudio's own resampling on the processor."""
+    """Samples at another rate, by torchaudio's own resampling on the processor, each channel along
+    time: samples held `(frames, channels)` are resampled as `(channels, frames)`, which torchaudio
+    resamples along its last axis, and handed back as they came (D347)."""
+    import numpy
     import torch
     from torchaudio.functional import resample as again
 
-    return again(torch.as_tensor(samples, dtype=torch.float32), rate, to).numpy()
+    held = numpy.asarray(samples, dtype=numpy.float32)
+    if held.ndim == 2:
+        return again(torch.as_tensor(numpy.ascontiguousarray(held.T)), rate, to).numpy().T
+    return again(torch.as_tensor(held), rate, to).numpy()
 
 
 def encode_speech(samples: Any, rate: int, kind: str) -> tuple[bytes, int]:
-    """An answer's samples in the format asked, and the rate they are at (D269)."""
+    """An answer's samples in the format asked, in their own channels — one, or two held `(frames,
+    channels)` — and the rate they are at (D269; two channels by D347). Opus is written at
+    48 kHz, its own rate: samples at any other are resampled for it, each channel along time. `pcm`
+    is speech's alone, one channel."""
+    channels_of(samples)
     if kind == "wav":
         return wav_bytes(samples, rate), rate
     if kind == "pcm":
         return pcm16(samples if rate == PCM_RATE else resample(samples, rate, PCM_RATE)), PCM_RATE
     if kind not in _WRITTEN_AS:
         raise BadInput(f"format is one of {', '.join(SPEECH_FORMATS)}")
-    if kind == "opus" and rate not in _OPUS_RATES:
-        samples, rate = resample(samples, rate, 48_000), 48_000
+    if kind == "opus" and rate != OPUS_RATE:
+        samples, rate = resample(samples, rate, OPUS_RATE), OPUS_RATE
     import numpy
     import soundfile
 
@@ -4272,14 +4298,111 @@ def text_to_speech(speaking: Any, inputs: dict[str, Any], runtime: Any, step: Ca
             "seconds": round(time.monotonic() - started, 3)}
 
 
-#: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's.
+# --- sound from words, by a diffusers pipeline (S29: D346, D347) ---
+
+#: The task a sound build is of: served on `SOUND_PATH` alone, never on `/v1/predict`.
+SOUND_TASK = "text-to-audio"
+#: Where the pool's router asks a sound build, by its own translation of the pool's sound request.
+SOUND_PATH = "/v1/sound"
+#: How a sound may be encoded: speech's writer, in the sound's own channels; no `pcm`.
+SOUND_FORMATS = ("wav", "flac", "mp3", "opus")
+#: A sound's length where a request names none. The pool's router always names one
+#: (`sounds.default_seconds`); this is what a request sent to the engine directly is made at.
+SOUND_SECONDS = 10.0
+#: The pipelines a sound build is made with, each a decision — the task's own list, read in the
+#: library's own source — and the argument of its call the sound's length is told by. Each is
+#: called with words alone: its call's own recording input (`initial_audio_waveforms`) is never
+#: given, for no input this server reads is handed to it.
+SOUND_PIPELINES = {"StableAudioPipeline": "audio_end_in_s"}
+
+
+def sound_limit(pipeline: Any) -> Optional[float]:
+    """The longest sound a build's model makes, in seconds, by its own configuration — Stable Audio's:
+    its transformer's sample size, times its decoder's hop length, over its rate (47.55 s for Stable
+    Audio Open 1.0) — or None where the pipeline holds no such figures."""
+    try:
+        made = float(pipeline.transformer.config.sample_size) * float(pipeline.vae.hop_length)
+        return made / float(pipeline.vae.config.sampling_rate)
+    except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def made_rate(pipeline: Any) -> int:
+    """The samples a second a sound build's model makes, by its decoder's configuration."""
+    rate = getattr(getattr(getattr(pipeline, "vae", None), "config", None), "sampling_rate", None)
+    if isinstance(rate, bool) or not isinstance(rate, int) or not 8_000 <= rate <= 192_000:
+        raise ModelFault("this sound build's decoder says no rate it makes sound at")
+    return rate
+
+
+def text_to_audio(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
+    """A sound from words, as the task's shape says (D347): of `seconds`, held to what its
+    model makes (`sound_limit`) and refused by name past it; from a seed — the request's, else one
+    drawn and said back, so a sound liked can be asked again; at the steps, guidance and negative
+    prompt asked, each refused by name where the build's pipeline takes none. Stopped at each step
+    when the caller goes or the deadline passes, by D312's rule (`step_checked`); its samples are
+    then encoded in their own channels as asked."""
+    length = SOUND_PIPELINES.get(type(pipeline).__name__)
+    if length is None:
+        raise ModelFault("this build's pipeline is not one this server makes sound with")
+    accepts = inspect.signature(pipeline.__call__).parameters
+    if length not in accepts:
+        raise ModelFault(f"this build's pipeline takes no {length}")
+    seconds = float(inputs.get("seconds") or SOUND_SECONDS)
+    longest = sound_limit(pipeline)
+    if longest is not None and seconds > longest:
+        raise BadInput(f"seconds is at most {longest:g} for this build's model")
+    rate = made_rate(pipeline)
+    kind = inputs.get("format") or "wav"
+    if kind not in SOUND_FORMATS:
+        raise BadInput(f"format is one of {', '.join(SOUND_FORMATS)}")
+    seed = inputs["seed"] if "seed" in inputs else random.randrange(2**31)
+    kwargs: dict[str, Any] = {"prompt": inputs["prompt"], length: seconds, "generator": runtime.generator(seed),
+                              "output_type": "np"}
+    if "num_waveforms_per_prompt" in accepts:
+        kwargs["num_waveforms_per_prompt"] = 1
+    for said, name in (("steps", "num_inference_steps"), ("guidance", "guidance_scale"),
+                       ("negative_prompt", "negative_prompt")):
+        if said in inputs:
+            if name not in accepts:
+                raise BadInput(f"this build takes no {said}")
+            kwargs[name] = inputs[said]
+    if "negative_prompt" in kwargs and "guidance_scale" in kwargs and kwargs["guidance_scale"] <= 1:
+        # Read only with guidance above 1, as a picture's is (D326): refused, never ignored.
+        raise BadInput("negative_prompt is read only with guidance above 1")
+    steps = kwargs.get("num_inference_steps")
+    if steps is None and "num_inference_steps" in accepts:
+        default = accepts["num_inference_steps"].default
+        steps = default if isinstance(default, int) else None
+    started = time.monotonic()
+    with step_checked(pipeline, accepts, kwargs, lambda index: step(), _device_waiter(runtime)):
+        made = pipeline(**kwargs).audios
+    step()
+    import numpy
+
+    held = numpy.asarray(made, dtype=numpy.float32)
+    # One sound of the batch the pipeline answers, `(channels, frames)`, held as soundfile holds it.
+    sound = held[0] if held.ndim == 3 else held
+    if sound.ndim != 2 or sound.shape[0] not in (1, 2) or sound.shape[1] < 1:
+        raise OutputFault("the pipeline answered no sound of one or two channels")
+    samples = sound[0] if sound.shape[0] == 1 else numpy.ascontiguousarray(sound.T)
+    audio, written_rate = encode_speech(samples, rate, kind)
+    return {"audio": base64.b64encode(audio).decode("ascii"), "format": kind, "sample_rate": written_rate,
+            "channels": channels_of(samples), "audio_seconds": round(len(samples) / rate, 3), "seed": seed,
+            "steps": steps, "seconds": round(time.monotonic() - started, 3)}
+
+
+#: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's,
+#: `text-to-audio` D347's.
 RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video,
-                                                    SPEECH_TASK: text_to_speech}
+                                                    SPEECH_TASK: text_to_speech, SOUND_TASK: text_to_audio}
 
 #: What a build of each task is loaded for when no request asked: the least work there is. A
 #: speech build's says a Hebrew word too, so its Hebrew step is loaded and measured with it.
 WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: CLIP_WARM_UP,
-                                       SPEECH_TASK: {"text": "Hello, שלום.", "format": "wav"}}
+                                       SPEECH_TASK: {"text": "Hello, שלום.", "format": "wav"},
+                                       SOUND_TASK: {"prompt": "a test", "seconds": 1.0, "steps": 1, "seed": 0,
+                                                    "format": "wav"}}
 
 
 def _size(inputs: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -4424,6 +4547,16 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
         _checked_speech(tag, entry, name)
     elif "speech" in entry or "parts" in entry or "voices" in entry:
         raise ModelFault(f"{tag}: only a speech build names a speech shape, parts or voices")
+    if entry["task"] == SOUND_TASK:
+        # A sound build (D347): a pipeline this server makes sound with, loaded whole; a
+        # sound shape and no predict shape, so `/v1/predict` has nothing to take.
+        if name not in SOUND_PIPELINES or any(entry.get(k) for k in (
+                "modular", "turns", "answers", "reference_pictures", "quantized", "start_picture")):
+            raise ModelFault(f"{tag}: not a pipeline this server makes sound with")
+        if "inputs" in entry or not isinstance(entry.get("sounds"), dict) or not entry["sounds"]:
+            raise ModelFault(f"{tag}: a sound build has a sound shape and no predict shape")
+    elif "sounds" in entry:
+        raise ModelFault(f"{tag}: only a sound build names a sound shape")
     modular = entry.get("modular")
     if modular is not None:
         components = modular.get("components") if isinstance(modular, dict) else None
@@ -5295,13 +5428,15 @@ class Server:
 
     def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
                 progress: Optional[Callable[[int, Optional[int]], None]] = None,
-                deadline_s: Any = None, speech: bool = False, run_limit: Optional[float] = None) -> dict[str, Any]:
+                deadline_s: Any = None, speech: bool = False, run_limit: Optional[float] = None,
+                sound: bool = False) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
         words from the component of it that gives one (D243). `progress(done, total)` is told each
         step a clip's run takes (D262); `deadline_s` shortens its deadline, and `run_limit` — the
         pool's own word (D314) — takes its place. `speech` is a request on the speech path, which a
         speech build answers alone: `/v1/predict` is refused for it, so no app names its voice
-        sample (D268)."""
+        sample (D268). `sound` is a request on the sound path, which a sound build answers alone,
+        its bounds held on that one path (D347)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -5311,19 +5446,26 @@ class Server:
             build.busy += 1
         try:
             speaks = build.entry.get("task") == SPEECH_TASK
+            sounds = build.entry.get("task") == SOUND_TASK
+            # Each path's own build first, so a build asked on another's path is told whose it is.
+            if sound and (not sounds or ask is not None or speech):
+                raise BadInput(f"this build makes no sound: only a {SOUND_TASK} build is asked on {SOUND_PATH}")
+            if speech and (not speaks or ask is not None):
+                raise BadInput(f"this build speaks nothing: ask it on {SOUND_PATH if sounds else PREDICT_PATH}")
             if speaks and not speech:
                 raise BadInput(f"a speech build answers the pool's speech path alone; {PREDICT_PATH} is refused "
                                "for it (D268)")
-            if speech and (not speaks or ask is not None):
-                raise BadInput("this build speaks nothing: ask it on /v1/predict")
+            if sounds and not sound:
+                raise BadInput(f"a sound build answers the pool's sound path alone; {PREDICT_PATH} is refused "
+                               "for it (D347)")
             deadline = self.clock() + self._deadline_s(build, deadline_s, run_limit)
             answering = ask == ANSWER
             if answering and not build.entry.get("answers"):
                 # Said before the build is loaded: a refusal of the request itself (D243).
                 raise BadInput("this build answers no questions in words")
-            checked = checked_inputs(inputs, (build.entry["answers"]["inputs"] if answering
-                                              else build.entry.get("speech" if speech else "inputs")) or {},
-                                     speaking=speech)
+            shape = (build.entry["answers"]["inputs"] if answering
+                     else build.entry.get("speech" if speech else "sounds" if sound else "inputs"))
+            checked = checked_inputs(inputs, shape or {}, speaking=speech)
             if not answering and build.entry.get("task") == TEXT_TO_VIDEO:
                 return self._clip(build, checked, gone, deadline, progress)
             size = None if answering else _size(checked)
@@ -5898,7 +6040,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if self.path == UNLOAD_PATH:
                 self._unload()
                 return
-            if self.path not in (PREDICT_PATH, SPEECH_PATH):
+            if self.path not in (PREDICT_PATH, SPEECH_PATH, SOUND_PATH):
                 self._send(404, {"error": {"message": "not found"}})
                 return
             try:
@@ -5917,7 +6059,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
-            speech = self.path == SPEECH_PATH
+            speech, sound = self.path == SPEECH_PATH, self.path == SOUND_PATH
             inputs = body.get("inputs")
             read_as = False
             if speech and isinstance(inputs, dict) and "read_as" in inputs:
@@ -5932,9 +6074,9 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     return
                 body = {**body, "inputs": inputs}
             if body.get("progress") is True:
-                if speech:
-                    self._send(400, {"error": {"message": "the speech path answers whole: no `progress`",
-                                               "type": "bad_input"}})
+                if speech or sound:
+                    self._send(400, {"error": {"message": f"the {'speech' if speech else 'sound'} path answers "
+                                                          "whole: no `progress`", "type": "bad_input"}})
                     return
                 self._streamed(body)
                 return
@@ -5948,7 +6090,8 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                 status, answer, ran_and_failed = _outcome(
                     body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone,
                                                           body.get("ask"), deadline_s=body.get("deadline_s"),
-                                                          speech=speech, run_limit=run_limit_of(said_limit)))
+                                                          speech=speech, run_limit=run_limit_of(said_limit),
+                                                          sound=sound))
             self._send(status, answer)
             del answer
             if ran_and_failed:

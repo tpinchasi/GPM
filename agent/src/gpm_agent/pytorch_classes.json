@@ -2855,6 +2855,14 @@
   "transformers": "5.24.1"
  },
  "tasks": {
+  "text-to-audio": {
+   "registry": [
+    "AudioLDM2Pipeline",
+    "LongCatAudioDiTPipeline",
+    "StableAudio3Pipeline",
+    "StableAudioPipeline"
+   ]
+  },
   "text-to-image": {
    "modular": {
     "AnimaModularPipeline": {

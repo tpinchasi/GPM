@@ -7674,6 +7674,7 @@ const TRY_KINDS = {
   video: { label: "Make a video", path: "/v1/videos" },
   transcribe: { label: "Transcribe a recording", path: "/v1/audio/transcriptions" },
   speech: { label: "Speak text", path: "/v1/audio/speech" },
+  sound: { label: "Make a sound", path: "/v1/audio/generations" },
   predict: { label: "Predict (a trained model's own inputs)", path: "/v1/predict" },
   embed: { label: "Embeddings", path: "/v1/embeddings" },
   rerank: { label: "Rank documents", path: "/v1/rerank" },
@@ -7953,6 +7954,11 @@ function tryForm(status) {
           text("file", "A recording", { type: "file", accept: "audio/*,video/*" }),
           text("language", "Its language (optional)", { placeholder: "en" }))
       : kind === "speech" ? speechInputs()
+      // A sound from words (S29): what to hear, its length (the pool's default where left empty) and a format.
+      : kind === "sound" ? [text("prompt", "What to hear", { rows: 4 }),
+          el("div", { class: "form-grid" },
+            text("seconds", "Seconds (optional)", { type: "number", min: "0.5", step: "0.5", placeholder: "the pool's default" }),
+            choice("format", "Format", [["wav", "wav"], ["flac", "flac"], ["mp3", "mp3"], ["opus", "opus (Ogg)"]], "wav"))]
       : kind === "embed" ? text("prompt", "Text", { rows: 3 })
       : kind === "rerank" ? [text("query", "The question", {}), text("documents", "Documents, one a line", { rows: 5 })]
       : kind === "predict" ? text("inputs", "inputs, as JSON", { rows: 6, class: "mono", spellcheck: "false" })
@@ -8023,6 +8029,16 @@ function tryForm(status) {
         if (!Number.isFinite(speed)) throw new Error("Speed is a number, from 0.25 to 4.");
         if (speed !== 1) json.speed = speed;
         return { json, download: `speech.${format}` };
+      }
+      case "sound": {
+        const format = value("format") || "wav";
+        const json = { model, prompt: value("prompt"), response_format: format };
+        if (value("seconds")) {
+          const seconds = Number(value("seconds"));
+          if (!Number.isFinite(seconds) || seconds < 0.5) throw new Error("Seconds is a number, 0.5 or more.");
+          json.seconds = seconds;
+        }
+        return { json, download: `sound.${format}` };
       }
       case "embed": return { json: { model, input: value("prompt") } };
       case "rerank": return { json: { model, query: value("query"), documents: value("documents").split("\n").map((d) => d.trim()).filter(Boolean) } };

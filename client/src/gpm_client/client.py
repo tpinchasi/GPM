@@ -247,6 +247,34 @@ class Speech:
 
 
 @dataclasses.dataclass
+class Sound:
+    """What `sound()` returns (S29, D346): a sound made from words — its bytes and type — and
+    what the pool said of it: its length, rate and channels, and the seed it was drawn from where
+    the call named none, so a sound liked can be asked again."""
+
+    audio: bytes
+    content_type: Optional[str] = None
+    #: The sound's length, in seconds (`X-GPM-Seconds`).
+    seconds: Optional[float] = None
+    #: The samples a second it is at (`X-GPM-Sample-Rate`).
+    sample_rate: Optional[int] = None
+    #: One or two (`X-GPM-Channels`).
+    channels: Optional[int] = None
+    #: The seed it was drawn from, where the call named none (`X-GPM-Seed`); else the one named.
+    seed: Optional[int] = None
+    served_model: Optional[str] = None
+    host: Optional[str] = None
+    runtime_class: Optional[str] = None
+    wait_s: Optional[float] = None
+    cost_usd: Optional[float] = None
+    route: Optional[str] = None
+    substituted_for: Optional[str] = None
+    cached: bool = False
+    cached_locally: bool = False
+    affinity: Optional[str] = None
+
+
+@dataclasses.dataclass
 class ReadAs:
     """What `read_as()` returns (D280): how the pool's speech reads a text aloud — `text`, what the
     speech model is handed (Hebrew in Latin letters with no stress mark, where the build has its
@@ -289,6 +317,8 @@ _PREDICT_PATH = "/v1/predict"
 _IMAGES_PATH = "/v1/images/generations"
 _EDIT_PATH = "/v1/images/edits"
 _SPEECH_PATH = "/v1/audio/speech"
+#: Sound that is not speech, made from words (S29): the pool's own path.
+_SOUND_PATH = "/v1/audio/generations"
 _REALTIME_PATH = "/v1/realtime"
 
 #: Transcription formats answered as plain text rather than JSON.
@@ -629,6 +659,34 @@ def _pictures_from_response(response: httpx.Response) -> Pictures:
 def _speech_from_response(response: httpx.Response) -> Speech:
     response.raise_for_status()
     return Speech(audio=response.content, content_type=response.headers.get("content-type"), **_facts(response))
+
+
+def _said(response: httpx.Response, name: str, kind: type) -> Any:
+    value = response.headers.get(name)
+    try:
+        return kind(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _sound_from_response(response: httpx.Response, seed: Optional[int]) -> Sound:
+    response.raise_for_status()
+    said_seed = _said(response, "X-GPM-Seed", int)
+    return Sound(audio=response.content, content_type=response.headers.get("content-type"),
+                 seconds=_said(response, "X-GPM-Seconds", float), sample_rate=_said(response, "X-GPM-Sample-Rate", int),
+                 channels=_said(response, "X-GPM-Channels", int), seed=seed if seed is not None else said_seed,
+                 **_facts(response))
+
+
+def _sound_body(model: str, prompt: str, seconds: Optional[float], format: Optional[str], seed: Optional[int],
+                negative_prompt: Optional[str], steps: Optional[int], guidance: Optional[float],
+                extra: dict) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "prompt": prompt, **extra}
+    for name, value in (("seconds", seconds), ("response_format", format), ("seed", seed),
+                        ("negative_prompt", negative_prompt), ("steps", steps), ("guidance", guidance)):
+        if value is not None:
+            body[name] = value
+    return body
 
 
 def _read_as_from_response(response: httpx.Response) -> ReadAs:
@@ -1153,6 +1211,20 @@ class PoolClient:
                                      timeout=self._whole(model))
         return _read_as_from_response(response)
 
+    def sound(self, model: str, prompt: str, *, seconds: Optional[float] = None, format: Optional[str] = None,
+              seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
+              guidance: Optional[float] = None, session_id: Optional[str] = None, priority: Optional[str] = None,
+              keep_on: Optional[str] = None, substitute: Optional[bool] = None, cache: Optional[str] = None,
+              **extra: Any) -> Sound:
+        """A sound that is not speech, made from words (S29, D346): `seconds` long — the
+        pool's default where None — in `format` (`wav`, `flac`, `mp3` or `opus`; `wav` where None),
+        from `seed` where given. Answered whole, in the model's own channels; its length, rate,
+        channels and seed are on the `Sound` returned."""
+        headers = self._headers(session_id, priority, keep_on, substitute, cache)
+        body = _sound_body(model, prompt, seconds, format, seed, negative_prompt, steps, guidance, extra)
+        response = self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=self._whole(model))
+        return _sound_from_response(response, seed)
+
     # --- video, as a job (S25, D256 to D259) ---
 
     def create_video(self, model: str, prompt: str, *, seconds: Optional[int] = None, size: Optional[str] = None,
@@ -1538,6 +1610,17 @@ class AsyncPoolClient:
         response = await self._client.post(_SPEECH_PATH, json=_read_as_body(model, text, voice, extra),
                                            headers=headers, timeout=await self._whole(model))
         return _read_as_from_response(response)
+
+    async def sound(self, model: str, prompt: str, *, seconds: Optional[float] = None, format: Optional[str] = None,
+                    seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
+                    guidance: Optional[float] = None, session_id: Optional[str] = None,
+                    priority: Optional[str] = None, keep_on: Optional[str] = None,
+                    substitute: Optional[bool] = None, cache: Optional[str] = None, **extra: Any) -> Sound:
+        """See `PoolClient.sound`."""
+        headers = await self._headers(session_id, priority, keep_on, substitute, cache)
+        body = _sound_body(model, prompt, seconds, format, seed, negative_prompt, steps, guidance, extra)
+        response = await self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=await self._whole(model))
+        return _sound_from_response(response, seed)
 
     # --- video, as a job (S25, D256 to D259) ---
 

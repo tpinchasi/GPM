@@ -1,5 +1,5 @@
 {
-  "about": "The tasks of the engine pytorch (D216): for each, its library, the files it fetches beside the tokenizers' own, the roles of its repositories, the pipelines it may load in turns, its own deadline where it has one, and its predict shape. Each task is a decision. Which pipelines and classes it accepts is what its libraries ship, read from pytorch_classes.json (D236) — or, for a task its library registers no pipelines for (text-to-video), the pipelines named here, each a decision (D262). The agent's package carries the same files, held equal by a test; neither the pool nor the hub can widen them.",
+  "about": "The tasks of the engine pytorch (D216): for each, its library, the files it fetches beside the tokenizers' own, the roles of its repositories, the pipelines it may load in turns, its own deadline where it has one, and its predict shape. Each task is a decision. Which pipelines and classes it accepts is what its libraries ship, read from pytorch_classes.json (D236) — or, for a task its library registers no pipelines for (text-to-video), the pipelines named here, each a decision (D262) — and for text-to-audio, whose registry holds a pipeline that speaks, the pipelines named here too, the registry recorded beside them (D347). The agent's package carries the same files, held equal by a test; neither the pool nor the hub can widen them.",
   "tasks": {
     "text-to-image": {
       "library": "diffusers",
@@ -174,6 +174,41 @@
             "read_as": "the text the model would read: Hebrew in Latin letters, no stress marked (D291), where the build has its Hebrew step, any other text as sent with its runs of spaces made one",
             "hebrew": "whether the Hebrew step read the text"
           }
+        }
+      }
+    },
+    "text-to-audio": {
+      "about": "Sound that is not speech, from words — effects, ambience, short cues — by a diffusers pipeline (S29; D347). Its pipelines are named here, each a decision, departing from D236 (1): diffusers' own text-to-audio registry holds a pipeline that speaks, which a sound build would make say any words outside the voice rules and unmarked (D266). Every pipeline that registry holds is named here, in `pipelines` or in `declined` with why; tools/pytorch-classes records the registry beside the classes, and a test fails when a library version registers one more, for a decision. Text in only: no pipeline that takes a recording is named, and none is ever handed one. Served on the pool's sound path alone (`sounds`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
+      "library": "diffusers",
+      "roles": ["main"],
+      "models": [],
+      "pipelines": ["StableAudioPipeline"],
+      "declined": {
+        "AudioLDM2Pipeline": "its published weights are non-commercial (CC BY-NC-SA 4.0)",
+        "StableAudio3Pipeline": "no weights are published in the library's format: a build is a hub repository pinned by revision, never a folder converted on a machine",
+        "LongCatAudioDiTPipeline": "it speaks: text to speech, outside the voice rules and unmarked (D266)"
+      },
+      "files": ["*.safetensors", "*.json"],
+      "sounds": {
+        "deadline_s": 600,
+        "inputs": {
+          "prompt": {"type": "text", "required": true, "min_length": 1, "max_length": 2000},
+          "negative_prompt": {"type": "text", "max_length": 2000},
+          "seconds": {"type": "number", "min": 0.5, "max": 600},
+          "steps": {"type": "integer", "min": 1, "max": 100},
+          "guidance": {"type": "number", "min": 0, "max": 50},
+          "seed": {"type": "integer", "min": 0, "max": 2147483647},
+          "format": {"type": "choice", "of": ["wav", "flac", "mp3", "opus"]}
+        },
+        "outputs": {
+          "audio": "base64, in `format`, in the sound's own channels",
+          "format": "wav, flac, mp3 or opus (Opus at 48 kHz)",
+          "sample_rate": "integer: the samples a second written",
+          "channels": "integer: 1 or 2, as the model made it",
+          "audio_seconds": "number",
+          "seed": "integer",
+          "steps": "integer, where the pipeline says",
+          "seconds": "number"
         }
       }
     }

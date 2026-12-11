@@ -854,7 +854,7 @@ catalog:
     variants:
       - tag: my-drawings-xl
         engine: pytorch
-        task: text-to-image             # from the engine's list: text-to-image or text-to-speech
+        task: text-to-image             # from the engine's list: text-to-image, text-to-video, text-to-speech or text-to-audio
         dtype: float16                  # float16, bfloat16 or float32: the precision it loads in
         variant: fp16                   # optional: fetch the *.fp16.safetensors files only
         weights:                        # one repository, or a list of them, each named by its role
@@ -898,6 +898,31 @@ catalog:
   to the task's 300 s; what the build holds and what a request takes are measured per build (D233).
   A request asked with `"read_as": true` is answered with the text the build would hand its model
   and runs its Hebrew step alone, waiting on no generation (D280).
+- **`text-to-audio`** (S29, D347) makes sound that is not speech from words. **Its
+  pipelines are named on the task, each a decision** — a departure from D236's rule for this task:
+  `StableAudioPipeline` alone. Every other pipeline diffusers registers for text-to-audio is listed
+  under `declined` with its reason (`AudioLDM2Pipeline`: non-commercial weights;
+  `StableAudio3Pipeline`: no weights in the library's format; `LongCatAudioDiTPipeline`: it speaks);
+  `tools/pytorch-classes` records the registry beside the task, a named pipeline it no longer holds
+  is dropped, and a test fails when it holds one neither named nor declined. **Text in only**: no
+  input takes a recording, and the pipeline's own recording argument is never given. A sound build
+  is one repository at one commit, loaded whole (no `quantized`, nothing in turns), in the `dtype`
+  it names (Stable Audio's documentation asks float32 on Apple's MPS); `steps` may be stated
+  (D327). **It serves `sound` alone** (`serves`, if given, is `[sound]`): asked on the pool's
+  `/v1/audio/generations` by translation (app contract §2), never on `/v1/predict`, which its
+  server refuses for it. Its inputs: `prompt` (≤ 2,000 characters), `negative_prompt`, `seconds`
+  (0.5–600, held to the pool's `sounds.max_seconds` by the router and to the model's own longest by
+  the server), `steps` (1–100), `guidance` (0–50), `seed` and `format` (`wav`, `flac`, `mp3`,
+  `opus`). A request runs to the task's 600 s.
+
+  ```yaml
+  - tag: sound-open
+    engine: pytorch
+    task: text-to-audio
+    dtype: float32
+    steps: 100
+    weights: { hub: owner/sound-model, revision: 0123456789abcdef0123456789abcdef01234567 }
+  ```
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part
   a repository is, from the task's roles; unset, `main`. Text to image takes one repository

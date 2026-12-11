@@ -132,14 +132,18 @@ def tasks() -> dict[str, dict[str, Any]]:
     from what its libraries ship (D236), the pipelines and classes it accepts and the files it
     fetches: its own patterns and the files the libraries' tokenizers read. A task its library
     registers no pipelines for (`text-to-video`: diffusers keeps no registry of video pipelines)
-    names its own, each a decision (D262); a name the library does not ship loads nothing. Its
-    modular pipelines are the library's — narrowed, where the task names its own (`speech_driven`,
-    D338), to those it names."""
+    names its own, each a decision (D262); a name the library does not ship loads nothing. A task
+    whose library's registry is recorded rather than taken (`text-to-audio`, whose registry holds a
+    pipeline that speaks: D347) names its own too, and takes only those its registry holds.
+    Its modular pipelines are the library's — narrowed, where the task names its own
+    (`speech_driven`, D338), to those it names."""
     shipped = library()
     found = {}
     for name, spec in _resource(TASKS_NAME)["tasks"].items():
         registry = shipped["tasks"].get(name, {})
         pipelines = registry["pipelines"] if "pipelines" in registry else spec.get("pipelines", ())
+        if "registry" in registry:
+            pipelines = [pipeline for pipeline in pipelines or () if pipeline in registry["registry"]]
         modular = dict(registry.get("modular", {}))
         if "speech_driven" in spec:
             modular = {key: value for key, value in modular.items() if key in spec["speech_driven"]["pipelines"]}

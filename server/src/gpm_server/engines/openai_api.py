@@ -21,6 +21,7 @@ from .base import (
     GUIDANCE,
     IMAGE,
     RERANK,
+    SOUND,
     SPEECH,
     TRANSCRIBE,
     AmbiguousField,
@@ -50,6 +51,10 @@ GENERATE_PATH, EDIT_PATH = "/v1/images/generations", "/v1/images/edits"
 IMAGE_PATHS = frozenset({GENERATE_PATH, EDIT_PATH})
 SPEECH_PATH = "/v1/audio/speech"
 SPEECH_PATHS = frozenset({SPEECH_PATH})
+#: Sound that is not speech, made from words (S29, D346): the pool's own path — OpenAI has
+#: none — named as pictures' is, beside OpenAI's other audio paths.
+SOUND_PATH = "/v1/audio/generations"
+SOUND_PATHS = frozenset({SOUND_PATH})
 
 _KIND_BY_PATH = {
     **{path: CHAT for path in STREAMING_PATHS},
@@ -58,6 +63,7 @@ _KIND_BY_PATH = {
     **{path: RERANK for path in RERANK_PATHS},
     **{path: IMAGE for path in IMAGE_PATHS},
     **{path: SPEECH for path in SPEECH_PATHS},
+    **{path: SOUND for path in SOUND_PATHS},
 }
 
 
@@ -355,6 +361,19 @@ IMAGE_FIELDS = frozenset({"model", "prompt", "stream", "n", "size", "quality", "
 #: `read_as` (D280), the pool's own: whether the answer is the speech or how its text is read.
 SPEECH_FIELDS = frozenset({"model", "input", "speed", "stream_format", "voice", "response_format", "seed",
                            "read_as"})
+#: The fields the pool reads from a sound request (D346): each once and in lower case, as
+#: each sets what is made — and what a sound build's translation carries.
+SOUND_FIELDS = frozenset({"model", "prompt", "seconds", "response_format", "seed", "n", "negative_prompt", "steps",
+                          "guidance", "stream"})
+#: A sound request's bounds (D346): its words, its shortest length (its longest is the
+#: pool's `sounds.max_seconds`, held by the router), its formats, its seed, steps and guidance — the
+#: same as the `pytorch` engine's sound task holds them.
+SOUND_MOST_CHARACTERS = 2000
+SOUND_LEAST_SECONDS = 0.5
+SOUND_FORMATS = ("wav", "flac", "mp3", "opus")
+SOUND_MOST_SEED = 2**31 - 1
+SOUND_MOST_STEPS = 100
+SOUND_MOST_GUIDANCE = 50
 #: The most pictures one request may ask for: OpenAI's limit, and the most any provider documents.
 MOST_PICTURES = 10
 #: The pictures an edit may carry: OpenAI's limit of 16, and its mask.
@@ -489,6 +508,49 @@ def speech_facts(body: bytes) -> RequestFacts:
                         characters=len(text), speed=float(speed), read_as=read_as)
 
 
+def _a_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and value == value \
+        and value not in (float("inf"), float("-inf"))
+
+
+def sound_facts(body: bytes) -> RequestFacts:
+    """A sound from words (D346): its words, its length and how it is to be made, each held
+    to its bounds and refused by name — `InvalidField` — before any host is chosen. One sound a
+    request: `n` other than 1 is refused, as a picture build's is (D228). Its longest length is the
+    pool's (`sounds.max_seconds`), held by the router."""
+    found = members(body, keep_written=True)
+    if found is None:
+        return RequestFacts(model=None, kind=SOUND)
+    model = model_of(found, SOUND_FIELDS)
+    fields = {key: value for key, value, _, _ in found}
+    prompt = fields.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > SOUND_MOST_CHARACTERS:
+        raise InvalidField("prompt", f"what to hear, in words: 1 to {SOUND_MOST_CHARACTERS} characters")
+    seconds = fields.get("seconds")
+    if seconds is not None and (not _a_number(seconds) or seconds < SOUND_LEAST_SECONDS):
+        raise InvalidField("seconds", f"the sound's length: a number of seconds from {SOUND_LEAST_SECONDS:g}")
+    kind = fields.get("response_format")
+    if kind is not None and kind not in SOUND_FORMATS:
+        raise InvalidField("response_format", f"one of {', '.join(SOUND_FORMATS)}")
+    n = fields.get("n")
+    if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n != 1):
+        raise InvalidField("n", "1: one sound a request")
+    seed = fields.get("seed")
+    if seed is not None:
+        _whole_number(seed, "seed", 0, SOUND_MOST_SEED)
+    steps = fields.get("steps")
+    if steps is not None:
+        _whole_number(steps, "steps", 1, SOUND_MOST_STEPS)
+    guidance = fields.get("guidance")
+    if guidance is not None and (not _a_number(guidance) or not 0 <= guidance <= SOUND_MOST_GUIDANCE):
+        raise InvalidField("guidance", f"a number from 0 to {SOUND_MOST_GUIDANCE}")
+    negative = fields.get("negative_prompt")
+    if negative is not None and (not isinstance(negative, str) or len(negative) > SOUND_MOST_CHARACTERS):
+        raise InvalidField("negative_prompt", f"what not to hear, in words: at most {SOUND_MOST_CHARACTERS} characters")
+    return RequestFacts(model=model, kind=SOUND, characters=len(prompt),
+                        seconds=float(seconds) if seconds is not None else None)
+
+
 def is_form(content_type: str) -> bool:
     return (content_type or "").split(";", 1)[0].strip().lower() == "multipart/form-data"
 
@@ -512,6 +574,8 @@ def facts(path: str, content_type: str, body: bytes) -> RequestFacts:
         return image_facts(path, body)
     if path in SPEECH_PATHS:
         return speech_facts(body)
+    if path in SOUND_PATHS:
+        return sound_facts(body)
     return json_facts(path, body)
 
 
@@ -538,6 +602,8 @@ def is_streaming(path: str, body: bytes) -> bool:
         return decode(body).get("stream") is True
     if path in SPEECH_PATHS:
         return decode(body).get("stream_format") == "sse"
+    if path in SOUND_PATHS:
+        return False  # a sound comes whole (D346); a stream asked for is refused by its translation
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 

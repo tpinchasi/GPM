@@ -1128,6 +1128,9 @@ router:
     directory: null                            # an absolute path; unsaid: `voices/` beside the pool's database; sealed files in a folder of the store's own inside it
     inline_samples: false                      # D319: a speech request may carry its sample, kept nowhere — for the keys shared/workloads name; enabled aside
     max_inline_per_day: 500                    # per app and UTC day, speech requests carrying a sample: past it, 429
+  sounds:                                      # S29, D346: sound from words, on /v1/audio/generations
+    max_seconds: 30                            # the longest a request may ask (0.5–600); the model's own longest still holds
+    default_seconds: 10                        # the length of a request that names none; at most max_seconds
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

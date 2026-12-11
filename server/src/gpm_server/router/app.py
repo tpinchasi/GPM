@@ -45,6 +45,7 @@ from ..directory import read_directory
 from ..engines import (
     IMAGE,
     PREDICT,
+    SOUND,
     SPEECH,
     AmbiguousField,
     BadUpload,
@@ -265,10 +266,11 @@ class RunLimitPassed(Exception):
 #: Reads a request in Anthropic's format where no engine of this pool serves it natively — it is
 #: then translated for every host (S12). The engines that do serve it read it the same way.
 _ANTHROPIC_READER = AnthropicHostedEngine()
-#: Who reads a picture or speech request where no engine of the pool claims its path — a pool
-#: whose pictures come from its own text-to-image builds alone (S21).
+#: Who reads a picture, speech or sound request where no engine of the pool claims its path — a
+#: pool whose pictures come from its own text-to-image builds alone (S21), and every sound request:
+#: no hosted API serves the pool's sound path (D346).
 _OPENAI_MEDIA_READER = HostedOpenAIEngine()
-_MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS
+_MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS | openai_api.SOUND_PATHS
 
 
 async def _who(state: RouterState, request: Request) -> Optional[Identity]:
@@ -562,6 +564,11 @@ def _downstream_headers(
             # The answer is the audio itself, of the format the request asked for (D269).
             headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
             headers["content-type"] = media_type
+        for name, value in (getattr(translation, "headers", None) or {}).items():
+            # What a sound build says of the sound it made (D346): its length, rate and
+            # channels, and the seed it was drawn from where the request named none.
+            if upstream.status_code < 400:
+                headers[name] = value
         if translation.dropped:
             # Dropped only because the app asked for it (`X-GPM-Unsupported: drop`) — or a clip's
             # sound, which a build reading the clip as video never reads (D334) — and said here.
@@ -1749,7 +1756,8 @@ def create_app(
             refused = ("media_not_inline", f"{inline.what}: send pictures and sound inside the request")
         except InvalidField as invalid:
             refused = ("invalid_field", f"`{invalid.field}` is {invalid.expected}" + (
-                "" if invalid.field == "read_as" else "; the most the request may cost is held from it"))
+                "" if invalid.field == "read_as" or facts.kind == SOUND
+                else "; the most the request may cost is held from it"))
         except BadUpload as upload:
             refused = ("bad_upload", f"the upload could not be read as one clean form: {upload.why}")
         requested = facts.model
@@ -1825,6 +1833,14 @@ def create_app(
         if refused is not None:
             await record("rejected", status_code=400, reason=refused[0])
             return _error(400, "bad_request", refused[0], refused[1])
+
+        longest_sound = state.config.pool.sounds.max_seconds
+        if facts.kind == SOUND and facts.seconds is not None and facts.seconds > longest_sound:
+            # The pool's own bound on a sound's length (D346), held before any host is
+            # chosen; the model's own limit is held on its engine.
+            await record("rejected", status_code=400, reason="invalid_field")
+            return _error(400, "bad_request", "invalid_field",
+                          f"`seconds` is at most {longest_sound:g} on this pool (sounds.max_seconds)")
 
         if unknown_option is not None:
             await record("rejected", status_code=400, reason="unknown_option")
@@ -2494,10 +2510,13 @@ def create_app(
                 if voice is not None:
                     # The opened sample, handed to the speech build's translation alone (D269).
                     translation.speaks_in(voice.sample, voice.transcript)
-                if isinstance(translation, translate.Translation):
+                if isinstance(translation, (translate.Translation, translate.SoundTranslation)):
                     # The steps the build's entry draws at where the request names none (D327):
                     # this build's own, so a request sent again to another build draws at that one's.
                     translation.default_steps = state.steps_of(assignment.variant.tag)
+                if isinstance(translation, translate.SoundTranslation):
+                    # The length a sound naming none is made at: the pool's (D346).
+                    translation.default_seconds = state.config.pool.sounds.default_seconds
                 source = body
                 if own is not None and state.thinking_of(assignment.variant.tag) == "off":
                     # The build's default, said in the app's format where the app said nothing
@@ -2708,6 +2727,10 @@ def create_app(
                 # A whole answer is held, so its cost is said with it; a stream goes as it comes,
                 # its cost settled when it ends (D165).
                 delivery = "stream" if asks_stream else "buffered"
+            if facts.kind == SOUND:
+                # A sound is held whole (D346): what its build says of it — its length,
+                # rate and seed — is said in the answer's headers, which go before its bytes.
+                delivery = "buffered"
             if delivery != "buffered" or upstream.status_code >= 400:
                 # Streamed as the engine generates it, which is also how an error answer goes
                 # back: there is nothing to gain by holding a 4xx the engine already decided.
@@ -2720,8 +2743,9 @@ def create_app(
             raw = upstream.aiter_raw()
 
             # A picture answer is held whole up to its own limit (S21): its pictures are counted
-            # for its cost, and any given by link fetched into it.
-            most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000) if facts.kind == IMAGE
+            # for its cost, and any given by link fetched into it. A sound is held to the same limit
+            # (D346): what its build says of it goes in headers, sent before its bytes.
+            most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000) if facts.kind in (IMAGE, SOUND)
                          else max_buffer_bytes)
 
             async def fill(raw: Any = raw, buffered: list = buffered, most_held: int = most_held) -> bool:
@@ -2789,6 +2813,19 @@ def create_app(
                     queue_deadline = min(queue_deadline, request_deadline)
                 continue
 
+            if overflowed and facts.kind == SOUND:
+                # A sound is answered whole or not at all (D346): streamed on, the app would
+                # be sent its build's own answer with none of what is said of the sound. Said, not run again.
+                with anyio.CancelScope(shield=True):
+                    await upstream.aclose()
+                    await free(assignment, cost=0.0)
+                    await record("failed", status_code=502, reason="answer_too_large",
+                                 host_id=assignment.host.host_id, model_served=assignment.variant.tag,
+                                 runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
+                                 latency_ms=(time.monotonic() - dispatched_at) * 1000)
+                return _error(502, "bad_gateway", "answer_too_large",
+                              "the sound is larger than this pool holds whole (delivery.max_picture_mb): "
+                              "ask a shorter one, or a compressed format")
             if overflowed:
                 delivery = "stream-after-overflow"
             break

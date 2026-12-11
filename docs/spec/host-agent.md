@@ -995,7 +995,20 @@ size not yet measured runs alone it is refused `does_not_fit`, as every request 
 is loaded for it — waiting for another load as any request does — only where its text needs the
 step's model (Hebrew without marks, on a build with the step); any other text touches no device.
 `read_as` other than `true` or `false`, or `true` with `ask`, is `400`; on `/v1/predict` it is an
-input no task takes. Its sizes record names the task's packages' versions too (D265 (5)). **A load started by a request naming its picture's size** needs, of the machine's
+input no task takes. Its sizes record names the task's packages' versions too (D265 (5)).
+**A sound build (D347) is asked on `POST /v1/sound` alone** and refused on `/v1/predict`
+before it is loaded, as a speech build is; a build of another task asked there is `400`. Its plan
+entry carries its task's sound shape (`sounds`) and `deadline_s` (600), and no predict shape; its
+pipeline is one the server makes sound with (`StableAudioPipeline`), loaded whole. It is given the
+words alone — never the pipeline's own recording argument — the length asked as the pipeline's own
+(`audio_end_in_s`), refused by name past the model's longest (its transformer's sample size × its
+decoder's hop length ÷ its rate), and a seed drawn where none was asked; a `steps`, `guidance` or
+`negative_prompt` its pipeline does not take is refused by name. It is stopped at the first step
+after its caller goes or its deadline passes (D312's rule). It answers `audio` (base64, in
+`format`: `wav`, `flac`, `mp3` or `opus`), `format`, `sample_rate`, `channels` (one or two, the
+model's own), `audio_seconds`, `seed`, `steps` and `seconds`. The speech writer serves both: samples
+in one channel or two, held `(frames, channels)`, each channel resampled along time where needed;
+Opus always at 48 kHz. `progress` is refused on `/v1/sound`: a sound comes whole. **A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size
 takes, where both load figures were measured (kept in the sizes file); else, and always against the
 GPU budget, its whole figure. A load that was not measured is taken to hold what an earlier load was

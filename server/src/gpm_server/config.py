@@ -191,6 +191,10 @@ TEXT_TO_VIDEO = "text-to-video"
 #: The pytorch task that reads text aloud (S24): served on OpenAI's speech path alone, by
 #: translation (D268, D269) — never on `predict`, so no app names a voice sample (D268).
 TEXT_TO_SPEECH = "text-to-speech"
+#: The pytorch task that makes sound that is not speech from words (S29): served on the pool's own
+#: sound path alone, by translation (D346) — never on `predict`, so its bounds are held on one
+#: path (D347).
+TEXT_TO_AUDIO = "text-to-audio"
 #: The most a container build's `example` input may be, written out (D331): one small input,
 #: kept in the pool's file and sent once to each rented machine before it serves.
 MOST_EXAMPLE_BYTES = 64 * 1024
@@ -573,9 +577,10 @@ class Variant(BaseModel):
     #: before kinds existed, so no catalog written then changes meaning.
     #: `image`, `speech` and `realtime` are hosted APIs' (S21) — and `image` a `pytorch`
     #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`. `video`
-    #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task.
+    #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task. `sound` is a
+    #: `pytorch` text-to-audio build's alone (D346), served by its task.
     serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
-                                  "realtime", "video"]]] = None
+                                  "realtime", "video", "sound"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
@@ -704,6 +709,16 @@ class Variant(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _sound_is_a_sound_builds_to_say(self) -> "Variant":
+        # Sound from words is a `pytorch` text-to-audio build's alone (D346): no hosted API
+        # the pool speaks serves it yet, and a build of no engine could land on any.
+        if self.serves is not None and "sound" in self.serves and not (
+                self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_AUDIO):
+            raise ValueError(f"{self.tag!r}: `serves: [sound]` is a pytorch text-to-audio build's (D346); "
+                             "no hosted API the pool speaks makes sound from words yet")
+        return self
+
+    @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
         if self.thinking is not None and "chat" not in self.kinds():
             raise ValueError(f"{self.tag!r}: `thinking` is a chat build's (D187); this one does not serve chat")
@@ -738,6 +753,10 @@ class Variant(BaseModel):
             if self.serves is not None and set(self.serves) != {"speech"}:
                 raise ValueError(f"{self.tag!r}: a pytorch text-to-speech build serves `[speech]` alone (D268): "
                                  "never `predict`, which would let an app send any recording as the voice to speak in")
+        elif self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_AUDIO:
+            if self.serves is not None and set(self.serves) != {"sound"}:
+                raise ValueError(f"{self.tag!r}: a pytorch text-to-audio build serves `[sound]` alone (D347): "
+                                 "never `predict`, so its bounds are held on its one path")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
@@ -830,9 +849,12 @@ class Variant(BaseModel):
         if self.fps is not None and self.task != TEXT_TO_VIDEO:
             raise ValueError(f"{self.tag!r}: `fps` is the frame rate a clip's model makes (D296), and a {self.task} "
                              "build makes no clip")
-        if self.steps is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO):
-            raise ValueError(f"{self.tag!r}: `steps` is the steps a picture or clip is drawn at where a request names "
-                             f"none (D327), and a {self.task} build draws neither")
+        if self.steps is not None and self.task not in (TEXT_TO_IMAGE, TEXT_TO_VIDEO, TEXT_TO_AUDIO):
+            raise ValueError(f"{self.tag!r}: `steps` is the steps a picture, clip or sound is made at where a request "
+                             f"names none (D327, D346), and a {self.task} build makes none of them")
+        if self.task == TEXT_TO_AUDIO and self.quantized is not None:
+            raise ValueError(f"{self.tag!r}: a text-to-audio build takes no `quantized` (D347): its engine "
+                             "loads a sound build's pipeline whole, in the precision it names")
         if self.decode_in_tiles is not None and self.task != TEXT_TO_VIDEO:
             raise ValueError(f"{self.tag!r}: `decode_in_tiles` says a clip's decoder decodes in tiles (D338), "
                              f"and a {self.task} build makes no clip")
@@ -898,6 +920,9 @@ class Variant(BaseModel):
         if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_SPEECH:
             # Asked on OpenAI's speech path alone, translated to the build's own (D268, D269).
             return frozenset({"speech"})
+        if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_AUDIO:
+            # Asked on the pool's sound path alone, translated to the build's own (D346).
+            return frozenset({"sound"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -1677,6 +1702,25 @@ class SpeechDrivenConfig(BaseModel):
         return "a workload's key starts no speech-driven clip in this release"
 
 
+class SoundsConfig(BaseModel):
+    """Sound that is not speech, made from words (S29, D346): asked on
+    `POST /v1/audio/generations` and served by a `pytorch` text-to-audio build. The model's own longest
+    sound still holds on its engine, read from its build; a longer request is refused there by name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The longest sound a request may ask for, in seconds; one longer is refused `invalid_field`.
+    max_seconds: float = Field(default=30.0, ge=0.5, le=600)
+    #: The length a request that names none is made at.
+    default_seconds: float = Field(default=10.0, ge=0.5, le=600)
+
+    @model_validator(mode="after")
+    def _default_within_the_most(self) -> "SoundsConfig":
+        if self.default_seconds > self.max_seconds:
+            raise ValueError("sounds.default_seconds is within sounds.max_seconds")
+        return self
+
+
 class VideoJobsConfig(BaseModel):
     """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
     path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
@@ -1780,6 +1824,8 @@ class PoolSettings(BaseModel):
     #: Room made across the engines of one machine after a `does_not_fit` refusal (D273).
     make_room: MakeRoomConfig = Field(default_factory=MakeRoomConfig)
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
+    #: Sound from words (S29, D346): how long a sound may be asked, and is where unsaid.
+    sounds: SoundsConfig = Field(default_factory=SoundsConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
     #: How long one run of each of the shared workload's models may take on its engine (D314):

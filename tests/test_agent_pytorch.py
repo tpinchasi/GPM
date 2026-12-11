@@ -1527,6 +1527,45 @@ async def test_a_speech_builds_plan_is_its_speech_shape_its_parts_and_voices_and
     assert build["pipeline"] == "VoxCPM2Model"
 
 
+def sound_repository() -> dict[str, bytes]:
+    """A small pipeline shaped like Stable Audio Open's (D347): a T5 encoder and its
+    projection, a DiT and an Oobleck decoder, and a pickle at the root that is never fetched."""
+    return {
+        "model_index.json": json.dumps({
+            "_class_name": "StableAudioPipeline", "_diffusers_version": "0.43.0",
+            "projection_model": ["stable_audio", "StableAudioProjectionModel"],
+            "scheduler": ["diffusers", "EDMDPMSolverMultistepScheduler"],
+            "text_encoder": ["transformers", "T5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
+            "transformer": ["diffusers", "StableAudioDiTModel"], "vae": ["diffusers", "AutoencoderOobleck"]}).encode(),
+        "model.ckpt": b"p" * 50,
+        "projection_model/config.json": json.dumps({"_class_name": "StableAudioProjectionModel"}).encode(),
+        "projection_model/diffusion_pytorch_model.safetensors": b"j" * 10,
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "EDMDPMSolverMultistepScheduler"}).encode(),
+        "text_encoder/config.json": json.dumps({"architectures": ["T5EncoderModel"]}).encode(),
+        "text_encoder/model.safetensors": b"t" * 30,
+        "tokenizer/spiece.model": b"s" * 5, "tokenizer/tokenizer.json": b'{"model": {"type": "Unigram"}}',
+        "tokenizer/tokenizer_config.json": json.dumps({"tokenizer_class": "T5Tokenizer"}).encode(),
+        "transformer/config.json": json.dumps({"_class_name": "StableAudioDiTModel"}).encode(),
+        "transformer/diffusion_pytorch_model.safetensors": b"d" * 40,
+        "vae/config.json": json.dumps({"_class_name": "AutoencoderOobleck", "sampling_rate": 44100}).encode(),
+        "vae/diffusion_pytorch_model.safetensors": b"v" * 20,
+    }
+
+
+async def test_a_sound_builds_plan_is_its_sound_shape_and_no_predict_shape(tmp_path):
+    spec = {"engine": "pytorch", "task": "text-to-audio", "dtype": "float32",
+            "weights": [{"hub": REPO, "revision": COMMIT, "include": None, "role": "main"}]}
+    engine = engine_for(tmp_path, hub=Hub(sound_repository()), spec=spec)
+    await pull(engine)
+    engine.set_residency("pinned")
+    engine._wanted = {TAG}
+    build = engine._plan()["builds"][TAG]
+    task = pytorch_builds.tasks()["text-to-audio"]
+    assert "inputs" not in build, "no predict shape: the server's /v1/predict has nothing to take (D347)"
+    assert build["sounds"] == task["sounds"]["inputs"] and build["deadline_s"] == task["sounds"]["deadline_s"]
+    assert build["pipeline"] == "StableAudioPipeline" and "speech" not in build
+
+
 async def test_half_a_part_is_never_fetched(tmp_path):
     """`*.json` reaches into the folders: the Hebrew step's JSON without its weights is half a part."""
     include = ["*.json", "model.safetensors", "audiovae.safetensors", "watermark/*"]
