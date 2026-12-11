@@ -215,11 +215,14 @@ class ForPytorch(ForLockedSets):
                     f" — {choice.unpinned}")
         return f"{listed.get('name')} ({listed.get('compute_capability')}), card {choice.card}{others}"
 
+    # NVIDIA's CUDA sets: what this command checks a machine for is an NVIDIA card and its driver;
+    # an AMD card's ROCm set (D-AMD-PYTORCH) is checked by its install, which runs a kernel on it.
     def sets_here(self) -> list[PytorchSet]:
-        return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets)
+        return pytorch_install.sets_for(self.python, "linux", self.processor, self.sets, accelerator="cuda")
 
     def carried(self) -> list[PytorchSet]:
-        return [s for s in (pytorch_install.load_sets() if self.sets is None else self.sets) if s.system == "linux"]
+        return [s for s in (pytorch_install.load_sets() if self.sets is None else self.sets)
+                if s.system == "linux" and s.accelerator == "cuda"]
 
     @staticmethod
     def version_of(locked: PytorchSet) -> str:

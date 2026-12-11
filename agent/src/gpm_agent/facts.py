@@ -848,7 +848,8 @@ def amd_cards(probes: Probes) -> list[dict[str, Any]]:
     and the version the driver's module states (`/sys/module/amdgpu/version`: a packaged driver
     states one, the kernel's own does not, and nothing is said for it). AMD's tools add what the
     kernel does not say, to the cards the kernel lists and no others: `amd-smi` the marketing
-    name and the target, `rocm-smi` a name where `amd-smi` gave none. A card no tool named is
+    name and the target, `rocm-smi` a name where `amd-smi` gave none — and where no tool gave a
+    target, the kernel's compute driver says it (`rocm_devices.targets`, D-AMD-PYTORCH). A card no tool named is
     named by the kernel's `product_name` (some server cards carry one), else by its PCI ids.
 
     No card is left out for its name or its size: a processor's own graphics is listed with the
@@ -857,12 +858,22 @@ def amd_cards(probes: Probes) -> list[dict[str, Any]]:
     if not cards:
         return []  # the tools read the same files: with no card there, there is nothing to ask them
     said = _amd_tools_said(probes, cards)
+    kernel_targets: Optional[dict[str, str]] = None
     for card, aside in cards:
         tools = said.get(card["pci_address"], {})
         ids = f" {AMD_VENDOR:04x}:{card['device_id'][2:]}" if "device_id" in card else ""
         card["name"] = tools.get("name") or aside["product_name"] or f"AMD card{ids}"
         if "target" in tools:
             card["target"] = tools["target"]
+        else:
+            # Where AMD's tools are not installed — a container given a card — the kernel's compute
+            # driver says it, from the nodes ROCm's runtime numbers cards by (D329).
+            if kernel_targets is None:
+                from .rocm_devices import targets
+
+                kernel_targets = targets(probes)
+            if card["pci_address"] in kernel_targets:
+                card["target"] = kernel_targets[card["pci_address"]]
     return [card for card, _ in cards]
 
 

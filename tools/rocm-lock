@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Generate the locked sets for AMD's cards (ROCm), for a release of GPM (D-AMD-PYTORCH, D-AMD-ONNX).
+
+    tools/rocm-lock pytorch 2.15.0 --release 2.15.0.3 --hash-unlisted
+    tools/rocm-lock onnx 1.29.0 --hash-unlisted
+    tools/rocm-lock pytorch 2.15.0 --release 2.15.0.3 --python 3.12 --resolve-only
+
+One file per engine and Python, for Linux on x86_64 (`linux-x86_64-rocm`), beside the engine's other
+sets: `pytorch_sets/pytorch-<release>-py<python>-linux-x86_64-rocm.json`,
+`onnx_sets/onnxruntime-<version>-py<python>-linux-x86_64-rocm.json`. Each holds
+
+- `requirements` — every wheel but AMD's per-card libraries, pinned with its sha256;
+- `devices` — for each LLVM target in `TARGETS` AMD publishes a runtime wheel for, that wheel
+  (`rocm-sdk-device-<target>`), pinned with its sha256, and its size: the agent installs only the
+  targets of the cards it finds;
+- `rocm_runtime`, the ROCm the wheels hold, and `extra_indexes`, the indexes the agent searches
+  beside the main one — never one the pool says.
+
+**PyTorch's** is PyTorch's own ROCm build (`torch==<version>+rocm10.0`, its torchvision and torchaudio,
+`triton-rocm`) from PyTorch's ROCm index, held to the Mac set of the same release and Python as the
+CUDA sets are (D294): its libraries pinned to that set's, every package both hold at the version
+there. PyTorch's ROCm wheel asks for AMD's runtime through `rocm[...]`, a package published only as
+a source archive that picks wheels for the machine it builds on: it is left out, and AMD's runtime
+wheels it would pick are named here instead (`rocm-sdk-core`, `rocm-sdk-libraries`, a device wheel
+a target).
+
+**ONNX Runtime's** is the processor's `onnxruntime` from PyPI — a set as onnx-lock makes for
+`linux-x86_64-cpu` — with AMD's MIGraphX execution provider beside it (`onnxruntime-ep-migraphx`, a
+plugin library AMD builds for one ONNX Runtime release), the MIGraphX libraries it loads
+(`migraphx-libs`), and AMD's runtime wheels, from AMD's own indexes.
+
+AMD's indexes give no digest for their files, so the wheels from them are hashed by downloading
+each (`--hash-unlisted`): read as it arrives and never written down, but several gigabytes in all —
+the device wheels alone are hundreds of megabytes to over a gigabyte each. Without the flag the tool
+says which wheels it would have to download, and writes nothing. `--resolve-only` resolves and says
+the pins, fetching no file at all.
+
+Standalone: the standard library and `uv` on PATH. It installs nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+AGENT = REPO / "agent" / "src" / "gpm_agent"
+
+
+def _tool(name: str) -> Any:
+    module_name = name.replace("-", "_")
+    loader = importlib.machinery.SourceFileLoader(module_name, str(HERE / name))
+    spec = importlib.util.spec_from_loader(module_name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+P = _tool("pytorch-lock")
+ONNX = P.ONNX
+V = P.V
+LockFailed = V.LockFailed
+
+PYTHONS = ("3.11", "3.12", "3.13", "3.14")
+#: The LLVM targets a set has AMD's per-card libraries for: the discrete cards AMD's compatibility
+#: matrix for ROCm 10 lists — Instinct MI100, MI200, MI300, MI350; Radeon RX 6000 (Navi 21), 7000
+#: and 9000, and their PRO cards. Its APUs (gfx1103, gfx115x) are left out: their memory is the
+#: machine's, which the agent's card budget does not count (D-AMD-PYTORCH).
+TARGETS = ("gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1200", "gfx1201")
+#: AMD's runtime wheels every ROCm set holds, and the one a target's libraries are.
+COMMON = ("rocm-sdk-core", "rocm-sdk-libraries")
+DEVICE = "rocm-sdk-device-{target}"
+#: What only an NVIDIA card's set holds: never in a ROCm set.
+CUDA_ONLY = re.compile(r"^(nvidia-.*|cuda-.*|triton|torch-tensorrt)$")
+#: Each engine: the ROCm its wheels hold, the indexes they come from (searched by the agent beside
+#: the main index), and the local version PyTorch's ROCm wheels carry.
+ENGINES: dict[str, dict[str, Any]] = {
+    # PyTorch 2.15's stable ROCm build (pytorch.org's install command, `--index-url .../whl/rocm10.0`):
+    # its index lists AMD's runtime wheels too, as links to AMD's own repository.
+    "pytorch": {"runtime": "10.0.0", "local": "rocm10.0", "indexes": ("https://download.pytorch.org/whl/rocm10.0",),
+                "sets": AGENT / "pytorch_sets"},
+    # AMD's MIGraphX provider for ONNX Runtime 1.29, built against ROCm 10.2, whose plugin finds its
+    # libraries beside it in the environment, needing no setting (AMD's ONNX Runtime install page).
+    "onnx": {"runtime": "10.2.0", "indexes": ("https://stable.repo.amd.com/rocm/onnxruntime/whl-next",
+                                              "https://stable.repo.amd.com/rocm/migraphx/whl-next",
+                                              "https://stable.repo.amd.com/rocm/core/whl-next"),
+             "plugin": ("onnxruntime-ep-migraphx", "1.0.0"), "migraphx": ("migraphx-libs", "2.19.0"),
+             "sets": AGENT / "onnx_sets"},
+}
+#: The most bytes one wheel is read to: AMD's largest device wheel is about 1.6 GB.
+MOST_WHEEL = 4 * 10**9
+_LINK = re.compile(r'<a\s[^>]*href="([^"]+)"[^>]*>', re.IGNORECASE)
+
+
+def _https(url: str, what: str) -> str:
+    """`url`, where it is https — else `LockFailed`: a set records what it read, never over plain HTTP."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise LockFailed(f"{what} is not an https address: {url}")
+    return url
+
+
+def index_files(indexes: tuple[str, ...], name: str, version: str) -> list[dict[str, Any]]:
+    """A release's wheels as the simple indexes list them (PEP 503): each file's name, address, and
+    sha256 where the link carries one — None where it does not, as on AMD's — and its size unknown.
+    An index that does not hold the project (404) lists nothing; any other failure to read one, a
+    redirect off https, or a link that is not https, is `LockFailed`."""
+    found: dict[str, dict[str, Any]] = {}
+    for index in indexes:
+        url = f"{index.rstrip('/')}/{V.normalized(name)}/"
+        request = urllib.request.Request(_https(url, "an index"), headers={"User-Agent": "gpm rocm-lock"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - https, checked
+                _https(response.geturl(), f"{url}, redirected,")
+                page = response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as no:
+            if no.code == 404:
+                continue  # an index that does not hold the project
+            raise LockFailed(f"{url} could not be read: HTTP {no.code}") from None
+        except OSError as no:
+            raise LockFailed(f"{url} could not be read: {no}") from None
+        for href in _LINK.findall(page):
+            address, _, fragment = html.unescape(href).partition("#")
+            address = urllib.parse.urljoin(url, address)
+            filename = urllib.parse.unquote(address.rsplit("/", 1)[-1])
+            parts = filename.split("-")
+            if not filename.endswith(".whl") or len(parts) < 5 or V.normalized(parts[0]) != V.normalized(name) \
+                    or parts[1] != version:
+                continue
+            digest = fragment[len("sha256="):] if fragment.startswith("sha256=") else None
+            _https(address, f"{filename}, as {url} links it,")
+            found.setdefault(filename, {"filename": filename, "url": address, "sha256": digest, "size": None,
+                                        "packagetype": "bdist_wheel"})
+    return list(found.values())
+
+
+def download_digest(url: str) -> tuple[str, int, bytes]:
+    """A file's sha256 and size, read as it arrives and never written down — and its first bytes
+    kept only where it is small enough to read its own metadata from (a plugin's)."""
+    digest, size, kept = hashlib.sha256(), 0, io.BytesIO()
+    request = urllib.request.Request(_https(url, "a wheel"), headers={"User-Agent": "gpm rocm-lock"})
+    with urllib.request.urlopen(request, timeout=600) as response:  # noqa: S310 - https, checked
+        _https(response.geturl(), f"{url}, redirected,")
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+            if size <= 64 * 10**6:
+                kept.write(chunk)
+            if size > MOST_WHEEL:
+                raise LockFailed(f"{url} is larger than {MOST_WHEEL / 1e9:.0f} GB: not a wheel this tool reads")
+    return digest.hexdigest(), size, kept.getvalue() if size <= 64 * 10**6 else b""
+
+
+def head_size(url: str) -> Optional[int]:
+    """A file's size as its server says it, without fetching it."""
+    request = urllib.request.Request(_https(url, "a wheel"), method="HEAD", headers={"User-Agent": "gpm rocm-lock"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - https, checked
+            if urllib.parse.urlsplit(response.geturl()).scheme != "https":
+                return None
+            said = response.headers.get("Content-Length")
+    except OSError:
+        return None
+    return int(said) if said and said.isdigit() else None
+
+
+def requires_of(wheel: bytes) -> list[str]:
+    """The names a wheel's own metadata says it requires (`Requires-Dist`), markers and extras aside."""
+    with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+        name = next((n for n in archive.namelist() if n.endswith(".dist-info/METADATA")), None)
+        if name is None:
+            raise LockFailed("a wheel without its metadata")
+        lines = archive.read(name).decode("utf-8", errors="replace").splitlines()
+    return [V.normalized(re.split(r"[\s;\[<>=!~(]", line.split(":", 1)[1].strip(), maxsplit=1)[0])
+            for line in lines if line.startswith("Requires-Dist:")]
+
+
+def uv_compile(requirements: list[str], python: str, level: str, indexes: tuple[str, ...],
+               exclude_newer: Optional[str], overrides: tuple[str, ...], constraints: tuple[str, ...]) -> str:
+    """uv's resolution for Linux on x86_64 at glibc `level`, from PyPI and `indexes` — the best match
+    across them, as pip takes it: every file of the set is pinned to its digest, so which index
+    serves one does not change what is installed."""
+    uv = shutil.which("uv")
+    if uv is None:
+        raise LockFailed("uv is not on PATH: https://docs.astral.sh/uv/")
+    environment = {k: v for k, v in os.environ.items() if not k.startswith(V._DROPPED) or k in V._KEPT}
+    with tempfile.TemporaryDirectory(prefix="rocm-lock-") as work:
+        source = Path(work) / "requirements.in"
+        source.write_text("\n".join(requirements) + "\n")
+        (Path(work) / "overrides.txt").write_text("\n".join(overrides) + "\n")
+        (Path(work) / "constraints.txt").write_text("\n".join(constraints) + "\n")
+        done = subprocess.run(
+            [uv, "pip", "compile", "--no-config", "--quiet", str(source), "--overrides", str(Path(work) / "overrides.txt"),
+             "--constraints", str(Path(work) / "constraints.txt"),
+             "--python-platform", f"x86_64-manylinux_{level.replace('.', '_')}", "--python-version", python,
+             "--generate-hashes", "--only-binary", ":all:", "--no-header", "--no-annotate", "--index-url", V.INDEX,
+             *(argument for index in indexes for argument in ("--extra-index-url", index)),
+             "--index-strategy", "unsafe-best-match", *(["--exclude-newer", exclude_newer] if exclude_newer else [])],
+            cwd=work, env=environment, capture_output=True, text=True, check=False,
+        )
+    if done.returncode != 0:
+        raise LockFailed((done.stderr or done.stdout).strip() or f"uv exited with {done.returncode}")
+    return done.stdout
+
+
+class Wheels:
+    """Each wheel of a set, chosen by pip's tag order and pinned to its digest — from PyPI where it
+    is there, else from the engine's indexes, hashed by download only where asked (`hash_unlisted`)."""
+
+    def __init__(self, engine: str, python: str, level: str, *, hash_unlisted: bool,
+                 files: Callable[[str, str], list[dict[str, Any]]] = V.pypi_files,
+                 listed: Callable[[tuple[str, ...], str, str], list[dict[str, Any]]] = index_files,
+                 fetch: Callable[[str], tuple[str, int, bytes]] = download_digest,
+                 size: Callable[[str], Optional[int]] = head_size) -> None:
+        self.indexes = ENGINES[engine]["indexes"]
+        self.preference = V.supported_tags(python, "x86_64", level)
+        self.hash_unlisted = hash_unlisted
+        self.files, self.listed, self.fetch, self.size = files, listed, fetch, size
+        #: The wheels that would have to be downloaded to be hashed, where that was not asked.
+        self.unlisted: list[str] = []
+        #: The bytes of the small wheels downloaded, kept to read their metadata.
+        self.read: dict[str, bytes] = {}
+
+    def one(self, name: str, version: str, *, from_indexes: bool = False) -> Optional[tuple[str, str, int]]:
+        """The pin, digest and size of `name` at `version` — None where no wheel fits this machine, or
+        where it would have to be downloaded to be hashed and that was not asked."""
+        wheel = V.choose_wheel(self.listed(self.indexes, name, version) if from_indexes else self.files(name, version),
+                               self.preference)
+        if wheel is None:
+            return None
+        digest, size = wheel.get("sha256"), wheel.get("size")
+        if not digest:
+            if not self.hash_unlisted:
+                self.unlisted.append(wheel["filename"])
+                return None
+            digest, size, kept = self.fetch(wheel["url"])
+            if kept:
+                self.read[V.normalized(name)] = kept
+        if not isinstance(size, int):
+            size = self.size(wheel["url"]) if wheel.get("url") else None
+            if size is None:
+                raise LockFailed(f"no size is given for {wheel['filename']}")
+        return digest, wheel["filename"], size
+
+
+def runtime_wheels(wheels: Wheels, runtime: str) -> tuple[list[tuple[str, str, str]], int, dict[str, dict[str, Any]]]:
+    """AMD's runtime wheels: the common ones, pinned, with their size, and each target's device wheel."""
+    common, size = [], 0
+    for name in COMMON:
+        found = wheels.one(name, runtime, from_indexes=True)
+        if found is None and not wheels.unlisted:
+            raise LockFailed(f"{name} {runtime} has no wheel for Linux on x86_64 on the indexes")
+        if found is not None:
+            common.append((name, runtime, found[0]))
+            size += found[2]
+    devices: dict[str, dict[str, Any]] = {}
+    for target in TARGETS:
+        name = DEVICE.format(target=target)
+        found = wheels.one(name, runtime, from_indexes=True)
+        if found is not None:
+            devices[target] = {"requirements": V.requirements_text([(name, runtime, found[0])]), "size_bytes": found[2]}
+    return common, size, devices
+
+
+def lock_pytorch(version: str, python: str, release: str, *, sets_dir: Path, wheels: Callable[[str], Wheels],
+                 compile: Callable[..., str] = uv_compile, exclude_newer: Optional[str] = None,
+                 resolve_only: bool = False) -> dict[str, Any]:
+    """PyTorch's ROCm set of a release for one Python, held to the release's Mac set (D294)."""
+    engine = ENGINES["pytorch"]
+    matching = P.matched_versions(sets_dir, release, python, "macos-aarch64-mps")
+    if matching.get("torch") != version:
+        raise LockFailed(f"the Mac set of {release} is not of PyTorch {version}")
+    own = [name for name in ("torch", "torchvision", "torchaudio") if name in matching]
+    requirements = [f"{name}=={matching[name]}+{engine['local']}" for name in own]
+    requirements += [f"{name}=={matching[V.normalized(name)]}" for name in P.ALSO if V.normalized(name) not in own]
+    requirements += [f"{name}=={pinned}" for name, (pinned, _) in sorted(P.PACKAGES.items())]
+    # The Mac set's versions, but for PyTorch's own, which here carry ROCm's local version.
+    constraints = tuple(f"{name}=={pinned}" for name, pinned in sorted(matching.items()) if name not in own)
+    overrides = (*P.overrides_for(P.PACKAGES), "rocm ; sys_platform == 'never'")
+    tried = []
+    for level in V.LEVELS:
+        try:
+            compiled = compile(requirements, python, level, engine["indexes"], exclude_newer, overrides, constraints)
+            break
+        except LockFailed as no:
+            tried.append(f"glibc {level}: {str(no).splitlines()[-1] if str(no) else no}")
+    else:
+        raise LockFailed(f"PyTorch {version}'s ROCm build does not resolve for Python {python}:\n  " + "\n  ".join(tried))
+    pins = V.parse_compiled(compiled)
+    if pins.get("torch", ("",))[0] != f"{version}+{engine['local']}":
+        raise LockFailed(f"uv's resolution does not pin torch=={version}+{engine['local']}")
+    refused = sorted({*P.forbidden_in(pins), *(name for name in pins if CUDA_ONLY.match(name))})
+    if refused:
+        raise LockFailed(f"the ROCm resolution for Python {python} holds {', '.join(refused)}, which it may not")
+    missing = [name for name in ("torch", *P.ALSO, *P.PACKAGES) if V.normalized(name) not in pins]
+    if missing:
+        raise LockFailed(f"the resolution leaves out {', '.join(missing)}")
+    strayed = sorted(f"{name} {pins[name][0]} (not {matching[name]})" for name in pins
+                     if name in matching and name not in own and pins[name][0] != matching[name])
+    if strayed:
+        raise LockFailed(f"the resolution moves {', '.join(strayed)} from the Mac set of {release}")
+    if resolve_only:
+        return {"pins": {name: pinned for name, (pinned, _) in sorted(pins.items())}, "glibc": level}
+    chosen, size, found = [], 0, wheels(level)
+    for name in sorted(pins):
+        pinned, digests = pins[name]
+        wheel = found.one(name, pinned, from_indexes="+" in pinned or name == "triton-rocm")
+        if wheel is None:
+            raise LockFailed(f"{name} {pinned} has no wheel for Python {python} on Linux x86_64 with glibc {level}")
+        if wheel[0] not in digests:
+            raise LockFailed(f"{wheel[1]}'s digest is not one uv listed for {name} {pinned}")
+        chosen.append((name, pinned, wheel[0]))
+        size += wheel[2]
+    common, common_size, devices = runtime_wheels(found, engine["runtime"])
+    return finish(found, {
+        "torch": version, "release": release, "python": python, "system": "linux", "platform": "x86_64",
+        "accelerator": "rocm", "glibc": level, "rocm_runtime": engine["runtime"], "index": V.INDEX,
+        "extra_indexes": list(engine["indexes"]),
+        # The public versions, as the Mac set says them: its own wheels carry ROCm's local version.
+        "versions": {name: pins[V.normalized(name)][0].split("+")[0] for name in ("torch", *P.ALSO, *P.PACKAGES)},
+    }, chosen + common, size + common_size, devices)
+
+
+def lock_onnx(version: str, python: str, *, wheels: Callable[[str], Wheels],
+              cpu_lock: Callable[..., dict[str, Any]] = ONNX.lock, exclude_newer: Optional[str] = None) -> dict[str, Any]:
+    """ONNX Runtime's ROCm set for one Python: the processor's set, AMD's provider and its libraries."""
+    engine = ENGINES["onnx"]
+    base = cpu_lock(version, python, "linux-x86_64-cpu", exclude_newer=exclude_newer)
+    found = wheels(base["glibc"])
+    local = f"+rocm{engine['runtime']}"
+    chosen = []
+    size = int(base["size_bytes"])
+    for name, release in (engine["plugin"], engine["migraphx"]):
+        wheel = found.one(name, release + local, from_indexes=True)
+        if wheel is None:
+            if found.unlisted:
+                continue
+            raise LockFailed(f"{name} {release}{local} has no wheel for Python {python} on the indexes")
+        chosen.append((name, release + local, wheel[0]))
+        size += wheel[2]
+    plugin = found.read.get(V.normalized(engine["plugin"][0]))
+    if plugin is not None:
+        # What the provider says it loads, against what the set holds: ONNX Runtime, the MIGraphX
+        # libraries, and AMD's runtime through `rocm[...]`, which the set names wheel by wheel.
+        unknown = sorted(set(requires_of(plugin)) - {"onnxruntime", "migraphx-libs", "rocm"})
+        if unknown:
+            raise LockFailed(f"AMD's provider requires {', '.join(unknown)}, which the set does not hold")
+    common, common_size, devices = runtime_wheels(found, engine["runtime"])
+    return finish(found, {
+        "onnxruntime": version, "python": python, "system": "linux", "platform": "x86_64", "accelerator": "rocm",
+        "glibc": base["glibc"], "rocm_runtime": engine["runtime"], "extra_indexes": list(engine["indexes"]),
+    }, chosen + common, size + common_size, devices, base["requirements"])
+
+
+def finish(found: Wheels, locked: dict[str, Any], chosen: list[tuple[str, str, str]], size: int,
+           devices: dict[str, dict[str, Any]], before: str = "") -> dict[str, Any]:
+    """A set made whole — or `LockFailed` naming the wheels that would have to be downloaded."""
+    if found.unlisted:
+        raise LockFailed(f"{len(found.unlisted)} wheels are published with no digest and would have to be downloaded "
+                         f"to be hashed ({', '.join(sorted(found.unlisted))}): run again with --hash-unlisted")
+    missing = [target for target in TARGETS if target not in devices]
+    if missing:
+        raise LockFailed(f"no runtime wheel of AMD's is found for {', '.join(missing)}: no set is written without "
+                         "every target in TARGETS — take a target AMD no longer publishes out of TARGETS")
+    largest = max(device["size_bytes"] for device in devices.values())
+    return {**locked, "wheels": len(chosen) + before.count("--hash="), "size_bytes": size + largest,
+            "requirements": before + V.requirements_text(sorted(chosen)), "devices": devices}
+
+
+def file_name(engine: str, locked: dict[str, Any]) -> str:
+    if engine == "pytorch":
+        return f"pytorch-{locked['release']}-py{locked['python']}-linux-x86_64-rocm.json"
+    return f"onnxruntime-{locked['onnxruntime']}-py{locked['python']}-linux-x86_64-rocm.json"
+
+
+def main(argv: Optional[list[str]] = None, *, compile: Callable[..., str] = uv_compile,
+         wheels: Optional[Callable[..., Wheels]] = None, cpu_lock: Callable[..., dict[str, Any]] = ONNX.lock,
+         clock: Callable[[], str] = V.now_rfc3339) -> int:
+    parser = argparse.ArgumentParser(prog="rocm-lock", description=__doc__.splitlines()[0])
+    parser.add_argument("engine", choices=list(ENGINES))
+    parser.add_argument("version", help="PyTorch's version (2.15.0) or ONNX Runtime's (1.29.0)")
+    parser.add_argument("--release", help="PyTorch's: the release whose Mac set the set is held to (2.15.0.3)")
+    parser.add_argument("--python", nargs="+", default=list(PYTHONS))
+    parser.add_argument("--out", type=Path, help="where the sets are written (the engine's own sets directory)")
+    parser.add_argument("--hash-unlisted", action="store_true", help="download each wheel an index gives no digest "
+                        "for — AMD's runtime, several GB in all — to hash it; nothing downloaded is kept")
+    parser.add_argument("--resolve-only", action="store_true", help="resolve and say the pins (PyTorch's); fetch no "
+                        "file and write nothing")
+    args = parser.parse_args(argv)
+    if not V.VERSION.fullmatch(args.version):
+        parser.error(f"{args.version!r} is not a version of digits and dots")
+    if args.engine == "onnx" and (args.release or args.resolve_only):
+        parser.error("--release and --resolve-only are PyTorch's: ONNX Runtime's set is held to no Mac set")
+    unknown = sorted(set(args.python) - set(PYTHONS))
+    if unknown:
+        parser.error(f"no set is made for Python {', '.join(unknown)}: {', '.join(PYTHONS)}")
+    out = args.out or ENGINES[args.engine]["sets"]
+    moment = clock()
+
+    def make(level: str, python: str) -> Wheels:
+        return (wheels or Wheels)(args.engine, python, level, hash_unlisted=args.hash_unlisted)
+
+    made = []
+    try:
+        for python in args.python:
+            if args.engine == "pytorch":
+                locked = lock_pytorch(args.version, python, args.release or args.version, sets_dir=out,
+                                      wheels=lambda level, python=python: make(level, python), compile=compile,
+                                      exclude_newer=moment, resolve_only=args.resolve_only)
+            else:
+                locked = lock_onnx(args.version, python, wheels=lambda level, python=python: make(level, python),
+                                   cpu_lock=cpu_lock, exclude_newer=moment)
+            made.append(locked)
+    except LockFailed as no:
+        print(f"rocm-lock: {no}", file=sys.stderr)
+        return 1
+    if args.resolve_only:
+        for python, locked in zip(args.python, made):  # noqa: B905 - the tool runs on an older Python too
+            print(f"Python {python}, glibc {locked['glibc']}: "
+                  + ", ".join(f"{name} {pinned}" for name, pinned in locked["pins"].items()))
+        return 0
+    out.mkdir(parents=True, exist_ok=True)
+    for locked in made:
+        path = out / file_name(args.engine, locked)
+        if path.is_file() and json.loads(path.read_text()).get("requirements") != locked["requirements"]:
+            print(f"rocm-lock: {path.name} is carried already with other pins; a change to it is a revision",
+                  file=sys.stderr)
+            return 1
+    for locked in made:
+        path = out / file_name(args.engine, locked)
+        path.write_text(json.dumps(locked, indent=2) + "\n")
+        print(f"{path.name}: {locked['wheels']} wheels, {locked['size_bytes'] / 1e6:.0f} MB with the largest target's, "
+              f"targets {', '.join(locked['devices'])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

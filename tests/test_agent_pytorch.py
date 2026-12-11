@@ -768,8 +768,9 @@ MAC, LINUX_X86, LINUX_ARM = ("macos", "aarch64", "mps"), ("linux", "x86_64", "cu
 
 
 def test_the_agent_carries_a_set_for_every_python_on_a_mac_and_on_linux_with_an_nvidia_card():
-    """D218, and D294: Linux's sets begin with the release that was newest when they were made."""
-    carried = sets()
+    """D218, and D294: Linux's sets begin with the release that was newest when they were made. An
+    AMD card's sets (D-AMD-PYTORCH), where the release carries them, are checked apart."""
+    carried = [s for s in sets() if s.accelerator != "rocm"]
     assert {(s.system, s.platform, s.accelerator) for s in carried} == {MAC, LINUX_X86, LINUX_ARM}
     assert {s.python for s in carried if (s.system, s.platform, s.accelerator) == MAC} == PYTHONS
     assert len({s.torch for s in carried}) == 1
@@ -812,11 +813,20 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
         locked = json.loads(path.read_text())
         target = f"{locked['system']}-{locked['platform']}-{locked['accelerator']}"
         assert path.name == f"pytorch-{locked.get('release') or locked['torch']}-py{locked['python']}-{target}.json"
-        assert target in ("macos-aarch64-mps", "linux-x86_64-cuda", "linux-aarch64-cuda")
+        assert target in ("macos-aarch64-mps", "linux-x86_64-cuda", "linux-aarch64-cuda", "linux-x86_64-rocm")
         assert locked["index"] == "https://pypi.org/simple"
         if locked["system"] == "macos":
             assert locked["macos"] == "14.0" and "glibc" not in locked and "driver_floor" not in locked
             assert 50 * 10**6 < locked["size_bytes"] < 2 * 10**9
+        elif locked["accelerator"] == "rocm":
+            # D-AMD-PYTORCH: PyTorch's ROCm build and AMD's runtime, from PyTorch's ROCm index beside
+            # PyPI; AMD's per-card libraries apart, each pinned; no NVIDIA driver to hold it to.
+            assert locked["glibc"] in TOOL.V.LEVELS and "driver_floor" not in locked and "cuda_runtime" not in locked
+            assert locked["extra_indexes"] == ["https://download.pytorch.org/whl/rocm10.0"]
+            assert locked["rocm_runtime"] and locked["devices"]
+            assert pytorch_install.PytorchSet.from_json(locked).targets() == tuple(sorted(locked["devices"]))
+            assert 10**9 < locked["size_bytes"] < 12 * 10**9, "ROCm's libraries come as wheels: several GB"
+            assert "nvidia-" not in locked["requirements"]
         else:
             assert "macos" not in locked and locked["glibc"] in TOOL.V.LEVELS
             assert locked["driver_floor"] == TOOL.V.DRIVER_FLOORS[13] and locked["cuda_runtime"].startswith("13.")

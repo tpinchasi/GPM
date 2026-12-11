@@ -145,10 +145,12 @@ async def acquire_step(fleet):
 @pytest.mark.parametrize("engine", ENGINES)
 def test_every_engine_rented_today_says_its_image_runs_on_nvidias_cards(engine):
     """NVIDIA's first for every engine; Ollama's also on AMD's, from its own ROCm image (D309), and
-    vLLM's, from its own ROCm repository's (D332)."""
-    said = ("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",)
+    vLLM's, from its own ROCm repository's (D332); the engines whose agent installs them from locked
+    sets also on AMD's, but rented there only once the agent carries a ROCm set for them
+    (D-AMD-PYTORCH, D-AMD-ONNX) — which this release does not."""
+    said = ("cuda", "rocm") if engine in ("ollama", "vllm", "pytorch", "onnx") else ("cuda",)
     assert get_engine(engine).accelerators == said
-    assert engine_accelerators(get_engine(engine)) == said
+    assert engine_accelerators(get_engine(engine)) == (("cuda", "rocm") if engine in ("ollama", "vllm") else ("cuda",))
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -554,7 +556,8 @@ def test_rented_capabilities_cannot_name_a_platform_no_offer_says():
 
 def test_rented_capabilities_holding_machines_to_a_platform_the_engine_never_runs_on_is_refused():
     with pytest.raises(ValueError, match=r"rented.capabilities holds rented machines to \['rocm'\], and machines "
-                                         "rented for onnx run on cuda: no machine could be rented for it"):
+                                         r"rented for onnx run on cuda \(the agent this release puts on rented machines has "
+                                         r"no locked onnx set for rocm cards yet\): no machine could be rented for it"):
         config("onnx", capabilities=["rocm"])
     assert config("ollama", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "Ollama runs on it"
     assert config("vllm", capabilities=["rocm"]).rented_accelerators() == ("rocm",), "and vLLM (D332)"
@@ -687,9 +690,12 @@ def test_a_list_that_leaves_an_engine_no_platform_is_refused_when_the_file_loads
         if engine in ("ollama", "vllm"):
             assert config(engine, policy={"accelerators": ["rocm"]}).rented_accelerators() == ("rocm",)
             continue
+        # The engines the agent installs say, too, that its ROCm set is not carried yet (D-AMD-PYTORCH).
+        waiting = (rf" \(the agent .* has no locked {engine} set for rocm cards yet\)" if engine in ("pytorch", "onnx")
+                   else "")
         with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} "
-                                             r"engine runs only on \['cuda'\]: no machine bought for its builds "
-                                             "could pass"):
+                                             rf"engine runs only on \['cuda'\]{waiting}: no machine bought for its "
+                                             "builds could pass"):
             config(engine, policy={"accelerators": ["rocm"]})
     with pytest.raises(ValueError, match=r"rented.search_profiles.amd.accelerators is \['rocm'\]"):
         config("onnx", search_profiles={"amd": {"min_disk_gb": 20, "max_all_in_hourly": 1.0,

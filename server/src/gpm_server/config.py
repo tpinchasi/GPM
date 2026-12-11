@@ -178,9 +178,45 @@ DEFAULT_ACCELERATORS = ("cuda",)
 def engine_accelerators(engine: Any) -> tuple[str, ...]:
     """The accelerator platforms a machine rented for this engine may run (D303), in the engine's
     own order: its class's `accelerators`, held to the platforms an offer can say; `cuda` for an
-    engine that says none."""
+    engine that says none. For an engine its agent installs from locked sets, only the platforms the
+    agent the pool puts on the machine carries a set for (D-AMD-PYTORCH): a machine its agent could
+    install nothing on would bill until its preparing failed."""
+    found = engine_platforms_said(engine)
+    if getattr(engine, "installed_by_agent", False) and isinstance(getattr(engine, "name", None), str):
+        from .directory import rented_platform
+        from .sizing import agent_carries
+
+        found = tuple(a for a in found if agent_carries(engine.name, rented_platform(a)) is not False)
+    return found
+
+
+def engine_platforms_said(engine: Any) -> tuple[str, ...]:
+    """The accelerator platforms an engine's class says (`accelerators`), held to those an offer can
+    say, in its own order — `cuda` for one that says none — before `engine_accelerators` holds an
+    engine its agent installs to the sets that agent carries."""
     said = getattr(engine, "accelerators", None) or DEFAULT_ACCELERATORS
     return tuple(dict.fromkeys(a for a in said if a in OFFER_ACCELERATORS))
+
+
+def platforms_without_a_set(engine: Any, platforms: Iterable[str]) -> list[str]:
+    """Those of `platforms` the engine says it runs on, but that it is not rented on because the agent
+    the pool puts on a rented machine has no locked set of it for them yet (D-AMD-PYTORCH)."""
+    said, carried = engine_platforms_said(engine), engine_accelerators(engine)
+    return [a for a in dict.fromkeys(platforms) if a in said and a not in carried]
+
+
+def no_set_words(engine: Any, platforms: Sequence[str]) -> str:
+    """Why `platforms`, of `platforms_without_a_set`, are not rented on: the agent this release puts
+    on rented machines has no locked set of the engine for them yet."""
+    return (f"the agent this release puts on rented machines has no locked {getattr(engine, 'name', 'engine')} "
+            f"set for {' or '.join(platforms)} cards yet")
+
+
+def no_set_yet(engine: Any, platforms: Iterable[str]) -> str:
+    """`no_set_words` in brackets, for the platforms of `platforms` that have no set yet — so an
+    operator's list naming one is not read as a mistake; empty where there are none."""
+    waiting = platforms_without_a_set(engine, platforms)
+    return f" ({no_set_words(engine, waiting)})" if waiting else ""
 
 
 def rented_accelerators_of(engine: Any, capabilities: Iterable[str],
@@ -3586,7 +3622,7 @@ class PoolConfig(BaseModel):
                 )
             raise ValueError(
                 f"rented.capabilities holds rented machines to {sorted(set(named))}, and machines rented for {engine} "
-                f"run on {', '.join(runs_on)}: no machine could be rented for it (D303). Remove the platform from "
+                f"run on {', '.join(runs_on)}{no_set_yet(found, named)}: no machine could be rented for it (D303). Remove the platform from "
                 "rented.capabilities — a machine's platform is its offer's — or rent another engine"
             )
 
@@ -3649,7 +3685,8 @@ class PoolConfig(BaseModel):
             if own is not None:
                 if not set(own) & set(runs_on):
                     raise ValueError(
-                        f"{mine} is {list(own)}, and {runs} {list(runs_on)}: no machine bought for the profile could "
+                        f"{mine} is {list(own)}, and {runs} {list(runs_on)}{no_set_yet(found, own)}: no machine "
+                        "bought for the profile could "
                         f"pass — name {' or '.join(runs_on)} there, or remove it"
                     )
                 if held and not set(own) & set(held):
@@ -3665,16 +3702,19 @@ class PoolConfig(BaseModel):
                     if profile is None:
                         raise ValueError(
                             f"rented.{where}.accelerators is {list(policy.accelerators)}, and {runs} "
-                            f"{list(runs_on)}: no machine bought for its builds could pass — add "
+                            f"{list(runs_on)}{no_set_yet(found, policy.accelerators)}: no machine bought for its "
+                            "builds could pass — add "
                             f"{' or '.join(runs_on)} to the list, or remove it"
                         )
                     # Named by its profile: a pool-wide list serves every profile, so the way out
                     # may be a list of the profiles' own instead (D328).
                     whose = (f"rented.model_profiles.{profile} holds it" if container is not None
                              and container.accelerators else f"rented.model_profiles.{profile}'s builds are for it")
+                    waiting = platforms_without_a_set(found, policy.accelerators)
+                    waiting = f"; {no_set_words(found, waiting)}" if waiting else ""
                     raise ValueError(
                         f"rented.{where}.accelerators is {list(policy.accelerators)}, and {runs} {list(runs_on)} "
-                        f"({whose}): no machine bought for the profile could pass — add {' or '.join(runs_on)} to "
+                        f"({whose}{waiting}): no machine bought for the profile could pass — add {' or '.join(runs_on)} to "
                         "the list, or remove it and give the profiles that are to rent elsewhere a list of their own "
                         "(rented.profile_accelerators)"
                     )

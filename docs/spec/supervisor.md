@@ -669,9 +669,13 @@ changes, its figures aside — not for a machine already on its way, nor with no
    for the tag (pushed again), the measurement is set aside until a host holds the new build.
    **A `pytorch` build's figure is kept per platform (D299)**: the row is keyed by the platform the
    host's agent says in its facts (`os`, `arch`) — `macos-aarch64-mps` for an Apple-silicon Mac,
-   `linux-x86_64-cuda` or `linux-aarch64-cuda` for Linux with an NVIDIA card, the targets of the
+   `linux-x86_64-cuda` or `linux-aarch64-cuda` for Linux with an NVIDIA card, `linux-x86_64-rocm`
+   for Linux on x86_64 whose engine runs PyTorch's ROCm set, as the engine's facts say
+   (`accelerator`), or, where they do not say, with AMD's cards and none of NVIDIA's
+   (D-AMD-PYTORCH), the targets of the
    agent's locked sets — and read only for a machine of that platform: a rented machine is sized
-   from `linux-x86_64-cuda` figures, an owned machine from its own platform's, and a Mac's figure
+   from the figures of the platform it is searched for on (`linux-x86_64-cuda`, or
+   `linux-x86_64-rocm` on AMD's cards), an owned machine from its own platform's, and a Mac's figure
    never sizes a card nor the reverse. A figure from a host whose platform is not one of those is
    not kept. Where its platform has none, the build is sized as one nobody has measured (D207's
    estimate, or its stated `memory_in_turns_gb` for a build loaded in turns, D290). Its files' size
@@ -706,8 +710,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
    are the agent's own figures, read from the agent package the pool packs and puts on the
    machine (D72): its installer's rule for the newest version it carries for
    `linux-x86_64-cuda` — four times the locked set's wheels (`UNPACKED_MARGIN`), 12.9 GB for
-   PyTorch's, 6.3 GB for ONNX Runtime's — so a set or a margin that changes moves the pool's figure
-   with it. A machine for one 6.9 GB `pytorch` build is rented with 41 GB: 18 for the models
+   PyTorch's, 6.3 GB for ONNX Runtime's — or, for a machine searched for on AMD's cards,
+   `linux-x86_64-rocm`'s ROCm sets, its largest target's wheel counted (the more of those and the
+   processor's set, where the engine falls back to it; D-AMD-PYTORCH) — so a set or a margin that
+   changes moves the pool's figure with it. A machine for one 6.9 GB `pytorch` build is rented with 41 GB: 18 for the models
    directory, 23 beside it. An offer whose disk cannot hold it — a fixed disk, as Vast's offers
    are sold with, or a provider's most — is refused by the search in its usual words (*disk: 35GB
    below the 41GB this pool rents a host with*), and nothing is rented.
@@ -715,8 +721,14 @@ changes, its figures aside — not for a machine already on its way, nor with no
    **A machine's cards are the maker's its engine's image is built for (D301, D303, D328).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama and vLLM
-   say `cuda` and `rocm` (D309, D332), every other engine rented today `cuda` alone, and one
-   that says none is taken to say `cuda`. Every search that leads to a rental names **one**
+   say `cuda` and `rocm` (D309, D332), `pytorch` and `onnx` too (D-AMD-PYTORCH, D-AMD-ONNX), every
+   other engine rented today `cuda` alone, and one that says none is taken to say `cuda`. An engine
+   its agent installs from locked sets (`installed_by_agent`) is held to the platforms the agent
+   package the pool puts on the machine carries a set for (`config.engine_accelerators`): until a
+   release carries its ROCm set, `pytorch` and `onnx` are rented on NVIDIA's cards alone — a list
+   naming `rocm` after `cuda` leaves AMD's out of the search, said in the market view and the plan
+   as not searched because the agent has no locked set of the engine for them yet, and a list
+   naming `rocm` alone is refused at load in the same words. Every search that leads to a rental names **one**
    platform in `accelerators` (rejection reason `accelerator`), never left unset. **The platforms
    a machine is searched for on** are those its builds run on — its engine's, or a container
    build's own (`accelerators` on the build; unset, `cuda`) — in the engine's own order, that the
@@ -833,7 +845,10 @@ changes, its figures aside — not for a machine already on its way, nor with no
    **A machine for `pytorch` builds is searched for and sized by its one card (D301).** The engine's
    server runs on one card (D295), from a set built for CUDA 13 (D294), so the search for such a
    machine is raised, never lowered, on filters each a rejection reason of its own, beside the
-   cards' maker above:
+   cards' maker above (on AMD's cards, D-AMD-PYTORCH, the one whole card alone: CUDA's floors are an
+   NVIDIA card's, an offer says no LLVM target, and the agent's ROCm set refuses in words a card it
+   has no libraries for; such a machine is sized as `linux-x86_64-rocm`, by figures measured on an
+   AMD card):
    `max_gpus` 1 and `whole_cards` (`cards`) — never a slice of a card
    (MIG, `Offer.card_slice`), on which the card's memory the agent reads is not known to be the
    slice's; `min_cuda_version` 13.0 (`cuda`) — an offer's driver, where it

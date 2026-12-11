@@ -329,19 +329,44 @@ _PLATFORMS = {("darwin", "arm64"): "macos-aarch64-mps", ("darwin", "aarch64"): "
 #: NVIDIA card — what Vast's search returns unless asked for another processor, and what RunPod's
 #: GPU pods are. A Mac's figure never sizes one.
 RENTED_PLATFORM = "linux-x86_64-cuda"
+#: And by the accelerator platform a machine is searched for (D303): an AMD card's, where its
+#: engine's set for it runs PyTorch's ROCm build (D-AMD-PYTORCH) — whose figures are its own, as a
+#: Mac's are, and never size a machine of the other.
+RENTED_PLATFORMS = {"cuda": RENTED_PLATFORM, "rocm": "linux-x86_64-rocm"}
+
+
+def rented_platform(accelerator: Optional[str]) -> str:
+    """The platform a rented machine of this accelerator platform is sized as (D299): NVIDIA's where
+    none is said."""
+    return RENTED_PLATFORMS.get(accelerator or "", RENTED_PLATFORM)
 
 
 def machine_platform(facts: Any) -> Optional[str]:
     """Where a host's `pytorch` figures are measured (D299), from its agent's facts: an Apple-silicon
     Mac's Metal (`macos-aarch64-mps`), or Linux on x86_64 or aarch64 with an NVIDIA card
-    (`linux-x86_64-cuda`, `linux-aarch64-cuda`) — the agent runs the engine nowhere else. None where
-    the facts do not say one of those: a figure from there is not kept, and none is read for it."""
+    (`linux-x86_64-cuda`, `linux-aarch64-cuda`) — or, on x86_64, an AMD card (`linux-x86_64-rocm`,
+    D-AMD-PYTORCH). On Linux on x86_64, by the set the engine's version was made from, as its facts
+    say it (`accelerator`) — a machine with both makers' cards runs the ROCm set where its NVIDIA
+    card does not run the CUDA set, and its figures are an AMD card's; where they do not say it (an
+    agent before that, or no version installed), by the cards: AMD's and none of NVIDIA's is
+    `linux-x86_64-rocm`, as the agent takes the CUDA set first where an NVIDIA card runs it. None
+    where the facts do not say one of those: a figure from there is not kept, and none is read for it."""
     if not isinstance(facts, dict):
         return None
     system, processor = facts.get("os"), facts.get("arch")
     if not isinstance(system, str) or not isinstance(processor, str):
         return None
-    return _PLATFORMS.get((system.strip().lower(), processor.strip().lower()))
+    found = _PLATFORMS.get((system.strip().lower(), processor.strip().lower()))
+    if found == RENTED_PLATFORM:
+        engine = facts.get("engine")
+        said = engine.get("accelerator") if isinstance(engine, dict) and engine.get("name") == "pytorch" else None
+        if said in RENTED_PLATFORMS:
+            return RENTED_PLATFORMS[said]
+        cards = facts.get("accelerators")
+        kinds = {card.get("kind") for card in cards if isinstance(card, dict)} if isinstance(cards, list) else set()
+        if "rocm" in kinds and "cuda" not in kinds:
+            return RENTED_PLATFORMS["rocm"]
+    return found
 
 
 def _measurements(database: Database, platform: Optional[str] = None,

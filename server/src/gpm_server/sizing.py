@@ -226,8 +226,25 @@ def agent_install_gb(engine: str, platform: str) -> float:
     from gpm_agent.installs import newest_install_need_bytes
 
     system, _, rest = platform.partition("-")
-    need = newest_install_need_bytes(engine, system, rest.partition("-")[0])
+    processor, _, accelerator = rest.partition("-")
+    # The sets for the platform's accelerator, and the processor's (D-AMD-PYTORCH): an AMD card's
+    # ROCm set and an NVIDIA card's CUDA set weigh differently.
+    need = newest_install_need_bytes(engine, system, processor, accelerator or None)
     return need / 1e9 if need else 0.0
+
+
+@functools.lru_cache(maxsize=64)
+def agent_carries(engine: str, platform: str) -> Optional[bool]:
+    """Whether the agent the pool puts on a machine of `platform` (`linux-x86_64-rocm`) carries a
+    locked set of the platform's accelerator for `engine` — None where `engine` is not one it
+    installs from locked sets. Read from the agent's package, which does not change while the pool
+    runs."""
+    from gpm_agent.installs import carried_accelerators
+
+    system, _, rest = platform.partition("-")
+    processor, _, accelerator = rest.partition("-")
+    carried = carried_accelerators(engine, system, processor)
+    return None if carried is None else accelerator in carried
 
 
 def clip_memory_gb(width: int, height: int, frames: int) -> float:

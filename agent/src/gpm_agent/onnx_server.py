@@ -18,8 +18,10 @@ ended by ONNX Runtime's own terminate flag (`RunOptions.terminate`), set from th
 thread. A batch with one request still waiting runs on for it.
 
 Only the runtime's own operators run: no custom-operator library is ever registered, so a file
-runs no code. This module imports nothing from the agent: it is copied into the private
-environment and run there with `python -I`.
+runs no code. The one library registered beside the runtime is AMD's MIGraphX execution provider,
+on a machine whose locked set installed it (D-AMD-ONNX), from the path its own wheel gives. This
+module imports nothing from the agent: it is copied into the private environment and run there
+with `python -I`.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ import binascii
 import io
 import json
 import logging
+import os
 import queue
 import select
 import socket
@@ -169,10 +172,18 @@ class Build:
         self.lock = threading.Lock()
         options = onnxruntime.SessionOptions()
         options.log_severity_level = 3
-        self.session = onnxruntime.InferenceSession(path, sess_options=options, providers=providers)
+        self.session = session_for(onnxruntime, path, options, providers)
         if needs_card and self.session.get_providers()[:1] == ["CPUExecutionProvider"]:
             # Asked for a card and given the processor — CUDA that would not start, say.
             raise ModelFault("it needs a card, and ONNX Runtime could only run it on the processor here")
+        if self.session.get_providers()[:1] == [AMD_PROVIDER] and self.max_batch > 1:
+            # MIGraphX compiles a graph for each input shape it is given: this build's requests are
+            # not stacked, so no batch size but one is asked of it (D-AMD-ONNX). It holds per build,
+            # not per card — builds in one server still share the card — and a request whose other
+            # dynamic dimensions differ from the warm-up's (filled with 1) still compiles as it runs.
+            log.info("%s runs on AMD's MIGraphX, which compiles for each input shape: its requests are not "
+                     "batched", tag)
+            self.max_batch = 1
         self.inputs = {meta.name: meta for meta in self.session.get_inputs()}
         self.outputs = {meta.name for meta in self.session.get_outputs()}
         for name, decl in spec["inputs"].items():
@@ -471,10 +482,93 @@ def serve(plan: dict[str, dict[str, Any]], port: int, providers: list[str]) -> T
     return _Server(("127.0.0.1", port), _handler(Builds(plan, providers)))
 
 
+#: AMD's provider for its cards (D-AMD-ONNX): a plugin library that ONNX Runtime's ROCm set installs
+#: as a wheel of its own, registered from the path that wheel gives — never a path from a plan or a
+#: build's file — and given one device ONNX Runtime finds for it, in place of a name.
+AMD_PROVIDER = "MIGraphXExecutionProvider"
+#: The file the agent writes beside this server, in an installed version, where its install's check
+#: ran a session on AMD's provider: without it the provider is never registered — a version whose
+#: provider was not proved serves on the processor, and a provider that broke the check never
+#: breaks the server (D-AMD-ONNX).
+AMD_PROVED = "amd-provider-proved"
+#: What a provider is proved with: a graph of one `Add` (`y = x + x`, float, [1, 4], opset 13).
+CHECK_MODEL = base64.b64decode(
+    "CAgSA2dwbTpBCg4KAXgKAXgSAXkiA0FkZBIFY2hlY2taEwoBeBIOCgwIARIICgIIAQoCCARiEwoBeRIOCgwIARIICgIIAQoCCARCBAoAEA0=")
+#: The one device each registered plugin provider runs sessions on, by its name (`plugin_providers`).
+_PLUGIN_DEVICES: dict[str, list[Any]] = {}
+
+
+def amd_device(onnxruntime: Any) -> tuple[Optional[Any], Optional[str]]:
+    """AMD's MIGraphX provider registered from its own wheel, and the one card sessions run on: the
+    first device ONNX Runtime finds for it, where a session of `CHECK_MODEL` runs there and answers
+    right. Else None, and why — None too where the provider is not installed at all. The same code
+    is the install's check (`onnx_install.ROCM_CHECK`) and the server's, at each start."""
+    import importlib.util
+
+    if importlib.util.find_spec("onnxruntime_ep_migraphx") is None:
+        return None, None
+    try:
+        import numpy
+        import onnxruntime_ep_migraphx as plugin
+
+        names, paths = plugin.get_ep_names(), plugin.get_library_paths()
+        names = [names] if isinstance(names, str) else list(names)
+        paths = [paths] if isinstance(paths, str) else list(paths)
+        for name, path in zip(names, paths, strict=True):
+            onnxruntime.register_execution_provider_library(name, path)
+        devices = [device for device in onnxruntime.get_ep_devices() if device.ep_name == AMD_PROVIDER]
+        if not devices:
+            return None, f"AMD's {AMD_PROVIDER} finds no card here"
+        options = onnxruntime.SessionOptions()
+        options.add_provider_for_devices(devices[:1], {})
+        session = onnxruntime.InferenceSession(CHECK_MODEL, sess_options=options)
+        if session.get_providers()[:1] != [AMD_PROVIDER]:
+            return None, (f"AMD's {AMD_PROVIDER} took no session on the card (ONNX Runtime ran it on "
+                          f"{', '.join(session.get_providers()[:1]) or 'nothing'})")
+        answer = session.run(None, {"x": numpy.ones((1, 4), numpy.float32)})[0]
+        if float(numpy.asarray(answer).sum()) != 8.0:
+            return None, f"AMD's {AMD_PROVIDER} ran a session on the card and answered wrong"
+    except Exception as exc:  # noqa: BLE001 — said: the processor serves
+        return None, (f"AMD's {AMD_PROVIDER} could not run a session on the card: {type(exc).__name__}: "
+                      + " ".join(str(exc).split())[:200])
+    return devices[0], None
+
+
+def plugin_providers(proved: bool = True) -> list[str]:
+    """AMD's MIGraphX provider, where the set installed its wheel and its install's check proved it
+    (`proved`): named, with the one device a session ran on at this start — else nothing, and why
+    said on the error stream."""
+    if not proved:
+        return []
+    import onnxruntime
+
+    device, why = amd_device(onnxruntime)
+    if device is None:
+        if why:
+            print(f"gpm-onnx-server: {why}; builds run on the processor", file=sys.stderr)
+        return []
+    _PLUGIN_DEVICES[AMD_PROVIDER] = [device]
+    return [AMD_PROVIDER]
+
+
+def session_for(onnxruntime: Any, path: str, options: Any, providers: list[str]) -> Any:
+    """A build's session on the first of `providers`: a plugin provider on its one device, added to
+    the session's options (ONNX Runtime then falls back to the processor itself), else by name."""
+    if providers[:1] and providers[0] in _PLUGIN_DEVICES:
+        options.add_provider_for_devices(_PLUGIN_DEVICES[providers[0]], {})
+        return onnxruntime.InferenceSession(path, sess_options=options)
+    return onnxruntime.InferenceSession(path, sess_options=options, providers=providers)
+
+
 def providers_here() -> list[str]:
     """What runs the graph on this machine, best first: a card where there is one, else the processor."""
     import onnxruntime
 
+    # Proved by the install's check, beside this file (`AMD_PROVED`); never for the owner's own Python.
+    here = os.path.dirname(os.path.abspath(__file__))
+    plugins = plugin_providers(os.path.isfile(os.path.join(here, AMD_PROVED)))
+    if plugins:
+        return [*plugins, "CPUExecutionProvider"]
     available = onnxruntime.get_available_providers()
     if "CUDAExecutionProvider" in available and callable(getattr(onnxruntime, "preload_dlls", None)):
         # CUDA's and cuDNN's libraries came as wheels (the locked set, D179, D185): ONNX Runtime's
