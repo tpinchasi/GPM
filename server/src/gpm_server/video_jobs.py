@@ -29,7 +29,6 @@ from . import audio_header
 from .engines import GUIDANCE, SPEECH_TRACK, multipart, openai_api
 from .hosted_video import Limits
 
-
 #: The path a job is started on, and under which it is read, fetched and removed (OpenAI's).
 PATH = "/v1/videos"
 #: What a job is while it waits, while an engine makes it, and once it has ended (OpenAI's words).
