@@ -398,6 +398,7 @@ rented:
     small-mix: { gemma4:e4b: google/gemma-4-E4B-it, nomic-embed-text:latest: nomic-ai/nomic-embed-text-v2-moe }
   rent_profiles: [chat, small-mix]      # what the pool may rent hosts as, in preference order
   split_across_cards: { chat-fp8: 2 }   # cards each copy spans (D114); unnamed profiles: 1
+  profile_accelerators: { small-mix: [rocm] }   # the platforms a profile's machines are searched on; unnamed: the pool's
 ```
 
 - **Each machine is bought as exactly one profile**, and holds exactly its builds — whatever the
@@ -460,6 +461,16 @@ rented:
   profile names it (a workload may name any), or as a workload without a profile would rent it —
   the build a workload's own rule chooses (`rented.engine`'s first build of the model that engine
   serves, from an image listed as carrying what it needs) — matched by model and build.
+- **A profile may have its own accelerator platforms** (D328): `profile_accelerators`
+  gives it a list of `cuda` and `rocm`, which narrows the platforms the shared lease's machines of
+  it are searched for on beside `rented.capabilities` and the search in force's `accelerators`
+  (supervisor.md §6.1) — so one profile's machines may be AMD's while another's are NVIDIA's. A
+  platform one of its builds' `requires` rules out is left out for it. The file refuses a list
+  for a profile not defined, an empty one, one that leaves the profile no platform its builds run
+  on, one that leaves none together with the pool's list, and lists that leave it only platforms
+  one of its builds' `requires` rules out. The console's profile save keeps each profile's list,
+  and drops a removed or renamed profile's. A workload renting as the profile is searched for on
+  the platform its plan priced, not by this list.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
   2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
   engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding
@@ -665,7 +676,9 @@ and kept with the host — and never a label typed for every rented machine alik
 capabilities and a capacity profile's `capability` all read that one set, so a build requiring
 `cuda` resolves on a rented machine whose offer said so, and its runtime class (§4.3) is
 `cuda-<engine>` where the catalog types none — `rocm-<engine>` for a machine of AMD's cards
-(Ollama's: `rocm-ollama`, D309). A host rented before its platform was recorded
+(Ollama's: `rocm-ollama`, D309; a container build's built for them: `rocm-container`). The
+platform is the offer's however the machine came to be searched for on it — a profile's own list,
+or a search after the first found no offer that passes (D328). A host rented before its platform was recorded
 keeps `rented.capabilities` exactly as typed — the builds it was rented with, and the runtime
 class it had — until it is replaced.
 
@@ -779,7 +792,17 @@ catalog:
         # Optional (D208): weights from the hub, fetched by the host's agent and given to the
         # container read-only at /gpm/weights (GPM_WEIGHTS), rather than carried in the image.
         weights: { hub: "owner/detector-weights", include: ["config.json", "weights/*"] }
+        # Optional (D328): the accelerator platforms the image is built for, any of them —
+        # what a rented machine for it is searched for on. Unset: [cuda].
+        accelerators: [rocm]
 ```
+
+A container build's `accelerators` say what its own image is built for — `cuda` (NVIDIA's cards),
+`rocm` (AMD's) or both — which no other engine's build says (its engine's image says it, and the
+field is refused there). It is read for rented machines: a machine for the build is searched for
+on those platforms (supervisor §6.1) and starts from the build's own image on either. A
+`requires` naming a platform it leaves out is refused, as is a pool's list that leaves it none.
+It is not read for routing: what a build needs of a machine to be served there is `requires`.
 
 A container build's `weights` (D208) name a hub repository and, in `include`, shell-style patterns
 matched against each file's whole path in it (`*` crosses folders); unset, the agent takes its

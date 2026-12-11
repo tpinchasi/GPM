@@ -45,8 +45,8 @@ async def test_a_different_question_is_asked(fleet):
 
 async def test_an_answer_older_than_the_window_is_asked_again(fleet):
     await fleet._offers()
-    at, asked, answer = fleet.searching[fleet.connection].kept
-    fleet.searching[fleet.connection].kept = (at - OFFER_REUSE_S - 1, asked, answer)
+    at, asked, answer = fleet.searching[fleet.connection].kept[None]  # a search naming no platform
+    fleet.searching[fleet.connection].kept[None] = (at - OFFER_REUSE_S - 1, asked, answer)
     await fleet._offers()
     assert searches(fleet) == 2
 
@@ -65,7 +65,7 @@ async def test_a_rental_tried_forgets_what_was_found_there(fleet):
     open_lease(fleet)
     await fleet.pass_once(ready_workers_higher_tiers=1, idle_seconds={})
     assert len(fleet.hosts) == 1
-    assert fleet.searching[fleet.connection].kept is None
+    assert fleet.searching[fleet.connection].kept == {}
     before = searches(fleet)
     await fleet._offers()
     assert searches(fleet) == before + 1
@@ -74,7 +74,7 @@ async def test_a_rental_tried_forgets_what_was_found_there(fleet):
 async def test_a_failed_search_is_not_kept_and_the_next_one_asks(fleet):
     fleet.provider.unavailable = True
     assert await fleet._offers() == []
-    assert fleet.searching[fleet.connection].kept is None
+    assert fleet.searching[fleet.connection].kept == {}
     fleet.provider.unavailable = False
     assert await fleet._offers()
     assert searches(fleet) == 2
@@ -93,3 +93,17 @@ async def test_reuse_set_to_zero_asks_every_time(fleet):
     await fleet._offers()
     await fleet._offers()
     assert searches(fleet) == 2
+
+
+async def test_each_platform_keeps_its_own_answer(fleet):
+    """A pass that searches a second platform where the first found nothing that passes
+    (D328) does not put the first's answer out of memory: each is asked once a window."""
+    nvidia = OfferPolicy(min_disk_gb=10, max_all_in_hourly=0.60, accelerators=["cuda"])
+    amd = OfferPolicy(min_disk_gb=10, max_all_in_hourly=0.60, accelerators=["rocm"])
+    for _ in range(3):
+        await fleet._offers(nvidia)
+        await fleet._offers(amd)
+    assert searches(fleet) == 2
+    fleet.provider.unavailable = True
+    assert await fleet._offers(nvidia, fresh=True) == []
+    assert fleet.searching[fleet.connection].kept == {}, "a failure leaves no platform's answer beside its error"

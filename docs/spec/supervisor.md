@@ -569,8 +569,9 @@ changes, its figures aside — not for a machine already on its way, nor with no
    *looks* empty teaches an operator nothing. A search for a machine already held asks broadly.
    A provider billed by the row returns only the best few by its own throughput per dollar —
    Vast 25 per listing, `offers_per_listing` in its settings — and the same question asked of
-   the same connection within 30 seconds is answered from the last search (D206). A rental tried
-   on a connection forgets its last answer there; winning back or restarting a machine already
+   the same connection within 30 seconds is answered from the last search for that accelerator
+   platform (D206; each platform searched keeps its own, D328). A rental tried on a
+   connection forgets its last answers there; winning back or restarting a machine already
    held asks the market fresh.
    A bid that loses puts its machine aside for `avoid_lost_bid_minutes` and ends the round (D124);
    a create refused as gone that made an instance anyway (found under its label and destroyed)
@@ -707,25 +708,50 @@ changes, its figures aside — not for a machine already on its way, nor with no
    are sold with, or a provider's most — is refused by the search in its usual words (*disk: 35GB
    below the 41GB this pool rents a host with*), and nothing is rented.
 
-   **A machine's cards are the maker's its engine's image is built for (D301, D303).** Every
+   **A machine's cards are the maker's its engine's image is built for (D301, D303, D328).** Every
    engine a machine is rented for says the accelerator platforms its rented image runs on
    (`accelerators` on its class: `cuda` for NVIDIA's cards, `rocm` for AMD's) — Ollama says
    `cuda` and `rocm` (D309), every other engine rented today `cuda` alone, and one
    that says none is taken to say `cuda`. Every search that leads to a rental names **one**
-   platform in `accelerators` (rejection reason `accelerator`), never left unset: the first its
-   engine's machines may be — **the first in the engine's own order that the operator's lists
-   leave**: `rented.capabilities` where it names a platform, and the search in force's
-   `accelerators` (`offer_policy`, or the search profile in force) — which is the one the
-   machine's builds, disk and card are chosen for, so builds and search move together. For
-   Ollama: no list, `[cuda, rocm]` and `[rocm, cuda]` search NVIDIA's cards; `[rocm]` (or
-   `rented.capabilities: [rocm]`) AMD's. The lists' own order is never read, so no file that
-   loaded before rents another maker's machine after. An operator's list names one platform at
-   least, and one that leaves an engine's machines no platform — the shared pool's engine or any
-   profile's, a workload's included (`rented.offer_policy`, every search profile, since any may be
-   put in force) — is refused at load, naming the list and the engine; the two lists together
-   leaving none is refused naming both. One search serves the pool, so a pool whose profiles run
-   Ollama beside an engine of NVIDIA's alone cannot put Ollama's machines on AMD's cards: `[rocm]`
-   is refused for the other engine. So for every engine,
+   platform in `accelerators` (rejection reason `accelerator`), never left unset. **The platforms
+   a machine is searched for on** are those its builds run on — its engine's, or a container
+   build's own (`accelerators` on the build; unset, `cuda`) — in the engine's own order, that the
+   operator's lists leave: `rented.capabilities` where it names a platform, the search in force's
+   `accelerators` (`offer_policy`, or the search profile in force) and, for the shared lease's
+   machine of a profile, the profile's own (`rented.profile_accelerators.<profile>`) — each
+   narrowing, never widening. **Where none of them names a platform, the first alone**; where any
+   does, every one left, searched in turn: the first, and **the next in the same pass only where
+   the search before found no offer that passes** and was answered — never where an offer
+   passed, so a pass that finds an NVIDIA machine spends one search, as before. A machine's
+   builds, disk, card and image are chosen for the platform each search is for, so builds and
+   search move together. For Ollama: no list searches NVIDIA's cards alone; `[rocm]` (or
+   `rented.capabilities: [rocm]`) AMD's alone; `[cuda, rocm]` and `[rocm, cuda]` NVIDIA's, then
+   AMD's in a pass where none of NVIDIA's passes. The lists' own order is never read. A platform
+   is left out of a machine's search, with why, where a build the machine would hold requires
+   another, where the catalog has no build of a model it holds that a machine of the platform
+   can run, or where the engine names that platform's image apart and the operator pinned an
+   image (taken for the engine's first). A provider that rents none of a platform is not asked
+   for it (providers §6), and where none of those searched rents the next platform, it is not
+   searched. Each platform's search keeps its own answer for D206's reuse, so a second platform
+   searched in every pass does not put the first's out of memory. A workload's machine is searched
+   for on the first alone — the one its plan priced it on. An offer an operator names is looked
+   for on the platform it is of: the pass ends where it is found among the offers of the platform
+   searched. An operator's list names one platform at least, and one that leaves a kind of machine
+   no platform its builds run on — the shared pool's engine or any profile's, a workload's
+   included (`rented.offer_policy`, every search profile, since any may be put in force, and each
+   profile's own list) — is refused at load, naming the list and the engine, the container build
+   or the profile; two lists together leaving none is refused naming both, and lists that leave
+   a profile only platforms its builds' `requires` rule out are refused naming the lists and the
+   build. **A profile's own list
+   is how one profile's machines are put on AMD's cards beside another's on NVIDIA's**: a
+   pool-wide `[rocm]` is refused where another profile's engine runs on NVIDIA's alone, naming
+   that profile. **Which platforms were searched, and why** — where a machine could be of more
+   than one — is said by the market view (`platform`, `platforms`, `platforms_said`), the plan's
+   acquire step (`platforms`), the rental's refusal and the `no_offer` event (*searched for cuda
+   machines (3 seen, none passed), then for rocm machines, as no cuda offer passed (2 seen, none
+   passed)*, with `numbers.platforms`; the offers seen are counted once across the platforms, and
+   each platform's refusals are kept, `numbers.rejected_by_platform`), and the reasons and
+   `numbers.platforms` of the `rented` event of a machine rented after more than one search. So for every engine,
    and whichever way the machine's image is chosen (a followed line, one pinned image, a list by
    driver, a container build's own), an offer of another maker's card is refused by the list
    applied — *accelerator: rocm, not cuda* — and so is one whose provider does not say who made
@@ -750,12 +776,16 @@ changes, its figures aside — not for a machine already on its way, nor with no
    engine's other platform behind the builds' back. A profile it holds for is passed over while
    another can be rented, as one that cannot be sized is. The plan's acquire step also says the
    platform searched for (`accelerators`). An image's platform is its engine's first: an operator
-   who pins an image pins one for that maker, and a file that pins one while a search is for a
-   platform whose image the engine names apart is refused at load; a machine of that platform
+   who pins an image pins one for that maker, and a file that pins one while a kind of machine is
+   searched for first on a platform whose image the engine names apart (a profile's own list
+   included) is refused at load — a platform searched only after the first is left out of the
+   search instead; a machine of that platform
    starts from the engine's own image for it — the release followed for that platform's machines,
-   proven and dropped by them alone (D316), or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`; plugin-interfaces §2, "Choosing the build per machine"). A container build that requires
-   `rocm` has no rented machine (refused when the file loads); saying a platform per image and
-   per build is not built. **A machine of AMD's cards for Ollama runs one server across its
+   proven and dropped by them alone (D316), or shipped, with the engine's tag for that platform (`ollama/ollama:0.40.15-rocm`; plugin-interfaces §2, "Choosing the build per machine"). **A container build starts from its
+   own image on the platforms it says it is built for** (`accelerators: [rocm]`, any of them;
+   unset, `cuda`), read for rented machines alone; one that requires `rocm` without saying its
+   image is built for it has no rented machine (refused when the file loads). A platform per
+   pinned image is not built. **A machine of AMD's cards for Ollama runs one server across its
    cards**: a server per card (D190) is pinned to an NVIDIA card, so the per-card choice (D191)
    counts the cards of the host's platform from its agent's facts and, on two or more of AMD's,
    says once in the log (`engine_one_server`) that it stays one server.

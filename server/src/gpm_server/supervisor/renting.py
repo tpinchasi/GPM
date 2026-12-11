@@ -19,7 +19,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
 from gpm_agent import volume as model_volume
 
@@ -33,11 +33,12 @@ from ..config import (
     PoolConfig,
     RentedConfig,
     TransportConfig,
-    engine_accelerators,
+    builds_accelerators,
     engine_platform_image,
     platform_image_suffix,
-    rented_accelerators_of,
+    platforms_left,
     rented_capabilities_of,
+    rented_platforms,
 )
 from ..deadman import heartbeat_command, onstart_script
 from ..directory import (
@@ -518,6 +519,71 @@ class Found(list):
         self.filters = list(filters)
 
 
+@dataclasses.dataclass
+class PlatformSearch:
+    """One search of the market for a machine of one accelerator platform (D328): the
+    platform, the search sent, what the market answered (`found`), of it the offers the rental may
+    take, those that passed (ranked) and those refused with why — and what more its caller keeps."""
+
+    platform: str
+    policy: Any
+    found: Any
+    offers: list
+    ranked: list
+    rejected: dict
+    extra: Any = None
+
+
+def offers_passed(done: PlatformSearch) -> tuple[bool, str]:
+    """Whether a search for a machine of one platform ends its pass (D328): it does where an
+    offer of it passed; where none did, the next platform is searched — and why, in words."""
+    if done.ranked:
+        return True, f"{len(done.ranked)} {done.platform} offer(s) passed"
+    return False, f"no {done.platform} offer passed"
+
+
+def platforms_said(by_platform: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Which platforms a machine was searched for on, and why, in an operator's words
+    (D328) — None where one alone was searched and no other was left out for a reason of
+    its own: a machine searched for on one platform is said as every machine was before."""
+    searched = [line for line in by_platform if line["searched"]]
+    left_out = [line for line in by_platform if not line["searched"] and not line.get("after_a_pass")]
+    if len(searched) < 2 and not left_out:
+        return None
+
+    def counts(line: Mapping[str, Any]) -> str:
+        if not line.get("asked", True):
+            return "no market asked"  # each one not asked, or not answering, is said beside it
+        return f"{line['seen']} seen, {line['passed'] or 'none'} passed"
+
+    said = []
+    if searched:
+        said.append(f"searched for {searched[0]['platform']} machines ({counts(searched[0])})" + "".join(
+            f", then for {line['platform']} machines, as {line['why']} ({counts(line)})"
+            for line in searched[1:]))
+    said += [f"not for {line['platform']} machines: {line['why']}" for line in left_out]
+    return "; ".join(said)
+
+
+def platforms_sold(capabilities: Any) -> Optional[tuple[str, ...]]:
+    """The accelerator platforms whose machines a provider rents, by what it declares
+    (D328) — None where it does not say. `capabilities` is a running plug-in's own, or the
+    mapping its class declares."""
+    said = (capabilities.get("accelerators") if isinstance(capabilities, Mapping)
+            else getattr(capabilities, "accelerators", None))
+    return tuple(said) if said is not None else None
+
+
+def platform_not_sold_why(sold: Optional[Sequence[str]], searched: Optional[Sequence[str]]) -> Optional[str]:
+    """Why a search for a machine of these platforms does not ask a provider that rents machines of
+    `sold`, in an operator's words — or None: it rents one of them, it does not say what it rents, or
+    the search names no platform (the broad search for a machine already held, D123)."""
+    if sold is None or not searched or set(searched) & set(sold):
+        return None
+    rents = f"rents {', '.join(sold)} machines alone" if sold else "says it rents machines of no platform"
+    return f"rents no {' or '.join(searched)} machines — its plug-in {rents}"
+
+
 def not_asked_of(found: Any) -> dict[str, str]:
     """The connections a search did not ask, and why (D317): none for a plain list of offers."""
     return dict(getattr(found, "not_asked", None) or {})
@@ -556,9 +622,14 @@ class SearchState:
     refusal: Optional[str] = None
     #: Why its last search came back empty, when it was not the market's doing.
     error: Optional[str] = None
-    #: The last search that answered: when, what was asked, and what came back (D206). The same
-    #: question within `OFFER_REUSE_S` is answered from it, not asked again.
-    kept: Optional[tuple[float, OfferQuery, list[Offer]]] = None
+    #: The last search that answered, for each accelerator platform asked for (`OfferQuery.accelerators`,
+    #: None for a search naming none): when, what was asked, and what came back (D206). The same
+    #: question within `OFFER_REUSE_S` is answered from it, not asked again — each platform's apart, so
+    #: a pass that searches a second platform (D328) does not put the first's out of memory.
+    kept: dict[Optional[tuple[str, ...]], tuple[float, OfferQuery, list[Offer]]]
+
+    def __init__(self) -> None:
+        self.kept = {}
 
 
 class ConnectionEvents:
@@ -2003,12 +2074,12 @@ class Fleet:
         return f"{hostagent.MODELS_DIR}/{name}"
 
     def _outside_models_gb(self, policy: OfferPolicy, models: Sequence[str], builds: Optional[dict[str, str]],
-                           cards_per_copy: int) -> float:
+                           cards_per_copy: int, platform: Optional[str] = None) -> float:
         """Of the disk a machine is rented with (`policy.min_disk_gb`), what lies outside the pool's
         models directory (D313): what its builds' needs put there — or, for an engine that
         keeps its models in a store of its own, the whole disk, an operator's larger one included,
         since nothing lands in the models directory."""
-        needs = self.needs_of(models, builds, cards_per_copy)
+        needs = self.needs_of(models, builds, cards_per_copy, platform)
         engine = self._engine_named(self.engine_name_for(builds))
         if self.weights_in_models_dir(engine, builds):
             return needs.outside_models_gb
@@ -2319,9 +2390,18 @@ class Fleet:
         says none — held to the platforms `rented.capabilities` names where it names any, and to
         those the search in force allows (`offer_policy.accelerators`, or its search profile's,
         D309): the operator's lists pick among the engine's platforms, in its own
-        order, and builds and search move together. `rented.engine`'s where none is said."""
-        return rented_accelerators_of(self._engine_named(engine or self.config.rented_engine()),
-                                      self.rented.capabilities, self.rented.policy_in_force.accelerators)
+        order, and builds and search move together. `rented.engine`'s where none is said — and
+        where that is `container`, rented without profiles, what its one build's image is built for
+        (D328)."""
+        engine = engine or self.config.rented_engine()
+        container = self.config.rented_container_build() if engine == self.config.rented_engine() else None
+        return platforms_left(builds_accelerators(self._engine_named(engine), container),
+                              self.rented.capabilities, self.rented.policy_in_force.accelerators)
+
+    def runs_on(self, builds: Optional[Mapping[str, str]] = None) -> tuple[str, ...]:
+        """The platforms a machine holding these builds runs on (D303, D328): its container
+        build's own, where it says what its image is built for, else its engine's."""
+        return builds_accelerators(self._engine_named(self.engine_name_for(builds)), self.container_build_for(builds))
 
     def capabilities_for(self, engine: Optional[str] = None, accelerator: Optional[str] = None) -> frozenset[str]:
         """What a rented machine's builds are resolved against (D303): `rented.capabilities`' own
@@ -2341,49 +2421,110 @@ class Fleet:
             return frozenset(self.rented.capabilities)
         return rented_capabilities_of(self.rented.capabilities, host.platform)
 
-    def accelerators_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                         base: Optional[OfferPolicy] = None) -> list[str]:
-        """The one platform a machine holding these builds is searched for (D303), as the list an
-        offer's cards are checked against: the first its engine's machines may be
-        (`accelerators_of`, the search in force's list included, D309) — the one its
-        builds, disk and card were chosen for (`capabilities_for`) — where `base`'s list allows it
-        too. A list `base` brings that the search in force does not (a preview's, D122) narrows,
-        never widens, and never picks another platform behind the builds' back. Empty where it
-        leaves it out, or where a build chosen for the machine requires another platform: nothing
-        passes, and no market is asked (`no_platform_refusal`). One platform, never two: a
-        machine's builds are chosen before its offer (D111), and for one."""
+    def platforms_searched(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                           base: Optional[OfferPolicy] = None,
+                           profile: Optional[str] = None) -> tuple[list[str], dict[str, str]]:
+        """Every platform a machine holding these builds is searched for on, in the order searched,
+        and each other the lists leave that is not searched, with why (D303, D309, D328).
+
+        What its builds run on (`runs_on`: its engine's platforms, or its container build's own),
+        held to `rented.capabilities`, to the search in force's `accelerators` and — for the shared
+        lease's machine of a profile — to the profile's own (`rented.profile_accelerators`): **the
+        first alone where none of them names a platform**, as every machine was searched (D303);
+        every one left where any does, the first searched first and each next only in a pass where
+        the one before found no offer that passes. A list `base` brings that the search in force
+        does not (a preview's, D122) narrows: it may leave a later platform out, never the first —
+        that would move the search to another platform behind the builds' back, so nothing is
+        searched (D309).
+
+        A platform is not searched where the builds a machine of it would hold do not fit it — one
+        requires another platform, or a model has no build for it — or where the engine starts
+        another image there (`image_tag_suffix`) and the operator pinned one, which is taken for
+        the engine's first (D309). Each platform's builds are resolved as on a machine of it, so
+        builds, disk, card and image move with the platform searched."""
         base = base or self.rented.policy_in_force
-        allowed = [a for a in self.accelerators_of(self.engine_name_for(builds))[:1]
-                   if base.accelerators is None or a in base.accelerators]
-        required = {c for v in self._chosen_variants(models, builds).values()
-                    for c in v.requires if c in PLATFORM_CAPABILITIES}
-        return allowed if required <= set(allowed) else []
+        engine_name = self.engine_name_for(builds)
+        engine = self._engine_named(engine_name)
+        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
+        left = list(rented_platforms(self.runs_on(builds), self.rented.capabilities,
+                                     self.rented.policy_in_force.accelerators, own))
+        if base.accelerators is not None:
+            if left and left[0] not in base.accelerators:
+                return [], {}
+            left = [p for p in left if p in base.accelerators]
+        container = self.container_build_for(builds)
+        pinned = container is None and not self.config.rented_setup(engine_name).tracks_latest
+        platforms: list[str] = []
+        skipped: dict[str, str] = {}
+        for i, platform in enumerate(left):
+            required = sorted({c for v in self._chosen_variants(models, builds, platform=platform).values()
+                               for c in v.requires if c in PLATFORM_CAPABILITIES} - {platform})
+            # A model with no build for a later platform leaves it out; the first is judged as before.
+            missing = [m for m in models if m not in self.builds_of(models, builds, platform=platform)] if i else []
+            if required:
+                skipped[platform] = f"a build of {', '.join(models)} requires {', '.join(required)}"
+            elif missing:
+                skipped[platform] = f"the catalog has no build of {', '.join(missing)} a {platform} machine can run"
+            elif pinned and platform_image_suffix(engine, platform):
+                skipped[platform] = (f"the image pinned for {engine_name} says no platform and is taken for the "
+                                     f"engine's first; a {platform} machine starts the engine's own {platform} image, "
+                                     "only where none is pinned")
+            else:
+                platforms.append(platform)
+        return platforms, skipped
+
+    def platforms_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                      base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> list[str]:
+        """Every platform a machine holding these builds is searched for on, in the order searched
+        (`platforms_searched`, D328)."""
+        return self.platforms_searched(models, builds, base, profile)[0]
+
+    def accelerators_for(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                         base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> list[str]:
+        """The platform a machine holding these builds is searched for first (D303), as the list an
+        offer's cards are checked against: the first of `platforms_for` — the one its builds, disk
+        and card are chosen for (`capabilities_for`) unless that search finds nothing that passes
+        and another is searched in the same pass (D328). Empty where no platform is left:
+        nothing passes, and no market is asked (`no_platform_refusal`). One platform a search: a
+        machine's builds are chosen before its offer (D111), and for one."""
+        return self.platforms_for(models, builds, base, profile)[:1]
 
     def no_platform_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                            base: Optional[OfferPolicy] = None) -> Optional[str]:
+                            base: Optional[OfferPolicy] = None, profile: Optional[str] = None) -> Optional[str]:
         """Why no machine is searched for to hold these builds, where no accelerator platform is
         left to search for (D303) — or None. Said before any market is asked: a search no offer
         could pass spends a provider's search quota (D121) for nothing."""
-        if self.accelerators_for(models, builds, base):
+        platforms, skipped = self.platforms_searched(models, builds, base, profile)
+        if platforms:
             return None
         base = base or self.rented.policy_in_force
         engine = self.engine_name_for(builds)
-        runs_on = engine_accelerators(self._engine_named(engine))
-        said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
+        runs_on = self.runs_on(builds)
+        container = self.container_build_for(builds)
+        if container is not None and container.accelerators:
+            said = [f"the container build {container.tag} is built for {', '.join(runs_on)}"]
+        else:
+            said = [f"machines rented for {engine} run on {', '.join(runs_on) or 'no platform an offer says'}"]
         held = [c for c in self.rented.capabilities if c in PLATFORM_CAPABILITIES]
-        if held and rented_accelerators_of(self._engine_named(engine), self.rented.capabilities) != runs_on:
+        if held and platforms_left(runs_on, self.rented.capabilities) != runs_on:
             # Said only where it leaves a platform of the engine's out.
             said.append(f"`rented.capabilities` holds them to {', '.join(held)}")
-        searched = self.accelerators_of(engine)[:1]
+        own = self.rented.profile_accelerators.get(profile) if profile is not None else None
+        searched = rented_platforms(runs_on, self.rented.capabilities, self.rented.policy_in_force.accelerators,
+                                    own)[:1]
         if searched and len(runs_on) > 1:
             # An engine of more than one platform: its machines are searched for on the first.
             said.append(f"one is searched for on {searched[0]}")
         if base.accelerators is not None:
             said.append(f"`offer_policy.accelerators` allows {', '.join(base.accelerators) or 'none'}")
+        if own is not None:
+            said.append(f"`rented.profile_accelerators.{profile}` allows {', '.join(own)}")
         required = sorted({c for v in self._chosen_variants(models, builds).values()
                            for c in v.requires if c in PLATFORM_CAPABILITIES})
         if required:
             said.append(f"a build of {', '.join(models)} requires {', '.join(required)}")
+        said += [f"{platform} is not searched: {why}" for platform, why in skipped.items()
+                 if not why.startswith("a build of ") or not required]
         return (f"no machine is searched for: {', '.join(said)} — no accelerator platform is left to search "
                 "for, and nothing is rented until they agree")
 
@@ -2414,26 +2555,28 @@ class Fleet:
         return list(self.rented.models)
 
     def builds_of(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                  engine: Optional[str] = None) -> dict[str, str]:
+                  engine: Optional[str] = None, platform: Optional[str] = None) -> dict[str, str]:
         """The build a rented host fetches for each of these models: the profile's, where one
         names it (D111), and otherwise the catalog's first for the machine's engine — the one its
-        builds name (D211), or `rented.engine`."""
+        builds name (D211), or `rented.engine`. `platform`: as on a machine of it (D328);
+        else of the platform its engine's machines are searched for on first."""
         from ..catalog import variants_for_host
 
         runs = engine or self.engine_name_for(builds)
         # As on the machine the search is for (D303): of the platform its engine's machines are
         # searched for on, never one typed in `rented.capabilities`.
-        variants = variants_for_host(list(models), self.config.catalog, self.capabilities_for(runs), runs)
+        variants = variants_for_host(list(models), self.config.catalog, self.capabilities_for(runs, platform), runs)
         chosen = {model: group[0].tag for model, group in variants.items() if group}
         chosen.update({model: tag for model, tag in (builds or {}).items() if model in chosen or model in models})
         return chosen
 
-    def build_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
+    def build_sizes(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                    platform: Optional[str] = None) -> dict[str, Optional[float]]:
         """Each model's build size in GB, or None where nobody has measured it: the catalog's
         own `size_gb` first, then what the directory measured (D108)."""
         from ..directory import build_sizes_gb
 
-        chosen = self.builds_of(models, builds)
+        chosen = self.builds_of(models, builds, platform=platform)
         stated = {
             v.tag: v.size_gb for entry in self.config.catalog.values() for v in entry.variants if v.size_gb
         }
@@ -2443,28 +2586,31 @@ class Fleet:
                 sizes[model] = stated[tag]
         return sizes
 
-    def model_set_gb(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> float:
+    def model_set_gb(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                     platform: Optional[str] = None) -> float:
         """What these models take on disk, from the sizes of the builds this pool's rented
         engine fetches (D108) — the builds the directory has measured. A build it has not is
         left out and said so in `model_sizes_unknown`, rather than guessed at."""
-        sizes = self.build_sizes(models, builds)
+        sizes = self.build_sizes(models, builds, platform)
         self.model_sizes_unknown = sorted(model for model, size in sizes.items() if size is None)
         return round(sum(size for size in sizes.values() if size), 3)
 
     def needs_of(
-        self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1
+        self, models: Sequence[str], builds: Optional[dict[str, str]] = None, cards_per_copy: int = 1,
+        platform: Optional[str] = None,
     ) -> Needs:
         """The least card, cards and disk a machine holding these builds needs (D111, D114) — for
         builds of an engine whose server runs on one card, by that engine's own fit check (D301) —
         its disk sized for each volume what it holds lands on (D313)."""
         engine = self._engine_named(self.engine_name_for(builds))
         if getattr(engine, "runs_on_one_card", False):
-            chosen = self._chosen_variants(models, builds)
+            chosen = self._chosen_variants(models, builds, platform)
             in_turns = {model: v.memory_in_turns_gb for model, v in chosen.items() if v.memory_in_turns_gb}
-            needs = pytorch_needs_for(self.build_sizes(models, builds), self._figures_by_commit(engine.name, chosen),
-                                      in_turns)
+            needs = pytorch_needs_for(self.build_sizes(models, builds, platform),
+                                      self._figures_by_commit(engine.name, chosen), in_turns)
         else:
-            needs = needs_for(self.build_sizes(models, builds), cards_per_copy, self.build_memory(models, builds))
+            needs = needs_for(self.build_sizes(models, builds, platform), cards_per_copy,
+                              self.build_memory(models, builds, platform))
         return placed_on_disk(
             needs,
             # What its agent asks free to install the engine, by its own installer's figure, where it
@@ -2487,12 +2633,12 @@ class Fleet:
                         is not None))
 
     def unsized_refusal(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
-                        cards_per_copy: int = 1) -> Optional[str]:
+                        cards_per_copy: int = 1, platform: Optional[str] = None) -> Optional[str]:
         """Why no machine is rented for these builds, where the files' size of one of them is not
         known, for an engine whose machine is sized by its one card (D301) — or None. Its disk would
         hold no weights, and its card, with no figure, any card: the machine would bill until its
         weights or its load failed."""
-        unsized = self.needs_of(models, builds, cards_per_copy).unsized
+        unsized = self.needs_of(models, builds, cards_per_copy, platform).unsized
         if not unsized:
             return None
         named, them = ", ".join(unsized), "it" if len(unsized) == 1 else "them"
@@ -2513,9 +2659,11 @@ class Fleet:
             found[model] = figure / 1e9 if figure else None
         return found
 
-    def _chosen_variants(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
-        """The catalog's entry for each build a machine holding these models fetches, by model."""
-        chosen = self.builds_of(models, builds)
+    def _chosen_variants(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                         platform: Optional[str] = None) -> dict[str, Any]:
+        """The catalog's entry for each build a machine holding these models fetches, by model — of a
+        machine of `platform`, where one is given (D328)."""
+        chosen = self.builds_of(models, builds, platform=platform)
         found: dict[str, Any] = {}
         for model, tag in chosen.items():
             entry = self.config.catalog.get(model)
@@ -2524,7 +2672,8 @@ class Fleet:
                 found[model] = variant
         return found
 
-    def _one_card_floors(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    def _one_card_floors(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                         platform: Optional[str] = None) -> dict[str, Any]:
         """What a machine for builds of an engine whose server runs on one card must offer beyond
         memory and disk (D301): that one card, at the CUDA its locked sets are built for and the
         compute capability they run on — the bfloat16 floor where a build loads in bfloat16 — and,
@@ -2533,7 +2682,7 @@ class Fleet:
         engine = self._engine_named(self.engine_name_for(builds))
         if not getattr(engine, "runs_on_one_card", False):
             return {}
-        chosen = self._chosen_variants(models, builds)
+        chosen = self._chosen_variants(models, builds, platform)
         capability = engine.min_compute_capability
         if any(v.dtype == "bfloat16" for v in chosen.values()):
             capability = engine.bfloat16_compute_capability
@@ -2552,24 +2701,32 @@ class Fleet:
             floors["min_ram_gb"] = clip_memory_gb(int(width), int(height), frames)
         return floors
 
-    def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None) -> dict[str, Optional[float]]:
+    def build_memory(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                     platform: Optional[str] = None) -> dict[str, Optional[float]]:
         """What each model's build was seen to take loaded on a machine that held it (D207), or
         None where none has — the estimate from its size is used for those. A `pytorch` build's
         only as measured on a machine like the ones rented (D299): never a Mac's."""
-        chosen = self.builds_of(models, builds)
+        chosen = self.builds_of(models, builds, platform=platform)
         return build_memory_gb(self.leases.db, chosen, RENTED_PLATFORM) if chosen else {}
 
     def policy_for(
         self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
         base: Optional[OfferPolicy] = None, cards_per_copy: int = 1,
+        profile: Optional[str] = None, platform: Optional[str] = None,
     ) -> OfferPolicy:
         """The search for a machine that will hold these models: the search in force, with its
         card-memory and disk minimums raised to what the models need where they are lower
         (D111), and its cards to whole groups of those each model is split across (D114).
         Never lowered — an operator's higher minimum is a choice, and stands. The disk
-        searched for is the disk the host is rented with (D108), so it is raised as one."""
+        searched for is the disk the host is rented with (D108), so it is raised as one.
+
+        For one platform (D303): `platform`, one of `platforms_for`'s — a search after the first
+        in a pass (D328) — else the first, of the machine of `profile` where the shared
+        lease buys one; the builds are those of a machine of it, and so are its card and disk."""
         base = base or self.rented.policy_in_force
-        needs = self.needs_of(models, builds, cards_per_copy)
+        searched = [platform] if platform is not None else self.accelerators_for(models, builds, base, profile)
+        platform = next(iter(searched), None)
+        needs = self.needs_of(models, builds, cards_per_copy, platform)
         raised: dict[str, Any] = {}
         if needs.card_memory_gb > base.min_gpu_memory_gb:
             raised["min_gpu_memory_gb"] = needs.card_memory_gb
@@ -2579,7 +2736,7 @@ class Fleet:
             raised["gpus_multiple_of"] = cards_per_copy
         # An engine on one card (D301): its floors, each raised where the operator's is lower — and
         # the cards held to one, whatever the operator allowed.
-        for key, floor in self._one_card_floors(models, builds).items():
+        for key, floor in self._one_card_floors(models, builds, platform).items():
             said = getattr(base, key)
             if key == "max_gpus":
                 if said is None or said > floor:
@@ -2595,7 +2752,6 @@ class Fleet:
         # The one accelerator platform the machine's engine and builds run on (D301, D303) — for
         # every engine, whichever image the machine would start from: the operator's list narrowed
         # to it, never widened, and never left unset.
-        searched = self.accelerators_for(models, builds, base)
         if base.accelerators is None or searched != list(base.accelerators):
             raised["accelerators"] = searched
         return base.model_copy(update=raised) if raised else base
@@ -2605,10 +2761,12 @@ class Fleet:
         """How many cards each copy spans on the next machine: its profile's split (D114)."""
         return self.rented.cards_per_copy(self.profile_for_new_host())
 
-    def next_host_policy(self, base: Optional[OfferPolicy] = None) -> OfferPolicy:
-        """The search for the next machine, sized for what it would be bought for."""
+    def next_host_policy(self, base: Optional[OfferPolicy] = None, platform: Optional[str] = None) -> OfferPolicy:
+        """The search for the next machine, sized for what it would be bought for — on the first
+        platform it is searched for on, or `platform` (D328)."""
         return self.policy_for(
-            self.models_for_new_host(), self.builds_for_new_host(), base, self.cards_per_copy_for_new_host
+            self.models_for_new_host(), self.builds_for_new_host(), base, self.cards_per_copy_for_new_host,
+            self.profile_for_new_host(), platform,
         )
 
     @property
@@ -2727,7 +2885,7 @@ class Fleet:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
         (D301), or no accelerator platform left to search for it on (D303)?"""
         return (self._profile_cannot_be_sized(name, builds)
-                or self.no_platform_refusal(tuple(builds), dict(builds)) is not None)
+                or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None)
 
     #: How long a given-up host's profile is held for its replacement (D211): long enough for the
     #: next rounds to rent it, short enough that a lease that stopped wanting it moves on.
@@ -2857,7 +3015,8 @@ class Fleet:
         return list(host.models) if host.models else self.rented_models
 
     def image_for(self, offer, tags: Sequence[str] = (),
-                  builds: Optional[Mapping[str, str]] = None) -> tuple[Optional[str], str]:
+                  builds: Optional[Mapping[str, str]] = None,
+                  platform: Optional[str] = None) -> tuple[Optional[str], str]:
         """Which build of the engine this machine gets, and why (D92).
 
         With a single `image` the answer never varies, and the driver floor in the offer policy
@@ -2867,21 +3026,27 @@ class Fleet:
 
         Only images carrying what the host's builds need are candidates (D146): speech on vLLM
         needs an image with its audio extra, known before the bid as the driver floor is.
+
+        `platform`: the one the machine was searched for on (D328) — the rental says which
+        of its platforms that search was for; else the first its engine's machines may be.
         """
         engine = self.engine_name_for(builds)
         # Whichever way its image is chosen below — a container build's own, the pool's only one,
         # a listed one, a followed line's — the machine's cards are of the platform it was
-        # searched for on (D303): the first its engine's machines may be, which its builds were
-        # chosen for — never another the engine also runs on. The search refused every other
-        # already; this holds it here too, in the same words, where the image is chosen, so no
-        # path to an image goes round it.
-        searched = self.accelerators_of(engine)[:1]
+        # searched for on (D303): the one its builds were chosen for — never another the engine
+        # also runs on. The search refused every other already; this holds it here too, in the
+        # same words, where the image is chosen, so no path to an image goes round it.
+        searched = ([platform] if platform is not None else
+                    list(platforms_left(self.runs_on(builds), self.rented.capabilities,
+                                        self.rented.policy_in_force.accelerators)[:1]))
         wrong_maker = accelerator_refusal(offer, searched)
         if wrong_maker is not None:
             return None, wrong_maker
-        container = self.container_build_for(builds) if builds else None
+        # A container build is its image (D183) — a profile's, whatever `rented.engine` is (D211), or
+        # the pool's one where `rented.engine` is `container` — on whichever platform it says it is
+        # built for (D328): never the container engine's own platforms' images.
+        container = self.container_build_for(builds)
         if container is not None:
-            # A container profile's build is its image (D183), whatever `rented.engine` is (D211).
             return container.tag, "the container build's own image (D183)"
         # The images of the machine's engine (D211): `rented.engine`'s, or its own setup's.
         setup = self.config.rented_setup(engine)
@@ -3509,13 +3674,17 @@ class Fleet:
             demand, self._lease_view(lease) if lease else None, self.rented.scale, self.rented.workers
         )
         refusal = self._refuse_for_caps(demand, lease) if decision.rent else None
+        # The platforms the next machine is searched for on, in turn (D303, D328).
+        next_models, next_builds, next_profile = (self.models_for_new_host(), self.builds_for_new_host(),
+                                                  self.profile_for_new_host())
+        platforms, skipped = self.platforms_searched(next_models, next_builds, profile=next_profile)
         # A next machine whose card cannot be sized is not rented, and its market not asked (D301).
-        unsized = (self.unsized_refusal(self.models_for_new_host(), self.builds_for_new_host(),
-                                        self.cards_per_copy_for_new_host)
+        unsized = (self.unsized_refusal(next_models, next_builds, self.cards_per_copy_for_new_host,
+                                        next(iter(platforms), None))
                    if decision.rent and refusal is None else None)
         # Nor is one no accelerator platform is left to search for (D303).
-        no_platform = (self.no_platform_refusal(self.models_for_new_host(), self.builds_for_new_host())
-                       if decision.rent and refusal is None and unsized is None else None)
+        no_platform = (self.no_platform_refusal(next_models, next_builds, profile=next_profile)
+                       if decision.rent and refusal is None and unsized is None and not platforms else None)
         # Nor one whose renting stopped, the same failure having come back (D313).
         stop = (self.stop_in_force(self.shared_stop_key(lease.lease_id, self.profile_for_new_host(lease.lease_id),
                                                         self.models_for_new_host()))
@@ -3538,16 +3707,27 @@ class Fleet:
             step["no_platform"] = no_platform
         if (decision.rent and refusal is None and unsized is None and no_platform is None and stop is None
                 and lease is not None):
-            policy = self.next_host_policy()
+            async def search_on(platform: str) -> PlatformSearch:
+                searched = self.next_host_policy(platform=platform)
+                found = await self._offers(searched)
+                ranked, rejected = rank_offers(
+                    found, self._policy_with_avoided(searched), self.rented.bidding,
+                    lease.hours_left(), self.model_set_gb(next_models, next_builds, platform),
+                    history=self.machine_history(), history_cfg=self.rented.history,
+                )
+                return PlatformSearch(platform, searched, found, list(found), ranked, rejected)
+
+            # Each platform in turn, as the rental searches them (D328): what is said below
+            # is the last searched's.
+            last, by_platform = await self.search_platforms(platforms, skipped, search_on)
+            assert last is not None  # a platform is left: `no_platform` says so otherwise
+            policy, offers, ranked, rejected = last.policy, last.found, last.ranked, last.rejected
             # The cards' platform the search is for (D303): every offer of another, or that does
             # not say, is among the rejected below, in the same words a rental refuses it with.
             step["accelerators"] = list(policy.accelerators or [])
-            offers = await self._offers(policy)
-            ranked, rejected = rank_offers(
-                offers, self._policy_with_avoided(policy), self.rented.bidding,
-                lease.hours_left(), self.model_set_gb(self.models_for_new_host(), self.builds_for_new_host()),
-                history=self.machine_history(), history_cfg=self.rented.history,
-            )
+            # Every platform it may be searched for on, searched or not, and why (D328).
+            step["platforms"] = by_platform
+            platforms_line = platforms_said(by_platform)
             step["offers_seen"] = len(offers)
             step["offers_rejected"] = {key: value for key, value in list(rejected.items())[:10]}
             not_asked = not_asked_of(offers)
@@ -3573,8 +3753,9 @@ class Fleet:
             else:
                 step["would_rent"] = False
                 said = not_asked_said(not_asked)
-                step["refused_by_caps"] = ("nothing was searched" if getattr(offers, "none_asked", False)
-                                           else "no offer passed the policy") + (f"; {said}" if said else "")
+                step["refused_by_caps"] = (("nothing was searched" if getattr(offers, "none_asked", False)
+                                            else "no offer passed the policy") + (f"; {said}" if said else "")
+                                           + (f"; {platforms_line}" if platforms_line else ""))
         steps.append(step)
         steps.extend(self._plan_for_unserved(lease))
         return steps
@@ -3644,15 +3825,18 @@ class Fleet:
             policy = OfferPolicy.model_validate({**policy.model_dump(), **offer_policy})
         if bidding:
             bid_config = BiddingConfig.model_validate({**bid_config.model_dump(), **bidding})
-        # Searched as the next host would be: minimums raised to what it would hold (D111).
+        # Searched as the next host would be: minimums raised to what it would hold (D111), on each
+        # platform it may be searched for on, in turn, as its rental would (D328).
         typed = policy
         next_models, next_builds = self.models_for_new_host(), self.builds_for_new_host()
         next_cards = self.cards_per_copy_for_new_host
-        policy = self.policy_for(next_models, next_builds, typed, next_cards)
-        needs = self.needs_of(next_models, next_builds, next_cards)
+        next_profile = self.profile_for_new_host()
+        platforms, skipped = self.platforms_searched(next_models, next_builds, typed, next_profile)
+        shown = next(iter(platforms), None)
+        policy = self.policy_for(next_models, next_builds, typed, next_cards, next_profile, shown)
         # A next host that cannot be sized is not rented (D301): the market is still shown, and no
         # row is the one the pool would rent.
-        unsized = self.unsized_refusal(next_models, next_builds, next_cards)
+        unsized = self.unsized_refusal(next_models, next_builds, next_cards, shown)
 
         if kinds is not None and kinds not in self._KINDS:
             raise ValueError(f"kinds must be one of {sorted(self._KINDS)}")
@@ -3666,14 +3850,33 @@ class Fleet:
         chosen = list(connections) if connections is not None else searchable
         # No accelerator platform left to search for (D303): no offer could pass, so no market is
         # asked — as a rental would not ask it — and the reason is said in place of offers.
-        no_platform = self.no_platform_refusal(next_models, next_builds, typed)
+        no_platform = None if platforms else self.no_platform_refusal(next_models, next_builds, typed, next_profile)
         search = search and no_platform is None
-        offers = await self._offers(policy, kinds, connections=chosen) if search else []
-        ranked, rejected = rank_offers(
-            offers, self._policy_with_avoided(policy), bid_config, hours,
-            self.model_set_gb(next_models, next_builds),
-            history=self.machine_history(), history_cfg=self.rented.history,
-        )
+
+        async def search_on(platform: str) -> PlatformSearch:
+            searched = self.policy_for(next_models, next_builds, typed, next_cards, next_profile, platform)
+            found = await self._offers(searched, kinds, connections=chosen)
+            ranked, rejected = rank_offers(
+                found, self._policy_with_avoided(searched), bid_config, hours,
+                self.model_set_gb(next_models, next_builds, platform),
+                history=self.machine_history(), history_cfg=self.rented.history,
+            )
+            return PlatformSearch(platform, searched, found, list(found), ranked, rejected)
+
+        if search:
+            # Each platform in turn, the next only where the one before found nothing that passes: the
+            # offers shown are the last platform's searched, the one the pool would rent from.
+            last, by_platform = await self.search_platforms(platforms, skipped, search_on, chosen)
+            assert last is not None  # a platform is left: `no_platform` says so otherwise
+            shown, policy, offers, ranked, rejected = last.platform, last.policy, last.found, last.ranked, last.rejected
+        else:
+            offers, ranked, rejected = [], [], {}
+            by_platform = [*({"platform": platform, "searched": False,
+                              "why": "no search yet" if i == 0 else "searched only where the one before finds "
+                                                                     "no offer that passes"}
+                             for i, platform in enumerate(platforms)),
+                           *({"platform": platform, "searched": False, "why": why} for platform, why in skipped.items())]
+        needs = self.needs_of(next_models, next_builds, next_cards, shown)
         if ranked:
             # The order the pool rents in: least expected cost per worker-hour (D131), not the score.
             lease_hours = max((lease.hours_left() for lease in self.leases.open_leases() if lease.workload is None),
@@ -3752,7 +3955,8 @@ class Fleet:
                     stopped[filter_name(reasons[0])] = stopped.get(filter_name(reasons[0]), 0) + 1
             # Not asked where it sells none of the listings this search is for (D317), searched or
             # not yet: "0 seen" from a provider never asked would read as no stock.
-            unsold = self.not_searched(name, searched_bids, searched_fixed, kinds)
+            unsold = (self.not_searched(name, searched_bids, searched_fixed, kinds)
+                      or self.platform_not_sold(name, policy.accelerators))
             asked = search and name in chosen and unsold is None
             if asked:
                 asked_now.append(name)
@@ -3781,6 +3985,13 @@ class Fleet:
             # Why no market was asked, where no accelerator platform is left to search for (D303):
             # the next machine's engine, the operator's list and its builds do not agree on one.
             "no_platform": no_platform,
+            # Each platform the next machine may be searched for on, in the order searched — whether
+            # this search asked for it, what it saw and passed, and why (D328); the offers
+            # below are those of the last searched, `platform`. In words where more than one was
+            # a candidate (`platforms_said`), else None.
+            "platform": shown,
+            "platforms": by_platform,
+            "platforms_said": platforms_said(by_platform) if search else None,
             # What this search, and the day's others, have used of the provider's quota (D121).
             "search_quota": self.search_quota(),
             "seen": len(offers),
@@ -3805,14 +4016,14 @@ class Fleet:
             "best": accepted,
             # What the next host would be bought for takes this much disk, from its builds' sizes;
             # a build the directory has not measured is named rather than counted as nothing.
-            "model_set_gb": self.model_set_gb(next_models, next_builds),
+            "model_set_gb": self.model_set_gb(next_models, next_builds, shown),
             "model_sizes_unknown": self.model_sizes_unknown,
             # What the next host is bought as and holds, what that needs, and the minimums the
             # search used because of it — beside the operator's own (D111).
             "next_host": {
-                "profile": self.profile_for_new_host(),
+                "profile": next_profile,
                 "models": list(next_models),
-                "builds": self.builds_of(next_models, next_builds),
+                "builds": self.builds_of(next_models, next_builds, platform=shown),
                 "needs": needs.as_dict(),
                 # Why nothing is rented for it, where its builds cannot be sized (D301); else None.
                 "cannot_size": unsized,
@@ -6325,7 +6536,13 @@ class Fleet:
                                  else self.models_for_new_host())
             builds = dict(self.rented.model_profiles[profile]) if profile is not None else {}
             cards_per_copy = self.rented.cards_per_copy(profile)
-        unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy)
+        # The platforms the machine is searched for on, in turn (D303, D328): the shared
+        # lease's machine of a profile by the profile's own list too. A workload's machine is
+        # searched for on the one its plan priced it on, as before.
+        platforms, skipped = self.platforms_searched(for_this_host, builds, profile=profile)
+        if spec is not None:
+            platforms, skipped = platforms[:1], {}
+        unsized = self.unsized_refusal(for_this_host, builds, cards_per_copy, next(iter(platforms), None))
         # Said per machine asked for — a workload's group, or the shared lease's profile — so one
         # that cannot be sized is not written down again because another's rental went ahead.
         subject = (workload, chosen_group.key if chosen_group is not None else profile)
@@ -6342,7 +6559,7 @@ class Fleet:
                                             "profile": profile},
                                    lease_id=lease.lease_id)
             return None
-        no_platform = self.no_platform_refusal(for_this_host, builds)
+        no_platform = None if platforms else self.no_platform_refusal(for_this_host, builds, profile=profile)
         if no_platform is not None:
             # Stay paused, before any market is asked (D303): no offer's cards could pass. Written
             # down when it changes, as the refusal above is.
@@ -6365,11 +6582,6 @@ class Fleet:
             self.last_refusal = stopped
             reasons.append(stopped)
             return None
-        policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy)
-        if spec is not None:
-            policy = policy.model_copy(
-                update={"min_reliability": max(policy.min_reliability, self.config.workloads.min_reliability)}
-            )
         searchable = self.searchable()
         affordable = [n for n in searchable if self.balance_refusal(n, 0.0) is None]
         if searchable and not affordable:
@@ -6380,30 +6592,62 @@ class Fleet:
             self.last_refusal = self.balance_refusal(searchable[0], 0.0)
             reasons.append(self.last_refusal)
             return None
-        offers = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
-                                    connections=affordable if len(affordable) < len(searchable) else None)
+
+        every: list[PlatformSearch] = []  # each platform searched in this pass, in order
+
+        async def search(platform: str) -> PlatformSearch:
+            policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy, profile=profile,
+                                     platform=platform)
+            if spec is not None:
+                policy = policy.model_copy(
+                    update={"min_reliability": max(policy.min_reliability, self.config.workloads.min_reliability)}
+                )
+            found = await self._offers(policy, kinds=kind or ("both" if offer_id else None),
+                                       connections=affordable if len(affordable) < len(searchable) else None)
+            # A connection with no dead-man timer serves only short leases (spec §7): for a longer
+            # one, its offers are not among those this lease may rent (D129).
+            too_long = {(o.connection, o.offer_id) for o in found
+                        if (self.lease_hours_on(o.connection) or float("inf")) < lease.max_hours}
+            offers = [o for o in found if (o.connection, o.offer_id) not in too_long]
+            ranked, rejected = rank_offers(
+                offers,
+                self._policy_with_avoided(policy),
+                self.rented.bidding,
+                lease.hours_left(),
+                self.model_set_gb(for_this_host, builds, platform),
+                history=self.machine_history(),
+                history_cfg=self.rented.history,
+            )
+            done = PlatformSearch(platform, policy, found, offers, ranked, rejected, too_long)
+            every.append(done)
+            return done
+
+        def named_offer_found(done: PlatformSearch) -> tuple[bool, str]:
+            """An offer the operator named is looked for on the platform it is of (D55): the pass ends
+            where it was found as of the platform searched — passed, refused, or on a connection the
+            lease is too long for, each said in its own words below."""
+            if any(o.offer_id == offer_id and connection in (None, o.connection) and o.accelerator == done.platform
+                   for o in done.found):
+                return True, f"offer {offer_id} was found among the {done.platform} offers"
+            return False, f"offer {offer_id} was not among the {done.platform} offers"
+
+        searched, by_platform = await self.search_platforms(
+            platforms, skipped, search, affordable if len(affordable) < len(searchable) else None,
+            named_offer_found if offer_id is not None else None)
+        assert searched is not None  # a platform is left: the refusal above returned otherwise
+        platform, policy, offers, ranked, rejected, too_long = (
+            searched.platform, searched.policy, searched.offers, searched.ranked, searched.rejected, searched.extra)
         # What this search did, read off its own answer (D317): another search run meanwhile — a
         # preview, a plan — replaces what the fleet last kept.
-        not_asked, none_asked = not_asked_of(offers), bool(getattr(offers, "none_asked", False))
-        filters = list(getattr(offers, "filters", None) or self.last_query_filters)
-        failed = list(getattr(offers, "failed", None) or [])
-        error = offers.error if isinstance(offers, Found) else self.last_offer_error
-        if spec is None and offer_id is None and getattr(offers, "asked", False):
+        found = searched.found
+        not_asked, none_asked = not_asked_of(found), bool(getattr(found, "none_asked", False))
+        filters = list(getattr(found, "filters", None) or self.last_query_filters)
+        failed = list(getattr(found, "failed", None) or [])
+        error = found.error if isinstance(found, Found) else self.last_offer_error
+        if spec is None and offer_id is None and any(line.get("asked") for line in by_platform):
             self._use_hold(profile, lease.lease_id)  # a market was asked for it (D211)
-        # A connection with no dead-man timer serves only short leases (spec §7): for a longer
-        # one, its offers are not among those this lease may rent (D129).
-        too_long = {(o.connection, o.offer_id) for o in offers
-                    if (self.lease_hours_on(o.connection) or float("inf")) < lease.max_hours}
-        offers = [o for o in offers if (o.connection, o.offer_id) not in too_long]
-        ranked, rejected = rank_offers(
-            offers,
-            self._policy_with_avoided(policy),
-            self.rented.bidding,
-            lease.hours_left(),
-            self.model_set_gb(for_this_host, builds),
-            history=self.machine_history(),
-            history_cfg=self.rented.history,
-        )
+        # Which platforms were searched, and why, where more than one was a candidate (D328).
+        platforms_line = platforms_said(by_platform)
         if offer_id is not None:
             chosen = [pair for pair in ranked if pair[0].offer_id == offer_id
                       and (connection is None or pair[0].connection == connection)]
@@ -6438,8 +6682,19 @@ class Fleet:
             # stock, where the provider's market was never asked.
             said_not_asked = not_asked_said(not_asked)
             besides = f"; {said_not_asked}" if said_not_asked else ""
+            # And which platforms were searched, where a machine could be of more than one.
+            besides += f"; {platforms_line}" if platforms_line else ""
             if error and not_asked and len(failed) == 1 and not error.startswith(f"{failed[0]}: "):
                 error = f"{failed[0]}: {error}"  # beside one named as not asked, the one that failed is named too
+            # Every platform searched in this pass is said, never the last alone (D328): each
+            # offer seen counted once, and why each was refused on each platform.
+            if len(every) > 1:
+                offers = list({(o.connection, o.offer_id): o for done in every for o in done.offers}.values())
+                by_platform_rejected = {done.platform: done.rejected for done in every}
+                rejected = {}
+                for done in every:
+                    for offer, reasons in done.rejected.items():
+                        rejected[offer] = list(dict.fromkeys([*rejected.get(offer, []), *reasons]))
             self.last_refusal = (
                 f"{len(offers)} offers seen, none passed the policy" if offers
                 else error or ("nothing was searched" if none_asked else "the market returned no offers")
@@ -6450,12 +6705,18 @@ class Fleet:
             # demand: another demand searching otherwise does not make it news (D317).
             # What the provider was asked to filter is part of what was said: a policy changed
             # to one the provider answers with nothing is news, though nothing came back twice;
-            # and so is which providers were not asked, and why.
+            # and so is which providers were not asked, and why, and which platforms were searched.
             fingerprint = (len(offers), repr(sorted({r for rs in rejected.values() for r in rs})),
-                           tuple(filters), tuple(sorted(not_asked.items())))
+                           tuple(filters), tuple(sorted(not_asked.items())), platforms_line)
             if fingerprint != self._said_nothing_passed.get((lease.lease_id, *subject)):
                 self._said_nothing_passed[(lease.lease_id, *subject)] = fingerprint
                 asked = f" (asked of the provider: {'; '.join(filters)})" if filters else ""
+                numbers = {"seen": len(offers), "rejected": rejected, "asked_of_provider": filters,
+                           "not_asked": not_asked}
+                if platforms_line:
+                    numbers["platforms"] = by_platform
+                if len(every) > 1:
+                    numbers["rejected_by_platform"] = by_platform_rejected
                 self.events.record(
                     "no_offer",
                     (f"{len(offers)} offers seen, none passed the policy; staying paused rather "
@@ -6467,11 +6728,15 @@ class Fleet:
                          else "nothing was searched" if none_asked
                          else f"no offer matches the search{asked}"
                      )) + besides,
-                    numbers={"seen": len(offers), "rejected": rejected, "asked_of_provider": filters,
-                             "not_asked": not_asked},
+                    numbers=numbers,
                     lease_id=lease.lease_id,
                 )
             return None
+        # Rented on a platform searched after the first found nothing that passes: said with the
+        # rental's reasons, and on the event that names the machine (D328).
+        after_the_first = sum(1 for line in by_platform if line["searched"]) > 1
+        if after_the_first:
+            reasons = [*reasons, platforms_line]
 
         # The market is offering something again, so the next dry spell is news once more.
         self._said_nothing_passed.pop((lease.lease_id, *subject), None)
@@ -6546,7 +6811,8 @@ class Fleet:
                                        numbers={"offer": offer.offer_id, "workload": workload}, lease_id=lease.lease_id)
                     continue
 
-            image, image_why = self.image_for(offer, list(self.builds_of(for_this_host, builds).values()), builds)
+            image, image_why = self.image_for(
+                offer, list(self.builds_of(for_this_host, builds, platform=platform).values()), builds, platform)
             if image is None:
                 # Refused *before* the bid: renting a machine whose driver cannot run any build
                 # of the engine buys a host that can never answer, and pays for it until the
@@ -6611,7 +6877,7 @@ class Fleet:
                 # What lies outside the models directory — the engine its agent installs and the free
                 # disk it keeps there, or an engine's own store of models — kept on a split disk's
                 # part beside its volume (D300, D313).
-                outside_models_gb=self._outside_models_gb(policy, for_this_host, builds, cards_per_copy),
+                outside_models_gb=self._outside_models_gb(policy, for_this_host, builds, cards_per_copy, platform),
             )
             # Whatever this create does to the offer — takes it, or finds it gone — the last
             # search's answer there no longer stands (D206).
@@ -6732,6 +6998,9 @@ class Fleet:
                     # The model of the set it was rented for, asked for and served by no ready
                     # machine (D315); None for the lease's own demand.
                     "for_model": for_model,
+                    # Which platforms were searched, and why, where it could be of more than one
+                    # (D328).
+                    **({"platforms": by_platform} if after_the_first else {}),
                 },
                 host_id=host_id,
                 lease_id=lease.lease_id,
@@ -7560,6 +7829,59 @@ class Fleet:
         return not_searched_why(listings_sold(getattr(provider, "capabilities", None)), bids, fixed, kinds,
                                 self.rented.mode)
 
+    def platform_not_sold(self, name: str, platforms: Optional[Sequence[str]]) -> Optional[str]:
+        """Why a search for a machine of these platforms does not ask this connection — its provider,
+        by what it declares, rents none of them — or None (D328, D317's rule)."""
+        provider = self.providers.get(name)
+        if provider is None:
+            return None
+        return platform_not_sold_why(platforms_sold(getattr(provider, "capabilities", None)), platforms)
+
+    async def search_platforms(
+        self, platforms: Sequence[str], skipped: Mapping[str, str],
+        search: Callable[[str], Awaitable["PlatformSearch"]],
+        connections: Optional[Sequence[str]] = None,
+        settled: Optional[Callable[["PlatformSearch"], tuple[bool, str]]] = None,
+    ) -> tuple[Optional["PlatformSearch"], list[dict[str, Any]]]:
+        """Search the market for a machine of each platform in turn, within one pass (D328):
+        the first, and each next only where the search before found no offer that passes — and was
+        answered: a market that could not be asked says nothing of the platform, and the next search
+        would fail alike. A provider's search quota (D121) is spent on a second platform only where
+        the first found nothing, and a provider that rents none of a platform is not asked for it
+        (`platform_not_sold`): where none of those searched (`connections`, else every one the pool
+        searches) rents one, a next platform is not searched at all, and the search before stays
+        the one said. `settled`: whether a search ends the pass, and why it does or does not — by
+        default, whether an offer of it passed (`offers_passed`); the why becomes the next
+        platform's. Returns the last search, and a line per platform — searched or not, and why —
+        for the market view, the plan and the events."""
+        lines: list[dict[str, Any]] = []
+        last: Optional[PlatformSearch] = None
+        names = list(connections) if connections is not None else self.searchable()
+        settled = settled or offers_passed
+        why = "the first its builds run on that the lists leave"
+        for platform in platforms:
+            if last is not None:
+                ends, why = settled(last)
+                if ends:
+                    lines.append({"platform": platform, "searched": False, "after_a_pass": True, "why": why})
+                    continue
+            error = getattr(last.found, "error", None) if last is not None else None
+            if last is not None and error:
+                lines.append({"platform": platform, "searched": False,
+                              "why": f"the market could not be asked for {last.platform} machines: {error}"})
+                continue
+            unsold = {name: self.platform_not_sold(name, [platform]) for name in names}
+            if last is not None and names and all(unsold.values()):
+                lines.append({"platform": platform, "searched": False,
+                              "why": "; ".join(f"{name} {said}" for name, said in unsold.items())})
+                continue
+            last = await search(platform)
+            lines.append({"platform": platform, "searched": True, "why": why,
+                          "asked": bool(getattr(last.found, "asked", False)),
+                          "seen": len(last.offers), "passed": len(last.ranked)})
+        lines += [{"platform": platform, "searched": False, "why": why} for platform, why in skipped.items()]
+        return last, lines
+
     def kinds_rented_for(self, workload: Optional[str], burst: bool = False) -> Optional[str]:
         """The listings a demand's rental asks for: a workload's burst's kind where its serving
         plan names one, else the kind its steady rents now; None for the shared lease's, which
@@ -7690,7 +8012,11 @@ class Fleet:
         bids, fixed = self._KINDS[kinds or self.rented.mode]
         # A provider that sells none of the listings asked for is not asked (D317): it could only
         # answer nothing, and an empty answer reads as no stock. Why is said in its place.
-        not_asked = {name: why for name in asked if (why := self.not_searched(name, bids, fixed, kinds)) is not None}
+        # Nor one that rents none of the platform searched for (D328), by the same rule.
+        searched_for = policy.accelerators if policy is not None else None
+        not_asked = {name: why for name in asked
+                     if (why := self.not_searched(name, bids, fixed, kinds)
+                         or self.platform_not_sold(name, searched_for)) is not None}
         none_asked = bool(not_asked) and len(not_asked) == len(asked)
         asked = [n for n in asked if n not in not_asked]
         names = []
@@ -7702,7 +8028,8 @@ class Fleet:
             # Not asked: whatever it offers could not be reached (D210). Said where a provider's
             # error is, and nothing it answered before is handed out once a key is set.
             state = self.searching.setdefault(name, SearchState())
-            state.error, state.kept = blocked, None
+            state.error = blocked
+            state.kept.clear()
         query = self.query_for(policy, bids, fixed)
         filters = describe_query(query)
         self.last_query_filters = filters
@@ -7730,8 +8057,9 @@ class Fleet:
                           asked: Optional[list[str]] = None) -> list[Offer]:
         state = self.searching.setdefault(name, SearchState())
         now = time.monotonic()
-        if not fresh and state.kept is not None:
-            at, question, answer = state.kept
+        platform = tuple(query.accelerators) if query.accelerators is not None else None
+        if not fresh and platform in state.kept:
+            at, question, answer = state.kept[platform]
             if question == query and now - at < self.offer_reuse_s:
                 if asked is not None:
                     asked.append(name)  # the market's own answer, from a moment ago (D206)
@@ -7741,9 +8069,10 @@ class Fleet:
             # this produced "… — not asking again for 60s — not asking again for 44s" live.
             state.error = f"{state.refusal or 'the provider refused'} — not asking again for {state.retry_at - now:.0f}s"
             return []
-        # Asked again: whatever this search answers — or fails with — replaces what was kept, so a
-        # kept answer is never handed out beside the error of a later search.
-        state.kept = None
+        # Asked again: whatever this search answers replaces what was kept for its platform — and a
+        # failure, everything kept, so a kept answer is never handed out beside the error of a later
+        # search.
+        state.kept.pop(platform, None)
         if asked is not None:
             asked.append(name)
         try:
@@ -7757,17 +8086,21 @@ class Fleet:
             log.warning("%s's offer search rate limited; not asking again for %.0fs", name, state.backoff_s)
             state.refusal = str(exc)
             state.error = f"{exc} — not asking again for {state.backoff_s:.0f}s"
+            state.kept.clear()
             return []
         except ProviderError as exc:
             log.warning("%s's offer search failed: %s", name, exc)
             state.error = str(exc)
+            state.kept.clear()
             return []
         except Exception as exc:  # noqa: BLE001 - a plug-in's bug must not take the other providers' offers with it
             log.exception("%s's offer search raised", name)
             state.error = f"the provider plug-in failed: {type(exc).__name__}: {exc}"
+            state.kept.clear()
             return []
         state.backoff_s, state.retry_at, state.error = 0.0, 0.0, None
-        state.kept = (now, query, list(offers)) if self.offer_reuse_s > 0 else None
+        if self.offer_reuse_s > 0:
+            state.kept[platform] = (now, query, list(offers))
         return offers
 
     def forget_offers(self, name: str) -> None:
@@ -7775,7 +8108,7 @@ class Fleet:
         there, so the offer it took — or found gone — is not offered again from memory."""
         state = self.searching.get(name)
         if state is not None:
-            state.kept = None
+            state.kept.clear()  # every platform's: the offer was one of them
 
     def _lease_view(self, lease: Optional[Lease]) -> Optional[LeaseView]:
         if lease is None:

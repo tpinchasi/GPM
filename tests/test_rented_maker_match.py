@@ -653,8 +653,11 @@ def test_a_profile_naming_a_build_for_another_platform_is_refused():
     with pytest.raises(ValueError, match=r"which rented hosts cannot serve: they run 'ollama' with capabilities "
                                          r"\['cuda'\], and that build is for any engine requiring \['rocm'\]"):
         config("ollama", catalog=catalog, rent_profiles=["amd"], **profiles)
-    with pytest.raises(ValueError, match="which rented hosts cannot serve"):
-        config("ollama", catalog=catalog, rent_profiles=["amd"], capabilities=["cuda", "rocm"], **profiles)
+    # Where rented machines may be either maker's, the profile is searched for only on the platform
+    # its build requires (D328): it loads, and its machines are AMD's.
+    loaded = config("ollama", catalog=catalog, rent_profiles=["amd"], capabilities=["cuda", "rocm"], **profiles)
+    assert loaded.profile_platforms("amd") == ("rocm",)
+    assert loaded.profile_platforms("any") == ("cuda", "rocm")
     assert config("ollama", catalog=catalog, rent_profiles=["any"], **{
         **profiles, "model_profiles": {"any": {MODEL: "chat:q4"}}}).rented.rent_profiles == ["any"]
 

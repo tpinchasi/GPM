@@ -136,6 +136,9 @@ class VastProvider:
         #: `PUT /instances/request_logs/{id}/` hands back a URL the boot output is fetched
         #: from. It says outright what a host that never answered was doing (D78).
         reports_instance_logs=True,
+        #: Its search filters by `gpu_arch` (`nvidia`, `amd`), each row saying its maker (D303); no
+        #: AMD row has been seen yet (D309), so a search for AMD's may answer nothing.
+        accelerators=("cuda", "rocm"),
     )
 
     def __init__(

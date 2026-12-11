@@ -124,8 +124,9 @@ use counted before is carried into the per-connection counter once, under that n
 - **Searching** asks every enabled connection at once. Each has its own back-off, its own
   rate-limit handling and its own daily quota counter. A connection that errors or is out of
   quota is reported beside the results, and the others are still used. The same question asked
-  of a connection again within 30 seconds is answered from its last search, unless the question
-  is a price about to be bid on; a rental tried there forgets it (D206). Vast asks each listing
+  of a connection again within 30 seconds is answered from its last search for the same
+  accelerator platform — each platform searched keeps its own (D328) — unless the question
+  is a price about to be bid on; a rental tried there, or a search that fails, forgets them (D206). Vast asks each listing
   for its best 25 offers by `dlperf_per_dphtotal` (setting `offers_per_listing`, 1–1000).
 - **Every operation on a host goes to the host's own connection**: create, bid, start, stop,
   destroy, status, connection details, charges and the dead-man timer.
@@ -279,8 +280,16 @@ condition does not — is passed over unseen rather than refused in words (on Va
 searches checked said it, 192 of 192: decisions, Verified facts). A provider plug-in whose offers
 say no `accelerator` rents nothing for any engine until they do.
 
-**AMD's cards are rented for an engine whose image runs on them** (Ollama, D309), where
-the operator's list leaves `rocm` alone (supervisor §6.1). Nothing else is asked of the provider:
+**AMD's cards are rented for an engine or a container build whose image runs on them** (Ollama,
+D309; a container build that says `accelerators: [rocm]`), where the operator's lists leave `rocm`
+alone — the pool's, or a profile's own — or name it after another, searched in a pass where the
+other found no offer that passes (supervisor §6.1). **A provider says the platforms it rents**
+(`ProviderCapabilities.accelerators`: Vast and RunPod `cuda` and `rocm`, Verda `cuda` alone; unsaid,
+asked for any): a search for a machine of a platform it rents none of does not call it — no quota
+row is spent (D121) — and says so as D317 says a provider not asked for its listings (*X was not
+asked: it rents no rocm machines — its plug-in rents cuda machines alone*); where none of those
+searched rents the next platform a machine may be searched for on, it is not searched at all.
+Nothing else is asked of the provider:
 RunPod's search is the same catalog asked for AMD's types (its MI300X and MI350X), and its pod is
 created by the same request, the GPU type from the offer, with no CUDA asked; Vast's is asked
 `gpu_arch: amd`, a value no row has been seen to carry yet. Verda's plug-in offers no AMD type: it
@@ -383,8 +392,11 @@ of the decision log.
   Where no platform is left to search for — a list of `accelerators` sent with a preview request
   (`POST /pool/market/preview`; this form carries none) that leaves out the one the next machine
   is searched for on; the same list in the file is refused when it loads — no provider is asked,
-  searched or not, and the reason stands in place of the offers.
-- **The offer policy stays one, pool-wide**, and is edited beside the market as now.
+  searched or not, and the reason stands in place of the offers. Where the next machine may be
+  of more than one platform, each is listed in the order searched — searched or not, what it saw
+  and passed, and why — and the offers shown are the last searched's (`platform`).
+- **The offer policy stays one, pool-wide**, and is edited beside the market as now; a profile
+  narrows its own machines' platforms only (`rented.profile_accelerators`).
 
 ### 7.3 Elsewhere
 
