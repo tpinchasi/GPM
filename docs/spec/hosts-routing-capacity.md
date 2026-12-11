@@ -758,7 +758,8 @@ one — never to a build that states nothing, nor to an engine that has said not
 Only a `pytorch` text-to-image build that serves `chat` (D243) may list it, beside `image`; its
 server says `["image", "video"]` for a build whose plan bounds a clip and whose environment holds
 PyAV. A clip no build of the model could take is refused `400 input_not_accepted` at once; one whose
-holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip.
+holding hosts are ready and none of whose engines says it, too. No machine is rented for a clip, nor
+counted as one that would read it (none reads one off a Mac in this release).
 
 ```yaml
 catalog:

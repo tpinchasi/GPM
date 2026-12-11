@@ -19,7 +19,7 @@ from . import picture_links, run_limits, voices, whole_answer
 from .catalog import carried_words, for_engine, select_variant, takes
 from .config import HostedBurst, PoolConfig, Variant
 from .db import Database, HostCounters, HostTable, RequestLog
-from .engines import GUIDANCE, UNGUIDED, Engine, get_engine, kinds_of
+from .engines import GUIDANCE, SAID_ONLY_INPUTS, UNGUIDED, Engine, get_engine, kinds_of
 from .models import Host, HostState
 from .router.affinity import Affinity
 from .router.answers import AnswerCache, catalog_build
@@ -584,6 +584,8 @@ class RouterState:
             if holder.host_id is None:
                 if GUIDANCE in need.inputs and self._said_unguided(holder.tag):
                     continue  # its build draws without guidance on any machine, a rented one too
+                if need.inputs & SAID_ONLY_INPUTS:
+                    continue  # no machine is rented for a clip read as video (D-VIDEO-READ)
                 return False
             if not reaches_shared:
                 continue

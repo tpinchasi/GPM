@@ -712,14 +712,20 @@ READER = {"tag": "drawer", "engine": "pytorch", "task": "text-to-image", "dtype"
           "weights": {"hub": "owner/drawing-model", "revision": "a" * 40}, "serves": ["predict", "image", "chat"]}
 
 
-def reading_pool(monkeypatch, variant):
+#: Renting `pytorch` machines for the reader's model too — never asked to here: nothing opens a lease.
+RENTS_READERS = {"provider": "fake", "engine": "pytorch", "workers": 1, "models": ["reader"],
+                 "bidding": {"premium": 0.02}, "offer_policy": {"min_disk_gb": 20, "max_all_in_hourly": 1.00}}
+
+
+def reading_pool(monkeypatch, variant, rented=None):
     monkeypatch.setenv("READ_AGENT_KEY", "test-agent-key")
     return pool_harness(
         [EngineSpec(id="mac", resident={"drawer"}, engine="pytorch")],
         model_set=["reader"], catalog={"reader": {"variants": [variant]}},
         pool_settings={"models_per_host": "declared"},
         host_overrides={"mac": {"models": ["reader"], "agent": {"url": "http://127.0.0.1:8099",
-                                                                "bearer_env": "READ_AGENT_KEY"}}})
+                                                                "bearer_env": "READ_AGENT_KEY"}}},
+        **({"rented": rented} if rented else {}))
 
 
 def ready(pool, agent):
@@ -757,6 +763,18 @@ def test_a_clip_reaches_the_reader_both_words_say_reads_one_and_is_refused_where
         assert pool.engines["mac"].fake.received == []
     with reading_pool(monkeypatch, READER) as pool:
         ready(pool, ReadingAgent(inputs=["image", "video"]))  # the catalogue has not said
+        refused = ask(pool)
+        assert refused.status_code == 400 and refused.json()["reason"] == "input_not_accepted", refused.text
+        assert pool.engines["mac"].fake.received == []
+
+
+def test_a_machine_the_pool_could_rent_is_never_counted_as_one_that_would_read_a_clip(monkeypatch):
+    # Such a machine is never rented for a clip, and none reads one off a Mac in this release: a
+    # clip the ready host's engine says its build does not read is refused, not left waiting.
+    with reading_pool(monkeypatch, {**READER, "inputs": ["image", "video"]}, rented=RENTS_READERS) as pool:
+        assert any(holder.host_id is None for holder in pool.state._holders_of("reader")), \
+            "a machine the pool could rent would hold the build"
+        ready(pool, ReadingAgent(inputs=["image"]))
         refused = ask(pool)
         assert refused.status_code == 400 and refused.json()["reason"] == "input_not_accepted", refused.text
         assert pool.engines["mac"].fake.received == []
