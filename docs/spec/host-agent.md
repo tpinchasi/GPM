@@ -1317,7 +1317,10 @@ installed and that `torch.cuda.get_arch_list()` holds, and runs a small kernel; 
 no card is refused naming the driver, `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`, and the agent's
 access to `/dev/kfd` and the card's render node. Each version records the set it was made from (its
 `accelerator` file), which the engine reads its cards by. `gpm-agent prerequisites` checks for the
-CUDA set alone.
+CUDA set alone. The agent carries a ROCm set of release 2.15.0.3 for each Python its CUDA sets are
+for (3.11–3.14): ROCm 10.0's runtime, AMD's libraries for gfx908, gfx90a, gfx942, gfx950, gfx1030,
+gfx1100–gfx1102, gfx1200 and gfx1201 (0.22 GB for gfx1102 to 1.6 GB for gfx942), about 4.5 GB with
+the largest target's.
 
 **ONNX Runtime on an AMD card** (D336): on Linux on x86_64 the `onnx` engine's ROCm set is taken
 where no NVIDIA card runs the CUDA set and an AMD card is of a target it has libraries for, before the
@@ -1339,7 +1342,13 @@ D63) a provider that runs no session is refused instead, nothing kept, so the po
 machine rather than pay a card's price for the processor (D336 (3)). The server registers a proved provider only, runs the same
 session as it starts, and runs every build's session on that one device; a build on it is not
 batched (`max_batch` 1), since MIGraphX compiles for each input shape — per build, not per card,
-and a request whose other dynamic dimensions differ from the warm-up's still compiles.
+and a request whose other dynamic dimensions differ from the warm-up's still compiles. The agent
+carries a ROCm set of ONNX Runtime 1.29.0 for Python 3.11–3.14 — the provider 1.0.0, `migraphx-libs`
+2.19.0 and ROCm 10.2's runtime, the same ten targets as PyTorch's (0.23 GB for gfx1102 to 2.05 GB for
+gfx942), about 3 GB with the largest target's.
+
+Since the agent carries both engines' ROCm sets, the pool rents AMD's cards for `pytorch` and
+`onnx` where the operator's lists name `rocm` (D335 (6), D336 (5)).
 
 **The server an installed version runs is always the agent's own** (D221, ONNX Runtime's and
 PyTorch's): before the agent starts it, the version's copy is made the same as the server file the

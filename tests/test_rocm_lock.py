@@ -96,9 +96,9 @@ def indexes(*, hash_unlisted=True, targets=TOOL.TARGETS, plugin=PLUGIN):
         name = url.split("/")[-2]
         return digest(url), SIZES.get(name, 50_000_000), plugin if name == "onnxruntime-ep-migraphx" else b""
 
-    def make(engine, python, level, *, hash_unlisted=hash_unlisted):
+    def make(engine, python, level, *, hash_unlisted=hash_unlisted, hashed=None):
         return TOOL.Wheels(engine, python, level, hash_unlisted=hash_unlisted, files=files, listed=listed,
-                           fetch=fetch, size=lambda url: 2 * 10**8)
+                           fetch=fetch, size=lambda url: 2 * 10**8, hashed=hashed)
 
     return make, fetched
 
@@ -172,8 +172,7 @@ def test_without_leave_to_download_the_tool_says_which_of_amds_wheels_it_would_a
     (tmp_path / "pytorch_sets" / mac.name).write_bytes(mac.read_bytes())
     code = TOOL.main(["pytorch", "2.15.0", "--release", "2.15.0.3", "--python", "3.12", "--out",
                       str(tmp_path / "pytorch_sets")], compile=compile,
-                     wheels=lambda engine, python, level, hash_unlisted: make(engine, python, level,
-                                                                              hash_unlisted=hash_unlisted),
+                     wheels=lambda engine, python, level, **options: make(engine, python, level, **options),
                      clock=lambda: "2026-12-11T00:00:00Z")
     assert code == 1 and sorted(p.name for p in (tmp_path / "pytorch_sets").iterdir()) == [mac.name]
 
@@ -235,9 +234,10 @@ def test_a_provider_that_asks_for_what_the_set_does_not_hold_is_refused():
         TOOL.lock_onnx("1.29.0", "3.12", wheels=lambda level: make("onnx", "3.12", level), cpu_lock=cpu_set)
 
 
-def served(pages, *, moved=None, failing=None):
+def served(pages, *, moved=None, failing=None, said=None, cut=None):
     """`urlopen` over `pages`: an address not there is a 404; `moved` sends an address elsewhere;
-    `failing` answers with that error."""
+    `failing` answers with that error; `said` is the length the server says, where not the page's;
+    `cut` is raised where the body is read."""
 
     class Page:
         def __init__(self, request, timeout):
@@ -247,6 +247,7 @@ def served(pages, *, moved=None, failing=None):
             if request.full_url not in pages:
                 raise TOOL.urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             self.body = pages[request.full_url].encode()
+            self.headers = {"Content-Length": str(len(self.body) if said is None else said)}
 
         def __enter__(self):
             return self
@@ -258,6 +259,8 @@ def served(pages, *, moved=None, failing=None):
             return self.url
 
         def read(self, *_):
+            if cut is not None:
+                raise cut
             body, self.body = self.body, b""
             return body
 
@@ -322,3 +325,51 @@ def test_a_set_missing_a_targets_libraries_is_not_written():
     with pytest.raises(TOOL.LockFailed, match="no runtime wheel of AMD's is found for gfx1201: no set is written"):
         TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.3", sets_dir=SETS, compile=compile,
                           wheels=lambda level: make("pytorch", "3.12", level))
+
+
+def test_amds_wheels_are_read_once_a_run_however_many_pythons_it_makes_sets_for(tmp_path, capsys):
+    """AMD's runtime wheels are one file for every Python (`py3-none`): several GB read once, not
+    once a Python."""
+    make, fetched = indexes()
+    code = TOOL.main(["onnx", "1.29.0", "--python", "3.12", "3.13", "--hash-unlisted", "--out", str(tmp_path)],
+                     wheels=lambda engine, python, level, **options: make(engine, python, level, **options),
+                     cpu_lock=cpu_set, clock=lambda: "2026-12-11T00:00:00Z")
+    assert code == 0, capsys.readouterr().err
+    assert len(fetched) == len(set(fetched)) == 2 + 2 + len(TOOL.TARGETS), "each file once, for both Pythons"
+    made = sorted(p.name for p in tmp_path.iterdir())
+    assert made == ["onnxruntime-1.29.0-py3.12-linux-x86_64-rocm.json", "onnxruntime-1.29.0-py3.13-linux-x86_64-rocm.json"]
+    first, second = (json.loads((tmp_path / name).read_text()) for name in made)
+    assert first["devices"] == second["devices"], "the same digests, read once"
+
+
+WHEEL = "https://files.example/rocm_sdk_core-10.0.0-py3-none-linux_x86_64.whl"
+
+
+@pytest.mark.parametrize(("options", "says"), [
+    ({"said": 9}, "was read to 5 bytes of the 9 its server said: not hashed"),
+    ({"cut": TOOL.http.client.IncompleteRead(b"byt", 2)}, "could not be read whole: IncompleteRead"),
+    ({"cut": ConnectionResetError("connection reset")}, "could not be read whole: connection reset"),
+    ({"failing": TimeoutError("timed out")}, "could not be read whole: timed out"),
+])
+def test_a_wheel_not_read_whole_is_never_hashed(monkeypatch, options, says):
+    monkeypatch.setattr(TOOL.urllib.request, "urlopen", served({WHEEL: "bytes"}, **options))
+    with pytest.raises(TOOL.LockFailed, match=re.escape(says)):
+        TOOL.download_digest(WHEEL)
+
+
+def test_a_wheels_metadata_is_read_in_memory_and_only_up_to_its_limit(monkeypatch):
+    assert TOOL.requires_of(PLUGIN) == ["onnxruntime", "migraphx-libs", "rocm"]
+    monkeypatch.setattr(TOOL, "MOST_METADATA", 100)
+    with pytest.raises(TOOL.LockFailed, match="a wheel whose metadata is larger than 100 bytes"):
+        TOOL.requires_of(PLUGIN)
+    with pytest.raises(TOOL.LockFailed, match="a wheel that is not a zip archive"):
+        TOOL.requires_of(b"not a zip")
+    monkeypatch.setattr(TOOL, "MOST_METADATA", 10**6)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("p-1.0.dist-info/METADATA", "Requires-Dist: onnxruntime\n" * 20)
+    broken = bytearray(out.getvalue())
+    start = broken.index(b"p-1.0.dist-info/METADATA") + len("p-1.0.dist-info/METADATA")
+    broken[start:start + 8] = b"\xff" * 8  # the member's compressed bytes, broken
+    with pytest.raises(TOOL.LockFailed, match="a wheel that is not a zip archive"):
+        TOOL.requires_of(bytes(broken))

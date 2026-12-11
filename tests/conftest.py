@@ -121,3 +121,16 @@ def _no_size_lookups(request, monkeypatch):
     # site sets its own address over them.
     monkeypatch.setenv("GPM_OLLAMA_SITE", "http://127.0.0.1:9")
     monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:9")
+
+
+@pytest.fixture
+def no_rocm_sets(monkeypatch):
+    """The agent of a release that carries no locked set for AMD's cards for the engines it
+    installs from sets (D335, D336) — as every release did before the first ROCm sets were
+    committed: the pool refuses, in words, to rent AMD's cards for those engines. Every other
+    answer is the agent's own."""
+    from gpm_server import sizing
+
+    carried = sizing.agent_carries
+    monkeypatch.setattr(sizing, "agent_carries", lambda engine, platform: False if platform.endswith("-rocm")
+                        and carried(engine, platform) is not None else carried(engine, platform))

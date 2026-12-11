@@ -1,0 +1,59 @@
+{
+  "onnxruntime": "1.29.0",
+  "python": "3.14",
+  "system": "linux",
+  "platform": "x86_64",
+  "accelerator": "rocm",
+  "glibc": "2.28",
+  "rocm_runtime": "10.2.0",
+  "extra_indexes": [
+    "https://stable.repo.amd.com/rocm/onnxruntime/whl-next",
+    "https://stable.repo.amd.com/rocm/migraphx/whl-next",
+    "https://stable.repo.amd.com/rocm/core/whl-next"
+  ],
+  "wheels": 10,
+  "size_bytes": 2950970049,
+  "requirements": "flatbuffers==25.12.19 \\\n    --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4\nnumpy==2.5.5 \\\n    --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe\nonnxruntime==1.29.0 \\\n    --hash=sha256:6c0c37b92f67ed68dd36221ce0403e1d9bd4f7efce724439978a2597848530e5\npackaging==26.4 \\\n    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2\npillow==13.0.0 \\\n    --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d\nprotobuf==7.37.0 \\\n    --hash=sha256:b711b8fea9ed92527a2239b1fc22b6f70a05ef1d58ff602d4698e35f10b271c7\nmigraphx-libs==2.19.0+rocm10.2.0 \\\n    --hash=sha256:0d5074016bfb2e54dbef2dbaa8992ae3448c769e734fa9fdfda588ae2faa3623\nonnxruntime-ep-migraphx==1.0.0+rocm10.2.0 \\\n    --hash=sha256:6ee88e02732cf6672dc67a7b65498b71b39eddb74d75b78e63a1b9a05f6a59ef\nrocm-sdk-core==10.2.0 \\\n    --hash=sha256:0245a694c7551a317a78666f2fc518c87b40d9fb64e2d76f1f0efa165e579428\nrocm-sdk-libraries==10.2.0 \\\n    --hash=sha256:8b75768f43dc372e1b36dd2fbfe0f82add1d06780a08d09addf445b42366441e\n",
+  "devices": {
+    "gfx908": {
+      "requirements": "rocm-sdk-device-gfx908==10.2.0 \\\n    --hash=sha256:40664744e10a801bd4f0c48613ab39ea74ed5d1fa3ede19f1826433584e39cbf\n",
+      "size_bytes": 316113097
+    },
+    "gfx90a": {
+      "requirements": "rocm-sdk-device-gfx90a==10.2.0 \\\n    --hash=sha256:47aba8b23e0795071bafe7af9296a538e5dc14e03d4d3274566b60a6ec459d56\n",
+      "size_bytes": 483619537
+    },
+    "gfx942": {
+      "requirements": "rocm-sdk-device-gfx942==10.2.0 \\\n    --hash=sha256:3205e9202f96c67207d521c3c03e7702f57ad03d2569b672a48a3453e35e5c06\n",
+      "size_bytes": 2050954574
+    },
+    "gfx950": {
+      "requirements": "rocm-sdk-device-gfx950==10.2.0 \\\n    --hash=sha256:586cb0130c3a9f4bec1fcc3e646fedb8574c49461bbffff9eee96a2a7697bbfa\n",
+      "size_bytes": 733532107
+    },
+    "gfx1030": {
+      "requirements": "rocm-sdk-device-gfx1030==10.2.0 \\\n    --hash=sha256:3d4fd9b45a4bb972d8a06dc47f15766363e8ec99e11a73117e64a36bbeb3e7fb\n",
+      "size_bytes": 490606577
+    },
+    "gfx1100": {
+      "requirements": "rocm-sdk-device-gfx1100==10.2.0 \\\n    --hash=sha256:4e2c394ce46c594ba85968b615bfdfcb5b945d7deb45ded470ecfb465c9591b8\n",
+      "size_bytes": 239105043
+    },
+    "gfx1101": {
+      "requirements": "rocm-sdk-device-gfx1101==10.2.0 \\\n    --hash=sha256:bcb3ba7070285b24819788eff7bfec3d42a43c56188d05beba29b7d9d106a592\n",
+      "size_bytes": 233084686
+    },
+    "gfx1102": {
+      "requirements": "rocm-sdk-device-gfx1102==10.2.0 \\\n    --hash=sha256:296a48279ab0af0c5780d4796634d5105d0f0560cbaffd82ac306d8d4931a9ea\n",
+      "size_bytes": 230633223
+    },
+    "gfx1200": {
+      "requirements": "rocm-sdk-device-gfx1200==10.2.0 \\\n    --hash=sha256:7732069dcff4c649b6a6b4e80cbe810eb57dfe6ddd9dc5dc546e44664389752a\n",
+      "size_bytes": 415690944
+    },
+    "gfx1201": {
+      "requirements": "rocm-sdk-device-gfx1201==10.2.0 \\\n    --hash=sha256:d6934e85db3464238e5e7abd7ada21c7e13e9458bd19e59c3f109080dcb452c9\n",
+      "size_bytes": 349170795
+    }
+  }
+}

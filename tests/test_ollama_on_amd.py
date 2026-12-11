@@ -65,20 +65,23 @@ def test_ollama_names_its_rocm_image_as_the_same_release_with_rocm_added():
     assert engine_platform_image(ollama, "ollama/ollama:0.40.15", "cuda") == "ollama/ollama:0.40.15"
     assert engine_platform_image(ollama, "ollama/ollama@sha256:" + "a" * 64, "rocm") is None, \
         "an image named by its digest has no tag to add to"
-    assert engine_platform_image(get_engine("onnx"), "example/onnx:1", "rocm") is None, \
+    assert engine_platform_image(get_engine("container"), "example/app:1", "rocm") is None, \
         "an engine that does not run on a platform has no image for it"
+    assert engine_platform_image(get_engine("onnx"), "example/onnx:1", "rocm") == "example/onnx:1", \
+        "the same plain image on AMD's cards: the agent installs AMD's runtime as wheels (D335, D336)"
 
 
 @pytest.mark.parametrize("engine", sorted(available_engines()))
 def test_only_ollama_and_vllm_of_the_shipped_engines_name_an_image_apart_for_another_platform(engine):
     """Ollama by a suffix to the same release's tag (D309); vLLM by a repository of its own, under
-    the same release's tag (D332)."""
+    the same release's tag (D332). The engines the agent installs from locked sets run on AMD's
+    cards from the same image (D335, D336)."""
     found = get_engine(engine)
     said = {p: (platform_image_suffix(found, p), platform_image_repository(found, p))
             for p in engine_accelerators(found)[1:]}
-    assert said == {"ollama": {"rocm": ("-rocm", None)},
-                    "vllm": {"rocm": ("", "vllm/vllm-openai-rocm")}}.get(engine, {})
-    assert all(platform_image_apart(found, p) for p in said)
+    assert said == {"ollama": {"rocm": ("-rocm", None)}, "vllm": {"rocm": ("", "vllm/vllm-openai-rocm")},
+                    "onnx": {"rocm": ("", None)}, "pytorch": {"rocm": ("", None)}}.get(engine, {})
+    assert all(platform_image_apart(found, p) == (engine in ("ollama", "vllm")) for p in said)
 
 
 async def test_an_engine_of_two_platforms_naming_no_image_apart_runs_its_images_on_both(monkeypatch, make_fleet):
@@ -200,7 +203,8 @@ async def test_amds_cards_are_rented_only_where_the_list_leaves_them_alone(make_
 
 
 @pytest.mark.parametrize("engine", ["onnx", "container", "pytorch"])
-def test_a_list_of_amds_cards_is_still_refused_for_every_engine_built_for_nvidias(engine):
+def test_a_list_of_amds_cards_is_refused_for_an_engine_built_for_nvidias_or_whose_agent_carries_no_rocm_set(
+        engine, no_rocm_sets):
     with pytest.raises(ValueError, match=rf"rented.offer_policy.accelerators is \['rocm'\], and the {engine} engine "
                                          r"runs only on \['cuda'\]"):
         config(engine, policy=ON_AMD)

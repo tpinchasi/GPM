@@ -724,11 +724,12 @@ changes, its figures aside — not for a machine already on its way, nor with no
    say `cuda` and `rocm` (D309, D332), `pytorch` and `onnx` too (D335, D336), every
    other engine rented today `cuda` alone, and one that says none is taken to say `cuda`. An engine
    its agent installs from locked sets (`installed_by_agent`) is held to the platforms the agent
-   package the pool puts on the machine carries a set for (`config.engine_accelerators`): until a
-   release carries its ROCm set, `pytorch` and `onnx` are rented on NVIDIA's cards alone — a list
-   naming `rocm` after `cuda` leaves AMD's out of the search, said in the market view and the plan
-   as not searched because the agent has no locked set of the engine for them yet, and a list
-   naming `rocm` alone is refused at load in the same words. Every search that leads to a rental names **one**
+   package the pool puts on the machine carries a set for (`config.engine_accelerators`). The agent
+   carries ROCm sets for `pytorch` and `onnx`, so both are rented on AMD's cards where the lists
+   name `rocm`; an agent of a release that carries no ROCm set for an engine has it rented on
+   NVIDIA's cards alone — a list naming `rocm` after `cuda` leaves AMD's out of the search, said in
+   the market view and the plan as not searched because the agent has no locked set of the engine
+   for them yet, and a list naming `rocm` alone is refused at load in the same words. Every search that leads to a rental names **one**
    platform in `accelerators` (rejection reason `accelerator`), never left unset. **The platforms
    a machine is searched for on** are those its builds run on — its engine's, or a container
    build's own (`accelerators` on the build; unset, `cuda`) — in the engine's own order, that the
