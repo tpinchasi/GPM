@@ -1,4 +1,4 @@
-"""vLLM's CUDA 12.9 build is pinned to its last release, never followed (D-CU129-PINNED).
+"""vLLM's CUDA 12.9 build is pinned to its last release, never followed (D341).
 
 vLLM published no `-cu129` image after `v0.32.0-cu129` (2026-10-18), and the release tracker reads
 only the newest 100 tags of `vllm/vllm-openai`, so its `-cu129` line found none and every machine on

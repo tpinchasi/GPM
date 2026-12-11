@@ -3042,7 +3042,7 @@ function imagePanel(images) {
       p.dropped.length ? el("span", { class: "warn-text" }, ` · dropped: ${p.dropped.join(", ")}`) : null,
       p.same_release ? null : el("span", { class: "muted", title: "Each maker's machines follow, and judge, a release of their own" }, ` · another release than ${l.platform} machines'`)))];
   };
-  // A line no longer published, held to its last release for older drivers (D-CU129-PINNED) —
+  // A line no longer published, held to its last release for older drivers (D341) —
   // shown once a release is followed: until then every machine starts from the shipped image.
   const held = lines.length ? (images.pinned_lines || []).map((p) => el("li", {},
     el("span", { class: "mono" }, p.image), " ",

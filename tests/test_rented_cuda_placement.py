@@ -93,7 +93,7 @@ def test_vllms_search_asks_for_the_cuda_its_newest_line_runs_at_and_refuses_no_d
     # A machine whose driver is reported is chosen by it, as before (D92): no CUDA floor refuses it.
     older = card("older", driver_version="560.35")
     assert reject_reasons(older, fleet.policy_for([MODEL])) == []
-    assert fleet.image_for(older, [TAG])[0] == PINNED.image, "the pinned CUDA 12.9 image (D-CU129-PINNED)"
+    assert fleet.image_for(older, [TAG])[0] == PINNED.image, "the pinned CUDA 12.9 image (D341)"
 
 
 @pytest.mark.parametrize("rented", [

@@ -1221,7 +1221,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if not setup.tracks_latest:
             return {"tracked": False, "engine": engine,
                     "pinned": [i.image for i in setup.images] or [config.rented_image(engine)]}
-        # A line no longer published, held to its last release (D-CU129-PINNED), beside those followed.
+        # A line no longer published, held to its last release (D341), beside those followed.
         held = [{"line": p.key, "image": p.image, "min_driver": p.min_driver, "note": p.note}
                 for p in engine_images.pinned(engine)]
         fleet = supervisor.fleet

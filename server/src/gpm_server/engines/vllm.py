@@ -74,7 +74,7 @@ class VllmEngine:
     default_image: ClassVar[str] = "vllm/vllm-openai:v0.33.0"
     #: The accelerator platforms a rented machine's cards may run (D303, D332): NVIDIA's first
     #: — the image above, the release line the pool follows (D177) and its pinned CUDA 12.9 image
-    #: (D-CU129-PINNED) are built for CUDA — and AMD's, from vLLM's own ROCm image of the same
+    #: (D341) are built for CUDA — and AMD's, from vLLM's own ROCm image of the same
     #: release. A machine of AMD's is searched for only where the operator's lists name `rocm`:
     #: alone (D309), or after `cuda`, in a pass where no NVIDIA offer passes (D328).
     accelerators: ClassVar[tuple[str, ...]] = ("cuda", "rocm")

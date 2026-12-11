@@ -54,7 +54,7 @@ def test_only_release_tags_are_taken_newest_by_number():
     vllm = tags("nightly", "v0.33.0", "v0.33.0-x86_64", "v0.33.0-efa", "v0.32.0", "v0.32.0-cu129", "cu134-nightly")
     assert newest(vllm, VLLM)[0] == "v0.33.0"
     assert all(newest(tags("v0.32.0-cu129"), t) is None for t in engine_images.tracked("vllm")), \
-        "the CUDA 12.9 build is pinned, never followed (D-CU129-PINNED)"
+        "the CUDA 12.9 build is pinned, never followed (D341)"
     assert newest(tags("0.41.0", arch="arm64") + tags("0.40.15"), OLLAMA)[0] == "0.40.15", "x86-64 builds only"
     assert newest(tags("0.9.0", "0.10.0"), OLLAMA)[0] == "0.10.0", "by number, never as text"
 

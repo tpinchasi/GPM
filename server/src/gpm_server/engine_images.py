@@ -22,7 +22,7 @@ the version before on that platform, or to the engine's shipped version where th
 never take the dropped one again on their own, saying so. Hosts already running keep their image;
 rented hosts are short-lived, so the pool turns over by itself.
 
-A line the engine no longer publishes releases of is **pinned** (`PINNED`, D-CU129-PINNED): its
+A line the engine no longer publishes releases of is **pinned** (`PINNED`, D341): its
 last release, named by its digest, after the followed lines and matched to a machine's driver as
 they are — never asked about, never on trial, never dropped, never moved to a newer release.
 vLLM's CUDA 12.9 build (`-cu129`) is one: a machine whose driver is below the plain line's floor
@@ -93,7 +93,7 @@ TRACKS: dict[str, tuple[Track, ...]] = {
 
 @dataclasses.dataclass(frozen=True)
 class Pinned:
-    """An image line of an engine's first platform that is no longer followed (D-CU129-PINNED):
+    """An image line of an engine's first platform that is no longer followed (D341):
     the engine publishes no newer release of it, so its last release is used as it is — named by
     its digest, never asked about, never on trial, never dropped. Matched to a machine's driver
     after the followed lines: its floor is below each of theirs."""
@@ -248,7 +248,7 @@ class ImageTracker:
             data = json.loads(rows[0]["value"]) if rows else {}
             if not isinstance(data, dict):
                 return {}
-            # A line no longer followed (`vllm-cu129`, pinned since D-CU129-PINNED) is let go.
+            # A line no longer followed (`vllm-cu129`, pinned since D341) is let go.
             followed = {track.key for tracks in TRACKS.values() for track in tracks}
             return {key: _upgraded(line) for key, line in data.items()
                     if isinstance(line, dict) and key in followed}
@@ -409,7 +409,7 @@ class ImageTracker:
     def images(self, engine: str, fallback: list[tuple[str, Optional[str], str]]) -> list[tuple[str, Optional[str], str]]:
         """(image, min_driver, note) for each line with a version, newest driver first, for the
         engine's first platform; `fallback` — the engine's shipped images — for a pool whose
-        registry has never answered. Then each pinned line (D-CU129-PINNED), whose floor is below
+        registry has never answered. Then each pinned line (D341), whose floor is below
         every followed line's: a machine that meets a followed line's floor gets that line."""
         out = []
         for track in first_platform_tracks(engine):

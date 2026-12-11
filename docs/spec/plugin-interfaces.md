@@ -393,7 +393,7 @@ Docker Hub's tag list of the engine's official image every six hours, off every 
 pass's way, and takes the highest release tag built for x86-64 — `ollama/ollama:X.Y.Z`,
 `vllm/vllm-openai:vX.Y.Z` (CUDA 13, driver 580+). Never `latest`, a nightly, a release candidate or
 another accelerator's build. **A line the engine no longer publishes is pinned**
-(`engine_images.PINNED`, D-CU129-PINNED): its last release, named by tag and digest, listed after
+(`engine_images.PINNED`, D341): its last release, named by tag and digest, listed after
 the followed lines and matched per machine as `images` are — never asked about, on trial, dropped
 or moved. vLLM's CUDA 12.9 build is one: a machine whose driver is 550 or later but below 580
 starts from `vllm/vllm-openai:v0.32.0-cu129@sha256:bc0445dac61a…`, and serves only what vLLM 0.32
