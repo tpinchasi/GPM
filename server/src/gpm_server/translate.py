@@ -1270,6 +1270,80 @@ def sound_unsupported(body: bytes) -> list[str]:
 
 
 # ====================================================================================
+# The pool's enhancement form -> an enhance-audio build's path (S29 (c), D358)
+# ====================================================================================
+
+#: The pool's own enhancement path, and the path a pytorch enhancement build is asked on: its own,
+#: never `/v1/predict`, which an enhancement build refuses (D359).
+ENHANCE_PATH = "/v1/audio/enhancements"
+BUILD_ENHANCE_PATH = "/v1/enhance"
+#: The format a cleaned recording is written in where its form names none.
+ENHANCE_DEFAULT_FORMAT = "wav"
+#: What an enhancement build's answer says of the recording it cleaned, said to the app in headers.
+ENHANCE_SAID = (("audio_seconds", "X-GPM-Seconds"), ("sample_rate", "X-GPM-Sample-Rate"),
+                ("channels", "X-GPM-Channels"))
+
+
+def enhance_to_build_request(content_type: str, body: bytes) -> bytes:
+    """The pool's form — `file`, `model`, `response_format` — as an enhancement build's
+    `{"model", "inputs": {"audio", "format"}}` (D358): the recording's own bytes, untouched,
+    as base64, and its format (`wav` where it names none). Its fields were held as the request was
+    read (`openai_api.enhance_facts`); this reads the same form again, as strictly."""
+    from .engines import multipart, openai_api
+
+    parts = multipart.parse(content_type, body, max_parts=len(openai_api.ENHANCE_FIELDS))
+    recording = next((part for part in parts if part.name == "file" and part.filename is not None), None)
+    if recording is None or any(part.name not in openai_api.ENHANCE_FIELDS for part in parts):
+        raise ValueError("the form is not an enhancement's: file, model and response_format")
+    kind = multipart.field(parts, "response_format") or ENHANCE_DEFAULT_FORMAT
+    if kind not in SOUND_MEDIA_TYPES:
+        raise ValueError(f"`response_format` is one of {', '.join(SOUND_MEDIA_TYPES)}")
+    return _dumps({"model": multipart.field(parts, "model"),
+                   "inputs": {"audio": base64.b64encode(recording.data).decode("ascii"), "format": kind}})
+
+
+class EnhanceTranslation(SoundTranslation):
+    """One request on the pool's enhancement path carried to an enhancement build, and back
+    (D358). The router sets the form's own `content_type` before the request is carried;
+    the answer is the cleaned recording's own bytes, typed by the format asked, and what the build
+    says of it — its length, rate and channels (always one) — is said in `headers`."""
+
+    source_path = ENHANCE_PATH
+    target_path = BUILD_ENHANCE_PATH
+
+    def __init__(self, *, lenient: bool) -> None:
+        super().__init__(lenient=lenient)
+        #: The form's own Content-Type, its boundary in it: set by the router.
+        self.content_type: Optional[str] = None
+        self._seeded = True  # a cleaned recording is drawn from no seed: none is said
+
+    def request(self, body: bytes) -> bytes:
+        if not self.content_type:
+            raise ValueError("an enhancement's form is carried with its own Content-Type")
+        out = enhance_to_build_request(self.content_type, body)
+        self.media_type = SOUND_MEDIA_TYPES[json.loads(out)["inputs"]["format"]]
+        return out
+
+    def response(self, body: bytes) -> bytes:
+        audio, media_type, said = build_to_sound_response(body)
+        if media_type != self.media_type:
+            raise ValueError("the build wrote another format than the one asked for")
+        if said.get("channels") != 1:
+            raise ValueError("the build's cleaned recording is not one channel")
+        for field, header in ENHANCE_SAID:
+            value = _said_number(said.get(field))
+            if value is not None:
+                self.headers[header] = value
+        if said.get("watermarked") is True:
+            # A network that re-synthesises the voice marks its every answer (D266): said, so an app can tell.
+            self.headers["X-GPM-Watermarked"] = "true"
+        return audio
+
+    def error(self, body: bytes) -> bytes:
+        return error_into(ENHANCE_PATH, body)
+
+
+# ====================================================================================
 # Errors, in the app's format
 # ====================================================================================
 
@@ -1291,7 +1365,8 @@ def error_into(source_path: str, body: bytes) -> bytes:
     if not isinstance(parsed, dict):
         return body
     error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": str(parsed)}
-    if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path in (SPEECH_PATH, SOUND_PATH):
+    if source_path == CHAT_PATH or source_path in PICTURE_PATHS or source_path in (SPEECH_PATH, SOUND_PATH,
+                                                                                    ENHANCE_PATH):
         return _dumps({"error": _openai_error_of(error)})
     return _dumps({"type": "error", "error": _anthropic_error_of(error)})
 

@@ -265,6 +265,9 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     variant = said.get("variant")
     if variant is not None and variant not in pytorch_builds.VARIANTS:
         raise ValueError(f"{tag}: the variant is not one the engine takes")
+    if pytorch_builds.tolerates_code(task) and (said.get("dtype") != "float32" or variant is not None):
+        # A network GPM's server carries (D360) is made in float32, of its one weights file.
+        raise ValueError(f"{tag}: a {task} build loads in float32 and takes no variant")
     # GPM's own 8-bit linear layers (D292): a diffusers pipeline's build, in half precision, of no variant.
     quantized = said.get("quantized")
     if quantized is not None:
@@ -987,7 +990,10 @@ class PytorchFacts:
         check chooses, at the build's commit."""
         listed = await modelhub.listing(spec["hub"], client=hub, revision=spec["revision"])
         sizes = {f.path: f.size for f in listed}
-        if any(path.lower().endswith(pytorch_builds.CODE_SUFFIXES) for path in sizes):
+        if any(path.lower().endswith(pytorch_builds.CODE_SUFFIXES) for path in sizes) \
+                and not pytorch_builds.tolerates_code(spec["task"]):
+            # A network's repository (D360) may hold its makers' scripts beside the files it
+            # fetches; its check reads its config.json and says, and no `.py` is ever fetched.
             raise pytorch_builds.Refused("the repository holds Python code (a .py file); a pytorch build runs none")
         # model_index.json, and the JSON files of the folders it may name: what the check reads.
         texts_wanted = sorted(p for p in sizes if p.endswith(".json") and p.count("/") <= 1
@@ -1210,6 +1216,12 @@ class PytorchFacts:
                 # A sound build (D347): its sound shape and no predict shape, so the server's
                 # /v1/predict has nothing to take — it is asked on its sound path alone.
                 builds[tag].update({"sounds": task["sounds"]["inputs"], "deadline_s": task["sounds"]["deadline_s"]})
+            elif "enhancements" in task:
+                # An enhancement build (D359): its enhancement shape and no predict shape;
+                # whether its network re-synthesises the voice, so its answers are marked (D266).
+                builds[tag].update({"enhancements": task["enhancements"]["inputs"],
+                                    "deadline_s": task["enhancements"]["deadline_s"],
+                                    "marks": pytorch_builds.network_marks(spec["task"], checked.class_name)})
             else:
                 builds[tag]["inputs"] = task["predict"]["inputs"]
             if task.get("deadline_s"):

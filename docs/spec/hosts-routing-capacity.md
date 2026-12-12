@@ -948,7 +948,7 @@ catalog:
     variants:
       - tag: my-drawings-xl
         engine: pytorch
-        task: text-to-image             # from the engine's list: text-to-image, text-to-video, text-to-speech or text-to-audio
+        task: text-to-image             # from the engine's list: text-to-image, text-to-video, text-to-speech, text-to-audio or enhance-audio
         dtype: float16                  # float16, bfloat16 or float32: the precision it loads in
         variant: fp16                   # optional: fetch the *.fp16.safetensors files only
         weights:                        # one repository, or a list of them, each named by its role
@@ -1016,6 +1016,25 @@ catalog:
     dtype: float32
     steps: 100
     weights: { hub: owner/sound-model, revision: 0123456789abcdef0123456789abcdef01234567 }
+  ```
+- **`enhance-audio`** (S29, D359) makes a recording better. **Its networks are named on the
+  task, each a decision, and their code is GPM's own**, carried in the engine's server (D360:
+  RE-USE's `SEMamba`, NVIDIA's, OpenMDW-1.1); each says whether it **re-synthesises** the voice —
+  one that does is fetched with the speech watermark (`watermark/`, D266) and marks every answer, a
+  denoiser's answers carry no mark (RE-USE is a denoiser). A build is one repository at one commit
+  whose root holds the network's `config.json` and safetensors weights — the only files fetched; for
+  this task alone a repository holding its makers' `.py` scripts beside them is a build, since none is
+  fetched. `dtype` is `float32`, no `variant`. **It serves `enhance` alone** (`serves`, if given, is
+  `[enhance]`), taking audio unsaid: asked on the pool's `/v1/audio/enhancements` by translation (app
+  contract §2) behind `pool.enhancements` (off by default), never on `/v1/predict`. A request runs to
+  the task's deadline.
+
+  ```yaml
+  - tag: cleaner
+    engine: pytorch
+    task: enhance-audio
+    dtype: float32
+    weights: { hub: owner/enhance-model, revision: 0123456789abcdef0123456789abcdef01234567 }
   ```
 - **`weights`** is one `{hub, revision, include, role}` or a list of them. `revision` is required:
   the repository's full commit, so what was checked is what a machine fetches. `role` names the part

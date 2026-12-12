@@ -66,7 +66,7 @@ Two differences between the surfaces matter to an app:
 | `X-GPM-Wait-S` | Always reported | Seconds this request spent waiting for a worker, so queue wait is never mistaken for generation time |
 | Machine-readable `503` | Always | Body carries `reason` and `retry_after_s`; header carries `Retry-After`. A client that ignores the body still behaves correctly |
 | `X-GPM-Session` | Optional | A name of the app's choosing for one conversation or job, up to 200 characters. Groups calls in the pool's request log, and its next request for the same model is offered the machine that answered its last, where that machine is among those it would be given anyway (D244): the engine there still holds what it read of the conversation. Never a wait. One app's sessions are never another's |
-| `X-GPM-Cache` | Optional | Where the operator keeps answers (D245) and the request names a session: `off` — keep nothing of this request and give it nothing kept; `use` — keep its answer though its kind is not kept by itself (a chat answer the app knows to be the same each time). Unsaid: a transcription, embeddings, a ranking, speech, and a picture asked with a `seed` are kept; a predict, a sound and chat only with `use`; a stream never is |
+| `X-GPM-Cache` | Optional | Where the operator keeps answers (D245) and the request names a session: `off` — keep nothing of this request and give it nothing kept; `use` — keep its answer though its kind is not kept by itself (a chat answer the app knows to be the same each time). Unsaid: a transcription, embeddings, a ranking, speech, and a picture asked with a `seed` are kept; a predict, a sound and chat only with `use`; a cleaned recording never, even with `use` (D358); a stream never is |
 | `X-GPM-Cache` (response) | On a request whose answer could be kept | `hit` — the answer this session was given before for this very request, by no host and at no cost (`X-GPM-Delivery: cache`; `X-GPM-Host` and `X-GPM-Served-Model` name what first gave it); `miss` — a host answered, and the answer is kept if it is a whole `200`. Kept under the app's own key and the session's name: no other key or session is ever given it, and it is kept a few hours from when it was first given, however often it is given again. The same request means the same body and the same `X-GPM-Runtime-Class`, `X-GPM-Unsupported`, `X-GPM-Keep-On` and `X-GPM-Priority` |
 | `X-GPM-Affinity` (response) | On an answer from a machine to a request that named a session — never from a hosted API, nor where the operator turned affinity off or the name is longer than 200 characters | `kept` — the session's machine answered; `moved` — another did; `new` — the session had none. It says which machine answered, not what that machine still holds |
 | `X-GPM-Deadline` | Optional | Absolute time after which the app no longer wants the answer. The pool refuses the request if it has already passed, and drops it if it passes while the request waits for a worker; a request whose host is lost while its answer is held is not run again past it. It does not end a request already sent to an engine: how long a run may take is its workload's word (§5 rules 5 and 6) |
@@ -95,6 +95,7 @@ the kinds it can, and a pool may run several engines (D93):
 | chat, by a picture model's own reader | `/v1/chat/completions` (D243) | a `pytorch` text-to-image build that says `serves: [predict, image, chat]`, where its pipeline holds a model that answers in words: the conversation, with pictures as `data:` addresses in a user's message, answered whole and without sampling, with its usage. At most 32 messages, 16,000 characters and 16 pictures, their pixels together held to four of 1 MP — scaled down alike where they pass it, so a video's frames go as they are (D249); or, where the build reads a clip as video (D334), one clip — a `video_url` part with a `data:` address in a user's message, MP4/MOV or MKV/WebM, H.264, HEVC, VP8, VP9 or AV1, at most 16 MB and 60 s, and no picture beside it — its frames taken by the model's own sampling and its sound not read (`X-GPM-Dropped: audio`); a limit the app does not name is the build's own (512 tokens), one above 2,048 is carried as 2,048. A stream, tools, a link and any role but `system`, `user`, `assistant` are refused; sampling settings are refused by name or dropped where the app allows. OpenAI's chat path alone: the build's own `predict` carries the same request as `ask: answer` wherever the build is served |
 | speech | `/v1/audio/speech` — text spoken, answered as the audio's own bytes (D224) | hosted APIs (`openai-api`), in their own voices by name — a `voice` object is always the pool's (D269); a `pytorch` text-to-speech build on the pool's own machines, by translation (D269; below) — the only one that speaks in a voice the app registered or sends (D319) |
 | sound | `/v1/audio/generations` — sound that is not speech, made from words, answered as the audio's own bytes (D346; below) | a `pytorch` text-to-audio build on the pool's own machines, by translation; no hosted API yet |
+| enhance | `/v1/audio/enhancements` — a recording made better, a `multipart/form-data` upload, answered as the cleaned recording's own bytes in one channel (D358; below) | a `pytorch` enhance-audio build on the pool's own machines, by translation; off unless the operator turns it on |
 | live voice | the WebSocket `/v1/realtime?model=…` — OpenAI's Realtime API, relayed (D227) | hosted APIs (`openai-api`) |
 | video | `POST /v1/videos`, `GET /v1/videos`, `GET`/`DELETE /v1/videos/{id}`, `GET /v1/videos/{id}/content` — a **job**, started and fetched later (D256; below) | a `pytorch` build whose task is `text-to-video`; a hosted build that says `serves: [video]` on an engine that makes clips — `gemini-api` (D340) |
 
@@ -256,6 +257,44 @@ It is the pool's own path: OpenAI has none. A build of the pool's own machines s
   asked again with it.
 - No mark is put on a made sound (D349); speech's watermark (D266) stays speech's.
 - Kept in the answer cache only where the app says `X-GPM-Cache: use`.
+- Free per request: held and charged nothing.
+
+**A recording made better** (S29, D358, D359; an addition — the contract
+version is unchanged). `POST /v1/audio/enhancements` (and `/w/<name>/…`) takes a recording and
+answers it cleaner — noise, echo and a narrow band taken out of speech — synchronously, as the
+recording's own bytes. It is the pool's own path: OpenAI has none. A build of the pool's own machines
+serves it (a `pytorch` build of task `enhance-audio`); a model with no such build is `400
+kind_not_served`, as an enhancement build is on every other path.
+
+- **Off unless the operator turns it on**: `enhancements.enabled`, and for whom — `shared` (the
+  app key and every named app key) and `workloads` (by name). A key it does not cover is `403
+  enhancements_off`, `detail` naming the setting that keeps it out. It hands the recording to the
+  engine's audio decoder, which no other path reaches without a switch.
+- The request, `multipart/form-data` as a transcription's: `file`, the recording as a file part;
+  `model`; `response_format`, `wav` (the default), `flac`, `mp3` or `opus` (Ogg). Each once; **any
+  other field is `400 invalid_field`**, naming it. The recording is read from its header and never
+  decoded by the router: WAV, FLAC or MP3 by its first bytes, 8 to 48 kHz, one or two channels, at
+  least 0.5 s and at most the pool's `enhancements.max_seconds` (120 by default) — each refused `400
+  invalid_field` naming `file`, before any host is chosen, as is text or a link in the file's place.
+  The body is held to `pool.max_request_mb` first (24 MB by default: about four minutes of 48 kHz
+  16-bit WAV in one channel).
+- The answer is the cleaned recording's bytes, typed by its format (`audio/wav`, `audio/flac`,
+  `audio/mpeg`, `audio/ogg`), **in one channel** — a two-channel recording is mixed to one first —
+  at the recording's own rate and length (Opus at 48 kHz; an MP3 at 48 kHz where MP3 holds no such
+  rate), held whole up to `delivery.max_picture_mb` (a larger one is `502 answer_too_large`), with
+  `X-GPM-Translated`, **`X-GPM-Seconds`**, **`X-GPM-Sample-Rate`** and **`X-GPM-Channels`** (`1`),
+  and **`X-GPM-Watermarked: true`** where the model marks its answers (below).
+- A recording its build could not clean before its deadline, at the speed it has measured on its
+  machine, is refused by the build before it starts (`400`, in OpenAI's shape, saying about how long
+  it would take): on an M-series Mac that is about two minutes of 16 kHz audio, about 45 s at 48 kHz.
+- **Kept nowhere**: never in the answer cache, even with `X-GPM-Cache: use`; the pool keeps nothing
+  of the recording.
+- A model whose network re-synthesises the voice marks every answer with speech's watermark (D266); a
+  denoiser's answers carry none. Which one a model is, is decided when its network is admitted
+  (D359); the first, RE-USE, is a denoiser.
+- Nothing is attested, and no voice is made: a cleaned recording registered as a voice meets the
+  voice rules as any recording does (D253, D319). To transcribe a cleaned recording, the app sends it
+  on as a second request — the SDK's `transcribe_cleaned()` does both.
 - Free per request: held and charged nothing.
 
 **Pictures and sound travel inside the request.** A chat message may carry an image (an
@@ -477,7 +516,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `400` | `kind_not_served` | No build of this model that the pool could hold does what the path asks — a transcription asked of a chat model, or ranking on a pool with no engine for it | raise `PoolRequestError` |
 | `400` | `input_not_accepted` | Every build of this model the pool could hold refuses what the request carries (a picture, sound, a clip; guidance — a `guidance` over 1 or a `negative_prompt` — to a build distilled to draw without it, D326) — or every host that could hold a build taking it is ready and either does not hold one or its engine reports the build there does not take it, and no host the pool could rent would | raise `PoolRequestError` |
 | `400` | `media_not_inline` | A picture, sound or clip was given by link, or as a part type the pool does not accept; an edit's picture by link or `file_id` | raise `PoolRequestError` |
-| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346) | raise `PoolRequestError` |
+| `400` | `invalid_field` | A field the most a request may cost is held from is outside what any provider takes: a picture's `n` (1–10) or `partial_images` (0–3), speech's `speed` (0.25–4) or an `input` that is not text (D224); a sound request's field outside its bounds — `prompt`, `seconds` (0.5 to `sounds.max_seconds`), `response_format`, `n`, `seed`, `steps`, `guidance`, `negative_prompt` (D346); an enhancement's `file` (a WAV, FLAC or MP3 recording, 8–48 kHz, one or two channels, 0.5 s to `enhancements.max_seconds`), its `response_format`, or a field its form does not take (D358) | raise `PoolRequestError` |
 | `400` | `bad_upload` | An upload the pool could not read as one clean form, one naming the model twice, or a request with more than one `Content-Type` header | raise `PoolRequestError` |
 | `400` | `content_encoding` | The request has a `Content-Encoding` other than identity; the pool reads only uncompressed bodies (D144) | raise `PoolRequestError` |
 | `400` | `unsupported_feature` | The request must be translated to the other API format (D169) and carries what that format cannot — named in `detail`; on Anthropic's paths in that format's error shape | raise `PoolRequestError`; send `X-GPM-Unsupported: drop` to have it dropped instead |
@@ -497,6 +536,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D354) | raise `PoolRequestError` |
 | `409` | `source_video_not_ready` | A video job naming a source job that is queued, running or failed | raise `PoolRequestError`; wait for the source to complete |
 | `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
+| `403` | `enhancements_off` | The operator cleans no recording for this key's workload (`pool.enhancements.enabled`, or its scope: `shared`, `workloads`; D358); `detail` names the setting | raise `PoolRequestError` |
 | `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
 | `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
 | `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
@@ -514,7 +554,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `503` | `uploads_full` | The pool is holding as many request bytes as it allows (`pool.max_held_request_mb`) | wait and retry |
 | `503` | `hosted_budget_spent` | Only a hosted API could take the request now, and the budget it is paid from — the pool's shared one, or the workload's — has no room left for its worst case (D166); a machine freeing serves it | wait and retry |
 | `503` | `no_allowed_source` | No source that the request's options (or the plan's defaults) and the plan's rules allow serves this model in this workload — a `batch` request for a model only hosted APIs serve, say; or a video job for a model a hosted API makes, with no hosted budget to pay for it or a worst case past its `per_request`, `per_day` or `per_month` (D340). `detail` names the option or rule. Waiting cannot help (D201) | **fail fast** with `PoolUnavailable`; send other options or ask the operator |
-| `502` | `answer_too_large` | A sound larger than the pool holds whole (`delivery.max_picture_mb`, 100 MB by default; D346): it is never streamed without what is said of it. Not run again | raise `PoolRequestError`; ask a shorter sound or a compressed format |
+| `502` | `answer_too_large` | A sound or a cleaned recording larger than the pool holds whole (`delivery.max_picture_mb`, 100 MB by default; D346, D358): it is never streamed without what is said of it. Not run again | raise `PoolRequestError`; ask a shorter one or a compressed format |
 | `504` | `deadline_exceeded` | The request's `X-GPM-Deadline` had passed when the request arrived, or passed while it waited for a worker | **fail fast** — the app already said the answer would be useless |
 | `504` | `generation_timeout` | The whole request was sent, and the engine did not answer in time: an answer that comes back whole, within its wait on the host that took it (§5 rule 7) — the detail names the build, the host, the wait and where it came from; a stream, within the longest an engine may stay silent before its first byte (`pool.upstream_read_timeout_s`). Not a host failure: it is not re-run on another host | **fail fast** — sending it again would take as long again |
 | `504` | `run_limit_exceeded` | The model ran past the longest one run of it may take — its workload's `max_run_s` for that model (workloads.md §1) — counted from when the pool sent the request to an engine. The pool stopped it and did not run it again. A stream already begun is not answered so: it is cut (§5 rule 6). An addition (D314): the contract version is unchanged | **fail fast** — sending it again would take as long again |
@@ -639,6 +679,8 @@ png = pool.images("my-picture-model", "a lighthouse at dusk", size="1024x1024").
 edited = pool.edit_image("my-picture-model", "add a boat", [png])          # pictures sent inline
 mp3 = pool.speech("my-voice", "Good night", voice="nova").audio
 rain = pool.sound("my-sound-model", "rain on a tin roof", seconds=8)   # S29: .audio, .seed, .channels
+clean = pool.enhance("my-cleaner", "note.wav", format="flac")            # S29: one channel, kept nowhere
+said = pool.transcribe_cleaned("my-speech-model", "note.wav", enhance_model="my-cleaner", language="he")
 url, headers = pool.realtime("my-live-voice")    # open with any WebSocket library (D227)
 job = pool.create_video("my-video-model", "a kite over the sea", seconds=4, size="832x480")  # a job (S25)
 job = pool.wait_for_video(job, on_progress=lambda j: print(j.status, j.progress))

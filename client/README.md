@@ -475,6 +475,29 @@ operator changed it); the longest is the pool's (30 unless changed) and the mode
 `negative_prompt`, `steps` and `guidance` are passed where given. A field outside its bounds is
 `PoolRequestError` with reason `invalid_field`, naming it.
 
+### A recording made better (from 0.26.0)
+
+Noise, echo and a narrow band taken out of a speech recording by a model on the pool's own
+machines (S29), where the pool's operator has turned it on for your key:
+
+```python
+with PoolClient() as pool:
+    cleaned = pool.enhance("my-cleaner", "voice-note.wav", format="flac")
+    open("voice-note.flac", "wb").write(cleaned.audio)
+    print(cleaned.seconds, cleaned.sample_rate, cleaned.channels)   # channels is always 1
+    said = pool.transcribe_cleaned("whisper-large-v3-turbo", "voice-note.wav", enhance_model="my-cleaner",
+                                   language="he")
+```
+
+`enhance()` takes a WAV, FLAC or MP3 file — a path, bytes or a binary file object — of 8 to 48 kHz,
+one or two channels, half a second up to the pool's `enhancements.max_seconds` (120 s unless its
+operator changed it), and returns an `Enhanced`: the cleaned recording's bytes (`wav` unless
+`format=` says `flac`, `mp3` or `opus`) in one channel, at the recording's own rate and length, and
+what the pool said of it. Nothing is kept, by the pool or by this client's cache. A pool that has not
+turned it on for your key answers `PoolRequestError` with reason `enhancements_off`.
+`transcribe_cleaned()` is the two requests an app would make: the recording cleaned, then the
+cleaned WAV transcribed, with the transcription's own options.
+
 ### A model you trained (from 0.9.0)
 
 A classifier, a detector, a forecaster — a model the pool's operator added as an ONNX file or a
@@ -753,6 +776,7 @@ returns is already given the kept one.
 | `transcribe()`, `embed()`, `rerank()`, `speech()` | Yes: the same request has the same answer. (`embed()` returns the vectors alone, so it has no `cached` to read; the saving is there all the same) |
 | `images()`, `edit_image()` | Only with `repeatable=True` (below), or a `seed` of your own |
 | `chat()`, `predict()`, `sound()` | No — say `cache="use"` where you know the answer is the same each time |
+| `enhance()` | Never: a recording is someone's voice |
 | Anything streamed | Never |
 
 ```python

@@ -272,10 +272,12 @@ class EngineNotFound(Exception):
 #: APIs sell besides text (S21): pictures made or edited, text spoken, and a live voice session.
 #: `video` is a clip made as a job (S25, D256): asked on its own paths, never on an engine's.
 #: `sound` is sound that is not speech, made from words (S29, D346): asked on the pool's
-#: own path, `/v1/audio/generations`; `speech` stays text spoken in a voice.
+#: own path, `/v1/audio/generations`; `speech` stays text spoken in a voice. `enhance` is a recording
+#: made better (S29 (c), D358): asked on the pool's own `/v1/audio/enhancements`.
 CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT = "chat", "embed", "transcribe", "rerank", "predict"
 IMAGE, SPEECH, REALTIME, VIDEO, SOUND = "image", "speech", "realtime", "video", "sound"
-KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO, SOUND})
+ENHANCE = "enhance"
+KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REALTIME, VIDEO, SOUND, ENHANCE})
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
 #: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
 #: about, read as video (D334), and a speech track a clip's frames follow (`SPEECH_TRACK`,
@@ -337,7 +339,8 @@ class RequestFacts:
     #: a GPM field, D280): answered in JSON, by a build on the pool's own machines or by the pool.
     read_as: bool = False
     #: A sound's length, as its request asks it (D346): None where it names none — the
-    #: pool's `sounds.default_seconds` then.
+    #: pool's `sounds.default_seconds` then. A recording's to clean, as its header says
+    #: (D358).
     seconds: Optional[float] = None
 
 

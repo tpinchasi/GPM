@@ -6,6 +6,7 @@ capacity is the default behaviour — an app opts *out*, not in.
 
 from .client import (
     AsyncPoolClient,
+    Enhanced,
     Pictures,
     PoolClient,
     Prediction,
@@ -69,6 +70,7 @@ __all__ = [
     "video_sound",
     "AsyncCachedTransport",
     "AsyncPoolClient",
+    "Enhanced",
     "AsyncPoolTransport",
     "CachedTransport",
     "LocalAnswers",

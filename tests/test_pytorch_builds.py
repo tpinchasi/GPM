@@ -994,13 +994,17 @@ def wan_pipeline():
 def test_the_list_is_well_formed():
     for name, task in pytorch_builds.tasks().items():
         packages = task.get("packages") or {}
-        # A model package's task (S24, D265): its library is the package each of its models is.
+        networks = task.get("networks") or {}
+        # A model package's task (S24, D265): its library is the package each of its models is. A
+        # task of networks GPM's server carries (D360): its library is `gpm`, and nothing else.
         assert task["library"] in ("diffusers", "transformers") or \
-            {p["package"] for p in packages.values()} == {task["library"]}, name
+            {p["package"] for p in packages.values()} == {task["library"]} or \
+            (task["library"] == "gpm" and networks and not packages and not task["pipelines"] + task["models"]), name
         assert {p["model"] for p in packages.values()} <= set(task["models"])
         assert all(w.endswith(".safetensors") for p in packages.values() for w in p["weights"])
-        assert task["roles"] and task["pipelines"] + task["models"], name
-        every = [*task["pipelines"], *task["models"], *(c for names in task["classes"].values() for c in names)]
+        assert task["roles"] and task["pipelines"] + task["models"] + list(networks), name
+        every = [*task["pipelines"], *task["models"], *networks,
+                 *(c for names in task["classes"].values() for c in names)]
         assert all(pytorch_builds._IDENTIFIER.match(c) for c in every)
         assert not [c for c in every if pytorch_builds.NEVER.match(c)], "never a generic loader"
         assert not [c for c in every if c.endswith("Mixin")], "never an abstract base"

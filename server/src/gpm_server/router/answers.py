@@ -44,12 +44,15 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from ..engines import multipart
-from ..engines.base import EMBED, IMAGE, RERANK, SPEECH, TRANSCRIBE
+from ..engines.base import EMBED, ENHANCE, IMAGE, RERANK, SPEECH, TRANSCRIBE
 
 #: The kinds whose answer is the same for the same request, kept without being asked. Not a
 #: predict: what a build makes of its own inputs may be drawn afresh each time, and only the app
 #: knows — it says `X-GPM-Cache: use`.
 SAME_EVERY_TIME = frozenset({TRANSCRIBE, EMBED, RERANK, SPEECH})
+#: Kinds never kept, whatever the app says (`X-GPM-Cache: use` included): a recording made better
+#: is anyone's recording, and nothing of it is kept (D358).
+NEVER_KEPT = frozenset({ENHANCE})
 #: Request headers that change what is answered, or by what: part of what makes a request the same.
 DECIDING_HEADERS = ("x-gpm-runtime-class", "x-gpm-unsupported", "x-gpm-keep-on", "x-gpm-priority",
                     "anthropic-version", "anthropic-beta")
@@ -90,13 +93,15 @@ def might(kind: Optional[str], asked: Optional[str]) -> bool:
     """Whether a request's answer may be one to keep, from its kind and what the app says alone —
     asked first, so that a request that is not is read no further for this."""
     said = (asked or "").strip().lower()
+    if kind in NEVER_KEPT:
+        return False
     return said != OFF and (said == USE or kind in SAME_EVERY_TIME or kind == IMAGE)
 
 
 def wanted(kind: Optional[str], asked: Optional[str], streaming: bool, seeded: bool) -> bool:
     """Whether a request's answer is one to keep and to give again."""
     said = (asked or "").strip().lower()
-    if streaming or said == OFF:
+    if streaming or said == OFF or kind in NEVER_KEPT:
         return False
     return said == USE or kind in SAME_EVERY_TIME or (kind == IMAGE and seeded)
 

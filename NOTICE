@@ -33,3 +33,21 @@ Path data is copied unchanged from these files (downloaded 2026-12-05):
   (together-ai-logo-suite.zip).
 - DeepInfra: DeepInfra's media center, https://deepinfra.com/media-center
   (DeepInfra Logo Pack.zip).
+
+--------------------------------------------------------------------------------
+RE-USE's network (agent/src/gpm_agent/pytorch_server.py: `_semamba`, `selective_scan`, `Enhancer`)
+
+The `pytorch` engine's server carries a network written again, in plain PyTorch, from
+code NVIDIA published in https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE at
+commit 31f82f2efad1095034492f236e8dac9239ba713b (models/codec_module_time_d4.py,
+models/generator_SEMamba_time_d4.py, models/mamba_block2_SEMamba.py, models/stfts.py,
+inference.py, inference_chunk.py), whose files carry:
+
+    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+    SPDX-License-Identifier: OpenMDW-1.1
+
+Those files are published under the OpenMDW License Agreement, version 1.1, which is
+reproduced in full at the end of that server file (`OPENMDW_1_1`). Its Mamba scan is
+written from the definition of mamba-ssm's `selective_scan_ref` (Apache License 2.0,
+https://github.com/state-spaces/mamba); no mamba-ssm code is carried. No weights are
+distributed with GPM: an operator's build fetches them from the hub.
