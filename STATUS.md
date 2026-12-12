@@ -23,7 +23,8 @@ key, latency target and budget; trained models (ONNX files and container images)
 `POST /v1/predict`. Beyond chat: pictures and edits, speech in a built-in, registered or carried
 voice, transcription, questions about pictures and clips, video as a job (from words, a picture,
 reference pictures or a speech track, or made by a hosted API), sound from words, a recording made
-better, and the operator's best model per operation and language. `gpm-mcp` offers the pool's
+better, and the operator's best model per operation and language (an ordered list, the first ready
+model answering; video chosen by what a clip starts from). `gpm-mcp` offers the pool's
 abilities to any MCP client. The console and the control API manage all of it. Stories S1, S2,
 S4–S19, S21 and S22 are built; S20 (the `pytorch` engine) in stages; S23 steps 1 and 2; S24 stages
 2–4 and stage 6's console part; S25 stages 1–4, 6 and 7; S26 stage 1; S27 stages 1 and 2; S28
@@ -36,7 +37,7 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 [docs/decisions.md](docs/decisions.md), and the day-by-day narrative this file held in git history
 (STATUS.md at 61642d6).
 
-**Merged 2026-12-10 to 2026-12-12** (#235–#261):
+**Merged 2026-12-10 to 2026-12-12** (#235–#266):
 
 | PR | What | Decisions |
 |---|---|---|
@@ -61,8 +62,13 @@ what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
 | #259 | S29 stage 5, the pool side: `source_video` gives a finished clip sound; a container build serving a clip (gpm-server 0.141.0, gpm-client 0.26.0) | D354, D355 |
 | #260 | `torchsde` in every locked `pytorch` set (PyTorch 2.15.0.4), Stable Audio Open's scheduler admitted and its `RecursionError` at the last step mended; S29 answers 16, 17 and 19 (gpm-agent 0.79.0, gpm-server 0.142.0) | D356, D357 |
 | #261 | S29 stage 3: a recording made better — kind `enhance`, `POST /v1/audio/enhancements`, RE-USE's network carried as GPM's own code (gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0) | D358–D360 |
+| #262 | This file brought up to date and cut to about 725 lines | — |
+| #263 | A `pytorch` request short of memory unloads the engine's own idle builds first (found live: six text-to-sound requests refused `does_not_fit` beside idle builds) (gpm-agent 0.81.0) | D361 |
+| #264 | Every restart of a rented host's engine carries `rented.context_length`, now bounded 256..1,048,576 (found in the vLLM benchmark: vLLM started at 262,144 tokens and exited) (gpm-server 0.144.0) | — |
+| #265 | The best model as an ordered list, the first ready answering; video chosen by what a clip starts from (`text`, `image`, `reference_images`, `speech_track`, `source_video`); `gpm-mcp` 0.3.0 reads `/pool/status` again for each call (gpm-server 0.145.0) | D362 |
+| #266 | A resize up whose engine is still reloading counts as made (found in the vLLM benchmark, where a resize up on the 31B model was counted failed) (gpm-server 0.146.0) | — |
 
-`main` is at **631f988: gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0, gpm-mcp 0.2.0**,
+`main` is at **abd88c5: gpm-server 0.146.0, gpm-agent 0.81.0, gpm-client 0.27.0, gpm-mcp 0.3.0**,
 unreleased since v0.45.0.
 
 **Run live, 2026-12-11 and 2026-12-12** (through the owner's pool):
@@ -71,25 +77,40 @@ unreleased since v0.45.0.
 - **D340, a hosted Gemini Omni clip — passed** (2026-12-11): 47 s to make, 4 s at 1280x720 with stereo
   sound, charged $0.283 of a $0.352 hold. The preview model is refused with `403`.
 - **`gpm-mcp` live smoke — passed** (2026-12-11): `list_models`, and `ask` to Gemma answered "pong".
-- **S29 (a), sound from words on the Mac — passed** (2026-12-12): `sound-open`, 10 s of 44.1 kHz stereo
+- **S29 (a), sound from words on the Mac — passed** (2026-12-12, 09:44): `sound-open`, 10 s of 44.1 kHz stereo
   WAV in 125 s, the Mac's free memory never below 63%. The first try was refused `not_loaded` by D356's
-  check of a stand-in class while the engine was still on PyTorch set 2.15.0.3.
-- **Disk** cleaned on 2026-12-11: 22 GB free → 33 GB, every model kept.
+  check of a stand-in class while the engine was still on PyTorch set 2.15.0.3. gpm-chat (its own
+  repository, commit a411be1) gained a `make_sound` tool, checked live.
+- **S29 stage 3, a recording made better — passed** (2026-12-12): `speech-clean` (RE-USE) cleaned a
+  12.9 s 16 kHz Hebrew note in 54–64 s, its noise-only part 47 dB quieter. `speech-he`'s word error
+  before → after cleaning: 6% → 6% at +3 dB SNR; 21% → 27% at −5 dB (letters 16% → 14%); 70% → 52%
+  at −10 dB (letters 51% → 36%). The synthetic voice and the café noise were made through the pool.
+  `pool.enhancements` then turned on (shared, `max_seconds` 600).
+- **English transcription** (2026-12-12): Gemma 4 E4B (chat with `input_audio`) at 7% word error on a
+  14 s English note (number formatting only) and 10% with café noise ("Hyde" for Haifa); `speech-he` (ivrit.ai's Whisper) writes English recordings out
+  in Hebrew even with `language=en`, so it is unusable for English.
+- **The vLLM benchmark — build on vLLM** (2026-12-12; [docs/economics.md](docs/economics.md)): one
+  rented RTX A6000 48 GB on RunPod (secure, on demand, $0.707/h). vLLM in FP8 (context 4,096) gave
+  118.7 aggregate tok/s at 7 requests (2.5×), 386.2 at 32 (8.0×) and 387.4 at 64 (8.0×, bound by its
+  key-value cache) against Ollama Q4's 48.3 at 7 (2026-12-11); ≥6× by the rule set before the run.
+  Spent $1.67 of the $8 cap (today $0.78 on four machines: a failed start that found the context
+  bug, one where 8,192 tokens of context did not fit (so 4,096), one given up for the resize bug, the run $0.37); $6.33 left.
 
 **Running on the owner's laptop:**
-- **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), on **631f988**
-  (gpm-server 0.143.0; all five agents 0.80.0), deployed 2026-12-12 at about 10:00. Earlier deploys
+- **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), on **abd88c5**
+  (gpm-server 0.146.0; all five agents 0.81.0), deployed 2026-12-12 at about 18:30. Earlier deploys
   this period: 2026-12-11 at 14:00, 15:35 and 18:5x (gpm-server 0.140.0), and 2026-12-12 at 09:30
-  (0.142.0). Hosts: `mac-gemma` (Gemma 4 E4B pinned), `mac-pytorch` and `mac-whisper` ready;
+  (0.142.0), about 10:00 (0.143.0) and about 17:02 (0.145.0, agents 0.81.0). Hosts: `mac-gemma` (Gemma 4 E4B pinned), `mac-pytorch` and `mac-whisper` ready;
   `mac-onnx` and `mac-container` out of service (`disabled`); hosted `gemini`, `openai` and
-  `ollama-cloud` ready, `anthropic` unreachable (the owner's key, left to the owner). `mac-pytorch`
+  `ollama-cloud` ready, `anthropic` unreachable since 2026-12-08 (`api.anthropic.com` answers `401` to the pool's key; the
+  owner's to replace). `mac-pytorch`
   (the `pytorch` engine, `on_demand`, reserve 2 GB) holds `flux3-klein`, `voxcpm2`, `voxcpm2-plain`,
   `wan22-5b`, `wan21-vace-14b` (8 bits), `kandinsky6-lite`, `kandinsky-s2v-lite` and `sound-open`
   (Stable Audio Open 1.0 at revision f21265c1e2710b3bd2386596943f0007f55f802e, float32, 100 steps);
   its engine runs PyTorch set 2.15.0.4, switched to automatically after 600 s idle. Added to the pool's
   file this period: `kandinsky-s2v-lite` and `videos.speech_driven` on (S27), `gemini-omni-video` on
   `models/gemini-omni-1.2-flash` (D340), `sound-open` (S29). **`pool.best` is not set** (a draft
-  awaits the owner, below); **`enhancements` is off**. Kept from before: `rented.mode` unset, so
+  awaits the owner, below); **`enhancements` is on** (shared, `max_seconds` 600, since 2026-12-12). Kept from before: `rented.mode` unset, so
   `cheaper` (D320); whole-answer waits learned (D321); `pool.voices.inline_samples: true`; the
   two-engine rented config, no lease open. The agents are launchd jobs that start at login; the
   router and supervisor are started and stopped by the pool's own `start.sh` / `stop.sh`.
@@ -100,23 +121,29 @@ unreleased since v0.45.0.
 
 ## Next actions, in order
 
-1. **The owner's answers** to the open decisions below: S29 question 18, the `pool.best` draft,
-   `enhancements.max_seconds`, the live enhance check, and the vLLM rerun's plan and cost.
-2. **Build the HunyuanVideo-Foley XXL image** (about 20 GB; D357) once question 18 says where and
-   to which private registry, then a capped rented check of S29 (b): a finished clip given sound
-   through `source_video` (D354, D355).
-3. **S28 stage 2**: the video, speech and consent tools in `gpm-mcp` (D344).
-4. **gpm-chat's one video tool**: a picture and lines or a voice → speech → a talking clip (S27's
+1. **The owner's answers** to the first three open decisions below: `semamba-torch`'s public
+   repository and PyPI publisher, where the HunyuanVideo-Foley image is stored given its licence,
+   and the `pool.best` draft; and a new Anthropic key (below).
+2. **Building on vLLM**, the benchmark's verdict (8.0× Ollama's figure at 32 and 64 requests at
+   once, 2.5× at 7; [docs/economics.md](docs/economics.md)): propose to the owner what follows —
+   which rented chat profiles move to vLLM by default, and the concurrency such a host is given and
+   kept busy at, since the 8× needs about 32 requests at once. $6.33 of the $8 cap is left.
+3. **`semamba-torch`** (`~/workspace/semamba-torch`, a draft, local only): RE-USE's network moved
+   out of GPM at the owner's "model code outside GPM". Once its GitHub repository and PyPI trusted
+   publisher exist, publish it, then finish GPM's branch `feat/semamba-out` (its decision is a
+   placeholder until the package is published).
+4. **The HunyuanVideo-Foley image** (`~/workspace/hunyuan-foley-image`, a draft, local only; 43
+   tests on the processor; about 3.7 GB compressed, its 15 GB of weights fetched at start): push it
+   where decision 2 says, then a capped rented check of S29 (b), a finished clip given sound through
+   `source_video` (D354, D355).
+5. **English transcription through the endpoint**, only once an app needs it there (English goes
+   to Gemma by chat today): Whisper large-v3-turbo on `whisper-cpp` (a download, no code), or the
+   `ollama` engine serving `transcribe` through a chat with `input_audio` (a decision and code).
+6. **S28 stage 2**: the video, speech and consent tools in `gpm-mcp` (D344).
+7. **gpm-chat's one video tool**: a picture and lines or a voice → speech → a talking clip (S27's
    two calls in one tool of the chat app's own).
-5. **D323's late-charge check, before 2026-12-13 00:40**: RunPod pods 0ujvigr1rs7nf0 and
-   4h7sv09rwm46u6 (lease-6bde883c) should show a late `reported` row, and RunPod's margin narrow.
-6. **The vLLM benchmark rerun on RunPod**: approved within about $7 left of the $8 cap; the exact plan
-   and cost confirmed with the owner before anything rents. The question it answers: one machine,
-   Ollama at 7 workers against vLLM at 7 and at its own maximum, aggregate tokens a second;
-   pre-registered rule ≥6× Ollama's figure, build on it; 2–6×, correct
-   [docs/economics.md](docs/economics.md); below 2×, the estimate was wrong.
-7. **`uv cache prune`** on the laptop when no agent runs.
-8. Optional, at the owner's word: register `gpm-mcp` with Claude Code.
+8. **`uv cache prune`** on the laptop when no agent runs.
+9. Optional, at the owner's word: register `gpm-mcp` with Claude Code.
 
 **Older, still open** (the per-decision entries this list held for D186–D324 are in git history;
 their live checks still to run are under "Not yet run on real hardware" below):
@@ -155,21 +182,21 @@ their live checks still to run are under "Not yet run on real hardware" below):
 
 ## Open owner decisions
 
-- **S29 question 18**: where to build the ~20 GB HunyuanVideo-Foley image — on the Mac under amd64
-  emulation, or on a rented machine — and which private registry holds it. To be priced first.
-- **The `pool.best` draft** (D350, D351): chat `gemma-4-e4b`; image `flux3-klein` with
-  `languages: [en]`; transcribe default and Hebrew `speech-he`; speech default and Hebrew
-  `voxcpm2-plain`; video and sound left unset for now. And whether Hebrew chat should go to a stronger
-  model.
-- **`enhancements.max_seconds`** (D358, 120 by default): whether to lower it. The Mac cleans about 4 s
-  for each second of recording at 16 kHz and about 13 s per second at 48 kHz; a recording that cannot
-  finish is refused before it starts.
-- **The live enhance check**: a noisy Hebrew voice note cleaned, then transcribed (whether cleaning
-  helps transcription is an unverified assumption, D358).
-- **The vLLM benchmark rerun on RunPod**: approved within about $7 left of the $8 cap; the plan and
-  its cost to be confirmed before renting (next action 6).
-- **Left to the owner**: `mac-whisper`'s state and the Anthropic key (the `anthropic` host is
-  unreachable).
+- **`semamba-torch`'s home**: create the public GitHub repository `semamba-torch` and its PyPI
+  trusted publisher, so the package can be published and GPM's `feat/semamba-out` finished (the
+  owner's "model code outside GPM", 2026-12-12: MMAudio's, and RE-USE's moved out too).
+- **Where the HunyuanVideo-Foley image is stored**: the owner chose to build it locally and store it
+  on GitHub (S29 question 18), but a public image conflicts with the model's licence, whose territory
+  excludes the EU, the UK and South Korea. Recommended: a free private repository on Docker Hub.
+- **The `pool.best` draft** (D350–D353, D362), still unset on the live pool; a draft for the owner,
+  not decided: chat `[gemma4:31b, gemma-4-e4b]` (the 31B only while a rented machine serves it);
+  image `flux3-klein` (`languages: [en]`); transcribe `{he: speech-he}` (Gemma cannot be named there);
+  speech `voxcpm2-plain`; video by what a clip starts from — `image` → `wan22-5b`,
+  `reference_images` → `wan21-vace-14b`, `speech_track` → `kandinsky-s2v-lite`, `text` no choice
+  recorded; sound `sound-open`.
+- **A new Anthropic key** (the owner's action): the hosted `anthropic` host has been unreachable
+  since 2026-12-08, `api.anthropic.com` answering `401` to the pool's key.
+- **Left to the owner**: `mac-whisper`'s state.
 - **Wan 2.2 I2V-A14B: on hold** (the owner, after the 5B's clip looked good). VACE 14B runs in 8 bits;
   the bfloat16 hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the
   owner's "ok"; the account's private storage is 100 GB, about 82.5 GB used, 46.6 of them that copy).
@@ -208,7 +235,18 @@ their live checks still to run are under "Not yet run on real hardware" below):
   key is basically the workload key"), the best of breed per operation within it, shown as
   capabilities, never model names, with the language identified (Hebrew and English may use
   different models); `torchsde` added ("you can add the pkg if needed"); the ROCm sets and the
-  `-cu129` pin approved. The owner accepted Stable Audio Open's licence on the hub.
+  `-cu129` pin approved. The owner accepted Stable Audio Open's licence on the hub. On 2026-12-12:
+  model code outside GPM (MMAudio's, and RE-USE's moved out); HunyuanVideo-Foley runs rented as an
+  image, built locally (question 18, the storage then reopened above); the best models per language
+  for Hebrew and English, chat by machine size (built as ordered lists, D362), video by need (built
+  as chosen by what a clip starts from, D362); enhancement with no limit (set to the 600 s
+  ceiling) and checked live; the vLLM benchmark run without running Ollama again; English
+  transcription by the owner's rule "you manage the large v3 turbo unless gemma4 does good
+  transcription" — Gemma 4 E4B does (7% word error on a 14 s English note, 10% with café noise), so
+  Whisper large-v3-turbo is not installed and English is transcribed by a chat request with
+  `input_audio` to `gemma-4-e4b`. Not covered: the transcription endpoint and `pool.best.transcribe`
+  cannot name Gemma (the `ollama` engine serves no `transcribe`; the file would be refused), so that
+  needs an engine change or Whisper turbo after all.
 
 ## Not yet run on real hardware or a real provider
 
@@ -223,16 +261,19 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   unverified table). Ollama's `-rocm` image is the only engine run on an AMD card (D309, 2026-12-08).
 - **D354 and D355 (a finished clip given sound by a container build):** never run with a real
   container; the HunyuanVideo-Foley image is not built (open decisions).
-- **D358–D360 (a recording made better):** not run live through the pool on a real recording; whether
-  cleaning helps transcription of a noisy Hebrew voice note, and RE-USE's carried network's speed on a
-  CUDA card, are unverified.
+- **D358–D360 (a recording made better):** run live on the Mac on 2026-12-12 (above); not run on a
+  CUDA card, where RE-USE's carried network's speed is unverified.
 - **`gpm-mcp` (D342–D345, D350–D353):** smoke-tested live against the owner's pool (above), never in
   Claude Desktop or Claude Code: whether a client shows a server's progress messages, and the folder a
   project's stdio server starts in, are unverified.
 - **D324 (every engine told the pool's wait):** tested against a fake engine, a fake provider and the agent's real PyTorch server with a stand-in pipeline and its own deadline scaled to 0.5 s. Not run: a FLUX 3 picture or edit past 600 s on mac-pytorch drawn to its end, and the router's `504 generation_timeout` (or `run_limit_exceeded`) stopping one past its wait there, the engine idle after.
-- **D323 (a machine's charge read after its release):** tested against the fake provider and RunPod's plug-in
-  over a scripted billing API. Not seen: a RunPod record arriving after a pod's release, and how long after
-  (Unverified assumptions: within 48 h, and whole by then).
+- **D323 (a machine's charge read after its release):** checked on 2026-12-12 from rows read live on
+  2026-12-11: RunPod's first `reported` figures for lease-6bde883c's two pods were read about 51 minutes
+  after each release and were partial ($0.0249 and $0.0502); the next read, about an hour after
+  release, gave $0.0358 against an estimate of $0.0377 (A5000) and $0.1231 against $0.1213 (A40).
+  Other RunPod leases show the same rise between reads. RunPod's cap margin narrowed to 10% (Vast's is
+  10%, Verda's 25%, `reports_none`). A record is not whole when first posted, which is why D323 reads
+  for 48 hours; when it becomes whole is still unverified (decisions.md).
 - **D309 (Ollama on AMD's cards):** run live on 2026-12-08 (an MI300X on RunPod; git history). Not read: the agent's
   facts on the AMD pod (how many cards it lists; Unverified assumptions). Not seen: a Vast machine
   named `gpu_arch: amd`.
@@ -240,17 +281,11 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   speech request, an Ollama answer, a clip deleted) and on a rented L4 (a whole-pipeline SDXL picture).
   Not run: a slow ONNX request dropped (`mac-onnx` is out of service), a clip deleted on
   CUDA; vLLM's and whisper.cpp's own stops are read from their source only.
-- **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
-  pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
-  scheduler and a stand-in transformer (decisions, Verified facts). **Run live on the Mac on 2026-12-08 (gpm-agent
-  0.63.0): it did not stop** — the caller dropped 60 s in, the GPU drew on 89 s; the engine's log showed the 16 steps
-  queued and checked in 0.2 s, PyTorch's Metal backend not waiting for them. Fixed by D311 (each check waits for
-  the device first). **D311 run live on the Mac on 2026-12-08 (gpm-agent 0.64.0): stopped** — the FLUX 3 build's
-  caller dropped 60 s in, the GPU idle 2 s later, the engine's `Cancelled: the caller went`, the router's record
-  `cancelled`. Not yet run: the engine's own deadline stopping a picture (`deadline_s` on `/v1/predict`,
-  answered `504 deadline`). A picture's `X-GPM-Deadline` passing mid-drawing was tried live the same
-  day: it drew on and was answered `200`, since the router sends no picture a `deadline_s` — as D314
-  now says it should: the header bounds the wait, and a run's limit is its model's `max_run_s`.
+- **D310 and D311 (a picture stopped within a step):** D310 did not stop live on the Mac (2026-12-08;
+  Metal does not wait for queued steps); D311 (each check waits for the device) stopped it live the
+  same day, the GPU idle 2 s after the caller went. Not yet run: the engine's own deadline stopping a
+  picture (`deadline_s` on `/v1/predict`, answered `504 deadline`); a picture's run limit is its
+  model's `max_run_s` (D314). The day-by-day account is in git history.
 - **D306 (out of service gives the memory back):** tested against the fake Ollama, fake whisper-server, vLLM,
   ONNX and `pytorch` servers and a stand-in Docker; not run on the laptop's pool. First run: take one host out of
   service (`mac-whisper` first, then `mac-gemma`), watch its engine's memory return and its server stay stopped
@@ -261,8 +296,6 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   has not run on the Mac. First run: the picture build asked for beside an idle compressed build
   (the server's log says the unload, and the load goes ahead). Unmeasured: whether the level lags
   an unload (the wait covers up to 30 s).
-- **D304 (waiting for a rented machine's engine install):** run live on 2026-12-08 in D313's SDXL
-  check on a RunPod L4 (the engine installed, then the build fetched; ready in 5.2 minutes).
 - **D303 (the cards' maker matched for every rented engine):** tested against the fake provider and
   the recorded RunPod and Verda catalogs; Vast's `gpu_arch` condition and its rows' maker checked
   by read-only searches on 2026-12-07 (above; nothing rented). Not seen: an AMD row on Vast, so
@@ -303,14 +336,6 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   backend may keep a model just used resident, so an unload would free more). The floor off a Mac
   (`size_from: disk`) needs an Ollama on a machine with an NVIDIA card.
 
-- **D284 (reference pictures for a clip, Wan 2.1 VACE 14B):** the pipeline, the encoding pipeline
-  built from its text half, and the memory count of references as frames have run only against
-  fakes. The owner's 14B build cannot load on the Mac (open decisions); the steps below hold for the
-  build chosen. To check on the Mac, idle, other models unloaded, after asking the owner (the build is over
-  half the machine's memory): catalogue the build `on_demand` (`engine: pytorch`, `task:
-  text-to-video`, `dtype: bfloat16`, weights `tpinchasi/wan21-vace-14b-bf16` @ `c5a0aa4…`) and see
-  first whether the agent plans it in turns or refuses it before download (`does_not_fit` with its
-  numbers); if planned, its load runs the warm-up with one plain reference without a failure, and the
 - **D290 (a figure stated for a build in turns) with D284 (reference pictures for a clip, Wan 2.1 VACE 14B):**
   the pipeline, the encoding pipeline built from its text half, the memory count of references as
   frames and the stated figure have run only against fakes. To check on the Mac with gpm-agent 0.53.0
@@ -397,7 +422,7 @@ these rest on.
 ## What is decided
 
 Every decision, numbered with why and what was rejected, is in
-[docs/decisions.md](docs/decisions.md) (D1–D360 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
+[docs/decisions.md](docs/decisions.md) (D1–D362 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
 
 ## The adopter-internal files (decided 2026-11-24, D189)
 
@@ -439,6 +464,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-12 | **Afternoon: #262–#266 merged and deployed** (main abd88c5: gpm-server 0.146.0, gpm-agent 0.81.0, gpm-mcp 0.3.0; D361, D362; deployed about 17:02 at 0.145.0 and about 18:30 at 0.146.0, every agent 0.81.0): a `pytorch` request short of memory unloads the engine's idle builds first (D361, found live: six text-to-sound requests refused `does_not_fit`); every restart of a rented engine carries `rented.context_length`, bounded 256..1,048,576 (#264); the best model as an ordered list and video chosen by what a clip starts from, `gpm-mcp` reading `/pool/status` per call (D362); a resize up whose engine is still reloading counts as made (#266). **The vLLM benchmark** on one rented RTX A6000 48 GB: vLLM in FP8 at 386–387 aggregate tok/s at 32 and 64 requests against Ollama's 48.3 at 7 (8.0×; 2.5× at 7) — build on vLLM by the pre-registered rule; recorded in docs/economics.md and decisions.md's verified facts; $1.67 of the $8 cap spent. **D323's late-charge check passed**: RunPod's late `reported` rows for lease-6bde883c first read about 51 minutes after each release, partial, then about an hour after (A5000 pod $0.0377 estimated → $0.0358 reported, A40 pod $0.1213 → $0.1231); RunPod's cap margin now 10% (Vast 10%, Verda 25%, `reports_none`). Live: recording cleanup with `speech-clean` (a 12.9 s Hebrew note in 54–64 s; helps `speech-he` at −10 dB, 70% → 52% word error, not at +3 dB) and `pool.enhancements` turned on (600 s); Gemma 4 E4B transcribes English at 7% word error (10% noisy), `speech-he` cannot, so English goes to Gemma by chat and Whisper turbo is not installed (the owner's rule); gpm-chat's `make_sound` tool (a411be1). Drafts kept local: `semamba-torch` (RE-USE out of GPM) and the HunyuanVideo-Foley image. Open: `semamba-torch`'s repository and PyPI publisher, the image's storage given its licence, the `pool.best` draft, a new Anthropic key (`401` since 2026-12-08). |
 | 2026-12-12 | **Sessions of 2026-12-10 to 2026-12-12: #235–#261 merged** (main 631f988: gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0, gpm-mcp 0.2.0; D325–D360). S25 stage 7 (the SDK's video calls, the Videos screen; D325); unguided builds and a build's steps (D326, D327); AMD across the engines at the owner's "all of AMD features - build" — per-profile platforms, a server per AMD card, probe limits, vLLM on AMD, `pytorch` and `onnx` on AMD and their ROCm sets (D328–D330, D332, D335, D336); the container image check (D331); S26 stage 1, an agent's sources (D333); S23 step 2, a clip read as video (D334); S27 stages 1–2, a talking picture (D337, D338); RunPod judged by its CUDA (D339); a hosted Gemini Omni clip (D340); vLLM's `-cu129` pinned (D341); S28 stage 1, `gpm-mcp` 0.1.0 (D342–D345), and stage 3, the best model per operation and language with `gpm-mcp` 0.2.0 speaking capabilities (D350–D353); S29 stage 1, sound from words (D346–D349), stage 5's pool side, `source_video` (D354, D355), and stage 3, a recording made better with RE-USE's network carried (D358–D360); `torchsde` in PyTorch set 2.15.0.4 and the scheduler mend (D356); S29 answers 16, 17 and 19 (D357). The owner accepted S28's twelve and S29's fifteen recommendations. Live through the owner's pool: S27 on the Mac (`kandinsky-s2v-lite`, 4.8 s at 512x768 in 3,624 s, peak 40 GB); D340 (4 s at 1280x720 with sound in 47 s, $0.283 of a $0.352 hold); the `gpm-mcp` smoke; S29 (a) on the Mac (`sound-open`, 10 s of 44.1 kHz stereo in 125 s, free memory never below 63%; the first try refused `not_loaded` while the engine was on 2.15.0.3). Deployed 2026-12-11 at 14:00, 15:35 and 18:5x, and 2026-12-12 at 09:30 and about 10:00 (631f988; all five agents 0.80.0; mac-pytorch's engine on 2.15.0.4 after 600 s idle). Disk cleaned 22 → 33 GB free. This file condensed: the pre-2026-12-10 entries point to CHANGELOG.md, docs/decisions.md and git history. Open: S29 question 18, the `pool.best` draft, `enhancements.max_seconds`, the live enhance check, the vLLM rerun's plan; D323's late-charge check due before 2026-12-13 00:40. |
 | 2026-12-09 | **D324 merged (#233) and deployed** (main b0f8b2b: gpm-server 0.125.0, gpm-agent 0.69.0; CI green). The pool restarted idle (no request in 15 minutes, no lease open, nothing rented), then all five agents kickstarted — the owner: "go for a restart"; they had been kickstarted to 0.68.0 at 23:18 the same way. Every laptop host as before (mac-gemma, mac-whisper, mac-pytorch ready; onnx and container out of service). Not run live: the check is a FLUX 3 picture past 600 s drawn to its end, a long job not started without the owner's word. |
 | 2026-12-09 | **D324: every engine the pool runs is told how long a request may run there** (the owner: "but didnt we say the model/host combination should drive deadline? we should rely on the history runs even locally", answering the open decision D322's sweep found; gpm-server 0.125.0, gpm-agent 0.69.0; amends D314 (7) and D322 (4)). Merged as #233 on green CI. The router sends `X-GPM-Run-Limit-S` beside `X-GPM-Model`, under the same gate (never a hosted API): a limit set (host entry or model) or a whole answer's D321 wait, each and 5 s more, whole seconds rounded up; `none` for a stream with no limit set, past 7 days, or a wait with no end. The router answers first (`generation_timeout` / `run_limit_exceeded` naming the wait), its close ends the run; the engine's own end is the backstop 5 s later. Rejected: clips alone, raising the engine's defaults, and giving the engine the wait and rewriting its `504 deadline`. The agent's router in front of several engines passes the header on (vLLM and Ollama ignore it). From an independent review: a `/v1/predict` asking `progress` (keep-alives, so the engine's told end ends it) is no longer learned as a whole answer — its end would have tripled the next wait each time; an unbounded `upstream_read_timeout_s` is told `none` and no longer a 500; records tightened (no stream reaches the `pytorch` engine today; the guarantee is for engines that read the header). Tests: `tests/test_engine_deadline_from_the_pool.py` (20 — the value per case against a fake engine, nothing at a fake provider, the agent's real PyTorch server behind the pool with its own deadline scaled to 0.5 s: a picture past it within its learned wait answered whole, one past its wait answered by the router naming the wait and stopped at the engine) and 3 in `tests/test_proxy.py`; each fails on the old code or a mutant (header sent to the provider; progress learned). Related files 1375 passed; full suite 6001 passed, 2 skipped; ruff clean. Not run on real hardware. |
