@@ -76,9 +76,9 @@ Audio Open 1.0's repository names — `StableAudioDiTModel`, `StableAudioProject
 `AutoencoderOobleck`, `T5EncoderModel`, `T5TokenizerFast` — is on the engine's class list,
 `pytorch_classes.json` (D236), and its scheduler, `CosineDPMSolverMultistepScheduler` (its
 `model_index.json`, read 2026-12-12; the pipeline's signature names `EDMDPMSolverMultistepScheduler`),
-since `torchsde` joined the locked sets (D-TORCHSDE). Stepped alone in the locked libraries, that
-scheduler fails at its last step (torchsde's Brownian tree recurses without end: D-TORCHSDE), so the
-Mac test waits for the engine to meet it.
+since `torchsde` joined the locked sets (D-TORCHSDE). Unmended, that scheduler failed at its last
+step in the locked libraries on the Mac (torchsde's Brownian tree recursing without end); the engine
+mends it for any scheduler that draws from torchsde, keeping the model's own sampling (D-TORCHSDE).
 
 | Model | Licence: code / weights | Size | In diffusers 0.43.0 | Output | Good at | Mac (MPS) |
 |---|---|---|---|---|---|---|
@@ -726,8 +726,8 @@ waits for the owner's word and cap.
    fake engine. *Live check*: on the owner's pool, a request refused `kind_not_served` (no build
    yet) — no model loaded.
 2. **The `text-to-audio` task and Stable Audio Open.** Its code built with stage 1; its scheduler's
-   `torchsde` locked (D-TORCHSDE); the Mac test still to run, after the scheduler's last-step failure
-   is met. The task's own list (question 14), the
+   `torchsde` locked and its last-step failure mended in the engine (D-TORCHSDE); the Mac test still
+   to run, on the owner's word. The task's own list (question 14), the
    registry recorded by `tools/pytorch-classes` for its test; `StableAudioPipeline` admitted; its
    inputs, the writer widened to two channels, seed, steps, stopping; the translation from the path;
    refused on `/v1/predict`. *Tests*: §9's engine tests, the tiny-weights run on the CPU. *Live

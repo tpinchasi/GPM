@@ -433,7 +433,16 @@ precision and variant. Each transformers model component `model_index.json` name
 encoders) is loaded first by its own class, one its plan names, with the same arguments and
 `attn_implementation="sdpa"` — so a configuration cannot name another attention implementation,
 or a kernel to fetch — and handed to the pipeline; tokenizers and schedulers are the pipeline's to
-load, by the same named classes. Then the pipeline is moved to the GPU whole: **nothing is ever
+load, by the same named classes. A diffusers class `model_index.json` names that this Python holds only
+as the library's stand-in — one diffusers exports only beside a package that is not installed, as its
+SDE schedulers beside torchsde — refuses the build before anything loads, naming the class and what it
+needs (D-TORCHSDE); a modular build, read from its own index, is not checked so. Before any build
+loads, an increment from one time to another asked of a torchsde tree halved at its midpoints (as
+diffusers makes its trees) that is over no time once held to the tree's interval and rounded to its
+tolerance — as torchsde holds and rounds it, but before its own check for an empty interval — is
+answered zero, every other query left to torchsde: torchsde 0.2.6 otherwise recurses without end on
+the last step of an SDE scheduler whose least sigma a 32-bit float holds just above the tree's start
+(D-TORCHSDE). Then the pipeline is moved to the GPU whole: **nothing is ever
 offloaded** to the processor — on shared memory an offload keeps a second copy (the 2026-11-29
 check) — and no device map is asked for. Loaded means answered: one made-up input (one step, 256×256)
 is run before the build is served.
