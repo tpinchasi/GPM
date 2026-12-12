@@ -16,6 +16,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 import types
 import weakref
 
@@ -1816,6 +1817,133 @@ def test_the_wait_after_an_unload_for_a_request_ends_when_the_caller_goes():
     with pytest.raises(Cancelled, match="the caller went"):
         made.predict("a", BIG, goes_after_three)
     assert not made.builds["b"].loaded and made.builds["c"].loaded, "c not unloaded once the caller went"
+
+
+class Lagging:
+    """A server whose clock stands still and whose machine shows nothing an unload gives back until
+    `show()`: what a request's 30 s wait for an unload's room looks like to a second caller arriving
+    within it. Every reading counted, so a test knows a caller has looked."""
+
+    def __init__(self, **builds):
+        self.made, self.machine = server(budget=100 * GB, available=60 * GB, reserve=8 * GB, clock=lambda: 100.0,
+                                         sleep=lambda _: time.sleep(0.002), settle_s=30.0)
+        self.made.apply_plan(plan(**builds))
+        self.hidden, self.reads = 0, 0
+        frees, read = self.made._unload, self.machine.available
+
+        def unload(build):
+            size = build.pipeline.size if build.pipeline is not None else 0
+            frees(build)
+            self.machine.free -= size
+            self.hidden += size
+
+        def counted():
+            self.reads += 1
+            return read()
+
+        self.made._unload, self.made.available = unload, counted
+        self.made._reading = lambda: (counted(), False)
+
+    def show(self):
+        self.machine.free, self.hidden = self.machine.free + self.hidden, 0
+
+    def looked(self, times=20):
+        """Until `times` more readings were taken."""
+        start = self.reads
+        for _ in range(5000):
+            if self.reads >= start + times:
+                return
+            time.sleep(0.001)
+        raise AssertionError("no caller looked")
+
+
+def in_thread(call, *args):
+    failed = []
+
+    def run():
+        try:
+            call(*args)
+        except Exception as exc:  # noqa: BLE001 — said by the test
+            failed.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, failed
+
+
+def until_true(check):
+    for _ in range(5000):
+        if check():
+            return
+        time.sleep(0.001)
+    raise AssertionError("never")
+
+
+def test_two_requests_short_at_once_unload_one_build_where_one_is_enough():
+    """From review: a second request arriving within the first's wait for its unload's room read the
+    lagging figure and unloaded another build too. No build is unloaded, by anyone, until what the
+    last unload gave back may show (DPH-UNLOAD)."""
+    lag = Lagging(a=entry("a", 7 * GB, size=7 * GB, grows=2 * GB), d=entry("d", 7 * GB, size=7 * GB, grows=2 * GB),
+                  b=entry("b", 6 * GB), c=entry("c", 5 * GB))
+    made = lag.made
+    for tag, ask in (("a", BIG), ("d", BIG), ("b", {"prompt": "x", "steps": 1}), ("c", {"prompt": "x", "steps": 1})):
+        made.predict(tag, ask, never_gone)
+    for at, tag in enumerate(("b", "c", "d")):
+        made.builds[tag].last_used = float(at)  # b the least recently used; the clock stands still
+    lag.machine.free = 9 * GB  # 1 GB beyond the reserve: each request needs 2
+    first, first_failed = in_thread(made.predict, "a", BIG, never_gone)
+    until_true(lambda: not made.builds["b"].loaded)
+    second, second_failed = in_thread(made.predict, "d", BIG, never_gone)
+    lag.looked()
+    assert made.builds["c"].loaded, "c not unloaded while b's room may not show yet"
+    lag.show()
+    first.join(5)
+    second.join(5)
+    assert not first_failed and not second_failed
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "b alone was enough for both"
+
+
+def test_a_load_beside_a_requests_unload_waits_for_its_room_rather_than_unload_another():
+    lag = Lagging(a=entry("a", 7 * GB, size=7 * GB, grows=2 * GB), b=entry("b", 6 * GB), c=entry("c", 5 * GB),
+                  n=entry("n", 3 * GB))
+    made = lag.made
+    for tag, ask in (("a", BIG), ("b", {"prompt": "x", "steps": 1}), ("c", {"prompt": "x", "steps": 1})):
+        made.predict(tag, ask, never_gone)
+    made.builds["b"].last_used, made.builds["c"].last_used = 0.0, 1.0
+    lag.machine.free = 9 * GB
+    request, request_failed = in_thread(made.predict, "a", BIG, never_gone)
+    until_true(lambda: not made.builds["b"].loaded)
+    load, load_failed = in_thread(made.predict, "n", {"prompt": "x", "steps": 1}, never_gone)
+    lag.looked()
+    assert made.builds["c"].loaded and not made.builds["n"].loaded
+    lag.show()
+    request.join(5)
+    load.join(5)
+    assert not request_failed and not load_failed
+    assert made.builds["n"].loaded and made.builds["c"].loaded, "the room b gave back was enough"
+
+
+def test_on_a_card_a_reading_taken_before_another_callers_unload_is_read_again():
+    """On a card nothing waits after an unload, but a reading taken before another caller's unload is
+    stale: it is read again before anything more is unloaded."""
+    made, machine = beside_idle_builds()
+    made.own_memory = True
+    original = machine.available
+    unloaded_meanwhile = {"done": False}
+
+    def reads_then_another_unloads():
+        figure = original()
+        if not unloaded_meanwhile["done"]:
+            # Another caller unloads b between this reading and the check under the state lock.
+            unloaded_meanwhile["done"] = True
+            with made._state:
+                made._unload(made.builds["b"])
+        return figure
+
+    made._reading = lambda: (reads_then_another_unloads(), False)
+    machine.free = 15 * GB  # 4 GB short of a's 11: b's 6 cover it
+    made.predict("a", BIG, never_gone)
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "c not unloaded on the stale reading"
 
 
 # --- a request counted for the size of picture it asks for (D233) ---

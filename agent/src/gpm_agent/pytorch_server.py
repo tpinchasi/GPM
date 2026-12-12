@@ -5485,6 +5485,12 @@ class Server:
         #: The build whose clip, of a size never measured here, runs alone — or waits for what runs
         #: now to end so that it may (D263). While it is set no other load or request begins.
         self._alone: Optional[Build] = None
+        #: Builds unloaded in all, and when the last was — by a load, a request, a clip, the pool or
+        #: a plan (DPH-UNLOAD): a reading taken before an unload is read again, and on memory the
+        #: machine shares no other build is unloaded for room, nor a request refused for want of
+        #: one, until what the last gave back may show.
+        self._unloads = 0
+        self._unloaded_at: Optional[float] = None
         self.why_not: Optional[str] = runtime.unavailable() if runtime is not None else "PyTorch is not loaded"
         #: The libraries' versions the sizes' figures are kept for (D233).
         self.stack = _stack()
@@ -5892,8 +5898,9 @@ class Server:
         # against what is available, what this load needs for its picture (D234).
         need, base, freed = max(build.need, build.peak), None, 0
         need_now = build.load_need(pixels)
-        unloaded, settling = 0, None
+        unloaded = 0
         while True:
+            seen = self._unloads
             budget, _ = self.budget()
             read, held_taken_off = self._reading()
             if held_taken_off:
@@ -5912,15 +5919,19 @@ class Server:
                                       self._where())
                 if problem is None:
                     return
-                if settling is None or self.clock() >= settling:
+                # Past the request's deadline nothing more is unloaded: it is refused as it stands.
+                late = until is not None and self.clock() >= until
+                if self._unloads != seen and not late:
+                    continue  # a build was unloaded since the reading: read again (DPH-UNLOAD)
+                # After any unload — this load's, a request's — what it gave back is read, not
+                # assumed: nothing more is unloaded, nor the load refused, until it may show (D305).
+                if late or self.clock() >= self._room_shows_at():
                     yielding = self._yielding(build)
                     figures, holds = sum(b.figure for b in yielding), sum(b.held for b in yielding)
                     # Each one gone gives back its figure to the budget, its requests' share of what is
                     # available, and what it holds to the machine — twice that where the level may count
                     # it used (D305). Nothing is unloaded for a build that would not fit even so.
                     gives = holds * 2 if held_taken_off else holds
-                    # Past the request's deadline nothing more is unloaded: it is refused as it stands.
-                    late = until is not None and self.clock() >= until
                     if not yielding or late or fit_problem(
                             need, budget, counted - figures, None if available is None else available + gives,
                             self.reserve, working - sum(b.working for b in yielding), need_now) is not None:
@@ -5932,10 +5943,6 @@ class Server:
                     freed += yielding[0].held
                     self._unload(yielding[0])
                     unloaded += 1
-                    if held_taken_off:
-                        # What it gave back is read, not assumed: the level may lag the unload.
-                        settling = self.clock() + self.settle_s if until is None else \
-                            min(self.clock() + self.settle_s, until)
                     continue
             if gone():
                 raise Cancelled("the caller went")
@@ -5949,6 +5956,14 @@ class Server:
                        if b.loaded and b is not build and not b.pinned and b.busy == 0 and not b.running
                        and self._alone is not b),
                       key=lambda b: b.last_used)
+
+    def _room_shows_at(self) -> float:
+        """When what the last unload gave back may show in the reading (DPH-UNLOAD): `settle_s` after
+        it on memory the machine shares, whose count lags (D222, D305); at once on a card, whose
+        free memory shows it once the cache is emptied (D295). Under `_state`."""
+        if self.own_memory or self._unloaded_at is None:
+            return -math.inf
+        return self._unloaded_at + self.settle_s
 
     def _yield_for_request(self, build: Build, short: int, held_taken_off: bool) -> bool:
         """Where a request to `build` is `short` bytes short of what is available beyond the reserve
@@ -6021,6 +6036,8 @@ class Server:
         if build.pipeline is not None:
             build.pipeline = None
             build.held, build.measured = 0, False
+            self._unloads += 1
+            self._unloaded_at = self.clock()
             # What the process holds changed under any load or request running now: none of them
             # is measured (D220).
             self._starts += 1
@@ -6374,7 +6391,7 @@ class Server:
         # And what the request holds beside its frames: a speech track, decoded (D338).
         cpu = clip_frames_bytes(pixels, frames) + beside
         claimed = waited = False
-        unloaded, settling = 0, None
+        unloaded = 0
         try:
             while True:
                 if waited:
@@ -6382,6 +6399,7 @@ class Server:
                     # so the wait for it to settle starts now, not when this clip arrived.
                     now, waited = self.clock(), False
                     settle_until = min(now + self.settle_s, deadline)
+                seen = self._unloads
                 available, held_taken_off = self._reading()
                 host = self.host_available() if self.own_memory else None
                 with self._state:
@@ -6418,14 +6436,18 @@ class Server:
                         # Short on the device: its idle builds that may yield make room, as for a
                         # picture's request (DPH-UNLOAD). A card's own memory is not the machine's,
                         # so nothing unloaded there makes room for the frames (D295).
-                        if (not on_device and self.clock() < deadline
-                                and (settling is None or self.clock() >= settling)
-                                and self._yield_for_request(build, need - (available - self.reserve - others),
-                                                            held_taken_off)):
-                            unloaded += 1
-                            settling = min(self.clock() + (0.0 if self.own_memory else self.settle_s), deadline)
-                            settle_until = max(settle_until, settling)
-                            continue
+                        if not on_device:
+                            if self._unloads != seen:
+                                continue  # a build was unloaded since the reading: read again
+                            shows = self._room_shows_at()
+                            if self.clock() < shows:
+                                # An unload — its own or another's — may not show yet: nothing more is
+                                # unloaded, nor the clip refused, until it may.
+                                settle_until = max(settle_until, min(shows, deadline))
+                            elif self.clock() < deadline and self._yield_for_request(
+                                    build, need - (available - self.reserve - others), held_taken_off):
+                                unloaded += 1
+                                continue
                 if gone():
                     raise Cancelled("the caller went")
                 if blocked is not None:
@@ -6496,8 +6518,9 @@ class Server:
         until = now if now < build.short_until else now + self.settle_s
         if deadline is not None:
             until = min(until, deadline)
-        unloaded, settling = 0, None
+        unloaded = 0
         while True:
+            seen = self._unloads
             available, held_taken_off = self._reading()
             with self._state:
                 holder = self._alone
@@ -6509,16 +6532,17 @@ class Server:
                 if not (need > 0 and available is not None and need > available - self.reserve - others):
                     build.running = True
                     return self._begin()
+                if self._unloads != seen:
+                    continue  # a build was unloaded since the reading: read again (DPH-UNLOAD)
                 late = deadline is not None and self.clock() >= deadline
-                if (not late and (settling is None or self.clock() >= settling)
-                        and self._yield_for_request(build, need - (available - self.reserve - others),
-                                                    held_taken_off)):
+                shows = self._room_shows_at()
+                if self.clock() < shows:
+                    # What an unload gave back — this request's, another's or a load's — is read, not
+                    # assumed (D305): nothing more is unloaded, nor the request refused, until it may show.
+                    until = max(until, shows if deadline is None else min(shows, deadline))
+                elif not late and self._yield_for_request(build, need - (available - self.reserve - others),
+                                                          held_taken_off):
                     unloaded += 1
-                    # What it gave back is read, not assumed (D305): on shared memory the count lags.
-                    settling = self.clock() + (0.0 if self.own_memory else self.settle_s)
-                    if deadline is not None:
-                        settling = min(settling, deadline)
-                    until = max(until, settling)
                     continue
             if gone():
                 raise Cancelled("the caller went")
