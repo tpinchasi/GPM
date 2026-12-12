@@ -1329,7 +1329,9 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 entry |= {
                     "spent_enforced_on": round(spent, 4),
                     "estimated_spend": round(estimate, 4),
-                    "dollars_left": round(fleet.budget_left(lease), 4),
+                    # What it may still spend: a closed lease may spend nothing more, and the figure
+                    # follows the providers' margins, which move on after it closed — so none.
+                    "dollars_left": round(fleet.budget_left(lease), 4) if lease.is_open else None,
                     # What its providers reported for its machines after each was released, and
                     # how many released ones are still asked for (D323).
                     "reported_after_release": round(fleet.charges_after_release(lease), 4),
@@ -3623,6 +3625,17 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
             try:
                 resident = await engine.models_resident(client)
                 available = await engine.models_available(client)
+                if getattr(engine, "residency_from_agent", False):
+                    # Its server cannot say what it holds (a trained model's engine): what the
+                    # supervisor's own probe found it holding is — its agent's word, or, for a rented
+                    # container host, its one image serving (D183, D331). Read from the engine alone,
+                    # a ready container host showed its build still to download and not loaded.
+                    # A rented host's record keeps what it last held while its server is down, so it
+                    # is read only while the host is ready; a configured host's is cleared then.
+                    if rented is None or rented.state == "ready":
+                        held = rented or configured
+                        resident = resident | frozenset(held.resident)
+                        available = available | frozenset(getattr(held, "available", None) or ())
                 # What the agent holds on disk counts too. An engine launched with its models
                 # (vLLM) can only name what it is serving, so while its processes are still
                 # loading it says nothing is here — and the operator watching three fetched

@@ -2758,6 +2758,11 @@ class Fleet:
             needs = pytorch_needs_for(sizes, self._figures_by_commit(engine.name, chosen, platform), in_turns)
         else:
             needs = needs_for(sizes, cards_per_copy, self.build_memory(models, builds, platform))
+        stated = self.stated_card_gb(models, builds, platform)
+        if stated > needs.card_memory_gb:
+            # What a build that needs a card says it needs of memory (D364): never a card
+            # with less, whatever its size says — or, unsized, where nothing else would size the card.
+            needs = dataclasses.replace(needs, card_memory_gb=stated)
         downloads = self.download_sizes(models, builds, platform)
         if downloads != sizes:
             # A container image its registry sized lands on the machine's disk (D331): the
@@ -2773,6 +2778,17 @@ class Fleet:
             floor_gb=agent_floor_gb(),
             weights_in_models_dir=self.weights_in_models_dir(engine, builds),
         )
+
+    def stated_card_gb(self, models: Sequence[str], builds: Optional[dict[str, str]] = None,
+                       platform: Optional[str] = None) -> float:
+        """The most memory any of these builds that needs a card states it needs (`needs: {memory_gb,
+        card: true}`), in whole GB — the least card a machine rented for them is searched for with
+        (D364); 0 where none states one. On a machine of the operator's own the figure is
+        the container's memory limit (D180); a rented container machine is its image, run with no
+        limit, and a build that needs a card holds its model there."""
+        stated = [v.needs.memory_gb for v in self._chosen_variants(models, builds, platform).values()
+                  if v.needs is not None and v.needs.card and v.needs.memory_gb]
+        return float(math.ceil(max(stated))) if stated else 0.0
 
     def weights_in_models_dir(self, engine: Any, builds: Optional[Mapping[str, str]] = None) -> bool:
         """Whether a rented machine's agent fetches its builds into the pool's models directory

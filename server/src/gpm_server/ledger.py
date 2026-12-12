@@ -52,7 +52,11 @@ class Lease:
         return self.state == "open"
 
     def hours_left(self, now: Optional[float] = None) -> float:
+        """The hours it has left — a closed lease's, those it had left when it closed: its clock
+        stops there, and a figure that went on falling after it read as a lease still running."""
         now = now if now is not None else time.time()
+        if self.closed_at is not None:
+            now = min(now, self.closed_at)
         return max(0.0, self.max_hours - (now - self.opened_at) / 3600)
 
     def expired(self, now: Optional[float] = None) -> bool:

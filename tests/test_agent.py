@@ -922,6 +922,35 @@ def test_plan_downloads_only_the_hosts_own_share_in_its_own_engines_build(tmp_pa
     assert "agent_download" not in plan({"m1-vllm"})   # m2 is another host's, and m1 is the engine's build
 
 
+def test_plan_says_no_download_for_a_machine_that_is_sent_no_set_to_fetch(tmp_path):
+    """Found live (2026-12-12): planning an edit about something else said a host out of service would
+    download its model. Out of service its agent fetches nothing (D306); nor does one whose agent runs
+    another engine than the file names, nor one held back while its agent cannot read its cards."""
+    path = tmp_path / "pool.yaml"
+    path.write_text(PLAN_YAML.format(capabilities="[cuda]"))
+    config = load_config(path)
+    out = load_config(path)
+    out.hosts[0].disabled = True
+    empty = MachineNow(frozenset({"cuda"}), frozenset(), 200 * 10**9)
+
+    def kinds(candidate, machine=empty):
+        return {c.kind for c in plan_changes(candidate, candidate, machines={"box": machine})}
+
+    assert "agent_download" in kinds(config)
+    assert "agent_download" not in kinds(out), "out of service, its agent fetches nothing"
+    assert "agent_download" not in kinds(config, dataclasses.replace(empty, chosen_engine="vllm"))
+    # Returned to service by the edit: what it will fetch then is said.
+    assert "agent_download" in {c.kind for c in plan_changes(out, config, machines={"box": empty})}
+
+    # Held while its agent cannot read its cards: nothing is fetched — until an edit types the
+    # platform, which ends the hold.
+    untyped = tmp_path / "untyped.yaml"
+    untyped.write_text(PLAN_YAML.format(capabilities="[]"))
+    held = dataclasses.replace(empty, held_for_cards=True)
+    assert "agent_download" not in kinds(load_config(untyped), held)
+    assert "agent_download" in {c.kind for c in plan_changes(load_config(untyped), config, machines={"box": held})}
+
+
 # --- the console's delete button, and its CLI twin ---
 
 

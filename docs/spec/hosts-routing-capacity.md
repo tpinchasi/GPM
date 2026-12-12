@@ -919,6 +919,14 @@ catalog:
         example: { image: "<base64 of a small JPEG>" }
 ```
 
+A trained build's `needs` say what it needs of a machine: `card`, whether it needs a card at all,
+and `memory_gb` (a container's or a `pytorch` build's, never an ONNX build's). On a machine of the
+operator's own `memory_gb` is the container's memory limit (D180). For a rented machine, a build that
+needs a card is never searched for on a card with less memory than its `memory_gb` — a floor beside
+what its size or a measurement says, the larger standing (supervisor §6.1, D364); a build
+that needs no card sizes no card by it. A container build whose weights are in its image sizes its
+card so: its `size_gb` would also size the disk, in place of the image its registry sized.
+
 A container build's `accelerators` say what its own image is built for — `cuda` (NVIDIA's cards),
 `rocm` (AMD's) or both — which no other engine's build says (its engine's image says it, and the
 field is refused there). It is read for rented machines: a machine for the build is searched for

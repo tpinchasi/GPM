@@ -2081,9 +2081,10 @@ shows in **plan** what each agent would download, in gigabytes, and (`agent_dele
 would delete — the models leaving its set that it fetched itself, with their sizes and the wait
 its agent says — and what it keeps: one it did not fetch, or all of them where the machine's owner
 forbids deleting, its engine deletes nothing on its own (a container build), or its agent is older
-than 0.50.0. Read from what each agent last said; not for a host out of service, whose agent
-deletes nothing — or, older than the word, is sent no set (D306) — nor one whose agent runs another
-engine than the configuration names, which is sent no set.
+than 0.50.0. Read from what each agent last said; neither is said for a host out of service, whose
+agent fetches and deletes nothing — or, older than the word, is sent no set (D306) — nor one whose
+agent runs another engine than the configuration names, or cannot read its cards where the edit types
+no platform for it, which is sent no set.
 
 A host whose agent stops answering keeps serving: the engine is verified by the probe as it is
 today. The console says the agent is unreachable, and how to bring it back — the pool only dials an
