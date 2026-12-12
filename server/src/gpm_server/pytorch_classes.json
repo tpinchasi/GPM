@@ -78,6 +78,7 @@
    "ControlNetModel": "model",
    "ControlNetUnionModel": "model",
    "ControlNetXSAdapter": "model",
+   "CosineDPMSolverMultistepScheduler": "scheduler",
    "Cosmos3AVAEAudioTokenizer": "model",
    "Cosmos3OmniTransformer": "model",
    "CosmosControlNetModel": "model",

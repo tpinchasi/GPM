@@ -1632,7 +1632,9 @@ SOUND_BUILD = {"tag": "sounder", "engine": "pytorch", "task": "text-to-audio", "
 def stable_audio_pipeline():
     """Shaped like Stable Audio Open 1.0's repository (2026-12-11): a T5 encoder, its projection
     model, a DiT transformer and an Oobleck autoencoder, and single-file checkpoints at the root —
-    a pickle among them, which is never fetched."""
+    a pickle among them, which is never fetched. Its scheduler is the one its own `model_index.json`
+    names (read 2026-12-12), `CosineDPMSolverMultistepScheduler`, which diffusers exports only with
+    torchsde installed — in every locked set since 2.15.0.4 (D-TORCHSDE)."""
     files = {
         "model_index.json": 528, "model.ckpt": 4850997000, "model.safetensors": 4850000000, "README.md": 7000,
         "model_config.json": 3000, "projection_model/config.json": 300,
@@ -1647,12 +1649,12 @@ def stable_audio_pipeline():
     texts = {
         "model_index.json": model_index("StableAudioPipeline", {
             "projection_model": ["stable_audio", "StableAudioProjectionModel"],
-            "scheduler": ["diffusers", "EDMDPMSolverMultistepScheduler"],
+            "scheduler": ["diffusers", "CosineDPMSolverMultistepScheduler"],
             "text_encoder": ["transformers", "T5EncoderModel"], "tokenizer": ["transformers", "T5TokenizerFast"],
             "transformer": ["diffusers", "StableAudioDiTModel"], "vae": ["diffusers", "AutoencoderOobleck"]}),
         "model_config.json": json.dumps({"model_type": "diffusion_cond", "sample_rate": 44100}),
         "projection_model/config.json": json.dumps({"_class_name": "StableAudioProjectionModel"}),
-        "scheduler/scheduler_config.json": json.dumps({"_class_name": "EDMDPMSolverMultistepScheduler"}),
+        "scheduler/scheduler_config.json": json.dumps({"_class_name": "CosineDPMSolverMultistepScheduler"}),
         "text_encoder/config.json": json.dumps({"architectures": ["T5EncoderModel"], "model_type": "t5"}),
         "tokenizer/special_tokens_map.json": json.dumps({"eos_token": "</s>"}),
         "tokenizer/tokenizer.json": json.dumps({"model": {"type": "Unigram"}}),

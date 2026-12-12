@@ -9,6 +9,11 @@
 > task with `StableAudioPipeline`, the writer in two channels, `sound()` in both clients and Try a
 > model — tested against fakes, and the engine's runner once by hand against a real pipeline of tiny
 > random weights on the processor; the Mac test (question 4) still to run, on the owner's word.
+> Stable Audio Open 1.0's repository names `CosineDPMSolverMultistepScheduler`, which diffusers
+> exports only beside `torchsde`: locked into every set as PyTorch 2.15.0.4 (D-TORCHSDE, 2026-12-12).
+> **Questions 16–19 answered** (2026-12-12), recorded as D-FOLEY-PLAN: (b) is HunyuanVideo-Foley XXL
+> rented (16), no country filter (17), the container build that serves a clip as proposed (19);
+> question 18, the owner's image, is still open.
 > Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
 > D265), S21 (hosted pictures and speech: D224, D225, D228), S24 (speech: D253, D266, D268, D269,
 > D319), S25 (video as a job: D256 to D259, D264, D297, D340), S27 (a speech track on a job: D337,
@@ -48,8 +53,10 @@ answers with a better one.
   pool transcribes Hebrew with Whisper builds); a voice sample for speech (D253, D319) clones its
   noise along with the voice. A cleaner recording helps both.
 - **The models matured unevenly** (below): sound from words is in the engine's own library today;
-  sound for a clip is not, and every open model for it carries a licence the pool's default catalog
-  must not recommend; recordings are improved by small models, none in the engine's libraries.
+  sound for a clip is not, and every open model for it carries a licence GPM's documentation must
+  not recommend as a default — the owner's pool runs the best one for home use anyway (D348,
+  D-FOLEY-PLAN: HunyuanVideo-Foley XXL, rented); recordings are improved by small models, none in
+  the engine's libraries.
 
 ## What the research found (2026-12-11)
 
@@ -65,9 +72,13 @@ version (the locked sets, `agent/src/gpm_agent/pytorch_sets/`).
 kHz [^diffusers-auto]. A task that took the whole registry would take a speech model with it (§3).
 Its ACE-Step pipeline makes songs and is not in the registry; AudioLDM 1 and MusicLDM were moved to
 its deprecated folder (still run, no longer tested) [^diffusers-deprecated]. Every class Stable
-Audio Open 1.0's pipeline names — `StableAudioDiTModel`, `StableAudioProjectionModel`,
-`AutoencoderOobleck`, `T5EncoderModel`, `EDMDPMSolverMultistepScheduler` — is already on the
-engine's class list, `pytorch_classes.json` (D236).
+Audio Open 1.0's repository names — `StableAudioDiTModel`, `StableAudioProjectionModel`,
+`AutoencoderOobleck`, `T5EncoderModel`, `T5TokenizerFast` — is on the engine's class list,
+`pytorch_classes.json` (D236), and its scheduler, `CosineDPMSolverMultistepScheduler` (its
+`model_index.json`, read 2026-12-12; the pipeline's signature names `EDMDPMSolverMultistepScheduler`),
+since `torchsde` joined the locked sets (D-TORCHSDE). Stepped alone in the locked libraries, that
+scheduler fails at its last step (torchsde's Brownian tree recurses without end: D-TORCHSDE), so the
+Mac test waits for the engine to meet it.
 
 | Model | Licence: code / weights | Size | In diffusers 0.43.0 | Output | Good at | Mac (MPS) |
 |---|---|---|---|---|---|---|
@@ -232,10 +243,11 @@ Hosted [^el-iso] [^adobe] [^auphonic] [^cleanvoice]:
 - **(a) is nearly free to build**: Stable Audio Open 1.0's pipeline and every class it names are in
   the engine's library; the pool needs a kind, a path and a task. Its licence is the catch — fine
   for an operator under a million dollars a year who accepts it, wrong as a framework's default.
-- **(b) has no clean model.** Every open model is non-commercial, research-only or excludes the EU;
-  no first-party hosted API adds sound to a given clip. A first answer can be built from (a): a
-  description of the clip, a sound from words, put beside the frames — fitting in mood, not in
-  timing.
+- **(b) has no clean model for a framework's default.** Every open model is non-commercial,
+  research-only or excludes the EU; no first-party hosted API adds sound to a given clip. GPM ships
+  none; the owner's pool runs HunyuanVideo-Foley XXL in a container on a rented NVIDIA card
+  (D348, D-FOLEY-PLAN). A first answer, for any pool, is built from (a): a description of the clip,
+  a sound from words, put beside the frames — fitting in mood, not in timing.
 - **(c) has clean, tiny models, but none meets the engine's rules as published.** A build is one hub
   repository of safetensors, pinned, run by a library's or an admitted package's code, never the
   repository's (D236, D265). DeepFilterNet's and ClearerVoice's weights are pickles outside the hub;
@@ -250,7 +262,7 @@ Hosted [^el-iso] [^adobe] [^auphonic] [^cleanvoice]:
 |---|---|---|---|---|---|---|
 | (a) Sound from words | A kind, a path, a task | Only MOSS-SoundEffect (own package); in-library ones are Community License | **Yes** (Stable Audio Open 1.0) | Likely (1.2B parameters) | Smallest: a synchronous request like speech's | **First** |
 | (c) A recording made better | A kind, a path, a task with its model's code | **Yes**: RE-USE, DeepFilterNet 3, ClearerVoice | No; and **none meets the build rules as published** (pickled weights off the hub, or code only in scripts) | DeepFilterNet runs on a CPU; RE-USE needs CUDA kernels as published | A model's code carried or a package admitted, and weights in a hub repository of safetensors (§7) | **Second** |
-| (b) Sound for a clip | A job input; decoding the clip; putting sound beside its frames | **No** | No | Unknown | Largest: a model in a container, a clip decoded in a fence | **Third**: first as (a) plus an SDK helper, a model only when a clean one exists |
+| (b) Sound for a clip | A job input; decoding the clip; putting sound beside its frames | **No** — the owner's pool uses the best regardless (D348) | No | **No**: neither leading model runs on the Mac under the engine's rules; a rented NVIDIA card, in a container | Largest: a model in a container, a clip decoded in a fence | **Third**: first as (a) plus an SDK helper, then HunyuanVideo-Foley XXL in a container on a rented card (D-FOLEY-PLAN) |
 
 What it gives up: (b) — the case the owner raised on hearing that only video models make sound —
 waits; and the first sound model a pool runs is under a revenue-capped licence unless the operator
@@ -459,10 +471,10 @@ documentation that names them goes under `docs/adopters/`. The pool does not pol
 
 **HunyuanVideo-Foley's territory** (question 17): its licence's territory is the world but the EU,
 the UK and South Korea, and use or display of the model or its output outside that territory — in
-those three — is unlicensed; a rented machine there would run it there. GPM's rented search has no
-country in it today; a generic filter, a build's `never_rent_in: [country codes]`, would keep the
-shared lease from renting for that build where an offer's country is in the list or unknown. Until it is decided, the owner's build is run
-only in a live check whose machine is chosen with that in mind.
+those three — is unlicensed; a rented machine there would run it there. **No country filter is
+built** (the owner, 2026-12-12: "no need, since we run locally outside of countries that are not
+allowed"; D-FOLEY-PLAN): GPM's rented search stays without a country, and a model's licence is the
+operator's to respect.
 
 **Later, on the Mac**: a `pytorch` task `video-to-audio`, its clip read in D334's fence. MMAudio is
 the one whose code a public framework may carry (MIT) — but whose only weights are non-commercial
@@ -563,7 +575,8 @@ answer is the recording's own bytes, cleaner.
   through the server's own code, as D297's stock check did.
 - **(b)**: the SDK helper against a fake pool and small clips made in the test, MP4 and WebM: the
   video stream's packets byte-for-byte the same, the sound the clip's length in the container's own
-  codec, the prompt from the fake chat model; another container refused.
+  codec, the prompt from the fake chat model; another container refused. The video-to-audio model
+  as a job: build stage 5's tests.
 - **(c)**: the header reader's bounds; the switch off → refused by name; a two-channel recording
   mixed to one; a fake model answering a known transform; chunks overlapping and joined at the right
   length; a re-synthesising fake build's output marked, a denoising one's not; nothing cached; a
@@ -573,8 +586,9 @@ answer is the recording's own bytes, cleaner.
 
 - **The default sound model is the operator's choice** under a revenue-capped licence; GPM ships
   none.
-- **Sound for a clip fits its mood, not its timing**, until a clean video-to-audio model exists; an
-  uploaded clip waits for D334's Linux fence.
+- **Sound for a clip fits its mood, not its timing**, from the SDK helper; timing needs a
+  video-to-audio model — in the owner's pool HunyuanVideo-Foley XXL on a rented card (stage 5),
+  which no Mac runs under the engine's rules; an uploaded clip waits for D334's Linux fence.
 - **Hosted sound needs a third API format**, ElevenLabs', or stays off.
 - **Cleaning a recording needs a model's code carried by GPM or a package admitted**, and weights
   that meet the engine's rules — none of the clean candidates does as published.
@@ -584,13 +598,16 @@ answer is the recording's own bytes, cleaner.
   pipeline in the library waits for a decision.
 - **One more kind each** for (a) and (c), and two paths of the pool's own.
 - **No separation** of a voice from music in the first build.
-- **A video-to-audio model, when one comes, needs a fence on Linux or a container**, and amends
-  D258: its source clip is readable by the operator while its job may run.
+- **The video-to-audio model needs a container on a rented card** (a fence on Linux for a `pytorch`
+  one later), a container build that serves a clip (amending D178 and D180), and amends D258: its
+  source clip is readable by the operator while its job may run. No country filter guards where it
+  is rented (D-FOLEY-PLAN).
 
 ## Unverified
 
-- Stable Audio Open 1.0 on MPS at all, its peak and its time for 10 s; its diffusers-format files'
-  exact classes (the repository is gated; read through the pipeline's signature, not its files).
+- Stable Audio Open 1.0 on MPS at all, its peak and its time for 10 s. (Its files' exact classes
+  were read on 2026-12-12: D-TORCHSDE. HunyuanVideo-Foley's channels and parameter count, and
+  MMAudio's parts' licences, listed here before, are settled in §(b)'s tables.)
 - Whether `StableAudio3Pipeline` loads the small effects checkpoint, and whether diffusers-format
   weights will be published.
 - MOSS-SoundEffect's channels, its behaviour on MPS, and whether its package can join a locked set.
@@ -599,8 +616,6 @@ answer is the recording's own bytes, cleaner.
 - ElevenLabs' current price (a minute's $0.12 or 40 credits a second) and a credit's value by plan;
   whether v3 costs as v2; the price and stage of its video-to-music path.
 - Lyria's and Omni's output licence; `lyria-3.5`'s longest song.
-- HunyuanVideo-Foley's channels (its code says two, a port says one) and parameter counts;
-  MMAudio's parts' own licences apart from the repository's.
 - DeepFilterNet's package with numpy 2.5 and torchaudio 2.11; whether RE-USE's Mamba network runs
   in plain PyTorch on a CPU or MPS, without `mamba-ssm`'s kernels; the licence of RE-USE's scripts
   (OpenMDW names the weights); whether RE-USE is a re-synthesising model or only takes noise out
@@ -613,8 +628,8 @@ answer is the recording's own bytes, cleaner.
 ## Open questions for the owner
 
 1. **Build order: (a) sound from words first, then (c) cleaning a recording, then (b) sound for a
-   clip** — (b) first as an SDK helper on top of (a), a video-to-audio model only when one has a
-   clean licence? *yes / another order* — **recommended: yes** (§1). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
+   clip** — (b) first as an SDK helper on top of (a), then a video-to-audio model? *yes / another
+   order* — **recommended: yes** (§1). **Answer (owner, 2026-12-11): yes; and for (b), home use: use the best model whatever its licence (non-commercial allowed in the owner's pool).**
 2. **The kind and path**: kind `sound`, `POST /v1/audio/generations`, synchronous, answered with
    the sound's bytes? *yes / `/v1/audio/sounds` / predict only* — **recommended: yes** (§2). **Answer (owner, 2026-12-11): yes.**
 3. **Length**: `sounds.max_seconds` 30 by default (the operator's; the model's own limit still
@@ -668,7 +683,8 @@ answer is the recording's own bytes, cleaner.
     CLIP, DFN5B, licensed for research only, narrower than non-commercial)? *HunyuanVideo-Foley
     rented / MMAudio on the Mac / both, MMAudio for drafts* — **recommended: HunyuanVideo-Foley
     rented**; MMAudio's code in GPM only on a decision of its own, if sound without renting is
-    wanted (§6).
+    wanted (§6). **Answer (owner, 2026-12-12): "on rented - Hunyuan"** — HunyuanVideo-Foley XXL on a
+    rented NVIDIA card; MMAudio on the Mac not chosen (D-FOLEY-PLAN).
 17. **HunyuanVideo-Foley's territory**: its licence "does not apply in the European Union, United
     Kingdom and South Korea", and use or display of the model or its output outside its territory is
     unlicensed; a rented machine there would run it there, and the owner's own use must be outside
@@ -676,7 +692,9 @@ answer is the recording's own bytes, cleaner.
     `never_rent_in: [country codes]`, an offer whose country is unknown refused for that build / no
     filter, the owner's risk / no unattended rent for it at all* — **recommended: the generic
     filter**, decided and built in (b)'s stage before any rent for the build that the owner does not
-    watch; until then, live checks only (§6).
+    watch; until then, live checks only (§6). **Answer (owner, 2026-12-12): "no need, since we run
+    locally outside of countries that are not allowed"** — no country filter is built
+    (D-FOLEY-PLAN).
 18. **The owner's image**: GPM ships no image or Dockerfile naming a model. Built from Tencent's
     repository at a pinned commit, with `tencent/HunyuanVideo-Foley`'s own weights at a pinned
     revision — pickles that run code when they load, kept inside the container — not a third party's
@@ -687,12 +705,14 @@ answer is the recording's own bytes, cleaner.
     private image this size may cost storage and transfer on every rented pull, unchecked: priced
     before it is pushed. *Mac, a private registry repository of the owner's / rented build /
     another* — **recommended: built on the Mac, the registry the owner's choice after its price for
-    a 20 GB private image is known** (§6).
+    a 20 GB private image is known** (§6). **Open** (2026-12-12): the owner asked whether this is
+    for MMAudio — it is for HunyuanVideo-Foley's image (question 16's choice); not yet answered.
 19. **A container build that serves a clip**: `task: video-to-audio`, `serves: [video]`; the job
     runner sends the source clip as base64 to its `/v1/predict` and takes back the finished clip,
     checked only by size and first bytes, then sealed — amending D178 and D180, whose container
     builds serve `predict` alone — and `videos.foley.max_seconds` 15, `videos.foley.max_mb` 32?
-    *yes / another shape / other bounds* — **recommended: yes** (§6).
+    *yes / another shape / other bounds* — **recommended: yes** (§6). **Answer (owner,
+    2026-12-12): "ok"** (D-FOLEY-PLAN).
 
 ## Build stages
 
@@ -700,12 +720,14 @@ Every stage's tests run with no GPU and no money: fake engines and pipelines, as
 did. Live checks on the Mac run one at a time, each on the owner's word; anything paid or rented
 waits for the owner's word and cap.
 
-1. **The kind and the path for (a).** `sound` in the kinds; `/v1/audio/generations` read, bounded
+1. **The kind and the path for (a).** **Built** (D346–D349; gpm-server 0.139.0, gpm-agent 0.78.0, gpm-client 0.25.0). `sound` in the kinds; `/v1/audio/generations` read, bounded
    and refused by name; a build serving `sound` chosen as any; the answer's bytes and headers;
    settings `sounds.max_seconds` and `sounds.default_seconds`. *Tests*: §9's router tests against a
    fake engine. *Live check*: on the owner's pool, a request refused `kind_not_served` (no build
    yet) — no model loaded.
-2. **The `text-to-audio` task and Stable Audio Open.** The task's own list (question 14), the
+2. **The `text-to-audio` task and Stable Audio Open.** Its code built with stage 1; its scheduler's
+   `torchsde` locked (D-TORCHSDE); the Mac test still to run, after the scheduler's last-step failure
+   is met. The task's own list (question 14), the
    registry recorded by `tools/pytorch-classes` for its test; `StableAudioPipeline` admitted; its
    inputs, the writer widened to two channels, seed, steps, stopping; the translation from the path;
    refused on `/v1/predict`. *Tests*: §9's engine tests, the tiny-weights run on the CPU. *Live
@@ -722,14 +744,14 @@ waits for the owner's word and cap.
    2026-12-12 against fakes (D354, D355); no country filter (question 17's
    answer); the owner's image (question 18) and the live check still to come* — after (a) and (c) as question 1
    orders — it shares nothing with them but the video jobs, so nothing forces it earlier. Its
-   decisions recorded first: `source_video` and D258's amendment, a container build serving a clip
-   (amending D178 and D180), and the rented-country filter. Then: the router's `source_video` (the
-   app's own finished job, opened with the key presented, kept in the new job's row while it may
-   run); the runner sending the clip to a container build and checking what comes back; the bounds;
-   `never_rent_in` read against each provider's offers. *Tests*: a fake container answering a clip
-   (and a wrong one: too large, another format, none); another app's job, an unfinished one and an
-   expired one refused by name; the source clip let go when the job ends; an offer in a listed
-   country, or of no known country, never rented for the build. *Then, outside GPM*: the owner's
+   decisions recorded first: `source_video` and D258's amendment, and a container build serving a
+   clip (amending D178 and D180; its shape accepted in D-FOLEY-PLAN) — no rented-country filter
+   (D-FOLEY-PLAN). Then: the router's `source_video` (the app's own finished job, opened with the
+   key presented, kept in the new job's row while it may run); the runner sending the clip to a
+   container build and checking what comes back; the bounds. *Tests*: a fake container answering a
+   clip (and a wrong one: too large, another format, none); another app's job, an unfinished one
+   and an expired one refused by name; the source clip let go when the job ends. *Then, outside
+   GPM*: the owner's
    image built and pushed (question 18), its digest in the owner's catalog only. *Live check*, on
    the owner's word and under a cap the owner sets: one rented 24 GB card outside the licence's
    excluded countries, a 5 s Wan clip from the pool given sound by HunyuanVideo-Foley XXL, played

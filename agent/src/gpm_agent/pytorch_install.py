@@ -3,8 +3,9 @@
 
 A version is a private Python environment with exactly the wheels of one set — PyTorch, the
 libraries the tasks load with (diffusers, transformers, safetensors, accelerate) and what their
-classes need (scipy, sentencepiece, protobuf, Pillow, torchvision), never `kernels`, `bitsandbytes`, a quantiser
-or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
+classes need (scipy, sentencepiece, protobuf, Pillow, torchvision, torchsde), PyAV, which encodes a
+clip, and the model packages admitted each by its own decision; never `kernels`, `bitsandbytes`, a
+quantiser or `peft` — and the pool's own server (`pytorch_server.py`) copied beside it. Sets are generated at
 GPM's release by `tools/pytorch-lock`: for Apple-silicon Macs (PyTorch's Metal backend, MPS), and
 for Linux on x86_64 and aarch64 with an NVIDIA card (CUDA 13, its libraries as wheels too), the
 same libraries at the same versions as the Mac's (D294). An owner may instead give the agent a
@@ -109,6 +110,9 @@ IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_sp
 #: the set, or does not load beside its PyTorch, is refused at its install.
 IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
                         "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')")
+#: And torchsde, where a set holds it (D-TORCHSDE): diffusers exports the scheduler that needs it only
+#: where it imports, so a version where it does not is refused at its install, not at a sound build's load.
+IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
 
 
 @dataclasses.dataclass(frozen=True)

@@ -1277,9 +1277,10 @@ fourth number (`2.15.0.1`, D240), which a machine moves to as to a newer version
 :all: --no-deps --isolated`, from one index (`--index-url`; `GPM_PYPI_INDEX` as for vLLM), and the
 pool's own server copied beside it. A set holds PyTorch, diffusers, transformers, safetensors and
 accelerate, and what the tasks' classes need — scipy, sentencepiece, protobuf, Pillow, and
-torchvision (transformers' video processors, which some text processors hold, D240), and PyAV (`av`,
-a clip's encoder, D264) — with what those depend on — and the **model packages** admitted each by
-its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3), each without the
+torchvision (transformers' video processors, which some text processors hold, D240), and torchsde
+(without which diffusers does not export its SDE schedulers, `CosineDPMSolverMultistepScheduler`
+among them: from 2.15.0.4, D-TORCHSDE), and PyAV (`av`, a clip's encoder, D264) — with what those
+depend on — and the **model packages** admitted each by its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3), each without the
 dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
 **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with
@@ -1294,8 +1295,8 @@ the two hold alike at the version there — so `pytorch_classes.json` (D236) hol
 target is never resolved on its own, and a Linux set's revision is held to the Linux set it revises
 as well, CUDA's packages and triton included (D240). A version
 is kept only if its interpreter imports torch, diffusers, transformers, safetensors and Pillow — and
-torchvision, PyAV, `voxcpm.model.voxcpm2`
-and `audioseal.builder` where its set holds them — and says the version; on Linux, too, only if its
+torchvision, PyAV, `voxcpm.model.voxcpm2`, `audioseal.builder` and torchsde where its set holds
+them — and says the version; on Linux, too, only if its
 PyTorch is a CUDA build (`torch.version.cuda` set) that sees a card (`torch.cuda.is_available()`)
 and runs on the card its server will run on: checked pinned to that card as the server is, its
 `torch.cuda.get_arch_list()` must hold kernels for the card's compute capability (a binary for its
@@ -1330,7 +1331,7 @@ installed and that `torch.cuda.get_arch_list()` holds, and runs a small kernel; 
 no card is refused naming the driver, `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`, and the agent's
 access to `/dev/kfd` and the card's render node. Each version records the set it was made from (its
 `accelerator` file), which the engine reads its cards by. `gpm-agent prerequisites` checks for the
-CUDA set alone. The agent carries a ROCm set of release 2.15.0.3 for each Python its CUDA sets are
+CUDA set alone. The agent carries ROCm sets of releases 2.15.0.3 and 2.15.0.4 for each Python its CUDA sets are
 for (3.11–3.14): ROCm 10.0's runtime, AMD's libraries for gfx908, gfx90a, gfx942, gfx950, gfx1030,
 gfx1100–gfx1102, gfx1200 and gfx1201 (0.22 GB for gfx1102 to 1.6 GB for gfx942), about 4.5 GB with
 the largest target's.
