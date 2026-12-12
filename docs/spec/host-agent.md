@@ -1388,7 +1388,7 @@ installed and that `torch.cuda.get_arch_list()` holds, and runs a small kernel; 
 no card is refused naming the driver, `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`, and the agent's
 access to `/dev/kfd` and the card's render node. Each version records the set it was made from (its
 `accelerator` file), which the engine reads its cards by. `gpm-agent prerequisites` checks for the
-CUDA set alone. The agent carries ROCm sets of releases 2.15.0.3 and 2.15.0.4 for each Python its CUDA sets are
+CUDA set alone. The agent carries ROCm sets of releases 2.15.0.3, 2.15.0.4 and 2.15.0.5 for each Python its CUDA sets are
 for (3.11–3.14): ROCm 10.0's runtime, AMD's libraries for gfx908, gfx90a, gfx942, gfx950, gfx1030,
 gfx1100–gfx1102, gfx1200 and gfx1201 (0.22 GB for gfx1102 to 1.6 GB for gfx942), about 4.5 GB with
 the largest target's.

@@ -4823,7 +4823,7 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
     elif "sounds" in entry:
         raise ModelFault(f"{tag}: only a sound build names a sound shape")
     if entry["task"] == ENHANCE_TASK:
-        # An enhancement build (D359): a network whose code this server carries, loaded
+        # An enhancement build (D359): a network from a package its set pins (D363), loaded
         # whole in float32; an enhancement shape and no predict shape.
         classes = entry.get("classes")
         if name not in ENHANCE_LOADERS or not isinstance(classes, dict) or classes.get("pipelines") != [name] \
