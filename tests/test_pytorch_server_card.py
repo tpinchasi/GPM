@@ -415,7 +415,7 @@ def test_on_a_card_a_clip_the_card_cannot_take_is_refused_in_the_cards_words():
 
 def test_on_a_card_idle_builds_are_unloaded_for_a_request_one_after_another_without_a_wait():
     """A card's free memory shows an unload at once (D295): where one idle build is not enough, the
-    next is unloaded at once, not after the 30 s a shared memory's lagging count is given (DPH-UNLOAD)."""
+    next is unloaded at once, not after the 30 s a shared memory's lagging count is given (D361)."""
     now = {"t": 0.0}
     made, runtime, _ = card_server(card=Card(total=48 * GB), settle_s=30.0, clock=lambda: now["t"])
     made.sleep = lambda s: now.__setitem__("t", now["t"] + s)

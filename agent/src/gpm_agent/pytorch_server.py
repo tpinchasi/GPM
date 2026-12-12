@@ -5486,7 +5486,7 @@ class Server:
         #: now to end so that it may (D263). While it is set no other load or request begins.
         self._alone: Optional[Build] = None
         #: Builds unloaded in all, and when the last was — by a load, a request, a clip, the pool or
-        #: a plan (DPH-UNLOAD): a reading taken before an unload is read again, and on memory the
+        #: a plan (D361): a reading taken before an unload is read again, and on memory the
         #: machine shares no other build is unloaded for room, nor a request refused for want of
         #: one, until what the last gave back may show.
         self._unloads = 0
@@ -5922,7 +5922,7 @@ class Server:
                 # Past the request's deadline nothing more is unloaded: it is refused as it stands.
                 late = until is not None and self.clock() >= until
                 if self._unloads != seen and not late:
-                    continue  # a build was unloaded since the reading: read again (DPH-UNLOAD)
+                    continue  # a build was unloaded since the reading: read again (D361)
                 # After any unload — this load's, a request's — what it gave back is read, not
                 # assumed: nothing more is unloaded, nor the load refused, until it may show (D305).
                 if late or self.clock() >= self._room_shows_at():
@@ -5949,7 +5949,7 @@ class Server:
             self.sleep(SETTLE_POLL_S)
 
     def _yielding(self, build: Build) -> list[Build]:
-        """The builds that may yield for `build`, least recently used first (D215 (3), DPH-UNLOAD):
+        """The builds that may yield for `build`, least recently used first (D215 (3), D361):
         loaded, not `build`, not pinned by the pool (D272), and no request in them — none waiting for
         its worker or its load, running, or running alone (D263). Under `_state`."""
         return sorted((b for b in self.builds.values()
@@ -5958,7 +5958,7 @@ class Server:
                       key=lambda b: b.last_used)
 
     def _room_shows_at(self) -> float:
-        """When what the last unload gave back may show in the reading (DPH-UNLOAD): `settle_s` after
+        """When what the last unload gave back may show in the reading (D361): `settle_s` after
         it on memory the machine shares, whose count lags (D222, D305); at once on a card, whose
         free memory shows it once the cache is emptied (D295). Under `_state`."""
         if self.own_memory or self._unloaded_at is None:
@@ -5968,7 +5968,7 @@ class Server:
     def _yield_for_request(self, build: Build, short: int, held_taken_off: bool) -> bool:
         """Where a request to `build` is `short` bytes short of what is available beyond the reserve
         and what running requests keep, the least recently used build that may yield is unloaded
-        (DPH-UNLOAD) — only where unloading every such build would cover it: each gives back what it
+        (D361) — only where unloading every such build would cover it: each gives back what it
         holds to what is available, up to twice that where the reading is the kernel's level less
         what the builds hold and the level may count it used (D305); a request's check keeps no idle
         build's working memory (D220 (4)), so that gives nothing more. Whether one was. Under `_state`."""
@@ -5983,7 +5983,7 @@ class Server:
 
     def _request_yield_words(self, build: Build, short: int, held_taken_off: bool, unloaded: int,
                              late: bool) -> tuple[str, int]:
-        """A request's refusal, `short` bytes short (DPH-UNLOAD): how many idle builds were unloaded for
+        """A request's refusal, `short` bytes short (D361): how many idle builds were unloaded for
         it first, whether its deadline came before more that would have made room could be, and what
         unloading those still loaded that may yield would give back to what is available — with what
         they hold, `yielding_bytes`, which the pool nets out of its shortfall (D273, D305 (4)). Under
@@ -6382,7 +6382,7 @@ class Server:
         load or request runs in this server, and while it waits and runs no other begins; it is
         counted at the build's whole figure and its frames, against all that is available. Short
         on the device, it unloads this server's idle builds that may yield first, as a picture's
-        request does (`_start_request`, DPH-UNLOAD). Its mark, and whether it runs alone."""
+        request does (`_start_request`, D361). Its mark, and whether it runs alone."""
         now = self.clock()
         settle_until = min(now if now < build.short_until else now + self.settle_s, deadline)
         # The GPU's share by the frames drawn — reference pictures' among them (D284); the server's own
@@ -6434,7 +6434,7 @@ class Server:
                             claimed = False
                             return self._begin(), alone
                         # Short on the device: its idle builds that may yield make room, as for a
-                        # picture's request (DPH-UNLOAD). A card's own memory is not the machine's,
+                        # picture's request (D361). A card's own memory is not the machine's,
                         # so nothing unloaded there makes room for the frames (D295).
                         if not on_device:
                             if self._unloads != seen:
@@ -6505,7 +6505,7 @@ class Server:
         What this one needs is counted for the size of picture it asks for (D233).
 
         Where it does not fit, this server's builds that may yield are unloaded, least recently used
-        first, one at a time, where unloading all of them would make room (DPH-UNLOAD, amending D220
+        first, one at a time, where unloading all of them would make room (D361, amending D220
         (4) and D222): never the build the request is for, one the pool pinned, or one with a request
         in it. The figure is read again each second for up to `settle_s` (D222) — the machine's count
         of available memory lags what a load, a request or an unload just gave back — and after an
@@ -6533,7 +6533,7 @@ class Server:
                     build.running = True
                     return self._begin()
                 if self._unloads != seen:
-                    continue  # a build was unloaded since the reading: read again (DPH-UNLOAD)
+                    continue  # a build was unloaded since the reading: read again (D361)
                 late = deadline is not None and self.clock() >= deadline
                 shows = self._room_shows_at()
                 if self.clock() < shows:

@@ -875,7 +875,7 @@ is `pinned`, its own or the host's (D272) — never one serving a request (D215 
 each gives back its figure to the budget, its working memory, and what it holds to the machine.
 Where what is available leaves this server's memory out — a card's free memory, `vm_stat`'s pages
 — what it holds is counted given back at once, before the system shows it; with `vm_stat`'s pages
-the next build is still unloaded only 30 s after the last unload (DPH-UNLOAD). Where it is the
+the next build is still unloaded only 30 s after the last unload (D361). Where it is the
 kernel's level less what this server's builds hold, an unload gives back from nothing to all a
 build holds beyond the level as read, since the level counts a build just loaded largely free and
 one macOS has compressed as used (D305): builds are unloaded only where the build would fit were all
@@ -883,7 +883,7 @@ of what they hold given back beyond the level as read, one at a time, and after 
 read again each second for up to 30 s (D222's wait; ended, `504 cancelled`, when its caller goes)
 until the build fits — read afresh each time, never kept from before the wait; the next is unloaded
 only once that wait ends, and none past the request's deadline — the wait counted from the last
-unload by anyone, a request's included (DPH-UNLOAD). Meanwhile every other load waits. Nothing is unloaded for a build that would not fit even with every such build gone so
+unload by anyone, a request's included (D361). Meanwhile every other load waits. Nothing is unloaded for a build that would not fit even with every such build gone so
 counted. Then, if it still does not fit, it is refused as `does_not_fit`, with the numbers — what
 it needs (for a load sized by its picture, that picture's need, and the build's whole figure where
 the budget, which is checked at it, is short too), what the budget has left, what is available
@@ -1062,7 +1062,7 @@ taken cannot be told apart. Where it has not, this server's builds that may yiel
 for a load: loaded, not pinned by the pool (D272), no request in it, and never the build the request
 is for — are unloaded, least recently used first, one at a time, where unloading all of them would
 cover the shortfall: each gives back what it holds, up to twice that where what is available is the
-kernel's level less what the builds hold (D305); where they would not cover it, none is (DPH-UNLOAD).
+kernel's level less what the builds hold (D305); where they would not cover it, none is (D361).
 The figure is read again each second for up to 30 s (D222): macOS counts memory a load, a request or
 an unload just gave back available only once it has aged those pages from active to inactive, some
 20 seconds later. A reading taken before any unload — this server's, by any request, clip, load or

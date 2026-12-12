@@ -922,7 +922,7 @@ def test_a_clips_frames_are_counted_beside_what_it_takes_on_the_gpu():
 
 
 def test_a_clip_short_of_memory_unloads_an_idle_build_that_may_yield_first():
-    """As a picture's request does (DPH-UNLOAD): never a pinned build, and only where it makes room."""
+    """As a picture's request does (D361): never a pinned build, and only where it makes room."""
     made, machine = server(available=40 * GB, reserve=4 * GB)
     original = made._unload
 

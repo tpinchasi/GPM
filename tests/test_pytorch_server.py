@@ -1163,7 +1163,7 @@ def test_past_the_requests_deadline_nothing_more_is_unloaded(monkeypatch):
 
 def test_a_request_is_still_let_in_by_the_level_less_what_the_builds_hold(monkeypatch):
     """The request's check is the level less what the builds hold (D251), which errs toward refusing;
-    an idle build that may yield is unloaded for it (DPH-UNLOAD), and what that gives back is read:
+    an idle build that may yield is unloaded for it (D361), and what that gives back is read:
     here the level counted the small build free, so its unload gives back what it holds and no more."""
     kernel = Kernel(81)
     made = on_a_mac(monkeypatch, kernel)
@@ -1656,7 +1656,7 @@ def test_requests_queued_behind_one_refused_after_the_whole_wait_are_refused_at_
     assert settling.now == pytest.approx(waited + 6.0 + 30.0)
 
 
-# --- a request short of memory unloads the server's idle builds first (DPH-UNLOAD) ---
+# --- a request short of memory unloads the server's idle builds first (D361) ---
 
 
 def beside_idle_builds(**pins):
@@ -1882,7 +1882,7 @@ def until_true(check):
 def test_two_requests_short_at_once_unload_one_build_where_one_is_enough():
     """From review: a second request arriving within the first's wait for its unload's room read the
     lagging figure and unloaded another build too. No build is unloaded, by anyone, until what the
-    last unload gave back may show (DPH-UNLOAD)."""
+    last unload gave back may show (D361)."""
     lag = Lagging(a=entry("a", 7 * GB, size=7 * GB, grows=2 * GB), d=entry("d", 7 * GB, size=7 * GB, grows=2 * GB),
                   b=entry("b", 6 * GB), c=entry("c", 5 * GB))
     made = lag.made
