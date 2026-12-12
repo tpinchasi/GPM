@@ -613,7 +613,7 @@ response headers are never relayed, to anyone: the router alone says which brows
 - Off loopback the listener additionally requires TLS — a bearer key over plain HTTP is a
   published key.
 
-**What each model does, and which the operator chose** (D345, D350, D351, DPH-BEST; an
+**What each model does, and which the operator chose** (D345, D350, D351, D362; an
 addition — the contract version is unchanged). `GET /pool/status`, with an app key or a workload's,
 says of the key's own models — the pool's set, or the workload's — and never which host holds one:
 

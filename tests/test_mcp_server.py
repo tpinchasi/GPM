@@ -365,7 +365,7 @@ def only_for_hebrew(stand_in):
 
 
 def said_now(big_ready):
-    """The pool's status for an ordered list `[big, small]` (DPH-BEST): the big model is the answer
+    """The pool's status for an ordered list `[big, small]` (D362): the big model is the answer
     while its machine is ready, the small one otherwise."""
     big = {"kinds": ["chat"], "inputs": [], "ready": big_ready}
     small = {"kinds": ["chat"], "inputs": [], "ready": True}

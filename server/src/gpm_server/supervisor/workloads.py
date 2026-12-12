@@ -352,7 +352,7 @@ class Workloads:
             raise WorkloadRefused("each model is named once")
         # The operator's best models for this workload (D350) are among its own: a best model
         # its key could not ask for would be advice no request could follow.
-        # Every model of a list (DPH-BEST): the one the key would be told to use is any of them.
+        # Every model of a list (D362): the one the key would be told to use is any of them.
         for kind, _start, language, model in best_models_named(self.config.workloads.best.get(req.name, {})):
             if model not in {t.model for t in targets}:
                 where = "" if language == "default" else f" in {language}"

@@ -172,7 +172,7 @@ error with nothing sent; a client that cannot ask is refused. The model has no `
   choice per operation (`best_for: {kind: [language or "default"]}` on each chosen model; `best:
   {kind: {default, by_language}}`, naming none). For a workload's key, the workload's models and its
   best; for an app key, the pool's (`pool.best`, hosts-routing-capacity.md §3.2). Of an operator's
-  ordered list the pool says the model that is the answer now — its first ready one (DPH-BEST).
+  ordered list the pool says the model that is the answer now — its first ready one (D362).
   Video chosen by what a clip starts from (`best_for: {video: {input: [...]}}`) is no tool's here
   until `make_video` is built, which chooses by the job's input; it is never read as by language.
 - **Read once, when the server starts serving its client**, before any request, waiting at most
@@ -181,7 +181,7 @@ error with nothing sent; a client that cannot ask is refused. The model has no `
   the models that could serve it. A pool that does not answer then, or that does not say what its
   models do, leaves `list_capabilities` alone, saying why. A change the operator makes is offered
   after the client restarts the server.
-- **Read again at each call**, for the model alone (DPH-BEST): before a tool sends its request the
+- **Read again at each call**, for the model alone (D362): before a tool sends its request the
   status is read once more, bounded as at start, so a list's answer is the one of the moment — the
   big machine's model once it is up. Where it does not answer in time or refuses, the last word
   stands and the call goes on; the tools offered are still the start's.

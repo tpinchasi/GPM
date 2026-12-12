@@ -168,7 +168,7 @@ def build_server(settings: Settings, *, backoff_initial_s: float = 2.0, backoff_
 
     async def view_now(ctx: Context) -> PoolView:
         """The pool's word as the call is made: of an operator's ordered list, the model ready now is
-        the answer (DPH-BEST), so it is read again, bounded as the start's look; where the pool does
+        the answer (D362), so it is read again, bounded as the start's look; where the pool does
         not answer in time, the last word stands and the call goes on. (With `GPM_MCP_MAX_WAIT_S=0`
         the start's look gets no answer either, so no tool that calls this is offered.) Every name
         said since the start stays among those kept out of what the server says: a model taken out

@@ -1038,7 +1038,7 @@ def _kinds_a_build_may_serve() -> tuple[str, ...]:
 BUILD_KINDS = _kinds_a_build_may_serve()
 
 #: The operator's best model per operation (D350), per language (D351), as an ordered list whose
-#: first ready model is the answer (DPH-BEST) — and, for video, per what a job starts from:
+#: first ready model is the answer (D362) — and, for video, per what a job starts from:
 #: `{kind: {input or ANY_INPUT: {language or "default": [model, …]}}}`, as the file's shorthand is read.
 BestModels = dict[str, dict[str, dict[str, list[str]]]]
 
@@ -1046,7 +1046,7 @@ BestModels = dict[str, dict[str, dict[str, list[str]]]]
 #: video entry written by input. Never written in the file: a plain value means it.
 ANY_INPUT = "any_input"
 
-#: What a video job may start from, as a best model may be named per input (DPH-BEST), by
+#: What a video job may start from, as a best model may be named per input (D362), by
 #: `video_jobs.carried`'s names: the prompt alone (`text`), a picture brought to life (`image`),
 #: reference pictures (`reference_images`), a speech track its clip follows (`speech_track`), a
 #: finished clip given sound (`source_video`). A job carrying several is matched by the last of
@@ -1064,7 +1064,7 @@ _VIDEO_INPUT_WORDS = {"text": "a prompt alone", "image": "a picture to bring to 
 
 def _best_names(value: Any, where: str) -> list[str]:
     """One choice as the file writes it: a model's name, or a list of names in order — the first
-    ready one wins (DPH-BEST). A list is never empty and names a model once."""
+    ready one wins (D362). A list is never empty and names a model once."""
     names = [value] if isinstance(value, str) else value
     if not isinstance(names, list) or not names:
         raise ValueError(f"{where} is a model's name, or a list of names (the first ready one wins)")
@@ -1101,7 +1101,7 @@ def _best_by_language(chosen: Any, where: str) -> dict[str, list[str]]:
 def read_best(value: Any, where: str) -> BestModels:
     """A best-model table as the file writes it: each kind of `BUILD_KINDS` to a model's name or an
     ordered list of names — the same for every language — or to `{default: …, he: …}` by language,
-    each value a name or a list (D350, D351, DPH-BEST). `video` may instead map what a job starts
+    each value a name or a list (D350, D351, D362). `video` may instead map what a job starts
     from (`VIDEO_INPUTS`) to any of those. Refused in words naming `where` and the kind."""
     if value is None:
         return {}
@@ -2102,7 +2102,7 @@ class PoolSettings(BaseModel):
     #: (D350, D351): advice an app key reads in `GET /pool/status`, never a
     #: substitution — a request still names its model. `{chat: [big, small], speech: {default: name,
     #: he: name}, video: {text: name, image: [a, b]}}`: a name, or an ordered list whose first ready
-    #: model is the answer (DPH-BEST); video optionally by what a clip starts from. Each a model of
+    #: model is the answer (D362); video optionally by what a clip starts from. Each a model of
     #: `model_set` whose builds serve that operation.
     best: BestModels = Field(default_factory=dict)
 
@@ -3405,7 +3405,7 @@ class PoolConfig(BaseModel):
         return kinds, inputs, languages
 
     def best_for(self, workload: Optional[str], models: Sequence[str]) -> BestModels:
-        """The best models per operation, input and language for a key (D350, DPH-BEST): the shared
+        """The best models per operation, input and language for a key (D350, D362): the shared
         workload's `pool.best`; for a workload, its own entry, an operation at a time, over the
         pool's — each list keeping, in its order, only the models the key holds whose builds serve
         that operation. Which of a list is the answer now is the router's to say, by readiness."""
@@ -3428,7 +3428,7 @@ class PoolConfig(BaseModel):
 
     def takes_video_input(self, model: str, start: str) -> bool:
         """Whether some build of the model this pool could hold makes a clip from what a job starts
-        from (`VIDEO_INPUTS`, DPH-BEST), by the catalog's word as the router reads it: a clip given
+        from (`VIDEO_INPUTS`, D362), by the catalog's word as the router reads it: a clip given
         sound takes its source alone, and only it does (D354, D355); any other build is refused
         only what its entry's `inputs` leave out (D143) — a start picture, reference pictures and a
         speech track its engine alone may say it takes (D282, D284, D337) are not refused here."""
@@ -3449,7 +3449,7 @@ class PoolConfig(BaseModel):
     def _best_models_serve_their_operation(self) -> None:
         """Each best model named is one its key may ask for, whose builds serve that operation and,
         for a language, take it where they say which they take (D350, D351) — every model of a list
-        (DPH-BEST), and, for what a clip starts from, one of its builds takes that.
+        (D362), and, for what a clip starts from, one of its builds takes that.
         A workload's is held to the models it serves when it is created; here, to the catalog."""
         catalogued = set(self.pool.model_set) | {n for n, e in self.catalog.items() if e.workloads_only}
         tables: list[tuple[str, Optional[str], BestModels]] = [("pool.best", None, self.pool.best)]

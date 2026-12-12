@@ -586,7 +586,7 @@ A build whose kind the rented engine cannot serve — Whisper on Ollama hosts �
 and saving is refused by the configuration's own check (D147). Each vLLM image has a *decodes
 audio* box (`audio-decoding`), and a profile holding speech with no image ticked says so.
 
-### 3.2 The best model per operation and language (D350, D351, DPH-BEST)
+### 3.2 The best model per operation and language (D350, D351, D362)
 
 The operator may name, for each operation, the model an app should use — **advice, never a
 substitution**: a request still names its model, and the router serves the one it names.

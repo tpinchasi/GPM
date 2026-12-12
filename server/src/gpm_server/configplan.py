@@ -1347,7 +1347,7 @@ def without_run_limits(text: str, config: PoolConfig, model_set: Sequence[str]) 
 
 
 def _best_keeping(table: BestModels, models: set[str]) -> BestModels:
-    """A best-model table with only the models of `models`, each list in its order (DPH-BEST)."""
+    """A best-model table with only the models of `models`, each list in its order (D362)."""
     kept: BestModels = {}
     for kind, by_input in table.items():
         inputs = {}

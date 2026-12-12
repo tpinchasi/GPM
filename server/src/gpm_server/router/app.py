@@ -1028,7 +1028,7 @@ def create_app(
         return any(h.workload is None and h.state is HostState.READY and h.serves(model) for h in state.hosts)
 
     def _what_models_do(workload: Optional[str], models: list[str], ready: Callable[[str], bool]) -> dict[str, Any]:
-        """`models` and `best` for a key's view of the pool (D345, D350, D351, DPH-BEST).
+        """`models` and `best` for a key's view of the pool (D345, D350, D351, D362).
 
         `models`: each of the key's models, what its builds serve (`kinds`), what they take besides
         text (`inputs`), the languages their input is in where the catalog says (`languages`),

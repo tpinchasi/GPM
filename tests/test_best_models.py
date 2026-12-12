@@ -327,7 +327,7 @@ def test_a_workload_created_without_its_best_model_is_refused_naming_it(renting)
     assert plan("other", "embed").get("refused") is None, "a workload the file does not name is not held to it"
 
 
-# --- an ordered list, the first ready model wins (DPH-BEST) ---
+# --- an ordered list, the first ready model wins (D362) ---
 
 
 def test_a_list_is_allowed_wherever_a_name_is_and_kept_in_its_order():
@@ -452,7 +452,7 @@ def test_a_workload_created_without_a_model_of_its_list_is_refused_naming_it(ren
             WorkloadRequest.of("research", [ModelTarget("chat", 30, 2)], 2, max_spend=5.0)))
 
 
-# --- video, by what a clip starts from (DPH-BEST) ---
+# --- video, by what a clip starts from (D362) ---
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 V2A_IMAGE = "registry.example/owner/video-to-audio@sha256:" + "f" * 64
