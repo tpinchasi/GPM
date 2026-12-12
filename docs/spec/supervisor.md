@@ -693,7 +693,11 @@ changes, its figures aside — not for a machine already on its way, nor with no
    *before* it searches, and raises the search's `min_gpu_memory_gb` and `min_disk_gb` to what
    those builds need where the operator's are lower; never lowers them. Card memory is per card
    (each card runs a copy, D107): each model's weights plus a tenth, plus a 3 GiB cache reserve,
-   within 90% of the card — the rule the machine's own launcher refuses to start without. Disk is
+   within 90% of the card — the rule the machine's own launcher refuses to start without. A build
+   that needs a card and states what memory it needs (`needs: {memory_gb, card: true}`, a container's
+   or a `pytorch` build's) is never searched for on a card with less: that figure, rounded up to a
+   whole GB, is a floor beside the estimate, the larger standing — and the one figure that sizes the
+   card of a container build whose size nothing states (D364). Disk is
    the weights plus a tenth, plus 10 GB for the engine's image, logs and caches. The disk searched
    for is still the disk rented, so the host is rented with the raised figure.
 

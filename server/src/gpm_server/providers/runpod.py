@@ -18,7 +18,8 @@ is said where it is decided:
   a park — the models — goes on the pod's persistent volume, mounted at `volume_path`; the disk
   the pool asks for becomes the volume, less what the pool says lies outside the models directory —
   an environment the machine's agent installs on the container disk and the free disk it keeps there
-  (D300, D313) — and the container disk is given on top of it; an offer is priced with
+  (D300, D313) — and the container disk is given on top of it; where all of it lies outside,
+  nothing would land on a volume and the pod gets none (D365); an offer is priced with
   both (`Offer.storage_beside_gb`), the volume never below its floor, so the price compared is
   never below the storage billed for a disk asked for in whole GB — and a stopped pod's at its own
   rate, its volume alone (`Offer.parked_storage_hourly`).
@@ -569,8 +570,9 @@ class RunPodProvider:
         # As `_split_disk` bills it: the volume, never below its floor, and the container disk on top
         # — at the most a pod is given beside the disk asked for, what lies outside the models
         # directory only taking from the volume. Where all of it does (an engine's own store of
-        # models, D313), the container disk is the whole disk and the image's room, and
-        # the volume bills its floor beside it: so never less than both beside the disk asked for.
+        # models, D313), the container disk is the whole disk and the image's room, and the pod has
+        # no volume (D365) — priced as if one were at its floor beside it, since the
+        # offer does not know: so never less than what is billed beside the disk asked for.
         # Stopped, the volume alone bills, at its own rate. Without a volume, the disk asked for is
         # all container disk, and a pod is never stopped to keep it.
         kept = self.volume_path is not None
@@ -660,12 +662,20 @@ class RunPodProvider:
         installs and the free disk it keeps there, an engine's own store of models — which the
         container disk then holds. The container disk is given on top: `container_disk_gb`, and at
         least that and the image's room — never taken from the volume. The volume once got the disk
-        asked for less the container's 20 GB, smaller than the weights it was sized to hold."""
+        asked for less the container's 20 GB, smaller than the weights it was sized to hold.
+
+        Where all of the disk lies outside the models directory — an engine's own store of models
+        (Ollama's, ONNX Runtime's), a container build whose weights are in its image — nothing would
+        land on a volume: the pod gets none, rather than one at the provider's floor, billed and never
+        written to (found live, 2026-12-12). A stop then keeps nothing of it, as the volume kept
+        nothing."""
         total = max(1, math.ceil(disk_gb))
         least_container = math.ceil(outside_gb + _IMAGE_ROOM_GB) if outside_gb > 0 else 1
         if self.volume_path is None:
             return max(total, least_container), None
         container = max(math.ceil(self.container_disk_gb), least_container)
+        if outside_gb > 0 and math.ceil(outside_gb) >= total:
+            return container, None
         return container, max(_MIN_VOLUME_GB, total - math.ceil(outside_gb))
 
     async def create(self, offer: Offer, spec: InstanceSpec, bid: Optional[float], *,

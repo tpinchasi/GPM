@@ -458,11 +458,13 @@ async def test_what_lies_outside_the_models_directory_is_on_the_container_disk_a
     await provider(handler).create(await an_offer(), spec, None)
     assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (25, 18)
     seen.clear()
-    # An engine that keeps its models in a store of its own (Ollama's): all of it on the container
-    # disk, where they land, and the volume at its floor.
+    # An engine that keeps its models in a store of its own (Ollama's), or a container build whose
+    # weights are in its image: all of it on the container disk, where it lands, and no volume —
+    # nothing would land on one (found live, 2026-12-12: a container build's pod got a 10 GB volume
+    # it never used).
     await provider(handler).create(await an_offer(), InstanceSpec(label="l", image="i", disk_gb=29,
                                                                   outside_models_gb=29.0), None)
-    assert (seen[0]["disk"], seen[0]["mounts"]["persistent"]["size"]) == (31, 10)
+    assert seen[0]["disk"] == 31 and "mounts" not in seen[0]
 
 
 async def test_the_volume_holds_the_weights_it_was_sized_for_with_the_container_disk_on_top():
@@ -509,8 +511,8 @@ async def billed_and_priced(disk_gb, install_gb=0.0, **settings):
     (40, 13.0, {"container_disk_gb": 0}, 42, 52),
     (40, 13.0, {}, 47, 60),                        # the environment only takes from the volume: above
     (40, 0.0, {"volume_path": None}, 40, 40),
-    (29, 29.0, {}, 41, 49),                        # all of it outside (D313): the volume's floor too
-    (29, 29.0, {"container_disk_gb": 1}, 41, 41),
+    (29, 29.0, {}, 31, 49),                        # all of it outside (D313): no volume
+    (29, 29.0, {"container_disk_gb": 1}, 31, 41),
 ])
 async def test_the_storage_priced_is_never_below_the_storage_billed(disk_gb, install_gb, settings, billed_gb,
                                                                     priced_gb):

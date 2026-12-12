@@ -529,8 +529,9 @@ hosted` host and catalog builds.
   the total raised rather than that disk shrunk. For every engine, RunPod's kept volume, at
   `volume_path` — which must be where the pool's models directory is, never an engine's own store —
   is the disk asked for less that part, never below
-  10 GB, and the container disk is given on top of it — for an engine whose models all lie outside,
-  the volume at its floor; an offer is priced with both (`Offer.storage_least_gb`,
+  10 GB, and the container disk is given on top of it — for an engine whose models all lie outside
+  (Ollama's, ONNX Runtime's, a container build whose weights are in its image), no volume at all,
+  since nothing would land on one (D365); an offer is priced with both (`Offer.storage_least_gb`,
   `Offer.storage_beside_gb`, the latter never below 12 GB, so a disk all outside is never priced
   below its bill; `Offer.priced_for` applies them), never below the storage billed — and a stopped
   pod by its volume alone at the stopped rate

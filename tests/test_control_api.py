@@ -218,6 +218,29 @@ def test_leases_report_spend_against_their_cap(control):
     assert lease["reported_after_release"] == 0 and lease["charges_awaited"] == 0
 
 
+def test_a_closed_lease_keeps_the_hours_it_had_left_and_says_no_dollars_left(control):
+    """Found live (2026-12-12): a lease closed after four minutes went on losing hours and dollars
+    left for the rest of its hour, its spend unchanged. Its hours stop at its close; and it may spend
+    nothing more, so no figure of what it may still spend is given — that figure followed the
+    providers' margins, which move on after it closed."""
+    supervisor, url, loop = control
+    with client(url) as http:
+        lease_id = http.post("/pool/leases", json={"workers": 1, "max_hours": 1.0, "max_spend": 3.0,
+                                                   "allow_rent": True}).json()["lease_id"]
+        http.delete(f"/pool/leases/{lease_id}")
+        closed = supervisor.leases.get(lease_id)
+        at_close = closed.max_hours - (closed.closed_at - closed.opened_at) / 3600
+        assert closed.hours_left(closed.closed_at + 1800) == pytest.approx(at_close), "frozen at its close"
+        assert closed.hours_left(closed.closed_at + 7200) == pytest.approx(at_close)
+        assert not closed.expired(closed.closed_at + 7200)
+        (listed,) = [e for e in http.get("/pool/leases").json()["leases"] if e["lease_id"] == lease_id]
+
+    assert listed["state"] == "closed"
+    assert listed["hours_left"] == pytest.approx(at_close, abs=1e-3)
+    assert listed["dollars_left"] is None
+    assert listed["spent_enforced_on"] == 0 and "estimated_spend" in listed, "what it spent is still said"
+
+
 def test_a_lease_says_what_its_providers_charged_after_its_machines_were_released(control):
     """A closed lease's spent figure can move once a provider posts what a released machine cost:
     the lease says how much of it came that way, and how many machines are still asked for (D323)."""
