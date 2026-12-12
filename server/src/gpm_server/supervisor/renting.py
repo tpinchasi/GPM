@@ -3771,31 +3771,48 @@ class Fleet:
         status, answer = await agents.restart_engine(
             host.agent, settings, transport=self._agent_transport
         )
-        if status != 200:
-            return False, f"its agent refused the change: {answer.get('detail') or status}"
-        if not answer.get("engine_answers"):
-            # It restarted and did not come back: the host keeps the count it can actually
-            # serve, and the probe finds it unready until the engine returns.
-            self.events.record(
-                "host_resize_failed",
-                f"{host.host_id}: its engine was relaunched for {workers} workers and is not answering",
-                numbers={"workers": workers},
-                host_id=host.host_id,
-                lease_id=host.lease_id,
-            )
-            return False, "the engine was relaunched and is not answering"
+        outcome, words = agents.restart_outcome(status, answer)
+        if status != 200 or outcome == "failed":
+            # Refused, busy, unreachable, its restart failed there, or the pool stopped waiting
+            # without word that the restart ran: nothing is known to run with the new numbers, so
+            # the host keeps the count it was launched for. A host whose engine is down meanwhile
+            # is found unready by the probe and prepared, or given up, like any other.
+            if status == 200:
+                self.events.record(
+                    "host_resize_failed",
+                    f"{host.host_id}: its engine was not relaunched for {workers} workers — {words}",
+                    numbers={"workers": workers},
+                    host_id=host.host_id,
+                    lease_id=host.lease_id,
+                )
+            return False, f"the resize is not known to be made — its agent did not say the engine runs the new numbers: {words}"
+        # The agent ran the restart with the new numbers. An engine that does not answer yet is
+        # still loading — a large model takes longer than the agent waits — and it is loading for
+        # `workers` all the same: the count it was relaunched for is recorded now, and the host
+        # holds its model set again before anything is routed to it, returning to `ready` at the
+        # new count once it does. One that never answers is given up at `max_preparing_minutes`,
+        # whose clock starts here. Recorded as not made, a host whose engine came back running
+        # `workers` at once was routed at its old count, and a second resize relaunched it and
+        # failed again (seen live, a large model on vLLM).
         was = host.workers
         host.workers = workers
+        host.launch_workers = workers
+        host.workers_changed_at = time.time()
         host.mark_preparing()  # it has to hold the model set again before it is routed to
+        answers = outcome == "done"
         self.events.record(
             "host_resized",
             f"{host.host_id} now takes {workers} requests at once, up from {was}; its engine "
-            "was relaunched by its own agent",
-            numbers={"workers": workers, "was": was, "restarted": True},
+            "was relaunched by its own agent"
+            + ("" if answers else
+               ", is still loading, and is routed to once it holds its models again"),
+            numbers={"workers": workers, "was": was, "restarted": True, "engine_answers": answers},
             host_id=host.host_id,
             lease_id=host.lease_id,
         )
-        return True, f"{host.host_id} now takes {workers} at once"
+        return True, (f"{host.host_id} now takes {workers} at once" if answers else
+                      f"{host.host_id} was relaunched for {workers} at once; its engine is still loading, "
+                      "and it serves again once it holds its models")
 
     async def ask_agent(self, host: RentedHost) -> None:
         """What the machine says about itself — load, accelerator, memory (D63)."""
