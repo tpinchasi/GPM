@@ -285,8 +285,19 @@ directions are not symmetric, because only one of them needs the engine to chang
 - **Raising** relaunches the engine, because parallelism is fixed when the engine starts. The
   host drains first, so no request in flight is failed; the engine is relaunched with the new
   numbers; the pinned model set is loaded again from the host's own disk — no download — and the
-  host returns to `ready`. It is out of service for roughly a minute, reported as a stage like
-  any other preparation.
+  host returns to `ready`. It is out of service for roughly a minute — longer for a large model —
+  reported as a stage like any other preparation.
+
+  The relaunch is made once the host's agent has run its restart with the new numbers, whether or
+  not the engine answers by the time the agent stops waiting for it (`restart_timeout_s`, which
+  may be shorter than a large model's load). From then the host runs the new count: it is stored
+  as what the engine was launched for, the host goes `preparing` — its clock to be ready starting at the
+  relaunch — and the readiness probe returns it to `ready` at the new count once the engine holds
+  its model set again, or it is given up at `max_preparing_minutes` like any host that does not
+  get ready. Its lease's caps apply throughout. A relaunch **not** made — the agent refusing or
+  busy, unreachable, the pool's wait for its answer running out, or the restart failing on the
+  machine — changes nothing: the host keeps its count and what its engine was launched for, and
+  the operator is told why.
 
 What reaches the host is a closed set of bounded whole numbers — `workers`, `models_held`, and
 `context` (the pool's `rented.context_length`, §3.1) — exactly as for a delegated host (D41). The relaunch is performed by the

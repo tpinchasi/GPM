@@ -806,13 +806,14 @@ async def test_raising_the_count_relaunches_the_engine_through_the_agent(fleet, 
 
     async def restart(agent, settings, transport=None):
         asked.update(settings)
-        return 200, {"engine_answers": True}
+        return 200, {"engine_answers": True, "restart_exit_code": 0}
 
     monkeypatch.setattr("gpm_server.supervisor.agents.restart_engine", restart)
 
     done, why = await fleet.resize(host, 6)
 
     assert done and host.workers == 6
+    assert host.launch_workers == 6, "what the engine now runs is stored, for the next restart and an adoption"
     assert asked["workers"] == 6, "the engine is told the number, as a number (D41)"
     assert host.state == "preparing", "it holds the set again before anything is routed to it"
     # And the context it was created with: a relaunch writes the engine's numbers afresh.
@@ -831,7 +832,7 @@ async def test_a_relaunch_hours_into_a_hosts_life_restarts_its_clock(fleet, monk
     host.agent = object()
 
     async def restart(agent, settings, transport=None):
-        return 200, {"engine_answers": True}
+        return 200, {"engine_answers": True, "restart_exit_code": 0}
 
     monkeypatch.setattr("gpm_server.supervisor.agents.restart_engine", restart)
     done, _why = await fleet.resize(host, 6)
@@ -853,20 +854,88 @@ async def test_a_host_restarted_from_parked_is_given_its_own_time(fleet):
     assert restarted is host and host.state == "preparing" and host.preparing_since > time.time() - 5
 
 
-async def test_an_engine_that_does_not_come_back_does_not_get_the_new_count(fleet, monkeypatch):
-    host = await fleet.prepare(max_spend=1.00, max_hours=2)
-    host.state = "ready"
-    host.agent = object()
-
+def relaunching(monkeypatch, status, answer):
     async def restart(agent, settings, transport=None):
-        return 200, {"engine_answers": False}
+        return status, answer
 
     monkeypatch.setattr("gpm_server.supervisor.agents.restart_engine", restart)
 
+
+async def test_an_engine_still_loading_after_the_agents_wait_is_relaunched_for_the_new_count(fleet, monkeypatch):
+    """Found live (2026-12-12, a 31B model on vLLM): the agent waits `restart_timeout_s` for the
+    engine, a large model reloads for longer, and the pool took "not answering yet" for a resize
+    not made — keeping the old count while the engine came back running the new one, so every
+    resize up relaunched it again and failed again. The restart ran with the new numbers: the
+    count is recorded, and the host prepares until its engine holds its set again."""
+    fleet.rented.teardown.max_preparing_minutes = 30
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.state = "ready"
+    host.launch_workers = 2
+    host.preparing_since = time.time() - 3 * 3600
+    host.agent = object()
+    relaunching(monkeypatch, 200, {"engine_answers": False, "restart_exit_code": 0,
+                                   "restart_output": "vLLM 0.29.0 is not serving: it did not serve within 120s"})
+
     done, why = await fleet.resize(host, 6)
 
-    assert not done and host.workers == 2
-    assert "host_resize_failed" in kinds(fleet)
+    assert done and "still loading" in why
+    assert host.workers == 6 and host.launch_workers == 6
+    assert host.state == "preparing", "nothing is routed to it until it holds its set again"
+    assert host.preparing_since > time.time() - 5, "its clock to be ready starts at the relaunch"
+    resized = [e for e in fleet.events.recent() if e["kind"] == "host_resized"][0]
+    assert resized["numbers"]["restarted"] is True and resized["numbers"]["engine_answers"] is False
+    assert "still loading" in resized["summary"]
+    assert "host_resize_failed" not in kinds(fleet)
+
+    # Within its preparing window it is waited for, not given up.
+    await fleet.tear_down(fleet.leases.open_leases(), {})
+    assert host.host_id in fleet.hosts and not host.released
+
+    # A second resize to the same count relaunches nothing: the engine already runs it.
+    relaunching(monkeypatch, 500, {"detail": "must not be asked"})
+    assert (await fleet.resize(host, 6))[0]
+
+
+async def test_an_engine_relaunched_that_never_answers_is_given_up_at_the_preparing_limit(fleet, monkeypatch):
+    fleet.rented.teardown.max_preparing_minutes = 30
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.state = "ready"
+    host.engine_seen_at = time.time() - 3600
+    host.agent = object()
+    relaunching(monkeypatch, 200, {"engine_answers": False, "restart_exit_code": 0})
+    assert (await fleet.resize(host, 6))[0] and host.state == "preparing"
+
+    host.preparing_since -= 31 * 60
+    await fleet.tear_down(fleet.leases.open_leases(), {})
+
+    assert host.host_id not in fleet.hosts, "it stops billing"
+    assert host.offer.machine_id in fleet.avoided
+    assert "not ready after 30 minutes" in " ".join(e["summary"] for e in fleet.events.recent(50))
+
+
+@pytest.mark.parametrize("status, answer, said", [
+    (409, {"error": "restart_in_progress", "detail": "the engine is already being restarted"}, "already being restarted"),
+    (409, {"error": "owner_has_not_enabled_settings", "detail": "no engine_env_file"}, "no engine_env_file"),
+    (502, {"error": "agent_unreachable", "detail": "connection refused"}, "connection refused"),
+    (504, {"error": "no_answer_in_time", "detail": "the agent did not answer in 400s"}, "did not answer in 400s"),
+    (200, {"engine_answers": False, "restart_exit_code": 1, "restart_output": "launcher refused"}, "exited 1"),
+    (200, {"engine_answers": False, "restart_exit_code": None, "restart_output": "stopped"}, "did not finish"),
+    (200, {"engine_answers": True, "restart_exit_code": 1, "restart_output": "restart failed"}, "exited 1"),
+])
+async def test_a_relaunch_the_agent_did_not_make_leaves_the_count_unchanged(fleet, monkeypatch, status, answer, said):
+    host = await fleet.prepare(max_spend=1.00, max_hours=2)
+    host.state = "ready"
+    host.launch_workers = 2
+    host.agent = object()
+    relaunching(monkeypatch, status, answer)
+
+    done, why = await fleet.resize(host, 6)
+
+    assert not done and said in why
+    assert host.workers == 2 and host.launch_workers == 2, "nothing is known to run the new count"
+    assert host.state == "ready"
+    assert "host_resized" not in kinds(fleet)
+    assert ("host_resize_failed" in kinds(fleet)) == (status == 200)
 
 
 # --- a host finding its own worker count (D67, D68) ---

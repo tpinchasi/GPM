@@ -96,6 +96,8 @@ class Machines:
         self.devices: list[str] = []
         #: Every vLLM command line the launcher built, with the card it was pinned to.
         self.commands: list[tuple[list[str], str | None]] = []
+        #: How long each machine's agent waits for its engine to answer after a restart.
+        self.restart_timeout_s = 10
         by_url = {engine.server.base_url.rstrip("/"): engine for engine in pool.rentable.values()}
 
         async def by_hostname(scope, receive, send):
@@ -120,7 +122,7 @@ class Machines:
                     key_hash=fingerprint(AGENT_KEY), engine="vllm", engine_url="http://engine",
                     models_path=str(disk), restart_command=["/var/run/gpm/restart-engine.sh"],
                     engine_env_file=str(tmp_path / engine.spec.id / "engine.env"),
-                    restart_timeout_s=10,
+                    restart_timeout_s=self.restart_timeout_s,
                 ),
                 engine_transport=httpx.ASGITransport(app=engine.fake.app),
             )
@@ -366,6 +368,60 @@ def test_two_models_are_bought_a_host_each_and_each_host_is_ready_on_its_own(mon
             # And each fetched only its own: nothing downloaded twice, nothing downloaded for nothing.
             for name, disk in machines.disks.items():
                 assert len(vllm_launch.complete_models(disk)) == 1, name
+        finally:
+            hub_server.stop()
+
+
+def test_a_resize_whose_engine_reloads_past_the_agents_wait_serves_at_the_new_count(monkeypatch, tmp_path):
+    """Found live (2026-12-12, a 31B model on vLLM): raising a host's workers relaunched its engine,
+    the model took longer to load than the agent waits for it, and the pool recorded the resize as
+    failed — the engine came back running seven at once and the pool routed one. The relaunch is
+    taken as made: the host prepares while its engine loads, and serves at the new count once it
+    holds its model again — relaunched once, not again on every pass."""
+    hub = FakeHub(HUB)
+    with pool_harness(
+        [EngineSpec(id="laptop", resident={EMBED}, kind="local", workers=1)],
+        host_overrides={"laptop": {"models": [EMBED]}},
+        rentable=[EngineSpec(id="market-1", resident=set(), workers=2, engine="vllm")],
+        model_set=[BIG, EMBED], catalog=CATALOG,
+        rented=rented(models=[BIG]),
+        pool_settings={"models_per_host": "declared"},
+    ) as pool:
+        hub_server = ServerHandle(hub.app, pool.loop)
+        monkeypatch.setenv("HF_ENDPOINT", hub_server.base_url)
+        try:
+            machines = Machines(pool, tmp_path, monkeypatch)
+            machines.restart_timeout_s = 1
+            machines.fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+            (host,) = machines.until_ready(1)
+            assert host.workers == 2
+            vllm = pool.rentable["market-1"].fake
+            # From now on the model takes longer to load than the agent waits for it.
+            vllm.load_delay_s = 3.0
+
+            done, why = pool.loop.run(machines.fleet.resize(host, 6))
+
+            assert done and "still loading" in why, why
+            assert host.workers == 6 and host.launch_workers == 6 and host.state == "preparing"
+            written = engine_control.read_applied(str(tmp_path / "market-1" / "engine.env"))
+            assert written["GPM_VLLM_MAX_NUM_SEQS"] == "6", "the engine was relaunched for the new count"
+
+            (host,) = machines.until_ready(1, within_s=30)
+            kinds = machines.check_no_failures()
+            assert host.workers == 6 and host.launch_workers == 6
+            assert len(vllm.starts) == 2, "relaunched once by the resize, never again while it loaded"
+            assert "host_resize_failed" not in kinds
+            published = machines.fleet.published_ref(host)
+            assert published["workers"] == 6 and published["launch_workers"] == 6
+
+            with pool.client() as client:
+                answer = client.post("/v1/chat/completions", json={
+                    "model": BIG, "messages": [{"role": "user", "content": "hello"}],
+                })
+                assert answer.status_code == 200, answer.text
+                assert answer.headers["X-GPM-Host"] == host.host_id
+            routed = next(h for h in pool.state.hosts if h.host_id == host.host_id)
+            assert len(routed.workers) == 6, "the router gives it six at once"
         finally:
             hub_server.stop()
 
