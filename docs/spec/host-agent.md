@@ -295,7 +295,12 @@ A model that fails — to be fetched, held, or started — is tried again ever l
 then twice as long after each failure in a row, up to 10 minutes, for as long as the pool asks for
 it (D163). Its entry says how many attempts in a row have failed (`attempts`) and when the next is
 (`retry_in_s`), beside the error; a success forgets them. A cause put right meanwhile is found at
-the next attempt, with nothing restarted. On Windows, a folder this user may not open adds how to
+the next attempt, with nothing restarted. A build its engine holds back while it moves to a version
+that serves it (`engine.models_waiting`, D367) is no failure: its entry says
+`on_disk: false` and `waiting` with the engine's words — so no pool routes to it — it is not loaded
+meanwhile, a failure recorded for it before is forgotten, and a hold that finds it held back (the
+engine's look and its plan a moment apart) is no failure either: it loads at the first pass after the
+switch, with no wait to sit out. On Windows, a folder this user may not open adds how to
 give it back: `icacls "<folder>" /reset /T` from a prompt run as administrator, or removing the
 folder.
 
@@ -1029,7 +1034,8 @@ networks, each from a package of its own that the locked set pins, named on the 
 module it is imported as (D360, D363: RE-USE's `SEMamba` from `semamba-torch`) — GPM
 carries no network's code; the server imports a network's package by its own closed table, held
 equal to the task's, and an engine whose Python does not hold it refuses the build at its load, by
-name — and the build is one repository at one commit
+name — unless the agent holds the build back while the engine moves to a set that pins it (§2.3,
+D367) — and the build is one repository at one commit
 whose `config.json` and safetensors weights at the root are the only files fetched — its makers'
 scripts beside them never are, and only for this task is a repository holding `.py` files a build; a
 network that re-synthesises the voice is fetched with `watermark/` and never loaded without it.
@@ -1298,7 +1304,12 @@ answering while gigabytes go. *Set engine version* names the version wanted; the
 while the engine keeps serving, and switches only when asked to. One request is looked at at a
 time, so two at once never start two jobs. Asked again without a switch while its job is in
 hand, it answers with where the versions stand (`working` saying the step) and starts nothing: the
-pool asks `latest` on every pass while a rented machine's engine installs (D304). Switching stops the running server, starts the staged
+pool asks `latest` on every pass while a rented machine's engine installs (D304). Where the pool's
+last word was `latest` for an engine whose versions the agent carries (D240) and the newest is not
+on disk — a set newly added in the agent's own release — the agent stages it at its next look
+(every 30 seconds, and as it starts), before the pool's next pass asks: the same ask, within every
+bound of it (the engine its own, the free-disk floor, a version that did not start here, the wait
+after a failure), and never a switch (D367). Switching stops the running server, starts the staged
 one and waits for it to answer; a server that does not answer is stopped and the previous started
 again, at once. A server that cannot be stopped — an error from the system — is a switch that did
 not happen: said in `error`, the new version left staged, and the one before started again if it
@@ -1368,6 +1379,28 @@ CUDA reads it, §2.1 — set and empty, none), one with its compute capability a
 card is enough; the refusal names each card and why it will not do, and `gpm-agent prerequisites`;
 `latest` is the newest version the agent has a set for. On Linux the server runs builds on one
 card, the first that its set runs on (§2.1, D295): one card a machine for now.
+
+**A build whose package the set running does not pin** (D367). What a build needs is
+read from its task (`pytorch_tasks.json`: its network's `package`, its model package's and each of
+that package's parts its files hold); what a set pins, from its requirements — names compared as
+PyPI compares them. Where the set of the version running, for its accelerator, lacks one, the agent
+looks at the version the pool asks for — the newest set carried here on `latest`, else the version
+named. Where that one is newer, pins every missing package and is on its way — being installed,
+installed and waiting for the switch, or about to be installed — the build **waits**: it is left out
+of the server's plan, stays on disk and is never fetched again, is reported in
+`engine.models_waiting` with its words (`it needs <package>, which PyTorch <running>, the set this
+engine runs, does not pin: the engine is moving to PyTorch <version>, which pins it — <how that
+stands>; ask again shortly`) and in the model report as `on_disk: false` with `waiting`; it is not
+loaded meanwhile, and `engine.install.needed` names the version and the builds, for the pool to switch
+once it is staged and no request runs (supervisor.md §3.1). Otherwise — the pool has not yet said
+a version, holds the engine at a version without it, or that version does not pin it either; it did
+not start here before, ran here and was switched away from (kept as the previous version), or a
+switch to it did not happen (what ran could not be stopped, or something else took the port); a
+rollback is under way; or its install failed and waits out its wait (five minutes, doubling to six
+hours: never shortened) — the build is refused with that reason in
+`models_failed`, stays planned, and the server refuses it at its load, by name, as before; it waits
+again once the next attempt begins. An owner's own Python (`engine_binary`) has no set to read: the
+server refuses such a build at its load, as before.
 
 **On Linux on x86_64 with an AMD card** (D335) the version's ROCm set is taken where no NVIDIA
 card runs its CUDA set (a refusal names both sets' reasons): made by `tools/rocm-lock`, it holds
@@ -1560,8 +1593,10 @@ for — 2 × (stop + launch + serve) for vLLM (4340 s), and the same shape from 
 whisper.cpp's own stop grace and two-minute wait (whisper.cpp 335 s; 815 s on Windows, where
 `taskkill` may take its whole two minutes); for Ollama with its stop in three steps — the router,
 the servers per card, the one server — a start's own stop, and the one server's own wait where the servers per card did not start (§2.4:
-867 s; 3027 s on Windows); `null` where installs are not allowed; and `engine.foreign` when an
-engine the agent did not start holds its port.
+867 s; 3027 s on Windows); `null` where installs are not allowed; `needed` where installs are allowed
+— `{version, builds}`, the version the builds named wait for because the version running cannot
+serve them and that one can, or `null` (D367; the pool then switches to it once it is staged without waiting
+for the host to be idle); and `engine.foreign` when an engine the agent did not start holds its port.
 
 **Running across reboots** (D154): `gpm-agent init --start-at-login` — or `gpm-agent startup
 add|remove|status` for an agent already set up — makes the agent start with the machine, running
@@ -1901,7 +1936,9 @@ to need (its load and warm-up, or a request's peak); and each build's commit as 
 platform its facts' `os` and `arch` name (D299), so a Mac's figure never sizes an NVIDIA card. A build refused by
 the machine's check or by the fit check is in `models_failed` with the reason; one refused before
 its fetch as one that could never fit is that model's `error` in the agent's answer, as a failed
-pull is.
+pull is. `engine.models_waiting` — by tag, each build on disk held back while the engine moves to
+a set that pins a package it needs, with the words (§2.3, D367); one refused for
+such a package instead is in `models_failed` with the real reason.
 
 From facts the pool **derives the host's capabilities** (`apple-silicon`, `cuda`, …) instead of
 trusting what someone typed, and the console can say *before* a change is applied that a model

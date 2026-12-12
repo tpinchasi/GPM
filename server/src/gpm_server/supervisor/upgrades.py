@@ -11,6 +11,11 @@ A host whose `engine_version` names a version is held to it: that version is the
 pool switches to, once the agent has it on disk, and *Roll back* is refused there — the pin is
 the operator's word. On `latest`, the staged version is the target.
 
+Where the agent says a build it holds needs the target — the version running cannot serve it, and
+that one can (`engine.install.needed`, D367) — the switch does not wait for the host
+to be idle: the build is served by nothing until it happens. Every other rule stands — no request
+in flight when it starts, the drain, the check and the rollback, one host at a time, the pin.
+
 This module decides; the supervisor carries it out. Each step is a plain function of what the
 agent said, what the host holds and the clock, so the whole sequence is tested without a machine.
 """
@@ -93,6 +98,19 @@ class Step:
     event: Optional[str] = None
     #: The version to ask the agent for, for "switch" and "rollback".
     version: Optional[str] = None
+
+
+def needed_builds(install: Any, version: str) -> Optional[list[str]]:
+    """The builds the agent says need `version` — the version running cannot serve them, and that
+    one can (`engine.install.needed`, D367) — as printable tags; None where it says
+    no build needs that version, or says nothing usable."""
+    needed = install.get("needed") if isinstance(install, dict) else None
+    if not isinstance(needed, dict) or needed.get("version") != version:
+        return None
+    builds = needed.get("builds")
+    if not isinstance(builds, list):
+        return []
+    return [tag[:100] for tag in builds[:20] if isinstance(tag, str) and tag.isprintable()]
 
 
 def well_formed(install: Any) -> bool:
@@ -307,18 +325,27 @@ class EngineUpgrades:
             return Step("wait")
         if another_upgrading and not by_operator:
             return Step("wait")
-        quiet = idle_s is None or idle_s >= idle_needed_s
+        needed_by = None if rollback else needed_builds(install, to)
+        # A build the host holds is served by nothing until the switch (D367): no
+        # idle period is waited for — only for no request to be in flight, as ever.
+        quiet = needed_by is not None or idle_s is None or idle_s >= idle_needed_s
         if not by_operator and not (busy == 0 and quiet):
             return Step("wait")
         self.asked.pop(host_id, None)
         upgrade = Upgrade(to=to, came_from=running, held_before=held,
                           by_operator=by_operator, rollback=rollback, until=now + drain_s)
         self.active[host_id] = upgrade
-        return Step("start", f"{upgrade.reason(engine)}: "
-                    + ("an operator asked" if by_operator else
-                       ("its configuration holds it to that version" if pinned else
-                        f"it has served nothing for {idle_needed_s:g}s"))
-                    + f"; no new requests, and up to {drain_s:g}s for the {busy} it has", event="engine_upgrade_draining")
+        if by_operator:
+            why = "an operator asked"
+        elif needed_by is not None:
+            why = (f"{', '.join(needed_by) or 'a build it holds'} cannot be served by the version running and can "
+                   f"by {to}, so it is not waited for to be idle")
+        elif pinned:
+            why = "its configuration holds it to that version"
+        else:
+            why = f"it has served nothing for {idle_needed_s:g}s"
+        return Step("start", f"{upgrade.reason(engine)}: {why}; no new requests, and up to {drain_s:g}s for the "
+                    f"{busy} it has", event="engine_upgrade_draining")
 
     def _roll_back(self, upgrade: Upgrade, engine: str, now: float, why: str, install: dict[str, Any]) -> Step:
         upgrade.phase = "rolling_back"

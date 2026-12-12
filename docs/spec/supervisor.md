@@ -188,6 +188,15 @@ as one this host does not take again (a newer release is tried as usual), and th
 routing while the pass asks the agent for the previous version, again on each pass, until it runs —
 or, after the same wait as a switch, says it could not be brought back.
 
+**A build waiting for the target** (D367). Where the agent says in
+`engine.install.needed` that builds the host holds wait for the target — the version running cannot
+serve them and the target can (host-agent.md §2.3) — the pass does not wait for the idle period:
+it starts as soon as the host has nothing in flight, the event naming those builds. Everything else
+above stands — the drain, the switch's wait, the check and the rollback, one host at a time, the
+pin, and a version this host does not take again. Meanwhile the agent reports those builds not on
+disk with its words (`waiting`), which the pass publishes in the hosts table for the router's `503`
+(app-contract.md, *Status codes an app will see*) and says in the host's status (`waiting`) and its event.
+
 One host upgrades at a time, except where an operator asked. A host that leaves the pool, is taken
 out of service or loses its agent drops what was in progress for it; one whose agent stops
 answering about its versions ends a drain at once and any later step once its window passes, so a

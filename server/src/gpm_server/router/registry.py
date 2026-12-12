@@ -290,6 +290,7 @@ class HostRegistry:
             last_error=row.last_error,
             workload=row.workload,
             burst=row.burst,
+            waiting=dict(row.waiting),
         )
         _follow_balance(built, row)
         return built
@@ -337,6 +338,7 @@ class HostRegistry:
         host.last_error = row.last_error
         host.workload = row.workload
         host.burst = row.burst
+        host.waiting = dict(row.waiting)
         host.capabilities = frozenset(row.capabilities)
         variants = _variants(row)
         host.variants = variants

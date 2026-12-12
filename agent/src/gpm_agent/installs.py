@@ -1122,6 +1122,16 @@ class Installer:
         #: What the installer last said in the record's error about what it was asked — a version
         #: it will not go back to, a latest older than what runs — removed once that no longer holds.
         self._told: Optional[str] = None
+        #: The version a build the engine holds needs, where the version running cannot serve it
+        #: and the version the pool asks for can — `{version, builds}`, as the engine last said it
+        #: (D367) — or None. Said in `engine.install`, for the pool to switch to that
+        #: version once it is staged without waiting for the host to be idle.
+        self.needed: Optional[dict[str, Any]] = None
+        #: A staged version a switch to did not happen for, and why — what ran could not be stopped,
+        #: or something else took the port: the pool does not switch to it again by itself (D153), so
+        #: a build waiting for it is refused, not kept waiting (`toward`). Forgotten once it runs or
+        #: is staged anew.
+        self._not_switched: dict[str, str] = {}
 
     # --- what the pool sees ---
 
@@ -1141,6 +1151,7 @@ class Installer:
             "error": record.error,
             "signature": self.source.signature,
             "switch_bound_s": self.switch_bound_s,
+            "needed": {"version": self.needed["version"], "builds": list(self.needed["builds"])} if self.needed else None,
         }
 
     @property
@@ -1357,6 +1368,62 @@ class Installer:
         returned this host to service (D306), and its engine is wanted up now."""
         self._start_retry_at = 0.0
 
+    def toward(self, version: str) -> tuple[bool, str]:
+        """Whether this engine is on its way to `version` — being installed, installed and waiting
+        for the pool's switch, or about to be installed — and how it stands, in words; or, False,
+        why it is not: the version did not start here before (D153), or its install failed and
+        waits out the install's own backoff, which is never shortened (D367)."""
+        record, working = self.record, self.working or {}
+        engine = self.source.engine
+        if version in record.failed:
+            return False, (f"{engine} {version} did not start here before ({record.failed[version]}); "
+                           "it is not tried again until a newer version is released")
+        if self.busy and working.get("step") == "switching":
+            if working.get("version") not in (None, version):
+                return False, f"{engine} {working['version']} is being switched to now (a rollback), not {version}"
+            return True, f"{engine} {version} is being switched to now"
+        if record.staged == version and version in self._not_switched:
+            return False, (f"the switch to {engine} {version} did not happen: {self._not_switched[version]}; the pool "
+                           "switches to it again only on an operator's Upgrade now")
+        if record.staged == version:
+            return True, (f"{engine} {version} is installed, and is switched to as soon as no request "
+                          "is running on this engine")
+        if record.previous == version:
+            # It ran here and was switched away from — the pool's check rolled it back, or an
+            # operator did: it is not staged again by `latest`, and nothing switches to it by itself.
+            return False, (f"{self.source.engine} {version} ran here and was switched away from; it is kept as the "
+                           "previous version, which an operator's Roll back switches to again")
+        if self.busy:
+            step, done, total = working.get("step") or "installing", working.get("done"), working.get("total")
+            said = f"{engine} {version} is being installed ({step}"
+            if isinstance(done, int) and isinstance(total, int) and total > 0:
+                said += f", {size_words(done)} of {size_words(total)}"
+            return True, said + ")"
+        retry_at = self._retry_at.get(record.wanted or "", 0.0)
+        if record.failure is not None and self.clock() < retry_at:
+            minutes = max(1, round((retry_at - self.clock()) / 60))
+            return False, (f"its install failed: {record.failure}; it is tried again in about {minutes} min, "
+                           "the install's own wait")
+        return True, f"{engine} {version} is about to be installed"
+
+    async def follow_wanted(self) -> None:
+        """Begin now what the pool's last word asks for, without waiting for its next pass: where the
+        pool follows `latest` of a source whose versions this agent carries (D240) and that newest
+        version is not here — a set newly added in this agent's own release, just after the agent
+        was upgraded — it is staged beside the version running, which keeps serving. The pool's own
+        ask, made by its next pass anyway: so every bound of that ask holds — the engine not this
+        agent's, the backoff after a failure, a version that did not start here, the disk floor
+        (D367). Nothing is switched: a switch is the pool's."""
+        record = self.record
+        if record.wanted != LATEST or record.running is None or self.busy or self._lock.locked():
+            return
+        here = getattr(self.source, "latest_here", None)
+        newest = here() if here is not None else None
+        if newest is None or newest in (record.running, record.staged, record.previous) or not older(record.running, newest):
+            return  # by number alone: a source's own ordering (`moves_up_to`) is the pool's pass's to apply
+        with contextlib.suppress(Refused):
+            await self.want(LATEST, False)
+
     async def ensure_running(self) -> None:
         """Start the running version if this agent's server is not up: when the agent starts, and
         on the pool's passes after it has stopped. Never over something it did not start.
@@ -1543,6 +1610,7 @@ class Installer:
         _keep_only(self.engine_dir / DOWNLOADS, set())
         self.record.staged = version
         self.record.error = None
+        self._not_switched.pop(version, None)
         self._save()
         await self._prune()
 
@@ -1572,12 +1640,14 @@ class Installer:
                         else f"; and {before}, started again, did not answer: {back}"
                     )
                 record.error = error
+                self._not_switched[target] = f"{before or 'the server'} could not be stopped: {stopped}"
                 self._save()
                 return
             if await self.server.foreign():
                 # Something else took the port as this agent's server stopped: not the new
                 # version's fault, and nothing of this agent's is started over it.
                 record.error = f"{engine} {target} was not started: {self.server.foreign_reason}"
+                self._not_switched[target] = self.server.foreign_reason
                 self._save()
                 return
             problem = await self.server.start(self.program(target), target, self.switch_timeout_s)
@@ -1589,6 +1659,7 @@ class Installer:
                 if before and before != target:
                     record.previous = before
                 record.running, record.error = target, None
+                self._not_switched.pop(target, None)
                 self._start_retry_at = 0.0
             else:
                 stopped = await self._stop()

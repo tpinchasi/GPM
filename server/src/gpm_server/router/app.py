@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Mapping, Optional
+from typing import Any, AsyncIterator, Callable, Collection, Mapping, Optional
 
 import anyio
 import httpx
@@ -718,6 +718,32 @@ def _not_ready_on(state: RouterState, need: Need) -> list[str]:
         and (not need.engines or host.engine in need.engines)
         and host.holds_unready(need.model)
     )
+
+
+def _waiting_words(state: RouterState, need: Need, among: Optional[Collection[str]] = None) -> dict[str, str]:
+    """Why the request's model is held back where its engine moves to a version that serves it, in
+    each host's agent's words (D367), by host: the operator's own hosts that hold it so
+    — of `among`, where named. Said beside the `503`, which is waited out."""
+    said: dict[str, str] = {}
+    for host in sorted(state.hosts, key=lambda h: h.host_id):
+        if host.hosted or host.kind.startswith("rented") or (need.engines and host.engine not in need.engines):
+            continue
+        if among is not None and host.host_id not in among:
+            continue
+        if host.workload is not None or (need.workload is not None and not need.may_borrow):
+            continue  # a workload's own host, or shared hosts this request may not borrow: never named
+        tags = [variant.tag for variant in host.variants.get(need.model, ())]
+        literal = host.literal_variants.get(need.model)
+        if literal is not None:
+            tags.append(literal.tag)
+        words = next((host.waiting[tag] for tag in tags if tag in host.waiting), None)
+        if words:
+            said[host.host_id] = words
+    return said
+
+
+def _said_on(words: Mapping[str, str]) -> str:
+    return "".join(f"; on {host_id}: {said}" for host_id, said in words.items())
 
 
 def _unready_reason(state: RouterState) -> str:
@@ -2499,7 +2525,7 @@ def create_app(
                     return _no_capacity("machine_starting", starting)
                 reason = _unready_reason(state)
                 await record("rejected", status_code=503, reason=reason)
-                return _no_capacity(reason, "no host is ready to serve this request")
+                return _no_capacity(reason, "no host is ready to serve this request" + _said_on(_waiting_words(state, need)))
             except NoEligibleHost:
                 if need.inputs and state.refused_for_inputs_alone(need, frozenset(excluded)):
                     await record("rejected", status_code=400, reason="input_not_accepted")
@@ -2542,11 +2568,15 @@ def create_app(
                 # Only where nothing else explains it: a host this request already failed on may be
                 # the one that would serve it.
                 coming = [] if excluded else _not_ready_on(state, need)
+                # Where every such host's agent says its build waits for its engine's move, its words
+                # alone; else the general words too (D367).
+                waiting = _waiting_words(state, need, coming) if coming else {}
                 return _no_capacity(
                     "no_eligible_host",
                     f"{need.model!r} is not ready yet on {', '.join(coming)}, which serve their other models "
-                    "meanwhile: its build is still being fetched or loaded there, or failed — the host's status "
-                    "in the console says which" if coming else
+                    "meanwhile" + ("" if waiting and set(waiting) == set(coming) else
+                                   ": its build is still being fetched or loaded there, or failed — the host's "
+                                   "status in the console says which") + _said_on(waiting) if coming else
                     _ineligible_detail(
                         path,
                         need.engines,

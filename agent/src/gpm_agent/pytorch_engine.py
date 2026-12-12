@@ -198,6 +198,32 @@ def _answering(task: dict[str, Any], modular: dict[str, Any], files: Iterable[st
     return None
 
 
+def build_packages(checked: pytorch_builds.Checked) -> frozenset[str]:
+    """The packages a build's code comes from beyond the libraries every set holds, by its task's own
+    list (`pytorch_tasks.json`) — its network's (D363), its model package's and the package of each
+    of that package's parts its files hold (D265, D266) — normalised as a set's pins are. Empty for a
+    build of the libraries alone (a diffusers or transformers pipeline)."""
+    task = pytorch_builds.tasks().get(checked.task) or {}
+    found: set[str] = set()
+    network = (task.get("networks") or {}).get(checked.class_name)
+    if isinstance(network, dict) and isinstance(network.get("package"), str):
+        found.add(network["package"])
+    for package in (task.get("packages") or {}).values():
+        if not isinstance(package, dict) or package.get("model") != checked.class_name:
+            continue
+        if isinstance(package.get("package"), str):
+            found.add(package["package"])
+        present = set(pytorch_builds.parts_present(checked.task, checked.files))
+        found |= {part["package"] for name, part in (task.get("parts") or {}).items()
+                  if name in present and isinstance(part, dict) and isinstance(part.get("package"), str)}
+    return frozenset(pytorch_install.normalised(name) for name in found)
+
+
+def _listed(names: Iterable[str]) -> str:
+    said = sorted(names)
+    return said[0] if len(said) == 1 else ", ".join(said[:-1]) + " and " + said[-1]
+
+
 def _own_classes(checked: pytorch_builds.Checked) -> dict[str, list[str]]:
     """What the server may load for one build: its pipeline and the (library, class) pairs its
     model_index.json names, each found on its libraries' lists by the check (D236) — not every
@@ -389,6 +415,12 @@ class PytorchFacts:
         #: weights directory then path — None where the hub did not give the header.
         self._layouts: dict[str, dict[str, Optional[int]]] = {}
         self._refusals: dict[str, str] = {}
+        #: The builds whole on disk whose package the set running does not pin (D367),
+        #: as the last look at the disk found them: by tag, whether the engine is moving to a set
+        #: that pins it (it waits), the words, and that version. `_waiting` is the last plan's: what
+        #: it left out, by tag, with the words.
+        self._held_back: dict[str, tuple[bool, str, Optional[str]]] = {}
+        self._waiting: dict[str, str] = {}
         #: The builds the last plan loads in turns (D235): their peaks are kept and reported apart.
         self._in_turns: set[str] = set()
         self._fetching: set[str] = set()
@@ -492,6 +524,49 @@ class PytorchFacts:
             if path.is_file() and os.access(path, os.X_OK):
                 return str(path), str(Path(__file__).with_name("pytorch_server.py")), None
         return None, None, None
+
+    def _set_lacks(self, checked: pytorch_builds.Checked) -> Optional[tuple[bool, str, Optional[str]]]:
+        """A build whose code comes from a package the set this engine runs does not pin
+        (D367): None where the set pins every package it needs — or where no set says,
+        an owner's own Python (`engine_binary`), whose server refuses the build at its load by name as
+        before. Otherwise whether it **waits** — the version the pool asks for (`latest`'s newest set
+        here, or the version named) is newer, pins them all, and is on its way: being installed, or
+        installed and waiting for the pool's switch — and the words, and that version; or, not
+        waiting, why it is refused: the pool holds the engine at a set without it, no set carried
+        pins it, or that version failed here (its install, or its start), each in its own words."""
+        installer = self.installer
+        if installer is None or installer.record.running is None:
+            return None
+        packages_of = getattr(installer.source, "packages_of", None)
+        needed = build_packages(checked)
+        if packages_of is None or not needed:
+            return None
+        from .installs import LATEST, older  # the installer imports what imports this module
+
+        running, accelerator = installer.record.running, self._accelerator()
+        held = packages_of(running, accelerator)
+        if held is None:
+            return None
+        missing = needed - held
+        if not missing:
+            return None
+        lacks = f"it needs {_listed(missing)}, which PyTorch {running}, the set this engine runs, does not pin"
+        wanted = installer.record.wanted
+        newest = getattr(installer.source, "latest_here", None)
+        target = (newest() if newest is not None else None) if wanted == LATEST else wanted
+        if wanted is None:
+            return False, lacks + ", and the pool has not yet said which version this engine runs", None
+        if target is None or not older(running, target):
+            return False, lacks + (f", and the pool holds this engine at PyTorch {wanted}" if wanted != LATEST
+                                   else ", and this agent carries no newer set for this machine"), None
+        pinned_there = packages_of(target, accelerator)
+        if pinned_there is None or missing - pinned_there:
+            return False, f"{lacks}, nor does PyTorch {target}, the version the pool asks for", None
+        moving, how = installer.toward(target)
+        if not moving:
+            return False, f"{lacks}; PyTorch {target} pins it, and {how}", None
+        return True, (f"{lacks}: the engine is moving to PyTorch {target}, which pins it — {how}; "
+                      "ask again shortly"), target
 
     def _no_program(self) -> str:
         if self.installer is not None:
@@ -881,10 +956,26 @@ class PytorchFacts:
                     # And that it draws without guidance, as the same server says (D326).
                     row["unguided"] = True
         failed.update({tag: why for tag, why in self._refusals.items() if tag in self.specs})
+        # A build whose package the set running does not pin (D367): one that waits
+        # for the set the engine is moving to is said apart, never as failed — no pool routes to it
+        # meanwhile; one refused says the real reason, over the server's own words at its load.
+        waiting = {tag: words for tag, (waits, words, _) in self._held_back.items() if waits}
+        failed.update({tag: words[:500] for tag, (waits, words, _) in self._held_back.items() if not waits})
+        for tag in waiting:
+            failed.pop(tag, None)
+        if self.installer is not None and hasattr(self.installer, "needed"):
+            from .installs import version_key  # the installer imports what imports this module
+
+            targets = [target for waits, _, target in self._held_back.values() if waits and target]
+            self.installer.needed = ({"version": max(targets, key=version_key), "builds": sorted(waiting)}
+                                     if targets else None)
         described: dict[str, Any] = {
             "name": self.name, "answers": alive and await self._answers(client), "version": version,
             "binary": python, "models_on_disk": on_disk, "models_loaded": sorted(loaded),
             "models_failed": failed,
+            # By tag, why a build on disk is held back while the engine moves to a set that pins its
+            # package — words for the operator and the app (D367).
+            "models_waiting": {tag: words[:500] for tag, words in waiting.items()},
             # What each loaded build needs, the most it was measured to (D207, D215 (5), D220).
             "models_loaded_sizes": sizes,
         }
@@ -925,13 +1016,21 @@ class PytorchFacts:
         routable on this, and a refused build is served by nothing."""
         found = []
         specs = dict(self.specs)
+        held_back: dict[str, tuple[bool, str, Optional[str]]] = {}
         for tag in sorted(specs):
             directory = self._models_dir / directory_name(specs[tag])
-            if not modelhub.is_complete(directory) or self._tree_checked(tag, specs[tag], directory) is None:
+            checked = self._tree_checked(tag, specs[tag], directory) if modelhub.is_complete(directory) else None
+            if checked is None:
                 continue
+            lacks = self._set_lacks(checked)
+            if lacks is not None:
+                # Still on disk, and said so: never fetched again for it. Whether it waits or is
+                # refused, `describe` says (D367).
+                held_back[tag] = lacks
             size = sum(f.stat().st_size for f in directory.rglob("*") if f.is_file() and not f.name.startswith("."))
             # The commit is the build's digest: what the pool keeps a measurement by (D207).
             found.append({"tag": tag, "size_bytes": size, "digest": specs[tag]["revision"]})
+        self._held_back = held_back
         return found
 
     async def _answers(self, client: httpx.AsyncClient) -> bool:
@@ -1106,6 +1205,12 @@ class PytorchFacts:
                 digest = await self._serve(client)
             if not pinned:
                 return
+            if tag in self._waiting:
+                from .engines import EngineBusy  # the registry imports this module
+
+                # A refusal that ends by itself: held again at the pool's next pass, never a failure
+                # waited out — it loads the moment the set that pins its package runs.
+                raise EngineBusy(self._waiting[tag])
             if tag in self._refusals:
                 raise _refused(self._refusals[tag])
             if digest is None:
@@ -1171,6 +1276,7 @@ class PytorchFacts:
         Run in a thread: the pool's declarations are read once, as they stand now."""
         builds: dict[str, Any] = {}
         in_turns: set[str] = set()
+        waiting: dict[str, str] = {}
         tasks = pytorch_builds.tasks()
         specs, released = dict(self.specs), set(self._released)
         # Every pinned build the pool holds, and every build held on demand, which loads on its first
@@ -1184,6 +1290,13 @@ class PytorchFacts:
                 continue
             checked = self._tree_checked(tag, spec, directory)
             if checked is None:
+                continue
+            lacks = self._set_lacks(checked)
+            if lacks is not None and lacks[0]:
+                # Its package is in the set the engine is moving to, not the one running: never
+                # handed to this server, which could only fail it (D367). A build
+                # refused for it stays planned, refused by the server at its load as before.
+                waiting[tag] = lacks[1]
                 continue
             task = tasks[spec["task"]]
             need, turns = self._planned(spec, directory, checked)
@@ -1260,6 +1373,7 @@ class PytorchFacts:
                     # — and about a clip, where that processor reads one (D334).
                     builds[tag]["answers"] = answers
         self._in_turns = in_turns
+        self._waiting = waiting
         return {"reserve_bytes": self._reserve(), "attempt": self._attempt, "builds": builds}
 
     def _write_plan(self, plan: dict[str, Any]) -> str:

@@ -1441,9 +1441,10 @@ async def test_the_verb_answers_with_where_the_versions_stand_and_the_facts_carr
     assert answer.status_code == 200
     assert set(answer.json()) == {
         "allowed", "engine", "running", "staged", "previous", "latest", "latest_checked_at", "wanted",
-        "working", "error", "signature", "switch_bound_s",
+        "working", "error", "signature", "switch_bound_s", "needed",
     }
     assert answer.json()["allowed"] is True and answer.json()["engine"] == "ollama"
+    assert answer.json()["needed"] is None, "no build of Ollama's waits for a version (D367)"
     await rig.installer.finished()
     facts = (await call(app, "GET", "/agent/v1/facts")).json()
     assert facts["engine"]["answers"] is True and facts["engine"]["version"] == V1
