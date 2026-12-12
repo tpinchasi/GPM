@@ -38,7 +38,7 @@ from .. import (
     whole_answer,
 )
 from ..catalog import carried_words
-from ..config import Budget, ConfigError, PoolConfig, load_config
+from ..config import ANY_INPUT, Budget, ConfigError, PoolConfig, load_config
 from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
 from ..directory import read_directory
@@ -1028,15 +1028,19 @@ def create_app(
         return any(h.workload is None and h.state is HostState.READY and h.serves(model) for h in state.hosts)
 
     def _what_models_do(workload: Optional[str], models: list[str], ready: Callable[[str], bool]) -> dict[str, Any]:
-        """`models` and `best` for a key's view of the pool (D345, D350, D351).
+        """`models` and `best` for a key's view of the pool (D345, D350, D351, D362).
 
         `models`: each of the key's models, what its builds serve (`kinds`), what they take besides
         text (`inputs`), the languages their input is in where the catalog says (`languages`),
-        whether it may be served now (`ready`) and, for a best one, what it is best for
-        (`best_for: {kind: [language or "default"]}`) — never which host holds it.
-        `best`: each operation the key's best models cover, by `default` and `by_language`, each
-        with what its model takes and whether it is ready, and no model's name: an app that knows
-        only what it wants done reads this; one that sends the request finds the name in `models`."""
+        whether it may be served now (`ready`) and, for a best one, what it is best for now
+        (`best_for: {kind: [language or "default"]}`, or for video by input `{video: {input:
+        [language, …]}}`) — never which host holds it.
+        `best`: each operation the key's best models cover, by `default` and `by_language` — and for
+        video by input, the same under `by_input` — each with what its model takes, whether it is
+        ready, and its place in the operator's list (`choice` of `choices`), and no model's name: an
+        app that knows only what it wants done reads this; one that sends the request finds the
+        name in `models`. Of a list, the answer is its first ready model, or its first where none is
+        ready: a request for it may still wake a machine or rent one, by the pool's own rules."""
         config = state.config
         described: dict[str, dict[str, Any]] = {}
         for model in models:
@@ -1045,20 +1049,34 @@ def create_app(
             if languages is not None:
                 entry["languages"] = sorted(languages)
             described[model] = entry
+
+        def answer(chosen: list[str]) -> tuple[str, dict[str, Any]]:
+            place = next((at for at, model in enumerate(chosen) if described[model]["ready"]), 0)
+            model = chosen[place]
+            return model, {"inputs": described[model]["inputs"], "input_languages": described[model].get("languages"),
+                           "ready": described[model]["ready"], "choice": place + 1, "choices": len(chosen)}
+
+        def by_language(kind: str, start: Optional[str], entry: dict[str, list[str]]) -> dict[str, Any]:
+            said: dict[str, Any] = {"default": None, "by_language": {}}
+            for language, chosen in entry.items():
+                model, words = answer(chosen)
+                marks = described[model].setdefault("best_for", {})
+                (marks.setdefault(kind, []) if start is None
+                 else marks.setdefault(kind, {}).setdefault(start, [])).append(language)
+                if language == "default":
+                    said["default"] = words
+                else:
+                    said["by_language"][language] = words
+            said["by_language"] = dict(sorted(said["by_language"].items()))
+            return said
+
         best: dict[str, Any] = {}
-        for kind, chosen in sorted(config.best_for(workload, models).items()):
-            for language, model in chosen.items():
-                described[model].setdefault("best_for", {}).setdefault(kind, []).append(language)
-
-            def said(model: str) -> dict[str, Any]:
-                return {"inputs": described[model]["inputs"], "input_languages": described[model].get("languages"),
-                        "ready": described[model]["ready"]}
-
-            best[kind] = {
-                "default": said(chosen["default"]) if "default" in chosen else None,
-                "by_language": {language: said(model) for language, model in sorted(chosen.items())
-                                if language != "default"},
-            }
+        for kind, by_input in sorted(config.best_for(workload, models).items()):
+            if set(by_input) == {ANY_INPUT}:
+                best[kind] = by_language(kind, None, by_input[ANY_INPUT])
+            else:
+                best[kind] = {"default": None, "by_language": {},
+                              "by_input": {start: by_language(kind, start, entry) for start, entry in by_input.items()}}
         return {"models": described, "best": best}
 
     def _workload_now(name: str) -> tuple[str, tuple[str, ...]]:

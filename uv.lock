@@ -387,7 +387,7 @@ provides-extras = ["certs", "video"]
 
 [[package]]
 name = "gpm-mcp"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "mcp-server" }
 dependencies = [
     { name = "gpm-client" },
@@ -404,7 +404,7 @@ requires-dist = [
 
 [[package]]
 name = "gpm-server"
-version = "0.144.0"
+version = "0.145.0"
 source = { editable = "server" }
 dependencies = [
     { name = "cryptography" },

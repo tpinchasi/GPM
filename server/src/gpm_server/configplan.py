@@ -21,7 +21,15 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 import yaml
 
-from .config import AUTO_ENGINE, AUTO_ENGINES, ConfigError, PoolConfig, load_config
+from .config import (
+    AUTO_ENGINE,
+    AUTO_ENGINES,
+    BestModels,
+    ConfigError,
+    PoolConfig,
+    best_as_written,
+    load_config,
+)
 
 #: Applied versions kept beside the file (spec §1: the last 50, with a diff and rollback).
 HISTORY_LIMIT = 50
@@ -1326,22 +1334,31 @@ def without_run_limits(text: str, config: PoolConfig, model_set: Sequence[str]) 
     # So does its place as a best model (D350): a best model the set does not hold does not load.
     best = _best_keeping(config.pool.best, set(model_set))
     if best != config.pool.best:
-        text = set_values(text, ("pool",), {"best": best})
+        text = set_values(text, ("pool",), {"best": best_as_written(best)})
     # A workload's too, but for a model only workloads serve, which was never in the set.
     workloads_only = {name for name, entry in config.catalog.items() if entry.workloads_only}
     theirs = {name: _best_keeping(table, set(model_set) | workloads_only)
               for name, table in config.workloads.best.items()}
     theirs = {name: table for name, table in theirs.items() if table}
     if theirs != config.workloads.best:
-        text = set_values(text, ("workloads",), {"best": theirs})
+        text = set_values(text, ("workloads",), {"best": {name: best_as_written(table)
+                                                          for name, table in theirs.items()}})
     return text
 
 
-def _best_keeping(table: dict[str, dict[str, str]], models: set[str]) -> dict[str, dict[str, str]]:
-    """A best-model table with only the entries naming one of `models`."""
-    kept = {kind: {language: model for language, model in entry.items() if model in models}
-            for kind, entry in table.items()}
-    return {kind: entry for kind, entry in kept.items() if entry}
+def _best_keeping(table: BestModels, models: set[str]) -> BestModels:
+    """A best-model table with only the models of `models`, each list in its order (D362)."""
+    kept: BestModels = {}
+    for kind, by_input in table.items():
+        inputs = {}
+        for start, entry in by_input.items():
+            languages = {language: [m for m in chosen if m in models] for language, chosen in entry.items()}
+            languages = {language: chosen for language, chosen in languages.items() if chosen}
+            if languages:
+                inputs[start] = languages
+        if inputs:
+            kept[kind] = inputs
+    return kept
 
 
 def remove_key(text: str, path: Sequence[str], key: str) -> str:

@@ -1037,15 +1037,72 @@ def _kinds_a_build_may_serve() -> tuple[str, ...]:
 #: Every kind a request may ask for (D142), as a build says it serves one.
 BUILD_KINDS = _kinds_a_build_may_serve()
 
-#: The operator's best model per operation (D350), and per language (D351):
-#: `{kind: {language or "default": model}}`, as the file's shorthand is read.
-BestModels = dict[str, dict[str, str]]
+#: The operator's best model per operation (D350), per language (D351), as an ordered list whose
+#: first ready model is the answer (D362) — and, for video, per what a job starts from:
+#: `{kind: {input or ANY_INPUT: {language or "default": [model, …]}}}`, as the file's shorthand is read.
+BestModels = dict[str, dict[str, dict[str, list[str]]]]
+
+#: The input key of an entry that holds whatever a job starts from — every operation's but a
+#: video entry written by input. Never written in the file: a plain value means it.
+ANY_INPUT = "any_input"
+
+#: What a video job may start from, as a best model may be named per input (D362), by
+#: `video_jobs.carried`'s names: the prompt alone (`text`), a picture brought to life (`image`),
+#: reference pictures (`reference_images`), a speech track its clip follows (`speech_track`), a
+#: finished clip given sound (`source_video`). A job carrying several is matched by the last of
+#: these it carries (a speech track over the picture it starts from).
+VIDEO_INPUTS = ("text", "image", "reference_images", "speech_track", "source_video")
+
+#: The operation a best model may be named per input for.
+BEST_BY_INPUT_KIND = "video"
+
+#: What a clip starts from, in words, as a refusal says it.
+_VIDEO_INPUT_WORDS = {"text": "a prompt alone", "image": "a picture to bring to life",
+                      "reference_images": "reference pictures", "speech_track": "a speech track to follow",
+                      "source_video": "a finished clip to give sound to"}
+
+
+def _best_names(value: Any, where: str) -> list[str]:
+    """One choice as the file writes it: a model's name, or a list of names in order — the first
+    ready one wins (D362). A list is never empty and names a model once."""
+    names = [value] if isinstance(value, str) else value
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"{where} is a model's name, or a list of names (the first ready one wins)")
+    chosen: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{where} is a model's name, or a list of names (the first ready one wins)")
+        if name.strip() in chosen:
+            raise ValueError(f"{where} names {name.strip()!r} twice: a list names each model once")
+        chosen.append(name.strip())
+    return chosen
+
+
+def _best_by_language(chosen: Any, where: str) -> dict[str, list[str]]:
+    """A name or a list — the same for every language — or `{default: …, he: …}`, each value a name
+    or a list, its keys ISO 639-1 codes and `default`."""
+    if isinstance(chosen, (str, list)):
+        return {DEFAULT_LANGUAGE: _best_names(chosen, where)}
+    if not isinstance(chosen, dict) or not chosen:
+        raise ValueError(f"{where} is a model's name, a list of names (the first ready one wins), or "
+                         "{default: …, he: …} by language")
+    entry: dict[str, list[str]] = {}
+    for language, model in chosen.items():
+        if isinstance(language, bool):
+            raise ValueError(f"{where} has a yes/no for a language: YAML reads a bare no (Norwegian) "
+                             "as false, so quote it: \"no\"")
+        if language != DEFAULT_LANGUAGE and not (isinstance(language, str) and is_language(language)):
+            raise ValueError(f"{where} names {language!r}: a language is an ISO 639-1 code, lower case "
+                             "(en, he, ar, …), or `default` for every language without its own")
+        entry[language] = _best_names(model, f"{where}.{language}")
+    return entry
 
 
 def read_best(value: Any, where: str) -> BestModels:
-    """A best-model table as the file writes it, in its one shape: each kind of `BUILD_KINDS` to a
-    model's name — the same for every language — or to `{default: name, he: name, …}`, its keys
-    ISO 639-1 codes and `default`. Refused in words naming `where` and the kind."""
+    """A best-model table as the file writes it: each kind of `BUILD_KINDS` to a model's name or an
+    ordered list of names — the same for every language — or to `{default: …, he: …}` by language,
+    each value a name or a list (D350, D351, D362). `video` may instead map what a job starts
+    from (`VIDEO_INPUTS`) to any of those. Refused in words naming `where` and the kind."""
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -1054,23 +1111,44 @@ def read_best(value: Any, where: str) -> BestModels:
     for kind, chosen in value.items():
         if kind not in BUILD_KINDS:
             raise ValueError(f"{where} names {kind!r}, which is not an operation: one of {', '.join(BUILD_KINDS)}")
-        if isinstance(chosen, str):
-            chosen = {DEFAULT_LANGUAGE: chosen}
-        if not isinstance(chosen, dict) or not chosen:
-            raise ValueError(f"{where}.{kind} is a model's name, or {{default: name, he: name, …}} by language")
-        entry: dict[str, str] = {}
-        for language, model in chosen.items():
-            if isinstance(language, bool):
-                raise ValueError(f"{where}.{kind} has a yes/no for a language: YAML reads a bare no (Norwegian) "
-                                 "as false, so quote it: \"no\"")
-            if language != DEFAULT_LANGUAGE and not (isinstance(language, str) and is_language(language)):
-                raise ValueError(f"{where}.{kind} names {language!r}: a language is an ISO 639-1 code, lower case "
-                                 "(en, he, ar, …), or `default` for every language without its own")
-            if not isinstance(model, str) or not model.strip():
-                raise ValueError(f"{where}.{kind}.{language} is a model's name")
-            entry[language] = model.strip()
-        table[kind] = entry
+        by_input = isinstance(chosen, dict) and any(key in VIDEO_INPUTS for key in chosen)
+        if by_input and kind != BEST_BY_INPUT_KIND:
+            raise ValueError(f"{where}.{kind} names what a job starts from: only {BEST_BY_INPUT_KIND} is chosen by "
+                             "input; any other operation by language alone")
+        if by_input:
+            strays = [key for key in chosen if key not in VIDEO_INPUTS]
+            if strays:
+                raise ValueError(f"{where}.{kind} maps what a clip starts from ({', '.join(VIDEO_INPUTS)}), and "
+                                 f"names {strays[0]!r} beside them: put languages under each input")
+            table[kind] = {key: _best_by_language(entry, f"{where}.{kind}.{key}") for key, entry in chosen.items()}
+        else:
+            table[kind] = {ANY_INPUT: _best_by_language(chosen, f"{where}.{kind}")}
     return table
+
+
+def best_as_written(table: BestModels) -> dict[str, Any]:
+    """A best-model table in the file's shortest shape — what `read_best` reads back as `table`: a
+    list of one is its name, `{default: x}` is `x`, an entry for any input is its languages."""
+    def names(models: list[str]) -> Any:
+        return models[0] if len(models) == 1 else list(models)
+
+    def languages(entry: dict[str, list[str]]) -> Any:
+        if set(entry) == {DEFAULT_LANGUAGE}:
+            return names(entry[DEFAULT_LANGUAGE])
+        return {language: names(models) for language, models in entry.items()}
+
+    return {kind: languages(by_input[ANY_INPUT]) if set(by_input) == {ANY_INPUT}
+            else {key: languages(entry) for key, entry in by_input.items()}
+            for kind, by_input in table.items()}
+
+
+def best_models_named(table: BestModels) -> list[tuple[str, str, str, str]]:
+    """Every model a best-model table names: (kind, input, language, model), in the file's order."""
+    return [(kind, key, language, model)
+            for kind, by_input in table.items()
+            for key, entry in by_input.items()
+            for language, models in entry.items()
+            for model in models]
 
 
 class CatalogEntry(BaseModel):
@@ -2022,8 +2100,10 @@ class PoolSettings(BaseModel):
     max_run_s: dict[str, Union[float, str]] = Field(default_factory=dict)
     #: The shared workload's best model per operation, and optionally per language
     #: (D350, D351): advice an app key reads in `GET /pool/status`, never a
-    #: substitution — a request still names its model. `{chat: name, speech: {default: name, he:
-    #: name}}`; each a model of `model_set` whose builds serve that operation.
+    #: substitution — a request still names its model. `{chat: [big, small], speech: {default: name,
+    #: he: name}, video: {text: name, image: [a, b]}}`: a name, or an ordered list whose first ready
+    #: model is the answer (D362); video optionally by what a clip starts from. Each a model of
+    #: `model_set` whose builds serve that operation.
     best: BestModels = Field(default_factory=dict)
 
     @field_validator("best", mode="before")
@@ -3325,24 +3405,51 @@ class PoolConfig(BaseModel):
         return kinds, inputs, languages
 
     def best_for(self, workload: Optional[str], models: Sequence[str]) -> BestModels:
-        """The best model per operation and language for a key (D350): the shared workload's
-        `pool.best`; for a workload, its own entry, an operation at a time, over the pool's — each kept
-        only where the key's models hold it and its builds serve that operation."""
-        table = {kind: dict(entry) for kind, entry in self.pool.best.items()}
+        """The best models per operation, input and language for a key (D350, D362): the shared
+        workload's `pool.best`; for a workload, its own entry, an operation at a time, over the
+        pool's — each list keeping, in its order, only the models the key holds whose builds serve
+        that operation. Which of a list is the answer now is the router's to say, by readiness."""
+        table = dict(self.pool.best)
         if workload is not None:
-            table.update({kind: dict(entry) for kind, entry in self.workloads.best.get(workload, {}).items()})
+            table.update(self.workloads.best.get(workload, {}))
         held = set(models)
         answer: BestModels = {}
-        for kind, entry in table.items():
-            kept = {language: model for language, model in entry.items()
-                    if model in held and kind in self.model_traits(model)[0]}
-            if kept:
-                answer[kind] = kept
+        for kind, by_input in table.items():
+            kept_inputs: dict[str, dict[str, list[str]]] = {}
+            for key, entry in by_input.items():
+                kept = {language: [m for m in chosen if m in held and kind in self.model_traits(m)[0]]
+                        for language, chosen in entry.items()}
+                kept = {language: chosen for language, chosen in kept.items() if chosen}
+                if kept:
+                    kept_inputs[key] = kept
+            if kept_inputs:
+                answer[kind] = kept_inputs
         return answer
+
+    def takes_video_input(self, model: str, start: str) -> bool:
+        """Whether some build of the model this pool could hold makes a clip from what a job starts
+        from (`VIDEO_INPUTS`, D362), by the catalog's word as the router reads it: a clip given
+        sound takes its source alone, and only it does (D354, D355); any other build is refused
+        only what its entry's `inputs` leave out (D143) — a start picture, reference pictures and a
+        speech track its engine alone may say it takes (D282, D284, D337) are not refused here."""
+        from .catalog import takes
+
+        carried = frozenset() if start == "text" else frozenset({start})
+        for build in self.builds_reachable(model):
+            if BEST_BY_INPUT_KIND not in build.kinds():
+                continue
+            if build.video_to_audio or start == "source_video":
+                if build.video_to_audio and start == "source_video":
+                    return True
+                continue
+            if takes(carried, build.accepts(), build.unguided is True) is not False:
+                return True
+        return False
 
     def _best_models_serve_their_operation(self) -> None:
         """Each best model named is one its key may ask for, whose builds serve that operation and,
-        for a language, take it where they say which they take (D350, D351).
+        for a language, take it where they say which they take (D350, D351) — every model of a list
+        (D362), and, for what a clip starts from, one of its builds takes that.
         A workload's is held to the models it serves when it is created; here, to the catalog."""
         catalogued = set(self.pool.model_set) | {n for n, e in self.catalog.items() if e.workloads_only}
         tables: list[tuple[str, Optional[str], BestModels]] = [("pool.best", None, self.pool.best)]
@@ -3350,23 +3457,27 @@ class PoolConfig(BaseModel):
         for where, workload, table in tables:
             allowed = set(self.pool.model_set) if workload is None else catalogued
             whose = "the shared workload" if workload is None else f"workload {workload!r}"
-            for kind, entry in table.items():
-                for language, model in entry.items():
-                    said = f"{where}.{kind}" + ("" if language == DEFAULT_LANGUAGE else f".{language}")
-                    if model not in allowed:
-                        raise ValueError(
-                            f"{said} names {model!r} for {kind} in {whose}, which cannot use it: "
-                            + ("it is not in pool.model_set" if workload is None
-                               else "it is neither in pool.model_set nor a workloads_only catalog entry"))
-                    kinds, _inputs, languages = self.model_traits(model)
-                    if kind not in kinds:
-                        raise ValueError(
-                            f"{said} names {model!r} for {kind} in {whose}, but no build of it this pool could "
-                            f"hold serves {kind} (they serve {', '.join(sorted(kinds)) or 'nothing here'})")
-                    if language != DEFAULT_LANGUAGE and languages is not None and language not in languages:
-                        raise ValueError(
-                            f"{said} names {model!r} for {kind} in {language} in {whose}, but its builds take "
-                            f"{', '.join(sorted(languages))} only (their catalog `languages`)")
+            for kind, key, language, model in best_models_named(table):
+                said = (f"{where}.{kind}" + ("" if key == ANY_INPUT else f".{key}")
+                        + ("" if language == DEFAULT_LANGUAGE else f".{language}"))
+                if model not in allowed:
+                    raise ValueError(
+                        f"{said} names {model!r} for {kind} in {whose}, which cannot use it: "
+                        + ("it is not in pool.model_set" if workload is None
+                           else "it is neither in pool.model_set nor a workloads_only catalog entry"))
+                kinds, _inputs, languages = self.model_traits(model)
+                if kind not in kinds:
+                    raise ValueError(
+                        f"{said} names {model!r} for {kind} in {whose}, but no build of it this pool could "
+                        f"hold serves {kind} (they serve {', '.join(sorted(kinds)) or 'nothing here'})")
+                if language != DEFAULT_LANGUAGE and languages is not None and language not in languages:
+                    raise ValueError(
+                        f"{said} names {model!r} for {kind} in {language} in {whose}, but its builds take "
+                        f"{', '.join(sorted(languages))} only (their catalog `languages`)")
+                if key != ANY_INPUT and not self.takes_video_input(model, key):
+                    raise ValueError(
+                        f"{said} names {model!r} for a clip made from {_VIDEO_INPUT_WORDS[key]} in {whose}, but "
+                        "no build of it this pool could hold takes that (its catalog entry says what it takes)")
 
     def _plan_assistant_runs_here(self) -> None:
         """The plan chat's model (D204): one this pool serves on its own machines — a description

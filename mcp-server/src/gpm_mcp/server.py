@@ -166,6 +166,24 @@ def build_server(settings: Settings, *, backoff_initial_s: float = 2.0, backoff_
                           "Nothing was sent. Tell the person to restart this server once the pool answers.")
         return started.view
 
+    async def view_now(ctx: Context) -> PoolView:
+        """The pool's word as the call is made: of an operator's ordered list, the model ready now is
+        the answer (D362), so it is read again, bounded as the start's look; where the pool does
+        not answer in time, the last word stands and the call goes on. (With `GPM_MCP_MAX_WAIT_S=0`
+        the start's look gets no answer either, so no tool that calls this is offered.) Every name
+        said since the start stays among those kept out of what the server says: a model taken out
+        of the key's set may still be quoted in a refusal."""
+        current = view()
+        try:
+            status = await asyncio.wait_for(pool_of(ctx).status(), min(settings.max_wait_s, START_WAIT_S))
+        except Exception:  # noqa: BLE001 - the call itself says what is wrong, if anything is
+            return current
+        fresh = PoolView(status)
+        if fresh.says_models:
+            fresh.names = fresh.names | current.names
+            started.view = fresh
+        return view()
+
     async def run(tool: str, ctx: Context, language: Optional[str],
                   work: Callable[[], Awaitable[CallToolResult]]) -> CallToolResult:
         """One call: its waits sent as progress, any failure as a tool error, one line in the log —
@@ -262,7 +280,7 @@ def build_server(settings: Settings, *, backoff_initial_s: float = 2.0, backoff_
         said = language or language_of(prompt)
 
         async def work() -> CallToolResult:
-            choice = view().choose("ask", said)
+            choice = (await view_now(ctx)).choose("ask", said)
             content: Any = prompt
             if pictures:
                 parts: list[dict] = [{"type": "text", "text": prompt}]
@@ -313,7 +331,7 @@ def build_server(settings: Settings, *, backoff_initial_s: float = 2.0, backoff_
         said = language or language_of(prompt)
 
         async def work() -> CallToolResult:
-            choice = view().choose("draw_picture", said)
+            choice = (await view_now(ctx)).choose("draw_picture", said)
             extra = {k: v for k, v in (("seed", seed), ("steps", steps), ("negative_prompt", negative_prompt),
                                        ("quality", quality)) if v is not None}
             pool = pool_of(ctx)
@@ -351,7 +369,7 @@ def build_server(settings: Settings, *, backoff_initial_s: float = 2.0, backoff_
         transcript is returned."""
 
         async def work() -> CallToolResult:
-            choice = view().choose("transcribe", language)
+            choice = (await view_now(ctx)).choose("transcribe", language)
             data, kind = files.recording(recording)
             upload = io.BytesIO(data)
             upload.name = "recording" + RECORDINGS[kind]  # its kind, never the person's file name

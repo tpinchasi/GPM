@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 from .. import run_limits
 from .. import workloads as math_
 from ..catalog import workload_build
+from ..config import best_models_named
 from ..ledger import LeaseRefused
 from ..strategies import rank_offers
 from ..workload_store import Group, ModelTarget, Workload, WorkloadStore, steady_of
@@ -351,14 +352,14 @@ class Workloads:
             raise WorkloadRefused("each model is named once")
         # The operator's best models for this workload (D350) are among its own: a best model
         # its key could not ask for would be advice no request could follow.
-        for kind, entry in self.config.workloads.best.get(req.name, {}).items():
-            for language, model in entry.items():
-                if model not in {t.model for t in targets}:
-                    where = "" if language == "default" else f" in {language}"
-                    raise WorkloadRefused(
-                        f"workloads.best.{req.name} names {model!r} as its best model for {kind}{where}, and "
-                        f"workload {req.name!r} would not serve it: add it to the workload's models, or change "
-                        "that entry in the pool's file")
+        # Every model of a list (D362): the one the key would be told to use is any of them.
+        for kind, _start, language, model in best_models_named(self.config.workloads.best.get(req.name, {})):
+            if model not in {t.model for t in targets}:
+                where = "" if language == "default" else f" in {language}"
+                raise WorkloadRefused(
+                    f"workloads.best.{req.name} names {model!r} as its best model for {kind}{where}, and "
+                    f"workload {req.name!r} would not serve it: add it to the workload's models, or change "
+                    "that entry in the pool's file")
         for t in targets:
             if not isinstance(t.parallel, int) or isinstance(t.parallel, bool) or t.parallel < 0:
                 raise WorkloadRefused(f"{t.model}: parallel is how many answers at once on machines: 0 or more")

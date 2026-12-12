@@ -613,7 +613,7 @@ response headers are never relayed, to anyone: the router alone says which brows
 - Off loopback the listener additionally requires TLS — a bearer key over plain HTTP is a
   published key.
 
-**What each model does, and which the operator chose** (D345, D350, D351; an
+**What each model does, and which the operator chose** (D345, D350, D351, D362; an
 addition — the contract version is unchanged). `GET /pool/status`, with an app key or a workload's,
 says of the key's own models — the pool's set, or the workload's — and never which host holds one:
 
@@ -625,9 +625,16 @@ says of the key's own models — the pool's set, or the workload's — and never
                     "best_for": {"transcribe": ["he"]}}
 },
 "best": {
-  "image":      {"default": {"inputs": [], "input_languages": ["en"], "ready": true}, "by_language": {}},
+  "image":      {"default": {"inputs": [], "input_languages": ["en"], "ready": true, "choice": 2, "choices": 2},
+                 "by_language": {}},
   "transcribe": {"default": null,
-                 "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": false}}}
+                 "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": false,
+                                        "choice": 1, "choices": 1}}},
+  "video":      {"default": null, "by_language": {},
+                 "by_input": {"text":  {"default": {"inputs": [], "input_languages": null, "ready": true,
+                                                    "choice": 1, "choices": 1}, "by_language": {}},
+                              "image": {"default": {"inputs": ["image"], "input_languages": null, "ready": false,
+                                                    "choice": 1, "choices": 2}, "by_language": {}}}}
 }
 ```
 
@@ -636,13 +643,20 @@ says of the key's own models — the pool's set, or the workload's — and never
   is in, only where every build says (`languages` in the catalog); `ready`: whether a ready machine
   or hosted API the key may use holds it now — a request for one not ready is waited for, or rents,
   as ever.
-- `best_for`: what the operator chose the model for — per operation, `default` (every language
-  without its own) and the ISO 639-1 codes it is chosen for (`pool.best`, or the workload's,
-  hosts-routing-capacity.md §3.2). Only on a model the key may use.
+- `best_for`: what the operator chose the model for **now** — per operation, `default` (every
+  language without its own) and the ISO 639-1 codes it is chosen for (`pool.best`, or the
+  workload's, hosts-routing-capacity.md §3.2); for video chosen by what a clip starts from,
+  `{video: {input: [language, …]}}` (`text`, `image`, `reference_images`, `speech_track`,
+  `source_video`). Only on a model the key may use. Where the operator wrote an ordered list, only
+  the list's answer now carries it: its first ready model, or its first where none is ready.
 - `best`: the same choice, said by operation and language **without a model's name**, each entry
   with what its model takes and whether it is ready: what an app that knows only what it wants done
-  reads — "write the prompt in English" where `input_languages` says so. An operation the operator
-  chose nothing for is absent.
+  reads — "write the prompt in English" where `input_languages` says so — and its place in the
+  operator's list (`choice` of `choices`: 2 of 2 is the second choice, the first not being ready).
+  Video chosen by input says the same per input under `by_input`, its `default` null and
+  `by_language` empty; a job is matched by what it starts from, the last it carries of `text`,
+  `image`, `reference_images`, `speech_track`, `source_video`. An operation the operator chose
+  nothing for is absent. The answer follows readiness: an app reads it again when it asks.
 - **Advice only**: the pool never substitutes on its own. A request still names its model, as
   always; an app sending one reads the name from `models`.
 
