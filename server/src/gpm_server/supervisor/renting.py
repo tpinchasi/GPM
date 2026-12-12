@@ -3767,7 +3767,7 @@ class Fleet:
                 f"{host.launch_workers} its engine was launched for means relaunching it — "
                 "which only an agent on that host can do"
             )
-        settings = agents.wanted_engine_settings(workers, len(self.tags_for(host)), host.cards_per_copy)
+        settings = self.restart_settings(workers, len(self.tags_for(host)), host.cards_per_copy)
         status, answer = await agents.restart_engine(
             host.agent, settings, transport=self._agent_transport
         )
@@ -5012,7 +5012,7 @@ class Fleet:
             host_id=host.host_id,
             lease_id=host.lease_id,
         )
-        settings = agents.wanted_engine_settings(host.launch_workers or host.workers, len(tags), host.cards_per_copy)
+        settings = self.restart_settings(host.launch_workers or host.workers, len(tags), host.cards_per_copy)
 
         async def ask() -> None:
             status, answer = await agents.restart_engine(
@@ -5031,6 +5031,15 @@ class Fleet:
                 )
 
         host.restart_task = asyncio.create_task(ask(), name=f"gpm:restart:{host.host_id}")
+
+    def restart_settings(self, workers: int, models_held: int, cards_per_copy: int = 1) -> dict[str, int]:
+        """The numbers every restart of a rented host's engine the pool asks for carries: its
+        workers, the set it holds, its split, and the pool's `rented.context_length` — the
+        context it was created with (`instance_env`). The agent writes the engine's numbers
+        afresh on a restart, so one without the context started vLLM at the model's own length
+        (found live: 262,144 tokens on a 48 GB card, more cache than it had, and it exited)."""
+        return agents.wanted_engine_settings(
+            workers, models_held, cards_per_copy, context=int(self.rented.context_length or 0))
 
     def wants_per_card(self, host: RentedHost) -> bool:
         """Whether this host's Ollama is to be started again as one server per card (D190): an
@@ -5146,11 +5155,7 @@ class Fleet:
 
     async def _restart_per_card(self, host: RentedHost) -> None:
         host.per_card_asked = True
-        settings: dict[str, int] = agents.wanted_engine_settings(
-            host.launch_workers or host.workers, len(self.tags_for(host)))
-        context = int(self.rented.context_length or 0)
-        if 256 <= context <= 1_048_576:
-            settings["context"] = context
+        settings = self.restart_settings(host.launch_workers or host.workers, len(self.tags_for(host)))
         self.events.record(
             "engine_per_card",
             f"{host.host_id}: its agent is on the machine; starting its Ollama again, as one server per card",

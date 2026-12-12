@@ -815,6 +815,8 @@ async def test_raising_the_count_relaunches_the_engine_through_the_agent(fleet, 
     assert done and host.workers == 6
     assert asked["workers"] == 6, "the engine is told the number, as a number (D41)"
     assert host.state == "preparing", "it holds the set again before anything is routed to it"
+    # And the context it was created with: a relaunch writes the engine's numbers afresh.
+    assert asked["context"] == fleet.rented.context_length
 
 
 async def test_a_relaunch_hours_into_a_hosts_life_restarts_its_clock(fleet, monkeypatch):
