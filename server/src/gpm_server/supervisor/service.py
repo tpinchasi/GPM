@@ -40,7 +40,7 @@ from ..config import (
 from ..configplan import ConfigStore
 from ..db import Database, HostCounters, HostRow, HostTable, SupervisorLock
 from ..directory import Directory, machine_platform, record_measurements, with_memory_figures
-from ..engines import VIDEO, Engine, get_engine, takes_models_by_restart
+from ..engines import SOURCE_VIDEO, VIDEO, Engine, get_engine, takes_models_by_restart
 from ..ledger import EventLog, LeaseStore, SpendLedger
 from ..models import RENTED_KINDS, HostState
 from ..providers.base import ProviderAuthError, ProviderError, takes_credential
@@ -1296,7 +1296,12 @@ class Supervisor:
                 if not self.config.every_rented_machine_does(model, VIDEO, row["model"]):
                     continue
                 n = int(row["n"])
-                if not self.config.every_rented_machine_does(model, VIDEO, row["model"], video_jobs.CARRIED):
+                if self.config.video_to_audio(row["model"]):
+                    # A job giving a finished clip sound carries its source clip and nothing else
+                    # (D354): asked once for them all, its row's clip — megabytes — never read.
+                    if not self.config.every_rented_machine_does(model, VIDEO, row["model"], frozenset({SOURCE_VIDEO})):
+                        continue
+                elif not self.config.every_rented_machine_does(model, VIDEO, row["model"], video_jobs.CARRIED):
                     # And takes what each job carries, where a build's entry says it refuses some of
                     # it (D143, D326): a job its machine would only refuse asks for none. What
                     # the jobs carry is read only for such a model; any other takes all a job may.

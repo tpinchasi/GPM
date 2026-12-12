@@ -1,4 +1,5 @@
 from .base import (
+    CATALOG_SAID_INPUTS,
     CHAT,
     DECLARED_INPUTS,
     EMBED,
@@ -12,6 +13,7 @@ from .base import (
     RERANK,
     SAID_ONLY_INPUTS,
     SOUND,
+    SOURCE_VIDEO,
     SPEECH,
     SPEECH_TRACK,
     TRANSCRIBE,
@@ -40,6 +42,7 @@ from .ollama import OllamaEngine
 from .vllm import VllmEngine
 
 __all__ = [
+    "CATALOG_SAID_INPUTS",
     "CHAT",
     "DECLARED_INPUTS",
     "EMBED",
@@ -53,6 +56,7 @@ __all__ = [
     "RERANK",
     "SAID_ONLY_INPUTS",
     "SOUND",
+    "SOURCE_VIDEO",
     "SPEECH",
     "SPEECH_TRACK",
     "TRANSCRIBE",

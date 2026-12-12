@@ -279,8 +279,8 @@ KINDS = frozenset({CHAT, EMBED, TRANSCRIBE, RERANK, PREDICT, IMAGE, SPEECH, REAL
 #: What a request may carry besides text (D143): a picture (in a chat, or a clip's to start from),
 #: a sound, the reference pictures a clip draws what they show from (D284), and a clip a chat asks
 #: about, read as video (D334), and a speech track a clip's frames follow (`SPEECH_TRACK`,
-#: D337).
-INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track"})
+#: D337), and a finished clip a job gives sound to (`SOURCE_VIDEO`, D354).
+INPUTS = frozenset({"image", "audio", "reference_images", "video", "speech_track", "source_video"})
 #: What a video job carries where it sends a speech track for its clip to follow (`input_audio`,
 #: D337) — never a chat's `audio`, which is a sound a model is asked about.
 SPEECH_TRACK = "speech_track"
@@ -288,6 +288,13 @@ SPEECH_TRACK = "speech_track"
 #: read from the build's own pipeline, never stated in a catalog entry, so it cannot be claimed of a
 #: build that would ignore it.
 ENGINE_SAID_INPUTS = frozenset({SPEECH_TRACK})
+#: What a video job carries where it names a finished clip of its own key's to give sound to
+#: (`source_video`, D354): the clip, sent only to a video-to-audio build.
+SOURCE_VIDEO = "source_video"
+#: What a build is sent only where its catalog entry says it takes it, whatever its engine says —
+#: a source clip, taken by a container build of `task: video-to-audio` alone (D355),
+#: whose engine says nothing of what it takes.
+CATALOG_SAID_INPUTS = frozenset({SOURCE_VIDEO})
 #: What a catalogue variant may declare it takes (`inputs`, D143): reference pictures are said only
 #: by an engine's own word — a `pytorch` clip build's, which takes no declaration (D282, D284).
 DECLARED_INPUTS = frozenset({"image", "audio", "video"})
