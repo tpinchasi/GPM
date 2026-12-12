@@ -3785,7 +3785,7 @@ class Fleet:
                     host_id=host.host_id,
                     lease_id=host.lease_id,
                 )
-            return False, f"its agent did not relaunch the engine: {words}"
+            return False, f"the resize is not known to be made — its agent did not say the engine runs the new numbers: {words}"
         # The agent ran the restart with the new numbers. An engine that does not answer yet is
         # still loading — a large model takes longer than the agent waits — and it is loading for
         # `workers` all the same: the count it was relaunched for is recorded now, and the host
