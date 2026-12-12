@@ -36,6 +36,9 @@ MAGIC = b"GPMS1"
 _PAIR_SALT = b"gpm job key pair v1"
 _SEAL_INFO = b"gpm sealed result v1"
 _PUBLIC_BYTES, _NONCE_BYTES = 32, 12
+#: How much longer a sealed result is than what it seals: its format, the ephemeral public key, the
+#: nonce and AES-GCM's tag.
+OVERHEAD = len(MAGIC) + _PUBLIC_BYTES + _NONCE_BYTES + 16
 
 
 class Unsealable(ValueError):

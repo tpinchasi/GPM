@@ -750,12 +750,19 @@ def _job_picture(picture: Any, field: str) -> str:
     return f"data:{kind};base64," + base64.b64encode(data).decode("ascii")
 
 
-def _video_body(model: str, prompt: str, *, seconds: Optional[int], size: Optional[str], input_reference: Any,
-                reference_images: Any, seed: Optional[int], negative_prompt: Optional[str], steps: Optional[int],
-                guidance: Optional[float]) -> dict[str, Any]:
+def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], size: Optional[str],
+                input_reference: Any, reference_images: Any, seed: Optional[int], negative_prompt: Optional[str],
+                steps: Optional[int], guidance: Optional[float], source_video: Any = None) -> dict[str, Any]:
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
-    the build's — and every picture goes inside it, never as a link."""
-    body: dict[str, Any] = {"model": model, "prompt": prompt}
+    the build's — and every picture goes inside it, never as a link. A finished clip to give sound
+    is named by its job (`source_video`, D-SOURCE-VIDEO), never sent: the pool holds it."""
+    if prompt is None and source_video is None:
+        raise TypeError("create_video needs a prompt, unless it names a finished clip to give sound (source_video)")
+    body: dict[str, Any] = {"model": model}
+    if prompt is not None:
+        body["prompt"] = prompt
+    if source_video is not None:
+        body["source_video"] = video_id_of(source_video)
     for name, value in (("seconds", seconds), ("size", size), ("seed", seed), ("negative_prompt", negative_prompt),
                         ("steps", steps), ("guidance", guidance)):
         if value is not None:
@@ -1227,10 +1234,10 @@ class PoolClient:
 
     # --- video, as a job (S25, D256 to D259) ---
 
-    def create_video(self, model: str, prompt: str, *, seconds: Optional[int] = None, size: Optional[str] = None,
-                     input_reference: Any = None, reference_images: Any = None, seed: Optional[int] = None,
-                     negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                     guidance: Optional[float] = None) -> VideoJob:
+    def create_video(self, model: str, prompt: Optional[str] = None, *, seconds: Optional[int] = None,
+                     size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
+                     seed: Optional[int] = None, negative_prompt: Optional[str] = None, steps: Optional[int] = None,
+                     guidance: Optional[float] = None, source_video: Optional[VideoRef] = None) -> VideoJob:
         """Start a clip of `prompt` (S25) and return the job at once, `queued`: it runs on the
         pool's machines for minutes or hours, so follow it with `wait_for_video()` (or
         `video_status()`) and fetch it with `video_content()`.
@@ -1244,6 +1251,16 @@ class PoolClient:
         a bound passed (`invalid_field`), too many jobs or clips for this key (`429 video_limit`,
         which in `.body["limit"]`), the pool's store full (`507 store_full`).
 
+        **A finished clip given sound** (D-SOURCE-VIDEO): `source_video` — a completed job of
+        this client's key, or its id — and `model` a model that gives a clip sound. The new job's clip
+        is that clip with sound that fits what it shows; `prompt` may describe the sound, or be left
+        out, and `seed` and `steps` go with it — nothing else: its length and size are its source's.
+        The pool opens the source clip with this key; nothing is uploaded. Refused: a job of another
+        key or none (`404 source_video_not_found`), one not completed (`409
+        source_video_not_ready`), one past its time or no longer kept (`410 source_video_expired`,
+        `source_video_gone`), one too long or large (`invalid_field`), or a model that gives no
+        clip sound (`input_not_accepted`).
+
         A pool that cannot be reached, or answers `503`, is waited for under the transport's rules,
         as on every call. A start is never sent twice: a connection that fails after the request may
         have reached the pool is `PoolRequestError` 502 `connection_lost` — `list_videos()` shows
@@ -1251,7 +1268,7 @@ class PoolClient:
         _job_options_honoured(self._options)
         body = _video_body(model, prompt, seconds=seconds, size=size, input_reference=input_reference,
                            reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-                           guidance=guidance)
+                           guidance=guidance, source_video=source_video)
         return job_from_response(self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
 
     def video_status(self, video: VideoRef) -> VideoJob:
@@ -1624,16 +1641,17 @@ class AsyncPoolClient:
 
     # --- video, as a job (S25, D256 to D259) ---
 
-    async def create_video(self, model: str, prompt: str, *, seconds: Optional[int] = None, size: Optional[str] = None,
-                           input_reference: Any = None, reference_images: Any = None, seed: Optional[int] = None,
-                           negative_prompt: Optional[str] = None, steps: Optional[int] = None,
-                           guidance: Optional[float] = None) -> VideoJob:
+    async def create_video(self, model: str, prompt: Optional[str] = None, *, seconds: Optional[int] = None,
+                           size: Optional[str] = None, input_reference: Any = None, reference_images: Any = None,
+                           seed: Optional[int] = None, negative_prompt: Optional[str] = None,
+                           steps: Optional[int] = None, guidance: Optional[float] = None,
+                           source_video: Optional[VideoRef] = None) -> VideoJob:
         """See `PoolClient.create_video`. Its pictures are read on a worker thread."""
         _job_options_honoured(self._options)
         body = await asyncio.to_thread(
             _video_body, model, prompt, seconds=seconds, size=size, input_reference=input_reference,
             reference_images=reference_images, seed=seed, negative_prompt=negative_prompt, steps=steps,
-            guidance=guidance)
+            guidance=guidance, source_video=source_video)
         return job_from_response(await self._client.post(VIDEOS_PATH, json=body, extensions={UNSENT_ONLY: True}))
 
     async def video_status(self, video: VideoRef) -> VideoJob:

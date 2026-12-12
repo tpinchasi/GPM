@@ -10,7 +10,13 @@ import dataclasses
 from typing import TYPE_CHECKING, Callable, Iterable, Mapping, Optional, Sequence
 
 from .config import HOSTED_ENGINE, TRAINED_ENGINES, CatalogEntry, Variant
-from .engines.base import ENGINE_SAID_INPUTS, GUIDANCE, SAID_ONLY_INPUTS, UNGUIDED
+from .engines.base import (
+    CATALOG_SAID_INPUTS,
+    ENGINE_SAID_INPUTS,
+    GUIDANCE,
+    SAID_ONLY_INPUTS,
+    UNGUIDED,
+)
 
 if TYPE_CHECKING:
     from .config import PoolConfig
@@ -130,7 +136,17 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
 
     What only a build's engine may say it takes (`ENGINE_SAID_INPUTS`: a speech track, D337)
     is never judged by a catalog entry: where the engine's word is read it needs it (False without),
-    and where it is not, nothing is said of it (None, unless the rest is refused)."""
+    and where it is not, nothing is said of it (None, unless the rest is refused).
+
+    What only a build's catalog entry may say it takes (`CATALOG_SAID_INPUTS`: a source clip a
+    job gives sound to, D-SOURCE-VIDEO) needs that word, whatever its engine says: without it,
+    False; with it, the rest is judged as ever."""
+    catalog_only = inputs & CATALOG_SAID_INPUTS
+    if catalog_only:
+        if accepts is None or not catalog_only <= accepts:
+            return False
+        rest = inputs - catalog_only
+        return takes(rest, accepts - catalog_only, unguided, seen, engine_read=engine_read) if rest else True
     if inputs & SAID_ONLY_INPUTS and (accepts is None or (engine_read and seen is None)):
         return False
     engine_only = inputs & ENGINE_SAID_INPUTS

@@ -824,6 +824,14 @@ records an attestation — asks the shared lease for no machine (D315), since th
 catalog, which never says it. A build whose agent reports nothing of what it takes (an older agent)
 is never judged to take a track.
 
+**A finished clip a video job gives sound** (`source_video`, D-SOURCE-VIDEO) is the one input only a
+build's **catalog entry** says it takes, whatever its engine says: a container build of `task:
+video-to-audio` takes it and nothing else (its `inputs` are not written — its task says it), and
+every other build refuses it. A model with such a build has no other build, so the model a job names
+decides whether it must carry one. The shared lease rents a machine for a queued job carrying one
+(D315) only where every machine it could rent for the model holds a build that takes it; the
+supervisor counts such jobs without reading the clip in their rows.
+
 ```yaml
 catalog:
   my-speech-model:
@@ -837,7 +845,8 @@ catalog:
 ```
 
 **Trained models** (D178–D180, D216) are builds that serve `predict`, on the engine `onnx`,
-`container` or `pytorch`, and say what they take in and give back. A host kind other than `hosted` may hold
+`container` or `pytorch` — but for a container build of `task: video-to-audio`, which serves `video`
+(below) — and say what they take in and give back. A host kind other than `hosted` may hold
 them; rented machines hold them as profiles hold any build.
 
 ```yaml
@@ -892,6 +901,42 @@ machine of the build is ready only once its server has answered it with `outputs
 it is never sent to an owned machine, nor to the host's agent. The image itself is checked against
 its registry at the console's Test and Add, and in `gpm config validate` and `plan`
 ([console-and-control-api.md](console-and-control-api.md), `POST /pool/models/test`).
+
+**A container build that gives a finished clip sound** (D-CONTAINER-CLIP) says `task: video-to-audio`
+— a container build's one task — and serves `video` alone (`serves: [video]`, or unset): never
+`predict`, so no app reaches it on `/v1/predict`. It is asked only by the router's job runner, for a
+video job naming its source clip (`source_video`, D-SOURCE-VIDEO; app-contract §2): `POST
+/v1/predict` with `{"model": <its tag>, "inputs": {"video": <the source clip, base64>, "format": "mp4"
+| "webm" | "mov", "prompt"?, "seed"?, "steps"?}}`, answered whole with `{"outputs": {"video": <the
+finished clip, base64>}}` — the same clip, its video stream copied, with sound that fits what it shows,
+in its source's container. The pool checks only what it can without parsing it: at most
+`videos.foley.max_mb`, and its first bytes its source's container (ISO base media, `ftyp` at the fifth
+byte, for an MP4 or MOV; an EBML header naming `webm` for a WebM); it never decodes it, and D334's
+fence is not involved — the container decodes. It is sealed and kept as every clip. Its agent is told
+it as any container build (the task is not sent). It takes a source clip and nothing else, and a model
+with such a build has no other build. Every other container rule holds — by digest, `containers.enabled`,
+`start` and a registry login for a rented machine (D183), `example`, `accelerators`, `weights`. GPM
+names no model for it and ships no image:
+
+```yaml
+  clip-sound:
+    variants:
+      - tag: "registry.example/owner/video-to-audio@sha256:…"   # the operator's own image, by digest
+        engine: container
+        task: video-to-audio
+        serves: [video]
+        port: 8080
+        needs: { memory_gb: 24, card: true }
+        start: ["python3", "-m", "serve", "--port", "8080"]       # for a rented machine (D183)
+```
+
+```yaml
+pool:
+  videos:
+    foley:
+      max_seconds: 15     # the longest source clip, by the length its job asked
+      max_mb: 32          # the largest clip back; a source is at most this and 16 MB
+```
 
 **A `pytorch` build** (D216) is a hub model Ollama and vLLM do not serve, run by the agent's own
 PyTorch server for one task from the engine's closed list. Its tag is a name of the operator's

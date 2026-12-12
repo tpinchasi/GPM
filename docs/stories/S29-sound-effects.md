@@ -393,7 +393,12 @@ The helper stays after a model comes: it is what a pool with no video-to-audio b
 with a clip the pool did not make, can use.
 
 **Then, a video-to-audio model as a job** — any model, the operator's choice; for the owner's pool,
-**HunyuanVideo-Foley XXL** (the research above; question 16). The pool gains it as an input on its
+**HunyuanVideo-Foley XXL** (the research above; question 16). *Pool side built (2026-12-12, stage 5,
+against fakes): `source_video` (D-SOURCE-VIDEO) and a container build serving a clip
+(D-CONTAINER-CLIP), as below; the owner answered questions 16, 17 (no country filter: the
+`never_rent_in` filter below is not built) and 19, and 9 again. The source's own bound is
+`videos.foley.max_seconds` and `max_mb` (with 16 MB); a build's own `max_seconds` from its entry is not
+read — the model's bound is held inside its container. The owner's image (question 18) is still open.* The pool gains it as an input on its
 existing video jobs, not a new path:
 
 - `POST /v1/videos` with **`source_video`: the id of a finished job of the same app key**, a
@@ -713,7 +718,9 @@ waits for the owner's word and cap.
    cleaned on the Mac, then transcribed, against the raw one's transcript.
 4. **(b) as the SDK helper.** `add_sound` in both clients (the `video` extra). *Tests*: §9's. *Live
    check*: a 5 s Wan clip from the pool given a sound, played back.
-5. **(b) a video-to-audio model as a job** (questions 9, 16 to 19), after (a) and (c) as question 1
+5. **(b) a video-to-audio model as a job** (questions 9, 16 to 19) — *the pool side built
+   2026-12-12 against fakes (D-SOURCE-VIDEO, D-CONTAINER-CLIP); no country filter (question 17's
+   answer); the owner's image (question 18) and the live check still to come* — after (a) and (c) as question 1
    orders — it shares nothing with them but the video jobs, so nothing forces it earlier. Its
    decisions recorded first: `source_video` and D258's amendment, a container build serving a clip
    (amending D178 and D180), and the rented-country filter. Then: the router's `source_video` (the

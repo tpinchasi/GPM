@@ -86,8 +86,10 @@ class VideoClip:
 
     @property
     def suffix(self) -> str:
-        """The file name's ending its type calls for: `mp4`, or `webm`."""
-        return "webm" if (self.content_type or "").split(";")[0].strip().lower() == "video/webm" else "mp4"
+        """The file name's ending its type calls for: `mp4`, `webm`, or `mov` (a clip given sound
+        comes back in its source's container, which an image may write as a QuickTime file)."""
+        kind = (self.content_type or "").split(";")[0].strip().lower()
+        return {"video/webm": "webm", "video/quicktime": "mov"}.get(kind, "mp4")
 
     def save(self, path: Union[str, os.PathLike]) -> Path:
         """Write the clip to `path` — a file, or a directory to put `<job id>.<suffix>` in — and

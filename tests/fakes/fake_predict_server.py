@@ -17,6 +17,9 @@ from starlette.routing import Route
 
 #: The bytes a fake text-to-video build hands back as its clip.
 FAKE_CLIP = b"\x00\x00\x00\x18ftypmp42" + b"a fake clip " * 64
+#: What a fake container build giving a clip sound puts after the clip it was sent (D-CONTAINER-CLIP),
+#: as a muxer that copies the video stream and adds a sound stream would leave the frames as they were.
+FAKE_SOUND = b" and a fake sound track"
 
 
 class FakePredictServer:
@@ -51,6 +54,11 @@ class FakePredictServer:
         self.models_answer: Optional[tuple[int, Any]] = None
         #: How long each predict takes before it is answered, in seconds.
         self.predict_delay_s = 0.0
+        #: A container build giving a finished clip sound (D-CONTAINER-CLIP), asked with `inputs.video`:
+        #: `ok` answers the clip it was sent with `FAKE_SOUND` after it — or `foley_clip`, where set —
+        #: whole, as the predict contract answers; `none` answers outputs with no clip; `refuse` a 400.
+        self.foley_mode = "ok"
+        self.foley_clip: Optional[bytes] = None
         self.app = Starlette(routes=[
             Route("/health", self._health, methods=["GET"]),
             Route("/v1/models", self._models, methods=["GET"]),
@@ -122,6 +130,17 @@ class FakePredictServer:
 
         return StreamingResponse(lines(), media_type="application/x-ndjson")
 
+    def _foley(self, body: dict[str, Any], inputs: dict[str, Any]) -> Response:
+        """A clip given sound, as an operator's video-to-audio image is to answer one: whole, the
+        finished clip as base64 in `outputs.video`."""
+        if self.foley_mode == "refuse":
+            return JSONResponse({"error": {"message": "the clip is longer than 15 s"}}, status_code=400)
+        if self.foley_mode == "none":
+            return JSONResponse({"model": body.get("model"), "outputs": {"sound": "made"}})
+        clip = self.foley_clip if self.foley_clip is not None else base64.b64decode(inputs["video"]) + FAKE_SOUND
+        self.video_made += 1
+        return JSONResponse({"model": body.get("model"), "outputs": {"video": base64.b64encode(clip).decode()}})
+
     async def _predict(self, request: Request) -> Response:
         body = json.loads(await request.body())
         self.received.append((request.url.path, body))
@@ -133,6 +152,8 @@ class FakePredictServer:
         inputs = body.get("inputs") or {}
         if body.get("progress") and "frames" in inputs:
             return await self._video(body)
+        if "video" in inputs and not body.get("progress"):
+            return self._foley(body, inputs)
         if body.get("ask") == "answer" and not 1 <= inputs.get("max_tokens", 512) <= 2048:
             # As the real server holds it to its task's shape.
             return JSONResponse({"error": {"message": "max_tokens is from 1 to 2048", "type": "bad_input"}}, status_code=400)

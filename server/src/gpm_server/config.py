@@ -209,6 +209,10 @@ TEXT_TO_SPEECH = "text-to-speech"
 #: sound path alone, by translation (D346) — never on `predict`, so its bounds are held on one
 #: path (D347).
 TEXT_TO_AUDIO = "text-to-audio"
+#: A container build's one task (D-CONTAINER-CLIP): a finished clip in, the same clip back with
+#: sound that fits what it shows — served as a video job naming its source (`source_video`,
+#: D-SOURCE-VIDEO), the clip decoded only inside the operator's image.
+VIDEO_TO_AUDIO = "video-to-audio"
 #: The most a container build's `example` input may be, written out (D331): one small input,
 #: kept in the pool's file and sent once to each rented machine before it serves.
 MOST_EXAMPLE_BYTES = 64 * 1024
@@ -736,11 +740,14 @@ class Variant(BaseModel):
 
     @model_validator(mode="after")
     def _video_is_a_hosted_builds_to_say(self) -> "Variant":
-        # A hosted API's clip model says it serves video (D340); the pool's own machines make
-        # clips by a `pytorch` build's task, and a build named for no engine could land on any.
-        if self.serves is not None and "video" in self.serves and self.engine not in HOSTED_ENGINES:
+        # A hosted API's clip model says it serves video (D340), and so does a container build
+        # that gives a finished clip sound (D-CONTAINER-CLIP); the pool's own engine makes clips by
+        # a `pytorch` build's task, and a build named for no engine could land on any.
+        if self.serves is not None and "video" in self.serves and self.engine not in HOSTED_ENGINES and not (
+                self.engine == CONTAINER_ENGINE and self.task == VIDEO_TO_AUDIO):
             raise ValueError(f"{self.tag!r}: `serves: [video]` is a hosted API's build (an `engine` of "
-                             f"{sorted(HOSTED_ENGINES)}); a pytorch build makes clips by its task, `text-to-video`")
+                             f"{sorted(HOSTED_ENGINES)}), or a container build's of `task: video-to-audio`; a "
+                             "pytorch build makes clips by its task, `text-to-video`")
         return self
 
     @model_validator(mode="after")
@@ -792,6 +799,15 @@ class Variant(BaseModel):
             if self.serves is not None and set(self.serves) != {"sound"}:
                 raise ValueError(f"{self.tag!r}: a pytorch text-to-audio build serves `[sound]` alone (D347): "
                                  "never `predict`, so its bounds are held on its one path")
+        elif self.engine == CONTAINER_ENGINE and self.task is not None:
+            # A container build's one task (D-CONTAINER-CLIP): a clip given sound, asked as a video
+            # job alone — never `predict`, where an app would send it a clip of any size, unbounded.
+            if self.task != VIDEO_TO_AUDIO:
+                raise ValueError(f"{self.tag!r}: a container build's `task` is `video-to-audio` alone "
+                                 f"(D-CONTAINER-CLIP); {self.task!r} is a pytorch build's")
+            if self.serves is not None and set(self.serves) != {"video"}:
+                raise ValueError(f"{self.tag!r}: a container build of `task: video-to-audio` serves `[video]` alone "
+                                 "(D-CONTAINER-CLIP): its clip is a video job's source, never a predict request's")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
@@ -818,7 +834,7 @@ class Variant(BaseModel):
             return self._a_pytorch_build()
         given = [k for k in ("task", "dtype", "variant", "quantized", "memory_in_turns_gb", "fps", "steps", "unguided",
                              "decode_in_tiles")
-                 if getattr(self, k) is not None]
+                 if getattr(self, k) is not None and not (k == "task" and self.engine == CONTAINER_ENGINE)]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are a pytorch build's (D216), not a {self.engine} build's")
         if isinstance(self.weights, (PytorchWeights, list)):
@@ -958,13 +974,24 @@ class Variant(BaseModel):
         if self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_AUDIO:
             # Asked on the pool's sound path alone, translated to the build's own (D346).
             return frozenset({"sound"})
+        if self.video_to_audio:
+            # A clip given sound, asked as a video job naming its source (D-CONTAINER-CLIP).
+            return frozenset({"video"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
         return frozenset({"chat"}) if self.engine == ANTHROPIC_ENGINE else _CHAT_AND_EMBEDDINGS
 
+    @property
+    def video_to_audio(self) -> bool:
+        """A container build that gives a finished clip sound (D-CONTAINER-CLIP)."""
+        return self.engine == CONTAINER_ENGINE and self.task == VIDEO_TO_AUDIO
+
     def accepts(self) -> Optional[frozenset[str]]:
-        """What it takes besides text, or None where nobody has said."""
+        """What it takes besides text, or None where nobody has said. A video-to-audio build takes
+        a source clip and nothing else (D-SOURCE-VIDEO), by its entry's word alone."""
+        if self.video_to_audio:
+            return frozenset({"source_video"})
         hears = frozenset({"audio"}) if "transcribe" in self.kinds() else frozenset()
         if self.inputs is None:
             return hears or None
@@ -1804,6 +1831,21 @@ class SoundsConfig(BaseModel):
         return self
 
 
+class FoleyConfig(BaseModel):
+    """A finished clip given sound (S29 (b), D-SOURCE-VIDEO, D-CONTAINER-CLIP): a video job
+    naming its source, `source_video`, run by a container build of `task: video-to-audio`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: The longest source clip a job may give sound to, in seconds — the length its own job asked;
+    #: the model's own bound is held again inside its container.
+    max_seconds: int = Field(default=15, ge=1, le=600)
+    #: The largest clip the container may hand back, in MB; one larger fails the job
+    #: `clip_too_large`. A source clip is at most this too, and at most 16 MB (D334's bound for a
+    #: clip read).
+    max_mb: float = Field(default=32.0, gt=0, le=2048)
+
+
 class VideoJobsConfig(BaseModel):
     """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
     path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
@@ -1861,6 +1903,8 @@ class VideoJobsConfig(BaseModel):
     poll_s: float = Field(default=1.0, ge=0.02, le=60)
     #: Clips that follow a speech track the job carries (D337): off unless turned on.
     speech_driven: SpeechDrivenConfig = Field(default_factory=SpeechDrivenConfig)
+    #: A finished clip given sound (D-SOURCE-VIDEO): its bounds.
+    foley: FoleyConfig = Field(default_factory=FoleyConfig)
 
     @field_validator("default_size")
     @classmethod
@@ -3192,6 +3236,7 @@ class PoolConfig(BaseModel):
         self._one_build_one_declaration()
         self._one_frame_rate_a_model()
         self._clips_from_hosted_apis_or_machines()
+        self._clips_given_sound_by_their_own_models()
         self._rented_images_carry_what_builds_need()
         # Declared models first: a host that declares one it cannot hold is refused naming it and
         # the build it lacks, not as a host with no usable build of anything.
@@ -5066,6 +5111,27 @@ class PoolConfig(BaseModel):
                 raise ValueError(f"{name!r} has clip builds on {hosted}: a model's clips are asked of one hosted API's "
                                  "kind, whose sizes and lengths its jobs are read against")
 
+    def _clips_given_sound_by_their_own_models(self) -> None:
+        """A model that gives a finished clip sound has no other build (D-SOURCE-VIDEO): a job
+        names its source when it is accepted, before any build is chosen, so every build of the
+        model it names takes a source clip, or none does — never one the source would be sent to
+        that draws a clip from words instead, nor the reverse."""
+        for name, entry in self.catalog.items():
+            given = [v.video_to_audio for v in entry.variants]
+            if any(given) and not all(given):
+                raise ValueError(
+                    f"{name!r} has a container build of `task: video-to-audio` beside builds that are not: a model "
+                    "that gives a finished clip sound has no other build — give the other a name of its own")
+
+    def video_to_audio(self, name: str) -> bool:
+        """Whether a job naming `name` gives a finished clip sound (D-SOURCE-VIDEO): its builds
+        are video-to-audio builds — found as `video_fps` finds a name's builds, a catalogued name's
+        own, else the one build a tag names."""
+        entry = self.catalog.get(name)
+        if entry is not None:
+            return bool(entry.variants) and all(v.video_to_audio for v in entry.variants)
+        return any(v.video_to_audio for e in self.catalog.values() for v in e.variants if v.tag == name)
+
     def video_fps(self, name: str) -> int:
         """The frames a second a clip asked of `name` is asked and encoded at (D296): what the
         text-to-video builds a request naming it is served by state, else the pool's `videos.fps`.
@@ -5118,7 +5184,7 @@ class PoolConfig(BaseModel):
                 # A pytorch build's (D216, D292, D338): each sent only where set, so an older
                 # agent is sent nothing new for a build that does not use it.
                 for key in ("task", "dtype", "variant", "quantized", "decode_in_tiles"):
-                    if getattr(variant, key) is not None:
+                    if getattr(variant, key) is not None and variant.engine == PYTORCH_ENGINE:
                         said[key] = getattr(variant, key)
                 if variant.memory_in_turns_gb is not None:
                     # What it needs loaded in turns, as the file states it (D290), in bytes as the

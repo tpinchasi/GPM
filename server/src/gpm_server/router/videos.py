@@ -25,6 +25,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import dataclasses
 import json
 import logging
 import re
@@ -39,7 +40,7 @@ from .. import clip_store, hosted_video, pytorch_builds, run_limits, sealing, vi
 from ..config import PYTORCH_ENGINE
 from ..contract import CONTRACT_VERSION
 from ..db import RequestRecord
-from ..engines import GUIDANCE, SPEECH_TRACK, VIDEO, kinds_of
+from ..engines import GUIDANCE, SOURCE_VIDEO, SPEECH_TRACK, VIDEO, kinds_of
 from . import hosted_videos
 from .dispatch import Assignment, BudgetSpent, Need, NoEligibleHost, NoReadyHost, QueueTimeout
 
@@ -124,29 +125,54 @@ def video_engines(state: Any) -> frozenset[str]:
 # --- the app's side ---
 
 
+#: What a refusal of a job's request is called, by its status.
+_REFUSED_AS = {403: "forbidden", 404: "not_found", 409: "conflict", 410: "gone"}
+
+
 async def create(state: Any, token: str, app: Optional[str], content_type: str, body: bytes,
-                 lenient: bool) -> Response:
+                 lenient: bool, fetching: Optional[asyncio.Semaphore] = None) -> Response:
     """`POST /v1/videos`: read once, held to every bound, written down queued — or refused, with
     nothing written. The job's key pair is derived here, from the key presented, and only its
-    public half kept."""
+    public half kept. A job naming a finished clip to give sound (`source_video`, D-SOURCE-VIDEO)
+    has that clip opened here with the key presented — among `fetching`'s places, as a clip
+    fetched is — and kept in its row while it may run."""
     settings = state.config.pool.videos
+    owner = video_jobs.owner_of(token)
 
     def limits_of(model: str) -> Optional[hosted_video.Limits]:
         engine = state.hosted_clips(model)[0]
         return engine.video_limits() if engine is not None else None
 
+    def source_of(job_id: str) -> Optional[video_jobs.SourceClip]:
+        row = video_jobs.VideoJobs(state.db).source_for(owner, job_id)
+        if row is None:
+            return None
+        sealed = row["clip_bytes"]
+        return video_jobs.SourceClip(status=row["status"], expires_at=row["expires_at"], seconds=int(row["seconds"]),
+                                     size=row["size"], media_type=row["media_type"],
+                                     clip_bytes=None if sealed is None else max(0, int(sealed) - sealing.OVERHEAD))
+
     try:
         # Its frames at its model's own frame rate, where its catalog entry states one (D296); a
         # hosted API's clip within what that API makes (D340).
         asked = await asyncio.to_thread(video_jobs.read_request, content_type, body, settings, lenient=lenient,
-                                        fps_of=state.config.video_fps, limits_of=limits_of)
+                                        fps_of=state.config.video_fps, limits_of=limits_of, source_of=source_of)
     except video_jobs.VideoRefused as refused:
-        # A speech track where the operator has not turned them on is this key's to be refused (403).
-        return _error(refused.status, "forbidden" if refused.status == 403 else "bad_request", refused.reason,
-                      refused.detail)
+        # A speech track where the operator has not turned them on is this key's to be refused (403);
+        # a source clip not found, not finished or gone, the key's own to know (D-SOURCE-VIDEO).
+        return _error(refused.status, _REFUSED_AS.get(refused.status, "bad_request"), refused.reason, refused.detail)
     if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
         return _error(404, "model_not_in_pool", "model_not_in_pool",
                       f"{asked.model!r} is not in this pool's model set; it will not be loaded on demand")
+    gives_sound = state.config.video_to_audio(asked.model)
+    if asked.source_video is not None and not gives_sound:
+        return _error(400, "bad_request", "input_not_accepted",
+                      f"`source_video` names a finished clip to give sound: {asked.model!r} is not a model that does "
+                      "(a container build of `task: video-to-audio`) — name one that is, or leave `source_video` out")
+    if asked.source_video is None and gives_sound:
+        return _error(400, "bad_request", "invalid_field",
+                      f"{asked.model!r} gives a finished clip sound: name the clip in `source_video`, the id of a "
+                      "completed video job of this key's")
     refusal = state.refusal_for(asked.model, VIDEO, asked.carries)
     if refusal is not None:
         return _error(400, "bad_request", refusal[0], refusal[1])
@@ -165,12 +191,24 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     job_id = video_jobs.new_id()
     dropped = _dropped_header(asked.dropped)
 
-    def write() -> dict[str, Any]:
+    def write(asked: video_jobs.VideoRequest) -> dict[str, Any]:
         public = sealing.public_key(token, job_id)
-        return video_jobs.VideoJobs(state.db).create(job_id, video_jobs.owner_of(token), app, asked, public, settings)
+        return video_jobs.VideoJobs(state.db).create(job_id, owner, app, asked, public, settings)
 
     try:
-        row = await asyncio.to_thread(write)
+        if asked.source_video is None:
+            row = await asyncio.to_thread(write, asked)
+        else:
+            # The key's limits first, counted without the clip: a key at its most is refused before
+            # a source is opened for it. Then the clip is held — opened, encoded and written — within
+            # one of `fetching`'s places, as a clip fetched is, so at most that many are in memory.
+            await asyncio.to_thread(video_jobs.VideoJobs(state.db).room_for, owner, settings)
+            gate = fetching or asyncio.Semaphore(1)
+            async with gate:
+                with_clip = await _with_source_clip(state, token, asked)
+                if isinstance(with_clip, Response):
+                    return with_clip
+                row = await asyncio.to_thread(write, with_clip)
     except video_jobs.JobsFull as full:
         if full.limit == "store":
             return _error(507, "insufficient_storage", "store_full", full.detail)
@@ -179,6 +217,55 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
     if dropped:
         answer.headers["X-GPM-Dropped"] = dropped
     return answer
+
+
+#: A source clip's format, by what it is served as: what the container is told it is sent.
+_FORMATS = {"video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov"}
+
+
+async def _with_source_clip(state: Any, token: str, asked: video_jobs.VideoRequest) -> Any:
+    """The job with its source clip in its inputs (D-SOURCE-VIDEO): opened with the key presented —
+    the only key it opens with (D258) — as base64, with its format from the source's row; nothing
+    is read from the clip. A clip no longer in the store, or that no longer opens, is
+    `410 source_video_gone`; one past `videos.foley.max_mb` is refused as its row would have been."""
+    source = str(asked.source_video)
+    store = store_for(state)
+    foley = state.config.pool.videos.foley
+    most = min(video_jobs.SOURCE_MOST_BYTES, int(foley.max_mb * 1_000_000))
+
+    def opened() -> Optional[tuple[str, str]]:
+        sealed = store.read(source)
+        if sealed is None:
+            return None
+        row = video_jobs.VideoJobs(state.db).source_for(video_jobs.owner_of(token), source)
+        if row is None:
+            return None
+        clip = sealing.open_sealed(token, source, sealed)
+        if len(clip) > most:
+            raise _TooLarge(len(clip), most)
+        kind = _FORMATS.get(str(row.get("media_type") or "video/mp4"), "mp4")
+        return base64.b64encode(clip).decode("ascii"), kind
+
+    try:
+        found = await asyncio.to_thread(opened)
+    except sealing.Unsealable:
+        log.warning("video %s: its clip does not open with its own key; it is removed", source)
+        await asyncio.to_thread(store.remove, source)
+        found = None
+    except _TooLarge as large:
+        return _error(400, "bad_request", "invalid_field",
+                      f"`source_video`: its clip is {large.size / 1e6:.1f} MB; this pool gives sound to clips of at "
+                      f"most {large.most / 1e6:g} MB (videos.foley.max_mb, and 16 MB at most)")
+    if found is None:
+        return _error(410, "gone", "source_video_gone", f"video job {source!r}'s clip is no longer in the pool's store")
+    encoded, kind = found
+    return dataclasses.replace(asked, inputs={**asked.inputs, "video": encoded, "format": kind})
+
+
+class _TooLarge(Exception):
+    def __init__(self, size: int, most: int):
+        super().__init__(size)
+        self.size, self.most = size, most
 
 
 def refused_now(state: Any, need: Need) -> Optional[str]:
@@ -201,7 +288,8 @@ def refused_now(state: Any, need: Need) -> Optional[str]:
 _CARRIED = {"image": "a picture to start a clip from", "reference_images": "reference pictures to draw from",
             GUIDANCE: "guidance (a `guidance` over 1, or a `negative_prompt`: a build distilled to draw without "
                       "guidance takes neither)",
-            SPEECH_TRACK: "a speech track for its clip to follow"}
+            SPEECH_TRACK: "a speech track for its clip to follow",
+            SOURCE_VIDEO: "a finished clip to give sound to"}
 
 
 def _hosted_refusal(state: Any, asked: video_jobs.VideoRequest, builds: list[Any]) -> Optional[JSONResponse]:
@@ -535,6 +623,15 @@ class VideoRunner:
             # there by its operation's name — holding no worker while it is made.
             await hosted_videos.HostedRun(self, job_id, row, inputs, len(sent)).run()
             return
+        if state.config.video_to_audio(row["model"]) != (inputs.get("video") is not None):
+            # Its model's builds changed while it waited — to builds that give a clip sound, or from them:
+            # a job is sent only to a build of its own kind (D-SOURCE-VIDEO), so it fails, said.
+            log.info("video %s: its model no longer serves its kind of job", job_id)
+            await asyncio.to_thread(self.jobs.fail, job_id, self.router, "input_not_accepted",
+                                    f"{row['model']!r} " + ("no longer gives a finished clip sound" if inputs.get("video")
+                                                            is not None else "now gives a finished clip sound, and this "
+                                                            "job names none (`source_video`)"), self.settings)
+            return
         # What it carries besides text — a picture to start from, reference pictures (D284), guidance
         # (D326) — so it goes only to a build that takes them (D143).
         need = Need(model=row["model"], kind=VIDEO, inputs=video_jobs.carried(inputs), engines=video_engines(state))
@@ -622,9 +719,15 @@ class VideoRunner:
             # The steps this build's entry draws at where the job named none (D327): the
             # build's own, read as it is sent, so a job queued again onto another build draws at that one's.
             inputs = {**inputs, "steps": steps}
-        asked: dict[str, Any] = {"model": tag, "inputs": inputs, "progress": True}
-        if run_s is not None:
-            asked["deadline_s"] = run_s
+        # A finished clip given sound (D-CONTAINER-CLIP): asked of a container build's predict as its
+        # contract has it — the model and its inputs, the clip among them as base64 — answered whole
+        # with the clip back, within `videos.foley.max_mb`. A clip made from words streams its steps.
+        foley = inputs.get("video") is not None
+        asked: dict[str, Any] = {"model": tag, "inputs": inputs}
+        if not foley:
+            asked["progress"] = True
+            if run_s is not None:
+                asked["deadline_s"] = run_s
         body = await asyncio.to_thread(lambda: json.dumps(asked).encode())
         connect = self.state.config.pool.upstream_connect_timeout_s
         headers = {"content-type": "application/json", "accept": f"{NDJSON}, application/json",
@@ -639,7 +742,8 @@ class VideoRunner:
             "POST", PREDICT_PATH, content=body, headers=headers,
             timeout=httpx.Timeout(connect=connect, read=settings.event_timeout_s, write=settings.event_timeout_s,
                                   pool=connect))
-        most = int(settings.max_clip_mb * 1_000_000)
+        bound = _FOLEY_BOUND if foley else _CLIP_BOUND
+        most = int((settings.foley.max_mb if foley else settings.max_clip_mb) * 1_000_000)
         # A clip comes as base64 in one line: a third more than its bytes, and its fields.
         most_line = most * 4 // 3 + 64 * 1024
         try:
@@ -649,9 +753,10 @@ class VideoRunner:
             async with asyncio.timeout(None if run_s is None else run_s + RUN_MARGIN_S):
                 upstream = await assignment.host.client.send(request, stream=True)
                 try:
-                    return await self._read(upstream, job_id, most, most_line)
+                    clip, media_type = await self._read(upstream, job_id, most, most_line, bound)
                 finally:
                     await upstream.aclose()
+                return (clip, given_sound_type(clip, str(inputs.get("format") or "mp4"))) if foley else (clip, media_type)
         except TimeoutError as exc:
             if run_s is None:
                 raise  # not the run's limit: there is none
@@ -666,7 +771,9 @@ class VideoRunner:
         except httpx.HTTPError as exc:
             raise _Lost(f"the connection to its engine failed: {exc.__class__.__name__}") from exc
 
-    async def _read(self, upstream: httpx.Response, job_id: str, most: int, most_line: int) -> tuple[bytes, str]:
+    async def _read(self, upstream: httpx.Response, job_id: str, most: int, most_line: int,
+                    bound: str = "") -> tuple[bytes, str]:
+        bound = bound or _CLIP_BOUND
         if upstream.status_code >= 500:
             raise _Lost(f"its engine answered {upstream.status_code}")
         if upstream.status_code >= 400:
@@ -678,11 +785,11 @@ class VideoRunner:
             # An engine that answers whole, with no steps: the clip is its one answer.
             whole = await _bounded_read(upstream, most_line)
             if len(whole) > most_line:
-                raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
-            found = await self._final(whole, most)
+                raise _Failed("clip_too_large", f"the clip is over {most / 1e6:g} MB ({bound})")
+            found = await self._final(whole, most, bound)
             if found is None:
-                raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64, and "
-                                            "`format` mp4 or webm")
+                raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64"
+                                            + ("" if bound == _FOLEY_BOUND else ", and `format` mp4 or webm"))
             return found
         pending = bytearray()
         said_progress, said_at = -1, 0.0
@@ -698,7 +805,7 @@ class VideoRunner:
                 looked = 0
                 if end > _SMALL_LINE_BYTES:
                     # A clip, or its error, is that long: cut out and read off the event loop.
-                    found = await asyncio.to_thread(self._final_line, pending, end, most)
+                    found = await asyncio.to_thread(self._final_line, pending, end, most, bound)
                     if found is not None:
                         return found
                     continue
@@ -708,7 +815,7 @@ class VideoRunner:
                     continue
                 event = _event(line)
                 if "outputs" in event or "error" in event:
-                    return self._clip(event, most)
+                    return self._clip(event, most, bound)
                 steps, step = event.get("steps"), event.get("step")
                 if (isinstance(steps, int) and isinstance(step, int) and not isinstance(step, bool)
                         and steps > 0 and 0 <= step <= steps):
@@ -719,30 +826,36 @@ class VideoRunner:
                         await asyncio.to_thread(self.jobs.progressed, job_id, self.router, progress)
                 # Anything else — a keep-alive, a stage named — only says the engine is there.
             if len(pending) > most_line:
-                raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
+                raise _Failed("clip_too_large", f"the clip is over {most / 1e6:g} MB ({bound})")
         if pending.strip():
-            found = await self._final(bytes(pending), most)
+            found = await self._final(bytes(pending), most, bound)
             if found is not None:
                 return found
         raise _Lost("its engine's answer ended before the clip")
 
-    async def _final(self, line: bytes, most: int) -> Optional[tuple[bytes, str]]:
+    async def _final(self, line: bytes, most: int, bound: str = "") -> Optional[tuple[bytes, str]]:
         """A long line — the clip's own, or its error — read and decoded off the event loop every
         request shares: it may be a hundred megabytes. None where it is neither."""
-        return await asyncio.to_thread(self._read_final, line, most)
+        return await asyncio.to_thread(self._read_final, line, most, bound)
 
-    def _final_line(self, pending: bytearray, end: int, most: int) -> Optional[tuple[bytes, str]]:
+    def _final_line(self, pending: bytearray, end: int, most: int, bound: str = "") -> Optional[tuple[bytes, str]]:
         """The first line of `pending`, `end` bytes long, cut out of it and read — in a thread, while
         the loop waits on this."""
         line = bytes(pending[:end])
         del pending[:end + 1]
-        return self._read_final(line, most)
+        return self._read_final(line, most, bound)
 
-    def _read_final(self, line: bytes, most: int) -> Optional[tuple[bytes, str]]:
+    def _read_final(self, line: bytes, most: int, bound: str = "") -> Optional[tuple[bytes, str]]:
         event = _event(line)
-        return self._clip(event, most) if "outputs" in event or "error" in event else None
+        return self._clip(event, most, bound) if "outputs" in event or "error" in event else None
 
-    def _clip(self, event: dict[str, Any], most: int) -> tuple[bytes, str]:
+    def _clip(self, event: dict[str, Any], most: int, bound: str = "") -> tuple[bytes, str]:
+        """The clip an engine's last line hands back, held to `most` bytes (`bound` names the
+        setting): a clip made from words says its format, `mp4` or `webm`; a clip given sound is
+        told by its own first bytes once it is decoded (`given_sound_type`), so its format, if
+        said, is not read."""
+        bound = bound or _CLIP_BOUND
+        foley = bound == _FOLEY_BOUND
         if "error" in event:
             error = event["error"]
             message = error.get("message") if isinstance(error, dict) else error
@@ -757,17 +870,21 @@ class VideoRunner:
         outputs = event.get("outputs")
         video = outputs.get("video") if isinstance(outputs, dict) else None
         media_type = MEDIA_TYPES.get(str(outputs.get("format", "mp4")).lower()) if isinstance(outputs, dict) else None
+        if foley and isinstance(video, str):
+            media_type = ""  # told by the clip's own first bytes, once it is decoded
         if not isinstance(video, str) or media_type is None:
-            raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64, and `format` "
-                                        "mp4 or webm")
+            raise _Failed("bad_output", "its engine's answer is not a clip: `outputs.video` as base64"
+                                        + ("" if foley else ", and `format` mp4 or webm"))
         if len(video) > most * 4 // 3 + 8:
-            raise _Failed("clip_too_large", f"the clip is over {self.settings.max_clip_mb:g} MB (videos.max_clip_mb)")
+            raise _Failed("clip_too_large", f"the clip is over {most / 1e6:g} MB ({bound})")
         try:
             clip = base64.b64decode(video, validate=True)
         except (binascii.Error, ValueError) as exc:
             raise _Failed("bad_output", "its engine's clip is not base64") from exc
         if not clip:
             raise _Failed("bad_output", "its engine's clip is empty")
+        if len(clip) > most:
+            raise _Failed("clip_too_large", f"the clip is over {most / 1e6:g} MB ({bound})")
         return clip, media_type
 
     async def _keep(self, job_id: str, row: dict[str, Any], clip: bytes, media_type: str,
@@ -800,6 +917,29 @@ class VideoRunner:
         if kept not in ("kept", "gone"):
             log.warning("video %s: made, but not kept (%s); the job failed", job_id, kept)
         return kept
+
+
+#: The setting a clip handed back is bounded by, as a failure names it: a clip made, and a clip given
+#: sound (D-CONTAINER-CLIP).
+_CLIP_BOUND = "videos.max_clip_mb"
+_FOLEY_BOUND = "videos.foley.max_mb"
+#: How an MP4 (or MOV) starts — ISO base media: a box's size, then `ftyp` — and a WebM: an EBML
+#: header naming its document type within its first bytes.
+_EBML = b"\x1a\x45\xdf\xa3"
+
+
+def given_sound_type(clip: bytes, source_format: str) -> str:
+    """What a clip given sound is served as, told by its first bytes alone and never parsed past
+    them (D-CONTAINER-CLIP): it comes back in its source's container — MP4 or MOV (ISO base media,
+    `ftyp` at its fifth byte; MOV where its brand is `qt  `) for an MP4 or MOV, WebM (an EBML header
+    whose document type is `webm`) for a WebM — or the job fails `bad_output`."""
+    if source_format in ("mp4", "mov") and len(clip) >= 12 and clip[4:8] == b"ftyp":
+        return "video/quicktime" if clip[8:12] == b"qt  " else "video/mp4"
+    if source_format == "webm" and clip.startswith(_EBML) and b"webm" in clip[:64]:
+        return "video/webm"
+    expected = "WebM" if source_format == "webm" else "MP4 or MOV"
+    raise _Failed("bad_output", f"its engine's clip is not {expected}, its source's container, by its first bytes: "
+                                "a clip given sound comes back in the container it was sent in")
 
 
 async def _bounded_read(upstream: httpx.Response, most: int) -> bytes:

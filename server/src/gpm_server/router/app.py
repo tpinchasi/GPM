@@ -1751,7 +1751,7 @@ def create_app(
                 return refused
             lenient = (request.headers.get("x-gpm-unsupported") or "").strip().lower() == "drop"
             return await videos.create(state, _token(request), who.app, request.headers.get("content-type", ""),
-                                       body, lenient)
+                                       body, lenient, video_runner.fetching)
         if named is not None and named != who.workload:
             # A client pointed at one workload with another's key fails loudly, rather than
             # quietly serving under whichever the key happens to reach.

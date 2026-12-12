@@ -419,6 +419,37 @@ cannot hold is refused there as any clip is (`does_not_fit`), never cut. The poo
 makes no speech for a job: **an app chains two requests**, speech (`POST /v1/audio/speech`, in a
 registered voice or a sample sent with it, D253, D319) and then the job carrying it.
 
+**A finished clip given sound** (S29, D-SOURCE-VIDEO, D-CONTAINER-CLIP; an addition — the contract
+version is unchanged). A job may name **`source_video`**, the id of a video job this key started,
+with `model` a model that gives a clip sound (one whose operator gave it a container build of `task:
+video-to-audio`). Its clip is that job's clip, with sound that fits what it shows — the same frames,
+their stream copied by the operator's image, in the same container (MP4, or MOV, for an MP4; WebM for
+a WebM, served `video/mp4`, `video/quicktime` or `video/webm`). The app sends no clip: the pool opens
+the source with the key presented. Such a job:
+
+- may carry `prompt` (what the sound should be; left out, the model's own — a blank one is `400
+  invalid_field`), `seed` and `steps`, and nothing else: `seconds`, `size`, `input_reference`,
+  `reference_images`, `input_audio`, `consent`, `negative_prompt` and `guidance` are `400
+  invalid_field`, named. Its `seconds` and `size` are its source's;
+- needs a source of this key's — another key's, one removed or one never made is **`404
+  source_video_not_found`**, exactly as its own paths answer; one past its time **`410
+  source_video_expired`**, one whose clip is no longer kept **`410 source_video_gone`**; one queued,
+  running or failed **`409 source_video_not_ready`**; one longer than `videos.foley.max_seconds` (15
+  by default, by the length it asked) or whose clip is over `videos.foley.max_mb` (32) or 16 MB is
+  `400 invalid_field`;
+- goes to a model that gives sound alone: a source for any other model is `400 input_not_accepted`
+  (a model whose clips a hosted API makes too, even under `X-GPM-Unsupported: drop`), and such a
+  model without one is `400 invalid_field`;
+- keeps the source clip in its row only while it may run, as a picture is (D257) — so the pool's
+  operator can read it there for that time — and lets it go when it ends; the source job is
+  untouched;
+- fails, besides the codes above, `clip_too_large` (the clip back over `videos.foley.max_mb`) or
+  `bad_output` (no clip back, or not in its source's container by its first bytes). The pool never
+  decodes the clip; whether its frames and length are the source's is the operator's model's to keep.
+
+The app chains the clip and its sound: two jobs, the second naming the first. A workload's key is
+`403 workload_key`, as for every job.
+
 **Every request body has a size limit**, `pool.max_request_mb` (default 24, under the 25 MB
 the engines accept for an upload): over it is `413 request_too_large`, before the body is read.
 
@@ -463,6 +494,9 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
+| `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D-SOURCE-VIDEO) | raise `PoolRequestError` |
+| `409` | `source_video_not_ready` | A video job naming a source job that is queued, running or failed | raise `PoolRequestError`; wait for the source to complete |
+| `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
 | `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
 | `403` | `speech_driven_off` | A video job carrying a speech track (`input_audio`) where the operator has not turned them on for this key (`videos.speech_driven`, D337); `detail` names the setting | raise `PoolRequestError` |
 | `400` | `consent_required` | A video job carrying a speech track without `consent: true` (D337) | raise `PoolRequestError` |
@@ -620,10 +654,12 @@ SDK waits out like any other.
 
 **Video, as a job** (S25, D325; an addition — the contract version is unchanged).
 `create_video(model, prompt, seconds=, size=, input_reference=, reference_images=, seed=,
-negative_prompt=, steps=, guidance=)` starts one on `POST /v1/videos` as JSON — each picture a path,
+negative_prompt=, steps=, guidance=, source_video=)` starts one on `POST /v1/videos` as JSON — each picture a path,
 bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
 its own first bytes (PNG, JPEG or WebP; any other refused before anything is sent), what is not
-given left out — and returns
+given left out; `source_video` a job or its id, a finished clip to give sound (D-SOURCE-VIDEO), with
+which `prompt` may be left out (without it, a missing `prompt` is a `TypeError` before anything is
+sent) — and returns
 the job, `queued`, as a `VideoJob` (OpenAI's video object; `seconds` a number). `video_status()`,
 `list_videos()`, `video_content()` — a `VideoClip`, its bytes, type, build and machine, with
 `save(path)` — and `delete_video()` (the job removed whatever its state, a finished one's clip too)
