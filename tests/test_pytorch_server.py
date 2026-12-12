@@ -587,6 +587,115 @@ def test_the_loader_refuses_a_model_index_naming_another_pipeline_or_an_unlisted
         pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path)}, Runtime())
 
 
+# --- a scheduler that draws its noise from torchsde (D356) ---
+
+
+def test_a_build_whose_scheduler_this_python_holds_only_as_a_stand_in_is_refused_by_name_before_it_loads(
+        tmp_path, monkeypatch):
+    """diffusers exports its SDE schedulers only beside torchsde, and a stand-in otherwise: an engine
+    without torchsde refuses the build at its load, by name, before any weights."""
+    calls = []
+    stand_in_libraries(monkeypatch, calls)
+
+    class DummyObject(type):
+        pass
+
+    class CosineDPMSolverMultistepScheduler(metaclass=DummyObject):
+        _backends = ["torch", "torchsde"]
+
+    sys.modules["diffusers"].CosineDPMSolverMultistepScheduler = CosineDPMSolverMultistepScheduler
+    real = pytorch_server.missing_backends
+    monkeypatch.setattr(pytorch_server, "missing_backends", lambda diffusers, index, **options: real(
+        diffusers, index, find=lambda name: None if name == "torchsde" else object(), **options))
+    index = {**INDEX, "scheduler": ["diffusers", "CosineDPMSolverMultistepScheduler"]}
+    (tmp_path / "model_index.json").write_text(json.dumps(index))
+    with pytest.raises(ModelFault, match="CosineDPMSolverMultistepScheduler needs torchsde, not importable here or too old"):
+        pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path)}, Runtime())
+    assert calls == [], "refused before anything loads"
+    diffusers = sys.modules["diffusers"]
+    assert real(diffusers, INDEX) == [], "a real class is no stand-in"
+    assert real(diffusers, index, find=lambda name: object()) == [
+        "CosineDPMSolverMultistepScheduler needs torch, torchsde, not importable here or too old"], \
+        "both found yet a stand-in (too old): every package it needs is said"
+    assert real(diffusers, index, find=lambda name: None, leave_out=("scheduler",)) == [], "a component never loaded"
+
+
+@pytest.mark.parametrize(("ta", "tb", "tol", "empty"), [
+    (0.0, 0.30000001192092896, 1e-6, True),  # the last step: from 0 to 0.3 held in 32 bits, a hair above the start
+    (0.0, 0.30000000000000004, 1e-6, True),  # in 64 bits, the same
+    (0.0, 0.29999998211860657, 1e-6, True),  # a hair below: torchsde answers zero there itself
+    (0.0, 0.3, 1e-6, True),
+    (0.3, 3.5569, 1e-6, False),
+    (42.17, 500.00006103515625, 1e-6, False),  # past the end, held to it
+    (500.0, 600.0, 1e-6, True),                # wholly past the end
+    (1.0000001, 1.0000004, 1e-6, True),        # within the tolerance once rounded
+    (1.0000001, 1.0000004, 0.0, False),        # no tolerance: nothing is rounded
+    (3.0, 1.0, 1e-6, False),                   # the wrong order is left to torchsde
+    (float("nan"), 1.0, 1e-6, False),
+])
+def test_an_increment_over_no_time_once_held_and_rounded_is_empty(ta, tb, tol, empty):
+    assert pytorch_server.empty_brownian_query(0.3, 500.0, tol, ta, tb) is empty
+
+
+def test_without_torchsde_the_mend_does_nothing_and_does_not_fail():
+    if __import__("importlib").util.find_spec("torchsde") is not None:
+        pytest.skip("torchsde is installed here")
+    pytorch_server.mend_brownian_interval()
+
+
+def test_an_sde_scheduler_whose_least_sigma_rounds_above_its_trees_start_runs_every_step_once_mended(monkeypatch):
+    """Where torch, diffusers and torchsde are installed (an engine's environment, not the plain
+    suite). Stable Audio Open 1.0's own scheduler configuration: unmended, the last step asks
+    torchsde for 0 to its least sigma, which 32 bits hold a hair above 0.3, and torchsde recurses
+    without end; mended, all 4, 10 and 100 steps run, and a configuration that never failed gives the
+    same samples."""
+    torch = pytest.importorskip("torch")
+    torchsde = pytest.importorskip("torchsde")
+    schedulers = pytest.importorskip("diffusers.schedulers")
+    interval = torchsde.BrownianInterval
+    original = getattr(interval.__call__, "__wrapped_original__", interval.__call__)
+    monkeypatch.setattr(interval, "__call__", original)  # unmended here; as it was when the test ends
+    config = {"euler_at_final": False, "final_sigmas_type": "zero", "lower_order_final": True,
+              "num_train_timesteps": 1000, "prediction_type": "v_prediction", "rho": 7.0, "sigma_data": 1.0,
+              "sigma_max": 500, "sigma_min": 0.3, "sigma_schedule": "exponential", "solver_order": 2,
+              "solver_type": "midpoint"}
+
+    def run(steps, **change):
+        scheduler = schedulers.CosineDPMSolverMultistepScheduler(**{**config, **change})
+        scheduler.set_timesteps(steps)
+        generator = torch.Generator().manual_seed(3)
+        x = torch.randn(1, 8, 16, generator=generator) * scheduler.init_noise_sigma
+        for t in scheduler.timesteps:
+            x = scheduler.step(scheduler.scale_model_input(x, t) * 0.01, t, x, generator=generator).prev_sample
+        return x
+
+    probe = schedulers.CosineDPMSolverMultistepScheduler(**config)
+    probe.set_timesteps(10)
+    least = probe.sigmas[-2].item()
+    if least > 0.3:
+        with pytest.raises(RecursionError):
+            run(10)
+    unmended = run(10, sigma_min=0.25)
+    pytorch_server.mend_brownian_interval()
+    assert getattr(interval.__call__, "_gpm_mended", False)
+    assert torch.equal(run(10, sigma_min=0.25), unmended), "the noise is the same wherever it did not fail"
+    for steps in (4, 10, 100):
+        made = run(steps)
+        assert bool(torch.isfinite(made).all()) and torch.equal(made, run(steps))
+    if least <= 0.3:
+        pytest.skip(f"here the least sigma is {least!r}, not above 0.3: torchsde never failed on this platform")
+
+
+def test_the_real_stand_in_of_an_sde_scheduler_is_said_by_name():
+    """Where diffusers is installed: its own stand-in class for the Cosine scheduler is found."""
+    pytest.importorskip("torch")
+    stand_ins = pytest.importorskip("diffusers.utils.dummy_torch_and_torchsde_objects")
+    library = types.SimpleNamespace(CosineDPMSolverMultistepScheduler=stand_ins.CosineDPMSolverMultistepScheduler)
+    assert pytorch_server.missing_backends(library, {"scheduler": ["diffusers", "CosineDPMSolverMultistepScheduler"]},
+                                           find=lambda name: None if name == "torchsde" else object()) == [
+        "CosineDPMSolverMultistepScheduler needs torchsde, not importable here or too old"]
+
+
 # --- a build of GPM's own 8-bit linear layers (D292) ---
 #
 # `Int8Linear` and `load_int8_model` need PyTorch, which the suite never imports: what is read here

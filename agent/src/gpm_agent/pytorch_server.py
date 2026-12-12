@@ -2230,6 +2230,85 @@ def _holds_int8(folder: str, library: str) -> bool:
     return bool(int8_layout_of(folder, files))
 
 
+def missing_backends(diffusers: Any, index: dict[str, Any], find: Optional[Callable[[str], Any]] = None,
+                     leave_out: Collection[str] = ()) -> list[str]:
+    """Each diffusers class a pipeline's `model_index.json` names — but those in `leave_out`, never
+    loaded — that this Python holds only as the library's stand-in: a class diffusers exports only
+    beside packages it can import at a version it takes (its SDE schedulers beside torchsde), each
+    said with what it needs — those of them not found here first — so the build is refused before
+    any weights are read, not at the class's load (D356)."""
+    import importlib.util
+
+    find = find or importlib.util.find_spec
+    said = []
+    for key, value in sorted(index.items()):
+        if (key.startswith("_") or key in leave_out or not isinstance(value, list) or len(value) != 2
+                or value[0] != "diffusers"):
+            continue
+        found = getattr(diffusers, value[1], None) if isinstance(value[1], str) else None
+        backends = getattr(found, "_backends", None) if type(found).__name__ == "DummyObject" else None
+        if not isinstance(backends, (list, tuple)):
+            continue
+        names = [str(name) for name in backends]
+        lacking = [name for name in names if find(name) is None]
+        said.append(f"{value[1]} needs {', '.join(lacking or names)}, not importable here or too old")
+    return said
+
+
+def empty_brownian_query(start: float, end: float, tol: float, ta: Any, tb: Any) -> bool:
+    """Whether an increment asked of a torchsde Brownian tree for `ta` to `tb` is over no time at all
+    once the times are held to the tree's interval `start`..`end` and rounded to its tolerance — as
+    torchsde holds and rounds them, but only after its own check for an empty interval. Such an
+    increment is zero; torchsde 0.2.6 instead halves toward the point for ever (`RecursionError`)
+    where the unrounded times differ: an SDE scheduler's last step asks from sigma 0 to its least
+    sigma, which a 32-bit float can hold a hair above the tree's start (D356). Times given in
+    the wrong order are never called empty here: they are left to torchsde."""
+    if float(ta) > float(tb):
+        return False
+    digits = -int(math.log10(tol)) if tol > 0 else None
+
+    def held(t: Any) -> float:
+        t = min(max(float(t), start), end)
+        return round(t, digits) if digits is not None else t
+
+    return held(ta) >= held(tb)
+
+
+def mend_brownian_interval() -> None:
+    """Make torchsde's `BrownianInterval` answer zero for an increment `ta`..`tb` over no time once
+    held and rounded (`empty_brownian_query`), in a tree halved at its midpoints (`halfway_tree`, as
+    diffusers' SDE schedulers make theirs, whose samples depend on their seed alone) — every other
+    query, and every query of any other tree, left to torchsde unchanged, so the noise is the same
+    wherever it did not fail. Done once, where torchsde imports: diffusers' SDE schedulers draw their
+    noise from it, whichever model names them. torchsde's warnings for a time outside its tree are
+    not said for the queries answered here."""
+    import importlib.util
+
+    if importlib.util.find_spec("torchsde") is None:
+        return
+    try:
+        import torch
+        import torchsde
+    except ImportError:
+        return
+    interval = torchsde.BrownianInterval
+    if getattr(interval.__call__, "_gpm_mended", False):
+        return
+    original = interval.__call__
+
+    def call(self: Any, ta: Any, tb: Any = None, return_U: bool = False, return_A: bool = False) -> Any:  # noqa: N803 - torchsde's names
+        start, end, tol = getattr(self, "_start", None), getattr(self, "_end", None), getattr(self, "_tol", None)
+        if (tb is not None and not return_U and not return_A and getattr(self, "_halfway_tree", False) is True
+                and isinstance(start, float) and isinstance(end, float) and isinstance(tol, (int, float))
+                and empty_brownian_query(start, end, float(tol), ta, tb)):
+            return torch.zeros(self.shape, dtype=self.dtype, device=self.device)
+        return original(self, ta, tb, return_U=return_U, return_A=return_A)
+
+    call._gpm_mended = True  # type: ignore[attr-defined]
+    call.__wrapped_original__ = original  # type: ignore[attr-defined]
+    interval.__call__ = call
+
+
 def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str] = ()) -> Any:
     """A text-to-image build, loaded on the device by its own concrete classes only — those its plan
     names, which the agent found among what the libraries ship (D236) — without the
@@ -2248,6 +2327,9 @@ def load_pipeline(entry: dict[str, Any], runtime: Any, leave_out: Collection[str
         index = json.load(handle)
     if index.get("_class_name") != name:
         raise ModelFault("model_index.json names another pipeline than the one checked")
+    lacking = missing_backends(diffusers, index, leave_out=leave_out)
+    if lacking:
+        raise ModelFault(f"this engine's Python cannot load the build: {'; '.join(lacking)}")
     dtype = runtime.dtype(entry["dtype"])
     variant = entry.get("variant")
     quantized = entry.get("quantized")
@@ -2924,7 +3006,9 @@ def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
 
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     """A build as its plan says: a modular pipeline (D239) — a speech-driven clip's among them
-    (D338) — in turns where the agent planned it so (D235), else whole."""
+    (D338) — in turns where the agent planned it so (D235), else whole. torchsde's empty increments are
+    mended first, for any build whose scheduler draws its noise from it (D356)."""
+    mend_brownian_interval()
     if entry.get("task") == SPEECH_TASK:
         return load_speech(entry, runtime)
     if entry.get("speech_driven"):

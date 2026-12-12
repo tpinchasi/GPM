@@ -38,9 +38,9 @@ so nothing moves that the revision did not ask for (D240); where the two disagre
 
 What a set holds is D218's list: PyTorch, the libraries the tasks load with (diffusers,
 transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
-sentencepiece, protobuf, Pillow, torchvision), and PyAV, which encodes a clip (D264) — with whatever
-those depend on — and the model packages admitted each by its own decision (`PACKAGES`: VoxCPM2's
-and AudioSeal's, S24), without the dependencies they declare and the engine never imports.
+sentencepiece, protobuf, Pillow, torchvision, and torchsde for a scheduler, D356), and PyAV,
+which encodes a clip (D264) — with whatever those depend on — and the model packages admitted each
+by its own decision (`PACKAGES`: VoxCPM2's and AudioSeal's, S24), without the dependencies they declare and the engine never imports.
 **Never** `kernels`,
 `bitsandbytes`, any quantiser, or `peft`: a resolution that pulls one in is refused, not written.
 
@@ -107,11 +107,13 @@ CUDA_MAJOR = 13
 #: classes need — scipy for the schedulers' beta sigmas, sentencepiece and protobuf for the T5
 #: tokenizer, Pillow for pictures — and torchvision, PyTorch's own, which transformers' video
 #: processors need even where a text processor holds one beside its tokenizer (FLUX 3's, D240) —
-#: and PyAV, which encodes a clip's frames (D264), its wheels carrying FFmpeg's libraries.
+#: and PyAV, which encodes a clip's frames (D264), its wheels carrying FFmpeg's libraries — and
+#: torchsde, without which diffusers does not export `CosineDPMSolverMultistepScheduler`, the
+#: scheduler Stable Audio Open 1.0's repository names (D356).
 #: Unpinned: the resolution of the run decides, and is written — or `--keep-versions` pins each to
 #: the version the version's sets already hold.
 ALSO = ("diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece", "protobuf", "pillow",
-        "torchvision", "av")
+        "torchvision", "av", "torchsde")
 #: Model packages the set holds (S24 §1, D265, D266): a model whose code no library
 #: carries, admitted by its own decision — pinned to the version read, and run only by the engine's
 #: own server, never `trust_remote_code`. Each with the dependencies it declares that the engine

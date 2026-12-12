@@ -1528,7 +1528,8 @@ class InstalledServer:
                                           "importlib.util.find_spec('torchvision') and __import__('torchvision')"
                                           "; importlib.util.find_spec('av') and __import__('av')"
                                           "; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
-                                          "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"],
+                                          "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"
+                                          "; importlib.util.find_spec('torchsde') and __import__('torchsde')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"
