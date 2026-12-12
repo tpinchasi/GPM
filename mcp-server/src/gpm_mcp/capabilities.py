@@ -2,9 +2,10 @@
 
 The person and the agent's model see capabilities — ask, draw, transcribe — never a model's name
 (D352). The pool says, in `GET /pool/status`, the operator's best model for each
-operation and language (`models[name].best_for`, D350, D351); this module reads
-it, picks the model for a call by its operation and its language, and keeps every name it knows so
-that none is said back.
+operation and language (`models[name].best_for`, D350, D351) — of an ordered list, the one that
+is the answer now, its first ready model (DPH-BEST); this module reads it, picks the model for a call
+by its operation and its language, and keeps every name it knows so that none is said back.
+The server reads the status again before each call, so a list's answer is the one of the moment.
 """
 
 from __future__ import annotations
@@ -99,7 +100,9 @@ class PoolView:
     def __init__(self, status: Mapping[str, Any]):
         models = status.get("models") if isinstance(status.get("models"), dict) else {}
         self.models: dict[str, dict[str, Any]] = {n: m for n, m in models.items() if isinstance(m, dict)}
-        #: {kind: {language or "default": model}}, from each model's `best_for`.
+        #: {kind: {language or "default": model}}, from each model's `best_for`. An operation chosen
+        #: by what a job starts from (`{video: {input: [language, …]}}`, DPH-BEST) is no tool's here:
+        #: no tool of this server makes a clip, so it is not read, and never read as by language.
         self.best: dict[str, dict[str, str]] = {}
         for name, model in self.models.items():
             best_for = model.get("best_for") if isinstance(model.get("best_for"), dict) else {}

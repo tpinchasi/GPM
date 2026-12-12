@@ -171,13 +171,20 @@ error with nothing sent; a client that cannot ask is refused. The model has no `
   what it does (`models: {name: {kinds, inputs, languages?, ready, best_for?}}`) and the operator's
   choice per operation (`best_for: {kind: [language or "default"]}` on each chosen model; `best:
   {kind: {default, by_language}}`, naming none). For a workload's key, the workload's models and its
-  best; for an app key, the pool's (`pool.best`, hosts-routing-capacity.md §3.2).
+  best; for an app key, the pool's (`pool.best`, hosts-routing-capacity.md §3.2). Of an operator's
+  ordered list the pool says the model that is the answer now — its first ready one (DPH-BEST).
+  Video chosen by what a clip starts from (`best_for: {video: {input: [...]}}`) is no tool's here
+  until `make_video` is built, which chooses by the job's input; it is never read as by language.
 - **Read once, when the server starts serving its client**, before any request, waiting at most
   `GPM_MCP_MAX_WAIT_S` or 15 s, whichever is less. **Only the tools whose operation has a best model
   for the key are offered**; an operation with none is not, and the server never guesses one from
   the models that could serve it. A pool that does not answer then, or that does not say what its
   models do, leaves `list_capabilities` alone, saying why. A change the operator makes is offered
   after the client restarts the server.
+- **Read again at each call**, for the model alone (DPH-BEST): before a tool sends its request the
+  status is read once more, bounded as at start, so a list's answer is the one of the moment — the
+  big machine's model once it is up. Where it does not answer in time or refuses, the last word
+  stands and the call goes on; the tools offered are still the start's.
 - **The model of a call**: the best for its operation in the request's language, else the
   operation's `default`; with neither, refused (`no_model_for_language` naming the capability and
   the language, or `language_needed`). **The request's language** is `language` where the call

@@ -364,6 +364,33 @@ def only_for_hebrew(stand_in):
         "heard": {"kinds": ["transcribe"], "inputs": ["audio"], "ready": True, "best_for": {"transcribe": ["he"]}}}})]
 
 
+def said_now(big_ready):
+    """The pool's status for an ordered list `[big, small]` (DPH-BEST): the big model is the answer
+    while its machine is ready, the small one otherwise."""
+    big = {"kinds": ["chat"], "inputs": [], "ready": big_ready}
+    small = {"kinds": ["chat"], "inputs": [], "ready": True}
+    (big if big_ready else small)["best_for"] = {"chat": ["default"]}
+    return 200, {"contract_version": "1", "model_set": ["big", "small"], "models": {"big": big, "small": small}}
+
+
+async def test_each_call_goes_to_the_model_the_pool_says_is_the_answer_now(stand_in, folder):
+    """Read again at each call: a big machine come up since the server started is used."""
+    stand_in.answers["/pool/status"] = [said_now(False), said_now(False), said_now(True)]
+    async with Client(server_for(stand_in.url, folder)) as client:
+        first = await client.call_tool("ask", {"prompt": "?"})
+        second = await client.call_tool("ask", {"prompt": "?"})
+    assert not first.is_error and not second.is_error
+    assert [json.loads(c["body"])["model"] for c in stand_in.inference()] == ["small", "big"]
+
+
+async def test_a_status_not_read_at_the_call_leaves_the_last_word_standing(stand_in, folder):
+    stand_in.answers["/pool/status"] = [said_now(True), (401, {"reason": "unauthorized"})]
+    async with Client(server_for(stand_in.url, folder, GPM_MCP_MAX_WAIT_S="1")) as client:
+        result = await client.call_tool("ask", {"prompt": "?"})
+    assert not result.is_error, texts(result)
+    assert [json.loads(c["body"])["model"] for c in stand_in.inference()] == ["big"]
+
+
 async def test_with_no_model_for_the_language_and_none_for_every_language_the_capability_is_named(stand_in, folder):
     only_for_hebrew(stand_in)
     (folder / "call.wav").write_bytes(WAV)

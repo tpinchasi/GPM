@@ -17,7 +17,7 @@ import time
 import pytest
 import yaml
 from fakes.harness import APP_KEY, EngineSpec, pool_harness
-from gpm_server.config import PoolConfig
+from gpm_server.config import ANY_INPUT, PoolConfig, best_as_written
 from gpm_server.configplan import _as_yaml, without_run_limits
 from gpm_server.workload_store import Workload, WorkloadStore
 from pydantic import ValidationError
@@ -56,6 +56,12 @@ def config(best=None, workloads=None, catalog=None, model_set=None):
     })
 
 
+def plain(**by_language):
+    """An entry for whatever a job starts from, its languages each to an ordered list."""
+    return {ANY_INPUT: {language: [models] if isinstance(models, str) else models
+                        for language, models in by_language.items()}}
+
+
 def refusal(**given):
     with pytest.raises(ValidationError) as caught:
         config(**given)
@@ -68,9 +74,9 @@ def refusal(**given):
 def test_a_bare_name_is_every_language_and_a_table_is_by_language():
     pool = config(best={"chat": "chat", "transcribe": {"default": "listener", "he": "listener-he"},
                         "image": {"en": "picture"}})
-    assert pool.pool.best == {"chat": {"default": "chat"},
-                              "transcribe": {"default": "listener", "he": "listener-he"},
-                              "image": {"en": "picture"}}
+    assert pool.pool.best == {"chat": plain(default="chat"),
+                              "transcribe": plain(default="listener", he="listener-he"),
+                              "image": plain(en="picture")}
     assert config().pool.best == {} and config().workloads.best == {}
 
 
@@ -80,7 +86,9 @@ def test_a_bare_name_is_every_language_and_a_table_is_by_language():
     ({"chat": {"heb": "chat"}}, "'heb': a language is an ISO 639-1 code"),
     ({"chat": {"xx": "chat"}}, "'xx': a language is an ISO 639-1 code"),
     ({"chat": {}}, "pool.best.chat is a model's name"),
-    ({"chat": ["chat"]}, "pool.best.chat is a model's name"),
+    ({"chat": []}, "pool.best.chat is a model's name, or a list of names"),
+    ({"chat": ["chat", 3]}, "pool.best.chat is a model's name, or a list of names"),
+    ({"chat": {"he": []}}, "pool.best.chat.he is a model's name, or a list of names"),
     ({"chat": {"default": ""}}, "pool.best.chat.default is a model's name"),
     ("chat", "maps each operation"),
 ])
@@ -105,7 +113,7 @@ def test_a_best_model_for_a_language_its_builds_do_not_take_is_refused():
     said = refusal(best={"image": {"he": "picture"}})
     assert "pool.best.image.he names 'picture' for image in he" in said and "take en only" in said
     # As its default it is fine: the app is told to write in English.
-    assert config(best={"image": "picture"}).pool.best == {"image": {"default": "picture"}}
+    assert config(best={"image": "picture"}).pool.best == {"image": plain(default="picture")}
 
 
 def test_a_builds_languages_are_iso_codes():
@@ -131,7 +139,7 @@ def test_norwegian_written_bare_is_yaml_s_false_and_is_refused_saying_to_quote_i
 def test_a_workloads_best_names_a_workload_and_models_of_the_catalog():
     catalog = {**CATALOG, "private": {"variants": [{"tag": "private:7b"}], "workloads_only": True}}
     pool = config(workloads={"research": {"chat": "private"}}, catalog=catalog)
-    assert pool.workloads.best == {"research": {"chat": {"default": "private"}}}
+    assert pool.workloads.best == {"research": {"chat": plain(default="private")}}
     assert "not a workload's name" in refusal(workloads={"Research": {"chat": "chat"}})
     said = refusal(workloads={"research": {"chat": "nowhere"}})
     assert "workloads.best.research.chat names 'nowhere' for chat in workload 'research'" in said
@@ -142,13 +150,13 @@ def test_a_workloads_best_names_a_workload_and_models_of_the_catalog():
 def test_a_workloads_entry_replaces_the_pools_for_its_operation_and_keeps_the_rest_it_serves():
     pool = config(best={"chat": {"default": "chat", "he": "vision"}, "transcribe": "listener"},
                   workloads={"research": {"chat": "vision"}})
-    assert pool.best_for(None, pool.pool.model_set) == {"chat": {"default": "chat", "he": "vision"},
-                                                         "transcribe": {"default": "listener"}}
+    assert pool.best_for(None, pool.pool.model_set) == {"chat": plain(default="chat", he="vision"),
+                                                         "transcribe": plain(default="listener")}
     # Its chat entry, whole; the pool's transcribe entry, where it serves that model.
-    assert pool.best_for("research", ["vision", "listener"]) == {"chat": {"default": "vision"},
-                                                                 "transcribe": {"default": "listener"}}
-    assert pool.best_for("research", ["vision"]) == {"chat": {"default": "vision"}}
-    assert pool.best_for("other", ["chat"]) == {"chat": {"default": "chat"}}
+    assert pool.best_for("research", ["vision", "listener"]) == {"chat": plain(default="vision"),
+                                                                 "transcribe": plain(default="listener")}
+    assert pool.best_for("research", ["vision"]) == {"chat": plain(default="vision")}
+    assert pool.best_for("other", ["chat"]) == {"chat": plain(default="chat")}
 
 
 def test_a_model_leaving_the_set_takes_its_best_entries_with_it():
@@ -156,7 +164,7 @@ def test_a_model_leaving_the_set_takes_its_best_entries_with_it():
     text = ("pool:\n  name: t\n  model_set: [chat, vision, listener]\n"
             "  best: {chat: {default: chat, he: vision}, transcribe: listener}\n")
     written = without_run_limits(text, pool, ["chat", "picture"])
-    assert 'best: { chat: { default: "chat" } }' in written
+    assert 'best: { chat: "chat" }' in written
     # A workload's goes too, but for a model only workloads serve.
     catalog = {**CATALOG, "private": {"variants": [{"tag": "private:7b"}], "workloads_only": True}}
     pool = config(catalog=catalog, workloads={"research": {"chat": "private", "transcribe": "listener"},
@@ -164,7 +172,7 @@ def test_a_model_leaving_the_set_takes_its_best_entries_with_it():
     text = ("pool:\n  name: t\nworkloads:\n  best:\n    research: {chat: private, transcribe: listener}\n"
             "    other: {transcribe: listener}\n")
     written = without_run_limits(text, pool, ["chat", "vision"])
-    assert yaml.safe_load(written)["workloads"]["best"] == {"research": {"chat": {"default": "private"}}}
+    assert yaml.safe_load(written)["workloads"]["best"] == {"research": {"chat": "private"}}
 
 
 # --- the status ---
@@ -216,14 +224,19 @@ def test_the_status_says_what_each_model_does_and_never_which_host_holds_it(pool
         assert not {"host", "host_id", "hosts"} & set(entry)
 
 
+#: A single name: the first of one choice.
+FIRST = {"choice": 1, "choices": 1}
+
+
 def test_the_best_per_operation_is_said_by_language_without_a_models_name(pool):
     best = status(pool)["best"]
     assert best == {
-        "chat": {"default": {"inputs": [], "input_languages": None, "ready": True},
-                 "by_language": {"ar": {"inputs": ["image"], "input_languages": None, "ready": True}}},
-        "image": {"default": {"inputs": [], "input_languages": ["en"], "ready": False}, "by_language": {}},
-        "transcribe": {"default": {"inputs": ["audio"], "input_languages": None, "ready": True},
-                       "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": True}}},
+        "chat": {"default": {"inputs": [], "input_languages": None, "ready": True, **FIRST},
+                 "by_language": {"ar": {"inputs": ["image"], "input_languages": None, "ready": True, **FIRST}}},
+        "image": {"default": {"inputs": [], "input_languages": ["en"], "ready": False, **FIRST}, "by_language": {}},
+        "transcribe": {"default": {"inputs": ["audio"], "input_languages": None, "ready": True, **FIRST},
+                       "by_language": {"he": {"inputs": ["audio"], "input_languages": ["he"], "ready": True,
+                                              **FIRST}}},
     }
     assert not any(name in json.dumps(best) for name in ("vision", "listener", "picture", "chat:7b", WHISPER))
 
@@ -312,3 +325,234 @@ def test_a_workload_created_without_its_best_model_is_refused_naming_it(renting)
     assert "'chat'" in said and "for chat" in said and "workload 'research' would not serve it" in said
     assert plan("research", "chat", "embed").get("refused") is None
     assert plan("other", "embed").get("refused") is None, "a workload the file does not name is not held to it"
+
+
+# --- an ordered list, the first ready model wins (DPH-BEST) ---
+
+
+def test_a_list_is_allowed_wherever_a_name_is_and_kept_in_its_order():
+    pool = config(best={"chat": ["vision", "chat"],
+                        "transcribe": {"default": ["listener"], "he": ["listener-he", "listener"]}})
+    assert pool.pool.best == {"chat": plain(default=["vision", "chat"]),
+                              "transcribe": plain(default="listener", he=["listener-he", "listener"])}
+    assert best_as_written(pool.pool.best) == {"chat": ["vision", "chat"],
+                                               "transcribe": {"default": "listener", "he": ["listener-he", "listener"]}}
+    assert config(best=best_as_written(pool.pool.best)).pool.best == pool.pool.best
+
+
+def test_every_model_of_a_list_is_checked_and_named_once():
+    said = refusal(best={"chat": ["chat", "listener"]})
+    assert "pool.best.chat names 'listener' for chat in the shared workload" in said and "serve transcribe" in said
+    assert "pool.best.chat names 'chat' twice" in refusal(best={"chat": ["chat", "chat"]})
+    assert "pool.best.chat.ar names 'vision' twice" in refusal(best={"chat": {"ar": ["vision", "vision"]}})
+    said = refusal(best={"transcribe": {"he": ["listener-he", "picture"]}})
+    assert "pool.best.transcribe.he names 'picture' for transcribe" in said
+    said = refusal(best={"image": {"he": ["picture"]}})
+    assert "for image in he" in said and "take en only" in said
+    said = refusal(workloads={"research": {"chat": ["vision", "nowhere"]}})
+    assert "workloads.best.research.chat names 'nowhere' for chat in workload 'research'" in said
+
+
+def test_a_model_leaving_the_set_leaves_its_lists_and_the_rest_keep_their_order():
+    pool = config(best={"chat": {"default": ["vision", "chat"], "he": ["chat", "vision"]}})
+    text = "pool:\n  name: t\n  best: {chat: {default: [vision, chat], he: [chat, vision]}}\n"
+    assert yaml.safe_load(without_run_limits(text, pool, ["chat", "listener"]))["pool"]["best"] == {
+        "chat": {"default": "chat", "he": "chat"}}
+    kept = without_run_limits(text, pool, ["vision", "chat"])
+    assert kept == text, "nothing leaves: the file is not rewritten"
+
+
+def test_a_workloads_list_is_its_operations_whole_entry_and_keeps_the_models_it_serves():
+    pool = config(best={"chat": ["chat", "vision"]}, workloads={"research": {"chat": ["vision", "chat"]}})
+    assert pool.best_for("research", ["chat"]) == {"chat": plain(default=["chat"])}
+    assert pool.best_for("research", ["vision", "chat"]) == {"chat": plain(default=["vision", "chat"])}
+    assert pool.best_for(None, ["vision"]) == {"chat": plain(default=["vision"])}
+
+
+@pytest.fixture
+def ranked():
+    """A big model on a big machine, a small one on a small machine, a tiny one on a third."""
+    catalog = {"big": {"variants": [{"tag": "big:70b"}]}, "small": {"variants": [{"tag": "small:7b"}]},
+               "tiny": {"variants": [{"tag": "tiny:1b"}]}}
+    with pool_harness(
+        [EngineSpec(id="rig", resident={"big:70b"}), EngineSpec(id="mac", resident={"small:7b"}),
+         EngineSpec(id="pi", resident={"tiny:1b"})],
+        model_set=list(catalog), catalog=catalog,
+        pool_settings={"models_per_host": "declared",
+                       "best": {"chat": {"default": ["big", "small"], "he": ["tiny", "big"]}}},
+        host_overrides={"rig": {"models": ["big"]}, "mac": {"models": ["small"]}, "pi": {"models": ["tiny"]}},
+        extra_config={"workloads": {"best": {"research": {"chat": ["big", "small"]}}}},
+    ) as running:
+        running.stop_supervisor()
+        yield running
+
+
+def down(pool, *hosts):
+    for host in hosts:
+        pool.database.execute("UPDATE hosts SET state = 'unreachable', updated_at = ? WHERE host_id = ?",
+                              (time.time() + 1, host))
+    pool.loop.run(pool.state.registry.refresh())
+
+
+def test_the_first_ready_model_of_a_list_is_the_answer(ranked):
+    said = status(ranked)
+    best, models = said["best"]["chat"], said["models"]
+    assert best["default"] == {"inputs": [], "input_languages": None, "ready": True, "choice": 1, "choices": 2}
+    assert best["by_language"]["he"]["choice"] == 1
+    assert models["big"]["best_for"] == {"chat": ["default"]} and models["tiny"]["best_for"] == {"chat": ["he"]}
+    assert "best_for" not in models["small"], "a model behind a ready one is no answer now"
+    assert not any(name in json.dumps(said["best"]) for name in ("big", "small", "tiny"))
+
+
+def test_with_the_first_not_ready_the_next_ready_one_is(ranked):
+    down(ranked, "rig")
+    said = status(ranked)
+    assert said["best"]["chat"]["default"] == {"inputs": [], "input_languages": None, "ready": True,
+                                               "choice": 2, "choices": 2}
+    assert said["models"]["small"]["best_for"] == {"chat": ["default"]} and "best_for" not in said["models"]["big"]
+    down(ranked, "pi")
+    said = status(ranked)
+    # Hebrew's list: tiny is down, and so is big behind it: none ready, so the first.
+    assert said["best"]["chat"]["by_language"]["he"] == {"inputs": [], "input_languages": None, "ready": False,
+                                                         "choice": 1, "choices": 2}
+    assert said["models"]["tiny"]["best_for"] == {"chat": ["he"]}
+
+
+def test_with_none_ready_the_first_is_the_answer(ranked):
+    down(ranked, "rig", "mac")
+    said = status(ranked)
+    assert said["best"]["chat"]["default"]["ready"] is False and said["best"]["chat"]["default"]["choice"] == 1
+    assert said["models"]["big"]["best_for"] == {"chat": ["default"]}
+
+
+def test_a_workloads_key_reads_its_list_kept_to_its_models_without_a_name(ranked):
+    store = WorkloadStore(ranked.database)
+    now = time.time()
+    store.create(Workload(name="research", model="small", builds={"small": "small:7b"}, latency_s=20, parallel=4,
+                          kind="roi", lease_id="lease-research", state="serving", workers_per_host=4,
+                          hosts_at_start=1, plan={}, created_at=now, updated_at=now))
+    _, key = store.mint_key("research")
+    ranked.database.execute("UPDATE hosts SET workload = 'research', updated_at = ? WHERE host_id = 'mac'",
+                            (time.time() + 1,))
+    ranked.loop.run(ranked.state.registry.refresh())
+    said = status(ranked, key)
+    assert said["best"] == {"chat": {"default": {"inputs": [], "input_languages": None, "ready": True,
+                                                 "choice": 1, "choices": 1}, "by_language": {}}}
+    assert said["models"]["small"]["best_for"] == {"chat": ["default"]}
+    assert not any(name in json.dumps(said["best"]) for name in ("big", "small", "tiny"))
+
+
+def test_a_workload_created_without_a_model_of_its_list_is_refused_naming_it(renting):
+    from gpm_server.supervisor.workloads import WorkloadRefused, WorkloadRequest
+    from gpm_server.workload_store import ModelTarget
+
+    renting.supervisor.config.workloads.best = {"research": {"chat": plain(default=["chat", "embed"])}}
+    with pytest.raises(WorkloadRefused, match="names 'embed' as its best model for chat"):
+        renting.loop.run(renting.supervisor.workloads.plan(
+            WorkloadRequest.of("research", [ModelTarget("chat", 30, 2)], 2, max_spend=5.0)))
+
+
+# --- video, by what a clip starts from (DPH-BEST) ---
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+V2A_IMAGE = "registry.example/owner/video-to-audio@sha256:" + "f" * 64
+GEMINI_PRICE = {"input": 1.5, "output": 9.0, "video_per_second": {720: 0.07}}
+VIDEO_CATALOG = {
+    # A clip build whose start picture, reference pictures and speech track its engine says (D282).
+    "clips": {"variants": [{"tag": "clipper", "engine": "pytorch", "task": "text-to-video", "dtype": "bfloat16",
+                            "weights": {"hub": "owner/clip-model", "revision": COMMIT}}]},
+    # A clip given sound: its source alone (D354, D355).
+    "sounds": {"variants": [{"tag": V2A_IMAGE, "engine": "container", "task": "video-to-audio", "serves": ["video"],
+                             "port": 8080, "needs": {"memory_gb": 24, "card": True}}]},
+    # A hosted API's, whose entry says it takes a start picture and nothing else.
+    "stills": {"variants": [{"tag": "models/still", "engine": "gemini-api", "serves": ["video"],
+                             "inputs": ["image"], "price": GEMINI_PRICE}]},
+}
+VIDEO_HOSTS = [
+    {"id": "studio", "kind": "local", "engine": "pytorch", "transport": {"type": "http", "base_url": "http://127.0.0.1:9"},
+     "models": ["clips"], "agent": {"url": "http://127.0.0.1:8099", "bearer_env": "TEST_AGENT_KEY"}},
+    {"id": "gpu", "kind": "local", "engine": "container", "transport": {"type": "http", "base_url": "http://127.0.0.1:9"},
+     "models": ["sounds"], "agent": {"url": "http://127.0.0.1:8098", "bearer_env": "TEST_AGENT_KEY"}},
+    {"id": "provider", "kind": "hosted", "engine": "gemini-api", "workers": 2,
+     "transport": {"type": "http", "base_url": "http://127.0.0.1:9/v1beta", "bearer_env": "TEST_HOSTED_KEY"}},
+]
+
+
+def video_config(best):
+    return PoolConfig.model_validate({
+        "pool": {"name": "t", "model_set": list(VIDEO_CATALOG), "models_per_host": "declared", "best": best},
+        "auth": {"app_keys": [APP_KEY]}, "catalog": VIDEO_CATALOG, "hosts": VIDEO_HOSTS,
+        "containers": {"enabled": True},
+    })
+
+
+def video_refusal(best):
+    with pytest.raises(ValidationError) as caught:
+        video_config(best)
+    return str(caught.value)
+
+
+def test_video_may_be_chosen_by_what_the_clip_starts_from():
+    pool = video_config({"video": {"text": ["clips", "stills"], "image": {"default": ["stills", "clips"], "he": "clips"},
+                                   "reference_images": "clips", "speech_track": "clips", "source_video": "sounds"}})
+    assert pool.pool.best["video"] == {"text": {"default": ["clips", "stills"]},
+                                       "image": {"default": ["stills", "clips"], "he": ["clips"]},
+                                       "reference_images": {"default": ["clips"]},
+                                       "speech_track": {"default": ["clips"]},
+                                       "source_video": {"default": ["sounds"]}}
+    # A plain value still means every input.
+    assert video_config({"video": ["clips", "stills"]}).pool.best == {"video": plain(default=["clips", "stills"])}
+    assert best_as_written(pool.pool.best)["video"]["source_video"] == "sounds"
+
+
+@pytest.mark.parametrize(("best", "words"), [
+    ({"video": {"source_video": "clips"}}, "pool.best.video.source_video names 'clips' for a clip made from a "
+                                           "finished clip to give sound to"),
+    ({"video": {"text": "sounds"}}, "pool.best.video.text names 'sounds' for a clip made from a prompt alone"),
+    ({"video": {"image": ["clips", "sounds"]}}, "pool.best.video.image names 'sounds'"),
+    ({"video": {"speech_track": "sounds"}}, "pool.best.video.speech_track names 'sounds'"),
+    # Its entry says it takes a start picture alone: never reference pictures.
+    ({"video": {"reference_images": {"he": "stills"}}}, "pool.best.video.reference_images.he names 'stills'"),
+    ({"video": {"text": ["clips", "clips"]}}, "pool.best.video.text names 'clips' twice"),
+    ({"video": {"text": "clips", "he": "clips"}}, "names 'he' beside them: put languages under each input"),
+    ({"video": {"image": "chat"}}, "names 'chat' for video in the shared workload, which cannot use it"),
+])
+def test_a_video_entry_by_input_is_refused_where_its_model_does_not_take_the_input(best, words):
+    assert words in video_refusal(best)
+
+
+def test_only_video_is_chosen_by_input():
+    assert "only video is chosen by input" in refusal(best={"chat": {"image": "vision"}})
+
+
+@pytest.fixture
+def clips(monkeypatch):
+    monkeypatch.setenv("TEST_HOSTED_KEY", "test-hosted-key")
+    catalog = {"chat": {"variants": [{"tag": "chat:7b"}]},
+               "words": {"variants": [{"tag": "models/words", "engine": "gemini-api", "serves": ["video"],
+                                       "price": GEMINI_PRICE}]},
+               "stills": VIDEO_CATALOG["stills"]}
+    with pool_harness(
+        [EngineSpec(id="mac", resident={"chat:7b"})], model_set=list(catalog), catalog=catalog,
+        pool_settings={"models_per_host": "declared",
+                       "best": {"chat": "chat", "video": {"text": "words", "image": ["stills", "words"]}}},
+        host_overrides={"mac": {"models": ["chat"]}},
+        extra_hosts=[{"id": "provider", "kind": "hosted", "engine": "gemini-api", "workers": 2, "capabilities": [],
+                      "transport": {"type": "http", "base_url": "http://127.0.0.1:9/v1beta",
+                                    "bearer_env": "TEST_HOSTED_KEY"}}],
+    ) as running:
+        yield running
+
+
+def test_the_status_says_video_by_input_without_a_models_name(clips):
+    said = status(clips)
+    unready = {"inputs": [], "input_languages": None, "ready": False}
+    assert said["best"]["video"] == {
+        "default": None, "by_language": {},
+        "by_input": {"text": {"default": {**unready, "choice": 1, "choices": 1}, "by_language": {}},
+                     "image": {"default": {**unready, "inputs": ["image"], "choice": 1, "choices": 2},
+                               "by_language": {}}}}
+    assert said["models"]["stills"]["best_for"] == {"video": {"image": ["default"]}}
+    assert said["models"]["words"]["best_for"] == {"video": {"text": ["default"]}}
+    assert said["models"]["chat"]["best_for"] == {"chat": ["default"]}
+    assert not any(name in json.dumps(said["best"]) for name in ("words", "stills", "models/"))

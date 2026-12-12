@@ -113,7 +113,8 @@ A workload whose start would cross a pool cap — `max_rented_hosts`, `max_hourl
   in the pool's file, each operation it names replacing the pool's whole entry, the pool's
   (`pool.best`) kept for the others where the workload serves that model
   (hosts-routing-capacity.md §3.2). A workload whose entry names a model it would not serve is
-  refused when it is created, naming the model, the operation and the workload. The key decides
+  refused when it is created — any model of an ordered list (DPH-BEST) — naming the model, the
+  operation and the workload. The key decides
   which models an app may use; the operator's best says which it should, and a request still names
   its model.
 

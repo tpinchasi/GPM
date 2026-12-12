@@ -586,19 +586,24 @@ A build whose kind the rented engine cannot serve — Whisper on Ollama hosts �
 and saving is refused by the configuration's own check (D147). Each vLLM image has a *decodes
 audio* box (`audio-decoding`), and a profile holding speech with no image ticked says so.
 
-### 3.2 The best model per operation and language (D350, D351)
+### 3.2 The best model per operation and language (D350, D351, DPH-BEST)
 
 The operator may name, for each operation, the model an app should use — **advice, never a
 substitution**: a request still names its model, and the router serves the one it names.
 
 ```yaml
 pool:
-  model_set: [chat-model, picture-model, voice-model, voice-model-he, listener, listener-he]
+  model_set: [big-chat, chat-model, picture-model, voice-model, voice-model-he, listener, listener-he,
+              clip-model, still-clip-model, sound-for-clips]
   best:                                  # the shared workload's: app keys read it
-    chat: chat-model                     # one model for every language
+    chat: [big-chat, chat-model]         # the first ready one: the big one while its machine serves
     image: picture-model                 # its build says `languages: [en]`
-    speech: { default: voice-model, he: voice-model-he }
+    speech: { default: voice-model, he: [voice-model-he, voice-model] }
     transcribe: { he: listener-he, default: listener }
+    video:                               # by what a clip starts from (or one value for every input)
+      text: clip-model
+      image: [still-clip-model, clip-model]
+      source_video: sound-for-clips
 workloads:
   best:                                  # by workload name: that workload's key reads it
     research: { chat: research-chat }
@@ -609,25 +614,42 @@ workloads:
   Each names a model's name — the same for every language — or a table by language: ISO 639-1
   codes, lower case (`he`, `en`, `ar`, …), and `default` for every language without its own.
   A table without `default` serves only the languages it names.
+- **An ordered list** may stand wherever a name does, in a table by language too
+  (`{default: [a, b], he: [c, b]}`): **its first ready model is the answer** — ready as a model's
+  `ready` in the status says (a ready machine or hosted API the key may use holds it now). Where
+  none of the list is ready, **the first is the answer**, so a request for it still wakes a machine
+  or rents one by the pool's own rules (a lease, its caps). A list names each model once.
+- **Video may be chosen by what a clip starts from**: `video: {text, image, reference_images,
+  speech_track, source_video}` — the prompt alone, a picture brought to life, reference pictures, a
+  speech track its frames follow, a finished clip given sound — each a name, a list or a table by
+  language. A plain value means every input; an input the map leaves out has no best model. A job
+  carrying several is matched by the last of that order it carries (a speech track over the
+  picture it starts from). Inputs and languages are not mixed at one level, and no other operation
+  is chosen by input.
 - **Checked when the file loads**, each entry refused with its place, model, operation and
   workload named: an operation that is not a kind; a language that is not an ISO 639-1 code; for
   `pool.best`, a model not in `model_set`; for `workloads.best`, a model neither in the set nor a
   `workloads_only` entry, or a name that is not a workload's; a model none of whose builds this
-  pool could hold serves the operation; and a model named for a language its builds do not take,
-  where every build says which it takes (`languages`, §4.1).
+  pool could hold serves the operation; a model named for a language its builds do not take,
+  where every build says which it takes (`languages`, §4.1); a model named twice in one list; and
+  a model named for what a clip starts from that no build of it takes, by the catalog's word — a
+  clip given sound (`task: video-to-audio`) takes its source alone and only it does; any other build
+  is refused only what its entry's `inputs` leave out, since a start picture, reference pictures
+  and a speech track are its engine's word (§4.1). Every model of a list is checked.
 - **A workload's own entry** replaces the pool's whole entry for each operation it names — every
   language with it; an operation it does not name keeps the pool's, where the workload serves that
   model. Its models are known only once it exists, so **creating a workload whose name has an entry
-  naming a model it would not serve is refused**, naming the model, the operation and the
-  workload. A best model the key cannot use (the file changed under a running workload) is left
+  naming a model it would not serve is refused** — any model of a list — naming the model, the
+  operation and the workload. A best model the key cannot use (the file changed under a running workload) is left
   out of what its key is told.
 - **A model leaving the shared set** through the console takes its `pool.best` entries, and the
   `workloads.best` entries naming it, with it in the same write, as its run limit (D314); a
   workloads-only model never was in the set, and keeps its.
-- **What a key is told** (app contract §3): `GET /pool/status`'s `models` gives each of the key's
-  models `best_for: {operation: [language or "default"]}`, and `best` says per operation which
-  languages have a model of their own and whether a default does — what each takes and whether it
-  is ready, never its name.
+- **What a key is told** (app contract §3): of each list, the model that is the answer now.
+  `GET /pool/status`'s `models` gives it `best_for: {operation: [language or "default"]}` (for
+  video by input, `{video: {input: [language, …]}}`), and `best` says per operation — and for video
+  by input, per input — which languages have a model of their own and whether a default does: what
+  each takes, whether it is ready and its place in the list, never its name.
 
 ## 4. Model resolution
 
