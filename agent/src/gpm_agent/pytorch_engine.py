@@ -266,7 +266,7 @@ def checked_spec(tag: str, said: Any) -> dict[str, Any]:
     if variant is not None and variant not in pytorch_builds.VARIANTS:
         raise ValueError(f"{tag}: the variant is not one the engine takes")
     if pytorch_builds.tolerates_code(task) and (said.get("dtype") != "float32" or variant is not None):
-        # A network GPM's server carries (D360) is made in float32, of its one weights file.
+        # A network from a package its set pins (D360, D363) is made in float32, of its one weights file.
         raise ValueError(f"{tag}: a {task} build loads in float32 and takes no variant")
     # GPM's own 8-bit linear layers (D292): a diffusers pipeline's build, in half precision, of no variant.
     quantized = said.get("quantized")
@@ -1541,7 +1541,9 @@ class InstalledServer:
                                           "; importlib.util.find_spec('av') and __import__('av')"
                                           "; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
                                           "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')"
-                                          "; importlib.util.find_spec('torchsde') and __import__('torchsde')"],
+                                          "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
+                                          "; importlib.util.find_spec('semamba_torch')"
+                                          " and __import__('semamba_torch.inference')"],
                                          env=_server_environment(), timeout_s=300.0)
                 if checked.code != 0:
                     return f"PyTorch {version} does not import here: {checked.output.strip()[-300:]}"

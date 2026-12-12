@@ -113,6 +113,10 @@ IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('vo
 #: And torchsde, where a set holds it (D356): diffusers exports the scheduler that needs it only
 #: where it imports, so a version where it does not is refused at its install, not at a sound build's load.
 IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
+#: And each network package a set holds (D363: semamba-torch, RE-USE's network for
+#: `enhance-audio`): imported with the modules a build loads from, so one that does not load beside
+#: its PyTorch is refused at its install, not at an enhancement build's load.
+IMPORTS_TORCHVISION += ("; importlib.util.find_spec('semamba_torch') and __import__('semamba_torch.inference')")
 
 
 @dataclasses.dataclass(frozen=True)

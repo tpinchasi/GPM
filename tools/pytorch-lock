@@ -40,7 +40,7 @@ What a set holds is D218's list: PyTorch, the libraries the tasks load with (dif
 transformers, safetensors, accelerate), and what the tasks' classes need beside them (scipy,
 sentencepiece, protobuf, Pillow, torchvision, and torchsde for a scheduler, D356), and PyAV,
 which encodes a clip (D264) — with whatever those depend on — and the model packages admitted each
-by its own decision (`PACKAGES`: VoxCPM2's and AudioSeal's, S24), without the dependencies they declare and the engine never imports.
+by its own decision (`PACKAGES`: VoxCPM2's and AudioSeal's, S24; RE-USE's network, D363), without the dependencies they declare and the engine never imports.
 **Never** `kernels`,
 `bitsandbytes`, any quantiser, or `peft`: a resolution that pulls one in is refused, not written.
 
@@ -136,6 +136,9 @@ PACKAGES = {
     # AudioSeal's watermark generator (D266): every dependency it declares is imported — omegaconf
     # by its builder, at the package's import — so none is left out.
     "audioseal": ("0.2.1", ()),
+    # RE-USE's network for `enhance-audio` (D363), `semamba-torch`: what it declares (torch,
+    # safetensors) the set holds already, and every one is imported, so none is left out.
+    "semamba-torch": ("0.1.0", ()),
 }
 
 

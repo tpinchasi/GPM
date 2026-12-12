@@ -1,9 +1,10 @@
-"""A recording made better on the `pytorch` engine's server (S29 (c): D358, D359).
+"""A recording made better on the `pytorch` engine's server (S29 (c): D358, D359, D363).
 
 No PyTorch, no model, no network: the build's network is a stand-in that answers a known transform
-of what it is handed — half of each sample — at its own rate and length; `soundfile` is
-`fakes.speech`'s. The carried network's own code is held, where PyTorch is installed, by
-`test_enhance_network`.
+of what it is handed — half of each sample — at its own rate and length, and its package
+(`semamba-torch`, which carries the network's code outside GPM) a stand-in module; `soundfile` is
+`fakes.speech`'s. The server with the real package is held, where PyTorch and it are installed, by
+`test_enhance_network`; the network itself by the package's own tests.
 """
 
 from __future__ import annotations
@@ -11,7 +12,11 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
+import pathlib
+import sys
 import threading
+import types
 import wave
 
 import httpx
@@ -24,6 +29,17 @@ from gpm_agent.pytorch_server import BadInput, Server
 GB = 10**9
 TASK = "enhance-audio"
 SHAPE = pytorch_builds.tasks()[TASK]["enhancements"]["inputs"]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def reuse_windows(frames, rate, *, window_s=5.0, max_window_samples=None, hop_share=0.5):
+    """The package's windows, as RE-USE's long-file loop places them."""
+    window = int(window_s * rate) if max_window_samples is None else min(int(window_s * rate), max_window_samples)
+    if frames <= window:
+        return [(0, frames)]
+    hop = int(hop_share * window)
+    count = max(1, math.ceil((frames - window) / hop) + 1)
+    return [(i * hop if i < count - 1 else frames - window, window) for i in range(count)]
 
 
 class Network:
@@ -33,6 +49,9 @@ class Network:
         self.calls: list[dict] = []
         self.marks = marks
         self.watermark = Mark() if marks else None
+
+    def windows(self, frames, rate):
+        return reuse_windows(frames, rate, max_window_samples=pytorch_server.ENHANCE_WINDOW_SAMPLES)
 
     def clean(self, samples, rate, step):
         step()
@@ -135,7 +154,7 @@ def test_a_network_that_resynthesises_marks_its_every_answer_and_a_denoiser_does
 
 def test_a_build_that_resynthesises_is_never_loaded_without_its_watermark():
     with pytest.raises(pytorch_server.ModelFault, match="watermark"):
-        pytorch_server.Enhancer(object(), {}, None, "cpu", marks=True, watermark=None)
+        pytorch_server.Enhancer(object(), StandInPackage(), "cpu", marks=True, watermark=None)
 
 
 @pytest.mark.parametrize(("kind", "media"), [("flac", ("FLAC", "PCM_16", 16_000)),
@@ -172,17 +191,6 @@ def test_a_recording_is_cleaned_until_its_caller_goes():
     gone = iter([False, False, True, True, True, True])
     with pytest.raises(pytorch_server.Cancelled):
         server.predict("cleaner", {"audio": b64(wav(1.0))}, lambda: next(gone, True), enhance=True)
-
-
-def test_a_long_recordings_windows_are_reuses_long_file_loops():
-    assert pytorch_server.enhance_windows(30_000, 8_000) == [(0, 30_000)], "one window where it fits"
-    # 12.3 s at 8 kHz: 5 s windows, 2.5 s apart, the last one the recording's last 5 s.
-    assert pytorch_server.enhance_windows(98_400, 8_000) == [(0, 40_000), (20_000, 40_000), (40_000, 40_000),
-                                                             (58_400, 40_000)]
-    # At 48 kHz a window holds 80,000 samples, not 5 s's 240,000.
-    windows = pytorch_server.enhance_windows(48_000 * 10, 48_000)
-    assert {length for _, length in windows} == {80_000} and windows[-1][0] == 48_000 * 10 - 80_000
-    assert all(b - a == 40_000 for (a, _), (b, _) in zip(windows[:-2], windows[1:-1], strict=True))
 
 
 def test_a_recording_that_could_not_be_cleaned_by_its_deadline_is_refused_before_it_starts():
@@ -285,35 +293,91 @@ def test_the_http_server_answers_on_its_own_path_and_refuses_predict_and_progres
         http.server_close()
 
 
-# --- RE-USE's configuration, read as data (D360) ---
-
-CONFIG = {"env_setting": {"num_gpus": 8, "seed": 1234},
-          "stft_cfg": {"sampling_rate": 8000, "n_fft": 320, "hop_size": 40, "win_size": 320, "sfi": True},
-          "model_cfg": {"hid_feature": 64, "compress_factor": "relu_log1p", "num_tfmamba": 30, "d_state": 16,
-                        "d_conv": 4, "expand": 4, "norm_epsilon": 1e-5, "beta": 2.0, "input_channel": 2,
-                        "output_channel": 1, "inner_mamba_nlayer": 1, "nonlinear": "None", "mapping": True}}
+# --- the network's package (D363): GPM carries none of its code ---
 
 
-def test_reuses_published_configuration_is_read():
-    read = pytorch_server.semamba_config(json.loads(json.dumps(CONFIG)), "the network")
-    assert read["model"]["num_tfmamba"] == 30 and read["stft"]["n_fft"] == 320
+class Cleaned(list):
+    """A cleaned window as the package answers it: a tensor, here a list that says it as an array."""
+
+    def numpy(self):
+        return numpy.asarray(self, dtype="float32")
 
 
-@pytest.mark.parametrize("change", [
-    ("model_cfg", "hid_feature", 4), ("model_cfg", "num_tfmamba", 65), ("model_cfg", "d_state", True),
-    ("model_cfg", "compress_factor", "log"), ("model_cfg", "nonlinear", "sigmoid"), ("model_cfg", "mapping", 1),
-    ("model_cfg", "input_channel", 3), ("model_cfg", "lambda", "x"), ("model_cfg", "beta", "two"),
-    ("stft_cfg", "sampling_rate", 96_000), ("stft_cfg", "sfi", False), ("stft_cfg", "hop_size", 400),
-    ("stft_cfg", "window", "hann"), (None, "code", "import os"),
-])
-def test_a_configuration_this_server_does_not_build_is_refused(change):
-    config = json.loads(json.dumps(CONFIG))
-    part, field, value = change
-    (config[part] if part else config)[field] = value
-    with pytest.raises(pytorch_server.ModelFault):
-        pytorch_server.semamba_config(config, "the network")
+class StandInPackage(types.ModuleType):
+    """`semamba_torch` as the server calls it: it records what it is asked, halves what it cleans,
+    calls `check` once a window and `on_window` with each window's length."""
+
+    class ConfigError(ValueError):
+        pass
+
+    def __init__(self, name="stand_in_semamba", took=2.5):
+        super().__init__(name)
+        import importlib.machinery
+
+        self.__spec__ = importlib.machinery.ModuleSpec(name, None)
+        self.asked: list[tuple] = []
+        self.took = took
+
+    def windows(self, frames, rate, *, max_window_samples=None):
+        self.asked.append(("windows", frames, rate, max_window_samples))
+        return reuse_windows(frames, rate, max_window_samples=max_window_samples)
+
+    def enhance(self, network, samples, rate, device, *, max_window_samples=None, check=None, on_window=None):
+        self.asked.append(("enhance", network, rate, device, max_window_samples))
+        held = numpy.asarray(samples, dtype="float32")
+        for _, length in reuse_windows(len(held), rate, max_window_samples=max_window_samples):
+            check()
+            on_window(length, self.took)
+        return Cleaned(held * 0.5)
+
+    def read_config(self, config):
+        if config.get("model_cfg", {}).get("hid_feature") != 8:
+            raise self.ConfigError("hid_feature is outside what this package builds")
+        return {"model": config["model_cfg"], "stft": config["stft_cfg"]}
 
 
-def test_the_licence_the_carried_code_is_published_under_is_reproduced_in_the_server():
-    assert "OpenMDW License Agreement, version 1.1" in pytorch_server.OPENMDW_1_1
-    assert "NVIDIA CORPORATION & AFFILIATES" in pytorch_server.OPENMDW_1_1
+def test_the_server_cleans_by_the_package_with_its_own_window_cap_and_times_a_whole_window():
+    package = StandInPackage()
+    enhancer = pytorch_server.Enhancer("the network", package, "mps", marks=False)
+    steps = []
+    out = enhancer.clean(numpy.ones(16_000 * 2), 16_000, lambda: steps.append(1))
+    assert numpy.allclose(out, 0.5) and steps == [1], "one window: the package's check is the server's step"
+    assert package.asked[-1] == ("enhance", "the network", 16_000, "mps", pytorch_server.ENHANCE_WINDOW_SAMPLES)
+    assert enhancer.window_s is None, "a window shorter than a whole one is not timed"
+    enhancer.clean(numpy.ones(48_000 * 4), 48_000, lambda: None)
+    assert enhancer.window_s == 2.5, "a whole window of ENHANCE_WINDOW_SAMPLES is"
+    assert enhancer.windows(48_000 * 10, 48_000)[-1] == (48_000 * 10 - 80_000, 80_000)
+    assert package.asked[-1] == ("windows", 480_000, 48_000, pytorch_server.ENHANCE_WINDOW_SAMPLES)
+
+
+def test_a_network_whose_package_this_engine_does_not_hold_is_refused_by_name(monkeypatch, tmp_path):
+    monkeypatch.setitem(pytorch_server.ENHANCE_NETWORKS, "SEMamba", ("semamba-torch", "no_such_package_here"))
+    (tmp_path / "config.json").write_text("{}")
+    with pytest.raises(pytorch_server.ModelFault, match="package semamba-torch, which this engine's Python does not"):
+        pytorch_server.load_semamba({"path": str(tmp_path), "marks": False}, types.SimpleNamespace(device="cpu"))
+
+
+def test_a_configuration_the_package_refuses_is_the_builds_fault_before_torch_is_imported(monkeypatch, tmp_path):
+    package = StandInPackage()
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    monkeypatch.setitem(pytorch_server.ENHANCE_NETWORKS, "SEMamba", ("semamba-torch", package.__name__))
+    (tmp_path / "config.json").write_text(json.dumps({"model_cfg": {"hid_feature": 4}, "stft_cfg": {}}))
+    with pytest.raises(pytorch_server.ModelFault, match="config.json: hid_feature is outside"):
+        pytorch_server.load_semamba({"path": str(tmp_path), "marks": False}, types.SimpleNamespace(device="cpu"))
+    (tmp_path / "config.json").write_text(json.dumps({"model_cfg": {"hid_feature": 8}, "stft_cfg": {}}))
+    with pytest.raises(pytorch_server.ModelFault, match="no model.safetensors"):
+        pytorch_server.load_semamba({"path": str(tmp_path), "marks": False}, types.SimpleNamespace(device="cpu"))
+
+
+def test_each_network_the_task_names_comes_from_the_package_the_server_imports_it_from():
+    networks = pytorch_builds.tasks()[TASK]["networks"]
+    assert {name: (n["package"], n["module"]) for name, n in networks.items()} == pytorch_server.ENHANCE_NETWORKS
+    assert set(pytorch_server.ENHANCE_LOADERS) == set(networks)
+
+
+def test_gpm_carries_no_networks_code_and_no_licence_of_one():
+    """The owner's rule (D363): a model's network code lives outside GPM."""
+    source = (ROOT / "agent/src/gpm_agent/pytorch_server.py").read_text()
+    for carried in ("class SEMamba", "def selective_scan", "class Mamba", "OPENMDW_1_1", "OpenMDW License"):
+        assert carried not in source, carried
+    assert "OpenMDW" not in (ROOT / "NOTICE").read_text()
