@@ -1131,6 +1131,11 @@ router:
   sounds:                                      # S29, D346: sound from words, on /v1/audio/generations
     max_seconds: 30                            # the longest a request may ask (0.5–600); the model's own longest still holds
     default_seconds: 10                        # the length of a request that names none; at most max_seconds
+  enhancements:                                # S29, D358: a recording made better, on /v1/audio/enhancements; off unless enabled
+    enabled: false                             # it hands the recording to the engine's audio decoder
+    shared: false                              # the shared workload's app keys may
+    workloads: []                              # and these workloads' keys
+    max_seconds: 120                           # the longest recording a request may send (0.5–600); nothing of one is kept
   session_build_consistency: off               # post-v1
 
 limits: { max_rented_hosts: 2, max_hourly_burn: 1.50 }

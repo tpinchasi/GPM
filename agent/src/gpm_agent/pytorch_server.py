@@ -22,6 +22,10 @@ plan again whenever the agent rewrites it, and answers
   among its inputs it answers `{"model", "outputs": {"read_as", "hebrew"}}` instead: the text the build would hand
   its model (its Hebrew in Latin letters, no stress marked: D291), from its Hebrew step alone — no speech,
   no audio, and no wait on a generation running (D280).
+- `POST /v1/enhance` — the same body, for an enhancement build alone (S29 (c)): a recording made
+  better — read from its header, decoded as the kind it says, mixed to one channel, cleaned by a
+  network whose code this server carries (RE-USE's, under the OpenMDW licence reproduced at the end
+  of this file), and encoded in one channel (D359, D360).
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
 only, with the task's concrete pipeline class from the list — never `DiffusionPipeline`, an
@@ -1512,11 +1516,13 @@ def reference_pixels(pictures: Any) -> int:
     return sum(_up(p.width) * _up(p.height) for p in pictures or ())
 
 
-def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -> dict[str, Any]:
+def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False,
+                   enhancing: bool = False) -> dict[str, Any]:
     """`inputs` held to the task's shape: each a declared name, of its type, within its bounds;
     the required ones there; anything else refused. A voice sample (`audio`) is read only for a
     request on the speech path (`speaking`, D268): no predict shape may take one, whatever a plan
-    says."""
+    says. A recording to clean (`recording`) is read only on the enhancement path (`enhancing`,
+    D359), from its header, and decoded later."""
     if not isinstance(inputs, dict):
         raise BadInput("`inputs` is an object of the task's input names to their values")
     read: dict[str, Any] = {}
@@ -1559,6 +1565,11 @@ def checked_inputs(inputs: Any, shape: dict[str, Any], speaking: bool = False) -
             later.append((name, value, rule))
         elif kind == "track":
             # A speech track a clip follows (D338): read from its header, decoded later.
+            read[name] = read_speech_track(value, name, rule)
+        elif kind == "recording":
+            if not enhancing:
+                raise ModelFault(f"the task's shape declares {name!r} as a recording, which only the enhancement "
+                                 "path reads")
             read[name] = read_speech_track(value, name, rule)
         elif kind == "audio":
             if not speaking:
@@ -3011,6 +3022,8 @@ def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     mend_brownian_interval()
     if entry.get("task") == SPEECH_TASK:
         return load_speech(entry, runtime)
+    if entry.get("task") == ENHANCE_TASK:
+        return load_enhancer(entry, runtime)
     if entry.get("speech_driven"):
         return load_speech_clip(entry, runtime)
     if entry.get("modular"):
@@ -3470,6 +3483,15 @@ def warm_up_of(entry: dict[str, Any]) -> dict[str, Any]:
         from PIL import Image
 
         inputs = {**inputs, "images": [Image.new("RGB", (inputs["width"], inputs["height"]), (255, 255, 255))]}
+    if entry.get("task") == ENHANCE_TASK:
+        # An enhancement build (D359): a whole window of silence at 16 kHz, cleaned and
+        # encoded — the most a request's window holds, so what the build is measured at loading is
+        # the most a request takes.
+        import numpy
+
+        silence = SpeechTrack(wav_bytes(numpy.zeros(ENHANCE_WINDOW_SAMPLES, dtype=numpy.float32), 16_000), "audio",
+                              "wav", ENHANCE_WINDOW_SAMPLES / 16_000, 16_000, 1)
+        inputs = {**inputs, "audio": silence}
     if entry.get("speech_driven"):
         # A speech-driven build (D338): a second of silence, at the model's own rate, as its
         # track — one chunk drawn, its sound encoded, as every clip of it is.
@@ -4476,17 +4498,464 @@ def text_to_audio(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
             "steps": steps, "seconds": round(time.monotonic() - started, 3)}
 
 
+# --- a recording made better, by a network whose code GPM carries (S29 (c): D359, D360) ---
+
+#: The task an enhancement build is of: served on `ENHANCE_PATH` alone, never on `/v1/predict`.
+ENHANCE_TASK = "enhance-audio"
+#: Where the pool's router asks an enhancement build, by its own translation of the pool's form.
+ENHANCE_PATH = "/v1/enhance"
+#: How a cleaned recording may be encoded: speech's writer, in one channel; no `pcm`.
+ENHANCE_FORMATS = ("wav", "flac", "mp3", "opus")
+#: A recording longer than a window is cleaned window by window, each overlapping the next by
+#: `1 - ENHANCE_HOP_SHARE` of it and joined by a Hann window's weighted sum — RE-USE's own long-file
+#: script's way and its figures (5 s, half a window); its network was trained on clips under 10 s. A
+#: window is 5 s, or `ENHANCE_WINDOW_SAMPLES` where that is less: the network's working memory grows
+#: with a window's samples (its STFT has as many frames a second at any rate, and bins in proportion
+#: to the rate), so a window at 48 kHz holds as many as one at 16 kHz — about 2.4 GB on Apple's GPU,
+#: within the working space a build is counted with — rather than three times as many.
+ENHANCE_WINDOW_S = 5.0
+ENHANCE_WINDOW_SAMPLES = 80_000
+ENHANCE_HOP_SHARE = 0.5
+#: The most elements one of a Mamba block's working tensors holds (256 MB in float32): rows of its
+#: batch are run a slice at a time past it. A window of `ENHANCE_WINDOW_SAMPLES` runs whole.
+MAMBA_ELEMENTS = 1 << 26
+#: The rates an MP3 holds: a cleaned recording at any other is written to MP3 at 48 kHz.
+MP3_RATES = (8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000)
+
+# RE-USE's network (NVIDIA NemotronLabs RE-USE, its SEMamba time–frequency network), carried here as
+# GPM carries its own 8-bit layer (D292): written again in plain PyTorch from the code NVIDIA
+# published in https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE at commit
+# 31f82f2efad1095034492f236e8dac9239ba713b (`models/codec_module_time_d4.py`,
+# `models/generator_SEMamba_time_d4.py`, `models/mamba_block2_SEMamba.py`, `models/stfts.py`,
+# `inference.py`, `inference_chunk.py`), whose files say:
+#
+#   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#   SPDX-License-Identifier: OpenMDW-1.1
+#
+# Its module names, layers and the order of its steps are kept, so its published safetensors load by
+# name; its Mamba blocks (mamba-ssm's `Mamba`, Apache-2.0, whose selective scan runs only in CUDA
+# kernels) are written here from the scan's own definition — mamba-ssm's `selective_scan_ref` — so it
+# runs on any device. The OpenMDW License Agreement, version 1.1, under which those
+# files are published, is reproduced as its distribution asks, at the end of this file
+# (`OPENMDW_1_1`) and in the repository's NOTICE.
+
+#: RE-USE's configuration (its `config.json`): each field this server builds the network from, held
+#: to what it builds before anything is made. A field outside these is refused, never ignored: the
+#: network would not be the one its weights were trained as.
+_SEMAMBA_MODEL = {"hid_feature": (8, 256), "num_tfmamba": (1, 64), "d_state": (1, 64), "d_conv": (2, 8),
+                  "expand": (1, 8), "input_channel": (2, 2), "output_channel": (1, 1), "inner_mamba_nlayer": (1, 1)}
+#: Fields of its model settings the network reads as these values alone, and figures it does not read
+#: (its training's: a learnable sigmoid's `beta`, an epsilon its Mamba blocks never take).
+_SEMAMBA_MODEL_FIXED = {"compress_factor": "relu_log1p", "nonlinear": "None", "mapping": True}
+_SEMAMBA_MODEL_UNREAD = ("beta", "norm_epsilon")
+_SEMAMBA_STFT = {"sampling_rate": (8_000, 48_000), "n_fft": (16, 4096), "hop_size": (1, 4096), "win_size": (16, 4096)}
+_SEMAMBA_STFT_FIXED = {"sfi": True}
+
+
+def semamba_config(config: Any, what: str) -> dict[str, Any]:
+    """RE-USE's `config.json`, read as data and held to what this server builds (`_SEMAMBA_*`):
+    `model_cfg` and `stft_cfg` alone are read — its training's `env_setting` is passed over — each
+    whole number within its bounds, each fixed field as it must be, nothing else in either."""
+    if not isinstance(config, dict) or not set(config) <= {"model_cfg", "stft_cfg", "env_setting"}:
+        raise ModelFault(f"{what}'s config.json is not RE-USE's: model_cfg, stft_cfg and its training's env_setting")
+    model, stft = config.get("model_cfg"), config.get("stft_cfg")
+    if not isinstance(model, dict) or not isinstance(stft, dict):
+        raise ModelFault(f"{what}'s config.json holds no model_cfg and stft_cfg")
+    for part, bounded, fixed, unread in ((model, _SEMAMBA_MODEL, _SEMAMBA_MODEL_FIXED, _SEMAMBA_MODEL_UNREAD),
+                                         (stft, _SEMAMBA_STFT, _SEMAMBA_STFT_FIXED, ())):
+        if set(part) != {*bounded, *fixed} | (set(unread) & set(part)):
+            raise ModelFault(f"{what}'s config.json does not give the network's fields, and only those")
+        for field, (low, high) in bounded.items():
+            if type(part[field]) is not int or not low <= part[field] <= high:
+                raise ModelFault(f"{what}'s {field} is outside what this server builds")
+        for field, value in fixed.items():
+            if part[field] != value or type(part[field]) is not type(value):
+                raise ModelFault(f"{what}'s {field} is not one this server builds")
+        for field in unread:
+            if field in part and (isinstance(part[field], bool) or not isinstance(part[field], (int, float))):
+                raise ModelFault(f"{what}'s {field} is not a number")
+    if not stft["hop_size"] <= stft["win_size"] <= stft["n_fft"]:
+        raise ModelFault(f"{what}'s hop_size, win_size and n_fft are not in that order")
+    return {"model": dict(model), "stft": dict(stft)}
+
+
+def selective_scan(torch: Any, u: Any, delta: Any, a: Any, b: Any, c: Any, d: Any, z: Any, delta_bias: Any) -> Any:
+    """Mamba's selective scan, as mamba-ssm's `selective_scan_ref` defines it, in plain PyTorch:
+    `h_t = exp(Δ_t A) h_{t-1} + Δ_t B_t u_t`, `y_t = C_t · h_t + D u_t`, gated by `silu(z)`, with
+    `Δ = softplus(delta + delta_bias)`. `u`, `delta`, `z`: (batch, d, length); `a`: (d, n); `b`, `c`:
+    (batch, n, length); `d`, `delta_bias`: (d,). Solved step by step over the whole batch at once: on a
+    processor and on Apple's GPU alike that was faster, at this network's sizes, than solving chunks of
+    steps by doubling."""
+    functional = torch.nn.functional
+    batch, dim, length = u.shape
+    delta = functional.softplus(delta + delta_bias[None, :, None])
+    given = delta * u
+    state = u.new_zeros((batch, dim, a.shape[1]))
+    out = []
+    for t in range(length):
+        state = torch.exp(delta[:, :, t, None] * a) * state + given[:, :, t, None] * b[:, None, :, t]
+        out.append(torch.einsum("bdn,bn->bd", state, c[:, :, t]))
+    return (torch.stack(out, dim=2) + u * d[None, :, None]) * functional.silu(z)
+
+
+def _semamba(torch: Any) -> Any:
+    """RE-USE's network, as a class of this server's own code (D360): a dense encoder over
+    the recording's magnitude and phase, time–frequency Mamba blocks, and a magnitude and a phase
+    decoder — module for module and name for name as NVIDIA's, so its safetensors load by name."""
+    nn, functional = torch.nn, torch.nn.functional
+
+    def padding(kernel: tuple[int, int], dilation: tuple[int, int] = (1, 1)) -> tuple[int, int]:
+        return (kernel[0] * dilation[0] - dilation[0]) // 2, (kernel[1] * dilation[1] - dilation[1]) // 2
+
+    class SubPixelConv(nn.Module):  # its SPConvTranspose2d
+        def __init__(self, channels: int, kernel: tuple[int, int], r: int) -> None:
+            super().__init__()
+            self.r = r
+            self.conv = nn.Conv2d(channels, channels * r, kernel_size=kernel, stride=(1, 1))
+
+        def forward(self, x: Any) -> Any:
+            out = self.conv(functional.pad(x, (1, 1, 0, 0)))
+            batch, channels, height, width = out.shape
+            out = out.view(batch, self.r, channels // self.r, height, width).permute(0, 2, 3, 4, 1)
+            return out.contiguous().view(batch, channels // self.r, height, -1)
+
+    def conv_block(conv: Any, hidden: int) -> Any:
+        return nn.Sequential(conv, nn.InstanceNorm2d(hidden, affine=True), nn.PReLU(hidden))
+
+    class DenseBlock(nn.Module):
+        def __init__(self, hidden: int, depth: int = 4) -> None:
+            super().__init__()
+            self.dense_block = nn.ModuleList(
+                conv_block(nn.Conv2d(hidden * (i + 1), hidden, (3, 3), dilation=(2 ** i, 1),
+                                     padding=padding((3, 3), (2 ** i, 1))), hidden) for i in range(depth))
+
+        def forward(self, x: Any) -> Any:
+            skip = x
+            for layer in self.dense_block:
+                x = layer(skip)
+                skip = torch.cat([x, skip], dim=1)
+            return x
+
+    class DenseEncoder(nn.Module):
+        def __init__(self, hidden: int, channels: int) -> None:
+            super().__init__()
+            self.dense_conv_1 = conv_block(nn.Conv2d(channels, hidden, (1, 1)), hidden)
+            self.dense_block = DenseBlock(hidden)
+            self.dense_conv_2 = conv_block(nn.Conv2d(hidden, hidden, (1, 3), stride=(4, 2)), hidden)
+
+        def forward(self, x: Any) -> Any:
+            return self.dense_conv_2(self.dense_block(self.dense_conv_1(x)))
+
+    class Decoder(nn.Module):  # its MagDecoder and PhaseDecoder, told apart by `phase`
+        def __init__(self, hidden: int, out: int, phase: bool) -> None:
+            super().__init__()
+            self.phase = phase
+            self.dense_block = DenseBlock(hidden)
+            self.up_conv1 = nn.Sequential(SubPixelConv(hidden, (1, 3), 2), nn.InstanceNorm2d(hidden, affine=True),
+                                          nn.PReLU(hidden))
+            self.up_conv2 = nn.Sequential(SubPixelConv(hidden, (1, 3), 4), nn.InstanceNorm2d(hidden, affine=True),
+                                          nn.PReLU(hidden))
+            if phase:
+                self.phase_conv_r = nn.Conv2d(hidden, out, (1, 1))
+                self.phase_conv_i = nn.Conv2d(hidden, out, (1, 1))
+            else:
+                self.final_conv = nn.Conv2d(hidden, out, (1, 1))
+
+        def forward(self, x: Any) -> Any:
+            x = self.up_conv1(self.dense_block(x))
+            x = self.up_conv2(x.permute(0, 1, 3, 2)).permute(0, 1, 3, 2)
+            if self.phase:
+                return torch.atan2(self.phase_conv_i(x), self.phase_conv_r(x))
+            return self.final_conv(x)
+
+    class Mamba(nn.Module):
+        """mamba-ssm's `Mamba` (v1) block's forward, by its own parameter names: its input projection,
+        a causal depthwise convolution, the input-dependent Δ, B and C, the selective scan, and its
+        output projection."""
+
+        def __init__(self, width: int, state: int, conv: int, expand: int) -> None:
+            super().__init__()
+            self.inner, self.state = expand * width, state
+            self.rank = math.ceil(width / 16)
+            self.in_proj = nn.Linear(width, self.inner * 2, bias=False)
+            self.conv1d = nn.Conv1d(self.inner, self.inner, conv, groups=self.inner, padding=conv - 1, bias=True)
+            self.x_proj = nn.Linear(self.inner, self.rank + 2 * state, bias=False)
+            self.dt_proj = nn.Linear(self.rank, self.inner, bias=True)
+            self.A_log = nn.Parameter(torch.zeros(self.inner, state))
+            self.D = nn.Parameter(torch.ones(self.inner))
+            self.out_proj = nn.Linear(self.inner, width, bias=False)
+
+        def forward(self, hidden: Any, check: Callable[[], None] = lambda: None) -> Any:
+            # Each row of the batch is its own sequence: rows are taken a slice at a time, so no
+            # working tensor passes `MAMBA_ELEMENTS`.
+            rows = max(1, MAMBA_ELEMENTS // (hidden.shape[1] * self.inner))
+            if hidden.shape[0] <= rows:
+                return self._rows(hidden, check)
+            return torch.cat([self._rows(hidden[first:first + rows], check)
+                              for first in range(0, hidden.shape[0], rows)])
+
+        def _rows(self, hidden: Any, check: Callable[[], None]) -> Any:
+            length = hidden.shape[1]
+            x, z = self.in_proj(hidden).transpose(1, 2).chunk(2, dim=1)
+            # Its causal depthwise convolution — `conv1d(x)[..., :length]`, every output the weighted
+            # sum of its own step and the `d_conv - 1` before it — written out: the processor's
+            # convolution runs it a channel at a time, nine tenths of the network's time there.
+            weight, width = self.conv1d.weight[:, 0], self.conv1d.weight.shape[-1]
+            padded = functional.pad(x, (width - 1, 0))
+            x = functional.silu(sum(padded[..., i:i + length] * weight[:, i, None] for i in range(width))
+                                + self.conv1d.bias[:, None])
+            delta, b, c = torch.split(self.x_proj(x.transpose(1, 2)), [self.rank, self.state, self.state], dim=-1)
+            delta = functional.linear(delta, self.dt_proj.weight).transpose(1, 2)
+            y = selective_scan(torch, x, delta, -torch.exp(self.A_log.float()), b.transpose(1, 2), c.transpose(1, 2),
+                               self.D.float(), z, self.dt_proj.bias.float())
+            check()
+            return self.out_proj(y.transpose(1, 2))
+
+    class BidirectionalMamba(nn.Module):  # its MambaBlock
+        def __init__(self, width: int, state: int, conv: int, expand: int) -> None:
+            super().__init__()
+            self.forward_blocks = Mamba(width, state, conv, expand)
+            self.backward_blocks = Mamba(width, state, conv, expand)
+            self.output_proj = nn.Linear(2 * width, width)
+            self.norm = nn.LayerNorm(width)
+
+        def forward(self, x: Any, check: Callable[[], None]) -> Any:
+            ahead = self.forward_blocks(x, check) + x
+            flipped = torch.flip(x, dims=[1])
+            back = torch.flip(self.backward_blocks(flipped, check) + flipped, dims=[1])
+            return self.norm(self.output_proj(torch.cat([ahead, back], dim=-1)))
+
+    class TimeFrequencyMamba(nn.Module):  # its TFMambaBlock
+        def __init__(self, width: int, state: int, conv: int, expand: int) -> None:
+            super().__init__()
+            self.time_mamba = BidirectionalMamba(width, state, conv, expand)
+            self.freq_mamba = BidirectionalMamba(width, state, conv, expand)
+
+        def forward(self, x: Any, check: Callable[[], None]) -> Any:
+            batch, channels, time_steps, bins = x.size()
+            x = x.permute(0, 3, 2, 1).contiguous().view(batch * bins, time_steps, channels)
+            x = self.time_mamba(x, check) + x
+            x = x.view(batch, bins, time_steps, channels).permute(0, 2, 1, 3).contiguous() \
+                .view(batch * time_steps, bins, channels)
+            x = self.freq_mamba(x, check) + x
+            return x.view(batch, time_steps, bins, channels).permute(0, 3, 1, 2)
+
+    class SEMamba(nn.Module):
+        def __init__(self, model: dict[str, Any]) -> None:
+            super().__init__()
+            hidden = model["hid_feature"]
+            self.dense_encoder = DenseEncoder(hidden, model["input_channel"])
+            self.TSMamba = nn.ModuleList(TimeFrequencyMamba(hidden, model["d_state"], model["d_conv"], model["expand"])
+                                         for _ in range(model["num_tfmamba"]))
+            self.mask_decoder = Decoder(hidden, model["output_channel"], phase=False)
+            self.phase_decoder = Decoder(hidden, model["output_channel"], phase=True)
+
+        def forward(self, magnitude: Any, phase: Any, check: Callable[[], None] = lambda: None) -> tuple[Any, Any]:
+            """The cleaned recording's compressed magnitude and its phase, from the noisy one's —
+            each (batch, bins, frames)."""
+            x = torch.cat((magnitude.transpose(1, 2).unsqueeze(1), phase.transpose(1, 2).unsqueeze(1)), dim=1)
+            batch, channels, frames, bins = x.shape
+            # Two zero bins and two zero frames beside the input, as NVIDIA's network adds them.
+            x = functional.pad(x, (0, 2, 0, 2))
+            x = self.dense_encoder(x)
+            for block in self.TSMamba:
+                x = block(x, check)
+                check()
+            magnitude = self.mask_decoder(x).permute(0, 3, 2, 1).squeeze(-1)[:, :bins, :frames]
+            phase = self.phase_decoder(x).permute(0, 3, 2, 1).squeeze(-1)[:, :bins, :frames]
+            return magnitude, phase
+
+    return SEMamba
+
+
+def enhance_windows(frames: int, rate: int) -> list[tuple[int, int]]:
+    """Where a recording of `frames` samples at `rate` is cleaned: each window's start and length —
+    one window where it fits in one; else windows of 5 s (at most `ENHANCE_WINDOW_SAMPLES`), half a
+    window apart, the last one the recording's last window (RE-USE's `inference_chunk.py`)."""
+    window = min(int(ENHANCE_WINDOW_S * rate), ENHANCE_WINDOW_SAMPLES)
+    if frames <= window:
+        return [(0, frames)]
+    hop = int(ENHANCE_HOP_SHARE * window)
+    count = max(1, math.ceil((frames - window) / hop) + 1)
+    return [(index * hop if index < count - 1 else frames - window, window) for index in range(count)]
+
+
+def enhance_beside(recording: Any) -> int:
+    """What cleaning a recording holds beside its build's own memory: the recording decoded and
+    turned channel-first (its speech track's figure, D263), and three float32 copies of its length —
+    the mix to one channel, the weighted sum of its windows and the windows' weights."""
+    return recording.decoded_bytes + 3 * int(recording.seconds * recording.rate + 2304) * 4
+
+
+def _even(value: float) -> int:
+    rounded = int(round(value))
+    return rounded if rounded % 2 == 0 else rounded + 1
+
+
+class Enhancer:
+    """An enhancement build, loaded: its network on the device, its STFT settings, and — where its
+    network re-synthesises the voice rather than only taking out what is not it — the watermark its
+    every answer carries (D266, D349's question 15): never loaded without one where it does."""
+
+    def __init__(self, network: Any, stft: dict[str, Any], torch: Any, device: str, marks: bool,
+                 watermark: Any = None) -> None:
+        if marks and not callable(watermark):
+            raise ModelFault("a build whose network re-synthesises the voice is never loaded without its watermark "
+                             "(D266)")
+        self.network, self.stft, self.torch, self.device = network, stft, torch, device
+        self.marks, self.watermark = marks, watermark
+        #: How long a whole window of `ENHANCE_WINDOW_SAMPLES` last took here — first measured by the
+        #: warm-up, which cleans one — so a request that could not end by its deadline is refused
+        #: before it starts rather than holding the worker until then (`enhance_fits`).
+        self.window_s: Optional[float] = None
+
+    def clean(self, samples: Any, rate: int, step: Callable[[], None]) -> Any:
+        """One channel of samples cleaned, at their own rate and length (RE-USE's `inference.py` and
+        `inference_chunk.py`): its STFT scaled from the network's rate to the samples', the
+        magnitude compressed by log1p; the network run; frames where most of its magnitude is zero
+        set silent (its makers' cure for "a strange sweep artifact"); the inverse STFT; the length
+        made the input's. A recording longer than a window (`ENHANCE_WINDOW_S`, at most
+        `ENHANCE_WINDOW_SAMPLES`) is cleaned window by window, each weighted by a Hann window and the
+        sum divided by the windows' own."""
+        import numpy
+
+        torch = self.torch
+        held = torch.as_tensor(numpy.asarray(samples, dtype=numpy.float32))
+        windows = enhance_windows(held.shape[0], rate)
+        if len(windows) == 1:
+            return self._timed(held, rate, step).numpy()
+        window = windows[0][1]
+        weights = torch.clamp(torch.hann_window(window), min=1e-7)
+        total, summed = torch.zeros_like(held), torch.zeros_like(held)
+        for start, length in windows:
+            cleaned = self._timed(held[start:start + length], rate, step)
+            total[start:start + length] += cleaned * weights
+            summed[start:start + length] += weights
+        return (total / summed).numpy()
+
+    def _timed(self, piece: Any, rate: int, step: Callable[[], None]) -> Any:
+        started = time.monotonic()
+        cleaned = self._one(piece, rate, step)
+        if piece.shape[0] == ENHANCE_WINDOW_SAMPLES:
+            self.window_s = time.monotonic() - started
+        return cleaned
+
+    def _one(self, piece: Any, rate: int, step: Callable[[], None]) -> Any:
+        torch = self.torch
+        base = self.stft["sampling_rate"]
+        n_fft = _even(self.stft["n_fft"] * rate // base)
+        hop = _even(self.stft["hop_size"] * rate // base)
+        win = _even(self.stft["win_size"] * rate // base)
+        window = torch.hann_window(win)
+        with torch.inference_mode():
+            # The transforms on the processor, where every backend computes them alike; the network
+            # on the build's device.
+            spectrum = torch.stft(piece[None], n_fft, hop_length=hop, win_length=win, window=window, center=True,
+                                  pad_mode="reflect", normalized=False, return_complex=True)
+            magnitude = torch.log1p(torch.abs(spectrum)).to(self.device)
+            phase = torch.angle(spectrum).to(self.device)
+            step()
+            magnitude, phase = self.network(magnitude, phase, step)
+            magnitude, phase = magnitude.float().cpu(), phase.float().cpu()
+            silent = (torch.expm1(torch.relu(magnitude)) == 0).sum(1) / magnitude.shape[1] > 0.5
+            magnitude[:, :, silent[0]] = 0
+            magnitude = torch.expm1(torch.relu(magnitude))
+            cleaned = torch.istft(torch.complex(magnitude * torch.cos(phase), magnitude * torch.sin(phase)), n_fft,
+                                  hop_length=hop, win_length=win, window=window, center=True)[0]
+        step()
+        length = piece.shape[0]
+        if cleaned.shape[0] >= length:
+            return cleaned[:length]
+        return torch.cat((cleaned, torch.full((length - cleaned.shape[0],), 1e-8)))
+
+
+def enhance_fits(enhancer: Any, recording: Any, left_s: float) -> None:
+    """Refuse, before it starts, a recording its build could not clean in the `left_s` its deadline
+    leaves: its windows, each counted at what a whole window last took here (`Enhancer.window_s`),
+    in proportion to its samples. A build not yet timed is let through."""
+    took = getattr(enhancer, "window_s", None)
+    if not took:
+        return
+    windows = enhance_windows(int(recording.seconds * recording.rate), recording.rate)
+    needed = sum(took * length / ENHANCE_WINDOW_SAMPLES for _, length in windows)
+    if needed > left_s:
+        raise BadInput(f"cleaning this recording takes about {needed:.0f} s on this machine, past the "
+                       f"{max(left_s, 0):.0f} s its deadline leaves: send a shorter one")
+
+
+def load_semamba(entry: dict[str, Any], runtime: Any) -> Enhancer:
+    """RE-USE's network from its build's folder (D360): its `config.json` read as data and
+    held to what this server builds (`semamba_config`), the network made on the device in float32 by
+    this server's own class, and filled from `model.safetensors` one tensor at a time — every weight
+    the network's and every one of the network's there. A network that re-synthesises (its plan says
+    `marks`) loads its build's watermark too."""
+    what = "the build's network"
+    config = semamba_config(_config(os.path.join(entry["path"], "config.json"), what), what)
+    weights = os.path.join(entry["path"], "model.safetensors")
+    if not os.path.isfile(weights):
+        raise ModelFault(f"{what} has no model.safetensors")
+    import torch
+
+    with torch.device(runtime.device):
+        network = _semamba(torch)(config["model"]).float()
+    _fill(torch, network, [(weights, "")], strict=True, what=what)
+    marks = bool(entry.get("marks"))
+    watermark = load_watermark(os.path.join(entry["path"], "watermark"), runtime) if marks else None
+    return Enhancer(network.eval(), config["stft"], torch, runtime.device, marks, watermark)
+
+
+#: The networks an enhancement build loads by — each GPM's own carried code, each a decision
+#: (D359, D360) — with its loader.
+ENHANCE_LOADERS: dict[str, Callable[[dict[str, Any], Any], Any]] = {"SEMamba": load_semamba}
+
+
+def load_enhancer(entry: dict[str, Any], runtime: Any) -> Any:
+    name = entry["pipeline"]
+    if name not in ENHANCE_LOADERS or name not in entry["classes"].get("pipelines", ()):
+        raise ModelFault(f"the network {name} is not one this server cleans a recording with")
+    return ENHANCE_LOADERS[name](entry, runtime)
+
+
+def enhance_audio(enhancer: Any, inputs: dict[str, Any], runtime: Any, step: Callable[..., None]) -> dict[str, Any]:
+    """A recording made better, as the task's shape says (D359): its header already read
+    and held to the shape's bounds (`checked_inputs`), decoded here as the kind its header says,
+    mixed to one channel — every network admitted cleans one — cleaned at its own rate and length,
+    marked where its network re-synthesises the voice (D349's question 15), and encoded as asked in
+    one channel. Stopped between the network's blocks when the caller goes or the deadline passes."""
+    recording = inputs["audio"]
+    kind = inputs.get("format") or "wav"
+    if kind not in ENHANCE_FORMATS:
+        raise BadInput(f"format is one of {', '.join(ENHANCE_FORMATS)}")
+    started = time.monotonic()
+    samples, rate = recording.decode()  # (channels, frames)
+    mono = samples.mean(axis=0) if samples.shape[0] > 1 else samples[0]
+    step()
+    cleaned = enhancer.clean(mono, rate, step)
+    if enhancer.marks:
+        cleaned = enhancer.watermark(cleaned, rate)
+    step()
+    seconds = round(len(cleaned) / rate, 3)
+    if kind == "mp3" and rate not in MP3_RATES:
+        cleaned, rate = resample(cleaned, rate, 48_000), 48_000
+    audio, written_rate = encode_speech(cleaned, rate, kind)
+    return {"audio": base64.b64encode(audio).decode("ascii"), "format": kind, "sample_rate": written_rate,
+            "channels": 1, "channels_in": int(samples.shape[0]), "audio_seconds": seconds,
+            "watermarked": bool(enhancer.marks), "seconds": round(time.monotonic() - started, 3)}
+
+
 #: Each task's runner. Each further task is a decision (D216 (4)); `text-to-speech` is D268's,
-#: `text-to-audio` D347's.
+#: `text-to-audio` D347's, `enhance-audio` D359's.
 RUNNERS: dict[str, Callable[..., dict[str, Any]]] = {"text-to-image": text_to_image, TEXT_TO_VIDEO: text_to_video,
-                                                    SPEECH_TASK: text_to_speech, SOUND_TASK: text_to_audio}
+                                                    SPEECH_TASK: text_to_speech, SOUND_TASK: text_to_audio,
+                                                    ENHANCE_TASK: enhance_audio}
 
 #: What a build of each task is loaded for when no request asked: the least work there is. A
 #: speech build's says a Hebrew word too, so its Hebrew step is loaded and measured with it.
 WARM_UPS: dict[str, dict[str, Any]] = {"text-to-image": WARM_UP, TEXT_TO_VIDEO: CLIP_WARM_UP,
                                        SPEECH_TASK: {"text": "Hello, שלום.", "format": "wav"},
                                        SOUND_TASK: {"prompt": "a test", "seconds": 1.0, "steps": 1, "seed": 0,
-                                                    "format": "wav"}}
+                                                    "format": "wav"},
+                                       ENHANCE_TASK: {"format": "wav"}}
 
 
 def _size(inputs: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -4641,6 +5110,21 @@ def _checked_entry(tag: str, entry: Any) -> dict[str, Any]:
             raise ModelFault(f"{tag}: a sound build has a sound shape and no predict shape")
     elif "sounds" in entry:
         raise ModelFault(f"{tag}: only a sound build names a sound shape")
+    if entry["task"] == ENHANCE_TASK:
+        # An enhancement build (D359): a network whose code this server carries, loaded
+        # whole in float32; an enhancement shape and no predict shape.
+        classes = entry.get("classes")
+        if name not in ENHANCE_LOADERS or not isinstance(classes, dict) or classes.get("pipelines") != [name] \
+                or entry.get("dtype") != "float32" or any(entry.get(k) for k in (
+                    "modular", "turns", "answers", "reference_pictures", "quantized", "start_picture", "variant")):
+            raise ModelFault(f"{tag}: not a network this server cleans a recording with")
+        if "inputs" in entry or not isinstance(entry.get("enhancements"), dict) or not entry["enhancements"]:
+            raise ModelFault(f"{tag}: an enhancement build has an enhancement shape and no predict shape")
+        if not isinstance(entry.get("marks", False), bool):
+            raise ModelFault(f"{tag}: the plan says whether its network re-synthesises by something other than "
+                             "true or false")
+    elif "enhancements" in entry or "marks" in entry:
+        raise ModelFault(f"{tag}: only an enhancement build names an enhancement shape or a mark")
     modular = entry.get("modular")
     if modular is not None:
         components = modular.get("components") if isinstance(modular, dict) else None
@@ -5513,14 +5997,16 @@ class Server:
     def predict(self, tag: Any, inputs: Any, gone: Callable[[], bool], ask: Any = None,
                 progress: Optional[Callable[[int, Optional[int]], None]] = None,
                 deadline_s: Any = None, speech: bool = False, run_limit: Optional[float] = None,
-                sound: bool = False) -> dict[str, Any]:
+                sound: bool = False, enhance: bool = False) -> dict[str, Any]:
         """One request to a build: what its task does, or — with `ask` saying so — an answer in
         words from the component of it that gives one (D243). `progress(done, total)` is told each
         step a clip's run takes (D262); `deadline_s` shortens its deadline, and `run_limit` — the
         pool's own word (D314) — takes its place. `speech` is a request on the speech path, which a
         speech build answers alone: `/v1/predict` is refused for it, so no app names its voice
         sample (D268). `sound` is a request on the sound path, which a sound build answers alone,
-        its bounds held on that one path (D347)."""
+        its bounds held on that one path (D347); `enhance` one on the enhancement path, which an
+        enhancement build answers alone, the one path that reads a recording to clean
+        (D359)."""
         if ask not in (None, ANSWER):
             raise BadInput(f"`ask` is left out, or \"{ANSWER}\"")
         with self._state:
@@ -5531,7 +6017,14 @@ class Server:
         try:
             speaks = build.entry.get("task") == SPEECH_TASK
             sounds = build.entry.get("task") == SOUND_TASK
+            enhances = build.entry.get("task") == ENHANCE_TASK
             # Each path's own build first, so a build asked on another's path is told whose it is.
+            if enhance and (not enhances or ask is not None or speech or sound):
+                raise BadInput(f"this build cleans no recording: only an {ENHANCE_TASK} build is asked on "
+                               f"{ENHANCE_PATH}")
+            if enhances and not enhance:
+                raise BadInput(f"an enhancement build answers the pool's enhancement path alone; {PREDICT_PATH} "
+                               "is refused for it (D359)")
             if sound and (not sounds or ask is not None or speech):
                 raise BadInput(f"this build makes no sound: only a {SOUND_TASK} build is asked on {SOUND_PATH}")
             if speech and (not speaks or ask is not None):
@@ -5548,8 +6041,9 @@ class Server:
                 # Said before the build is loaded: a refusal of the request itself (D243).
                 raise BadInput("this build answers no questions in words")
             shape = (build.entry["answers"]["inputs"] if answering
-                     else build.entry.get("speech" if speech else "sounds" if sound else "inputs"))
-            checked = checked_inputs(inputs, shape or {}, speaking=speech)
+                     else build.entry.get("speech" if speech else "sounds" if sound
+                                          else "enhancements" if enhance else "inputs"))
+            checked = checked_inputs(inputs, shape or {}, speaking=speech, enhancing=enhance)
             if not answering and build.entry.get("task") == TEXT_TO_VIDEO:
                 return self._clip(build, checked, gone, deadline, progress)
             size = None if answering else _size(checked)
@@ -5598,6 +6092,11 @@ class Server:
 
                 # A clip's reader decodes its frames inside the request, beside the build: its most counted too.
                 reader = CLIP_READER_BYTES if answering and any("video" in m for m in checked["messages"]) else 0
+                if enhance:
+                    # A recording to clean is decoded inside the request, beside the build (D359);
+                    # one its build could not clean by its deadline is refused before it starts.
+                    enhance_fits(build.pipeline, checked["audio"], deadline - self.clock())
+                    reader = enhance_beside(checked["audio"])
                 began, before, answered = self._start_request(build, gone, deadline, size, references,
                                                               pixels if references or answering else None,
                                                               beside=reader), None, False
@@ -6124,7 +6623,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if self.path == UNLOAD_PATH:
                 self._unload()
                 return
-            if self.path not in (PREDICT_PATH, SPEECH_PATH, SOUND_PATH):
+            if self.path not in (PREDICT_PATH, SPEECH_PATH, SOUND_PATH, ENHANCE_PATH):
                 self._send(404, {"error": {"message": "not found"}})
                 return
             try:
@@ -6143,7 +6642,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
             if not isinstance(body, dict) or not isinstance(body.get("model"), str):
                 self._send(400, {"error": {"message": "send `model` and `inputs`"}})
                 return
-            speech, sound = self.path == SPEECH_PATH, self.path == SOUND_PATH
+            speech, sound, enhance = self.path == SPEECH_PATH, self.path == SOUND_PATH, self.path == ENHANCE_PATH
             inputs = body.get("inputs")
             read_as = False
             if speech and isinstance(inputs, dict) and "read_as" in inputs:
@@ -6158,9 +6657,10 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     return
                 body = {**body, "inputs": inputs}
             if body.get("progress") is True:
-                if speech or sound:
-                    self._send(400, {"error": {"message": f"the {'speech' if speech else 'sound'} path answers "
-                                                          "whole: no `progress`", "type": "bad_input"}})
+                if speech or sound or enhance:
+                    which = "speech" if speech else "sound" if sound else "enhancement"
+                    self._send(400, {"error": {"message": f"the {which} path answers whole: no `progress`",
+                                               "type": "bad_input"}})
                     return
                 self._streamed(body)
                 return
@@ -6175,7 +6675,7 @@ def _handler(server: Server) -> type[BaseHTTPRequestHandler]:
                     body["model"], lambda: server.predict(body["model"], body.get("inputs"), self.gone,
                                                           body.get("ask"), deadline_s=body.get("deadline_s"),
                                                           speech=speech, run_limit=run_limit_of(said_limit),
-                                                          sound=sound))
+                                                          sound=sound, enhance=enhance))
             self._send(status, answer)
             del answer
             if ran_and_failed:
@@ -6371,6 +6871,62 @@ def main(argv: Optional[list[str]] = None) -> int:
     except KeyboardInterrupt:
         pass
     return 0
+
+
+#: The OpenMDW License Agreement, version 1.1, as NVIDIA published it beside RE-USE (its LICENSE file
+#: at the commit named above): RE-USE's network is carried in this file under it (D360).
+OPENMDW_1_1 = """Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+OpenMDW License Agreement, version 1.1 (OpenMDW-1.1)
+
+By exercising rights granted to you under this agreement, you accept and agree
+to its terms.
+
+As used in this agreement, "Model Materials" means the materials provided to
+you under this agreement, consisting of: (1) one or more machine learning
+models (including architecture and parameters); and (2) all related artifacts
+(including associated data, documentation and software) that are provided to
+you hereunder.
+
+Subject to your compliance with this agreement, permission is hereby granted,
+free of charge, to deal in the Model Materials without restriction, including
+under all copyright, patent, database, and trade secret rights included or
+embodied therein.
+
+If you distribute any portion of the Model Materials, you shall retain in your
+distribution (1) a copy of this agreement, and (2) all copyright notices and
+other notices of origin included in the Model Materials that are applicable to
+your distribution.
+
+If you file, maintain, or voluntarily participate in a lawsuit against any
+person or entity asserting that the Model Materials directly or indirectly
+infringe any patent or copyright, then all rights and grants made to you
+hereunder are terminated, unless that lawsuit was in response to a
+corresponding lawsuit first brought against you.
+
+This agreement does not impose any restrictions or obligations with respect to
+any use, modification, or sharing of any outputs generated by using the Model
+Materials.
+
+THE MODEL MATERIALS ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, NONINFRINGEMENT, ACCURACY, OR THE
+ABSENCE OF LATENT OR OTHER DEFECTS OR ERRORS, WHETHER OR NOT DISCOVERABLE, ALL
+TO THE GREATEST EXTENT PERMISSIBLE UNDER APPLICABLE LAW.
+
+YOU ARE SOLELY RESPONSIBLE FOR (1) CLEARING RIGHTS OF OTHER PERSONS THAT MAY
+APPLY TO THE MODEL MATERIALS OR ANY USE THEREOF, INCLUDING WITHOUT LIMITATION
+ANY PERSON'S COPYRIGHTS OR OTHER RIGHTS INCLUDED OR EMBODIED IN THE MODEL
+MATERIALS; (2) OBTAINING ANY NECESSARY CONSENTS, PERMISSIONS OR OTHER RIGHTS
+REQUIRED FOR ANY USE OF THE MODEL MATERIALS; OR (3) PERFORMING ANY DUE
+DILIGENCE OR UNDERTAKING ANY OTHER INVESTIGATIONS INTO THE MODEL MATERIALS OR
+ANYTHING INCORPORATED OR EMBODIED THEREIN.
+
+IN NO EVENT SHALL THE PROVIDERS OF THE MODEL MATERIALS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE MODEL MATERIALS, THE
+USE THEREOF OR OTHER DEALINGS THEREIN.
+"""
 
 
 if __name__ == "__main__":

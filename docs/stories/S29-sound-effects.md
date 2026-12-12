@@ -14,6 +14,14 @@
 > **Questions 16–19 answered** (2026-12-12), recorded as D357: (b) is HunyuanVideo-Foley XXL
 > rented (16), no country filter (17), the container build that serves a clip as proposed (19);
 > question 18, the owner's image, is still open.
+> **Stage 3 built** (2026-12-12, gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0): question
+> 11's first check passed — RE-USE's code is OpenMDW-1.1, its Mamba scan runs in plain PyTorch, and
+> GPM's carried network matches NVIDIA's own to float rounding on the processor and the Mac's GPU
+> (D360) — then `enhance` and `POST /v1/audio/enhancements` behind `enhancements.enabled`,
+> the `enhance-audio` task with RE-USE's `SEMamba` (a denoiser: unmarked), `enhance()` and
+> `transcribe_cleaned()` in both clients and Try a model (D358, D359) — tested
+> against fakes, the network against its definition with tiny random weights; the live check (a
+> noisy Hebrew voice note, cleaned then transcribed) still to run, on the owner's word.
 > Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
 > D265), S21 (hosted pictures and speech: D224, D225, D228), S24 (speech: D253, D266, D268, D269,
 > D319), S25 (video as a job: D256 to D259, D264, D297, D340), S27 (a speech track on a job: D337,
@@ -523,7 +531,14 @@ answer is the recording's own bytes, cleaner.
   | The hosted Voice Isolator (§5's engine) | No model to admit | A paid API; the recording leaves for a third party |
 
   A first stage checks, on a CPU, whether RE-USE's network runs in plain PyTorch (38.6 MB of
-  weights). Question 11.
+  weights). Question 11. **Checked and built** (2026-12-12, D360): its code is OpenMDW-1.1;
+  GPM carries the network as its own code, its scan written step by step in plain PyTorch, within
+  4×10⁻⁶ of NVIDIA's own classes on its published weights; its repository is a build as published
+  (its scripts beside the weights are never fetched, D359). On an M-series Mac's GPU it
+  takes about 4 s a second of 16 kHz speech and 13 s a second at 48 kHz (the figures are in
+  D360), so within the 600 s deadline it cleans about two minutes at 16 kHz, a longer one
+  refused before it starts; a window holds at most 80,000 samples, so its working memory stays near
+  2.4 GB at any rate.
 - **Separation** (a voice pulled out of music) and **wider frequencies** are the same path with
   other models, later: Demucs's weights have no clear licence and SAM Audio's licence is custom and
   gated; AP-BWE (MIT) is the clean one for frequencies.
@@ -733,7 +748,8 @@ waits for the owner's word and cap.
    refused on `/v1/predict`. *Tests*: §9's engine tests, the tiny-weights run on the CPU. *Live
    check*: **the Mac test** (question 4) — the licence accepted on the hub by the owner, about 5 GB
    downloaded, one 10 s sound, its time and peak recorded.
-3. **(c)'s path and its first model.** First the check of question 11 (RE-USE's network in plain
+3. **(c)'s path and its first model.** *Built 2026-12-12 (D358, D359,
+   D360); the live check still to run.* First the check of question 11 (RE-USE's network in plain
    PyTorch, on a CPU); then `enhance` and `/v1/audio/enhancements` behind their switch; the model's
    code or package, its decision recorded before code (D265's way); mixing to one channel; chunks;
    the mark where the model re-synthesises. *Tests*: §9's. *Live check*: a noisy Hebrew voice note

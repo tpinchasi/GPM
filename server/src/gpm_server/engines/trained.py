@@ -23,6 +23,7 @@ import httpx
 from . import openai_api
 from .base import (
     CHAT,
+    ENHANCE,
     IMAGE,
     PREDICT,
     SOUND,
@@ -46,6 +47,9 @@ SPEECH_PATH = openai_api.SPEECH_PATH
 #: The pool's sound path: a `pytorch` text-to-audio build takes it by translation, to its own sound
 #: path, and nothing else (D346, D347).
 SOUND_PATH = openai_api.SOUND_PATH
+#: The pool's enhancement path: a `pytorch` enhance-audio build takes it by translation, to its own
+#: enhancement path, and nothing else (D358, D359).
+ENHANCE_PATH = openai_api.ENHANCE_PATH
 _COMPLETION_TOKENS = re.compile(rb'"completion_tokens"\s*:\s*(\d{1,9})\b')
 #: The fields the pool reads, each held to D141's once-and-in-one-spelling rule.
 _READ = frozenset({"model", "inputs"})
@@ -346,7 +350,9 @@ class PytorchEngine(TrainedModelEngine):
     #: path — never predict (S24, D268).
     #: And a text-to-audio build is asked on the pool's own sound path, translated to its own
     #: sound path — never predict (S29, D346).
-    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO, SPEECH, SOUND})
+    #: And an enhance-audio build is asked on the pool's own enhancement path, translated to its own
+    #: — never predict (S29 (c), D358).
+    kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, IMAGE, CHAT, VIDEO, SPEECH, SOUND, ENHANCE})
     #: Its server loads a build on its first request, within its own fit check (D216).
     loads_on_request: ClassVar[bool] = True
     #: A speech build speaks in a voice an app registered, its sample handed over by the router's
@@ -388,7 +394,7 @@ class PytorchEngine(TrainedModelEngine):
     # --- a chat request, answered through predict (D243) ---
 
     def translates(self, path: str) -> bool:
-        return path in (CHAT_PATH, SPEECH_PATH, SOUND_PATH)
+        return path in (CHAT_PATH, SPEECH_PATH, SOUND_PATH, ENHANCE_PATH)
 
     def unsupported(self, path: str, body: bytes) -> list[str]:
         from .. import translate
@@ -397,6 +403,8 @@ class PytorchEngine(TrainedModelEngine):
             return translate.speech_unsupported(body)
         if path == SOUND_PATH:
             return translate.sound_unsupported(body)
+        if path == ENHANCE_PATH:
+            return []  # every field of its form was held as the request was read (D358)
         return translate.answer_unsupported(body)
 
     def translation(self, path: str, tag: str, *, lenient: bool, default_max_tokens: int, stream: bool) -> Any:
@@ -408,6 +416,10 @@ class PytorchEngine(TrainedModelEngine):
         if path == SOUND_PATH:
             # A sound, to a sound build's own path: its length and steps set by the router (D346).
             return translate.SoundTranslation(lenient=lenient)
+        if path == ENHANCE_PATH:
+            # A recording, to an enhancement build's own path: its form's type set by the router
+            # (D358).
+            return translate.EnhanceTranslation(lenient=lenient)
         if path != CHAT_PATH:
             # A picture path: the pool's own mapping to predict, as before this engine had one (S21).
             return translate.Translation(path, lenient=lenient, default_max_tokens=default_max_tokens)
@@ -418,6 +430,8 @@ class PytorchEngine(TrainedModelEngine):
             return SPEECH
         if path == SOUND_PATH:
             return SOUND
+        if path == ENHANCE_PATH:
+            return ENHANCE
         return CHAT if path == CHAT_PATH else super().kind_of(path)
 
     def usage(self, path: str, tail: bytes) -> tuple[Optional[int], Optional[float]]:

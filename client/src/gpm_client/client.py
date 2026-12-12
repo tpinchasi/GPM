@@ -13,6 +13,7 @@ import binascii
 import dataclasses
 import hashlib
 import inspect
+import io
 import logging
 import mimetypes
 import os
@@ -275,6 +276,32 @@ class Sound:
 
 
 @dataclasses.dataclass
+class Enhanced:
+    """What `enhance()` returns (S29): a recording made cleaner — its bytes and type, the same
+    length as the one sent, in one channel — and what the pool said of it. Kept nowhere: neither
+    the pool nor this client's cache holds it."""
+
+    audio: bytes
+    content_type: Optional[str] = None
+    #: Its length, in seconds (`X-GPM-Seconds`).
+    seconds: Optional[float] = None
+    #: The samples a second it is at (`X-GPM-Sample-Rate`).
+    sample_rate: Optional[int] = None
+    #: Always one (`X-GPM-Channels`): a two-channel recording is mixed to one first.
+    channels: Optional[int] = None
+    served_model: Optional[str] = None
+    host: Optional[str] = None
+    runtime_class: Optional[str] = None
+    wait_s: Optional[float] = None
+    cost_usd: Optional[float] = None
+    route: Optional[str] = None
+    substituted_for: Optional[str] = None
+    cached: bool = False
+    cached_locally: bool = False
+    affinity: Optional[str] = None
+
+
+@dataclasses.dataclass
 class ReadAs:
     """What `read_as()` returns (D280): how the pool's speech reads a text aloud — `text`, what the
     speech model is handed (Hebrew in Latin letters with no stress mark, where the build has its
@@ -319,6 +346,8 @@ _EDIT_PATH = "/v1/images/edits"
 _SPEECH_PATH = "/v1/audio/speech"
 #: Sound that is not speech, made from words (S29): the pool's own path.
 _SOUND_PATH = "/v1/audio/generations"
+#: A recording made cleaner (S29): the pool's own path, a form as transcription's.
+_ENHANCE_PATH = "/v1/audio/enhancements"
 _REALTIME_PATH = "/v1/realtime"
 
 #: Transcription formats answered as plain text rather than JSON.
@@ -676,6 +705,29 @@ def _sound_from_response(response: httpx.Response, seed: Optional[int]) -> Sound
                  seconds=_said(response, "X-GPM-Seconds", float), sample_rate=_said(response, "X-GPM-Sample-Rate", int),
                  channels=_said(response, "X-GPM-Channels", int), seed=seed if seed is not None else said_seed,
                  **_facts(response))
+
+
+def _enhanced_from_response(response: httpx.Response) -> Enhanced:
+    response.raise_for_status()
+    return Enhanced(audio=response.content, content_type=response.headers.get("content-type"),
+                    seconds=_said(response, "X-GPM-Seconds", float),
+                    sample_rate=_said(response, "X-GPM-Sample-Rate", int),
+                    channels=_said(response, "X-GPM-Channels", int), **_facts(response))
+
+
+def _named(data: bytes, name: Optional[str]) -> BinaryIO:
+    """Bytes as a file object called `name`, so an upload made from them keeps its label."""
+    held = io.BytesIO(data)
+    if name:
+        held.name = name
+    return held
+
+
+def _cleaned_name(name: Optional[str]) -> str:
+    """The file name a cleaned recording is sent on to transcription under: the one it was sent
+    as, ending in `.wav`, which is what the chain asks the cleaning for."""
+    stem = os.path.splitext(os.path.basename(name))[0] if name else ""
+    return f"{stem or 'audio'}.wav"
 
 
 def _sound_body(model: str, prompt: str, seconds: Optional[float], format: Optional[str], seed: Optional[int],
@@ -1232,6 +1284,36 @@ class PoolClient:
         response = self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=self._whole(model))
         return _sound_from_response(response, seed)
 
+    def enhance(self, model: str, file: Source, *, format: Optional[str] = None, session_id: Optional[str] = None,
+                priority: Optional[str] = None, keep_on: Optional[str] = None,
+                substitute: Optional[bool] = None) -> Enhanced:
+        """A recording made cleaner (S29): `file` — a path, bytes or a binary file object holding
+        WAV, FLAC or MP3, 8 to 48 kHz, one or two channels, half a second up to the pool's
+        `enhancements.max_seconds` — answered the same length in one channel, in `format` (`wav`,
+        `flac`, `mp3` or `opus`; `wav` where None). Nothing is kept: no cache option is taken, and
+        the pool keeps neither the recording nor the answer."""
+        upload = _transcription_upload(model, file, response_format=format)
+        headers = self._headers(session_id, priority, keep_on, substitute)
+        response = self._client.post(_ENHANCE_PATH, headers=headers, timeout=self._whole(model), **upload)
+        return _enhanced_from_response(response)
+
+    def transcribe_cleaned(self, model: str, file: Source, *, enhance_model: str, language: Optional[str] = None,
+                           prompt: Optional[str] = None, response_format: Optional[str] = None,
+                           temperature: Optional[float] = None, session_id: Optional[str] = None,
+                           read_timeout_s: Optional[float] = None, priority: Optional[str] = None,
+                           keep_on: Optional[str] = None, substitute: Optional[bool] = None,
+                           cache: Optional[str] = None) -> Transcript:
+        """A recording cleaned by `enhance_model`, then its cleaned WAV transcribed by `model` —
+        the two requests an app chains (S29: no option on transcription cleans first). `cache`
+        is the transcription's alone; the cleaning is never kept."""
+        name, data = _read_source(file)
+        cleaned = self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, priority=priority,
+                               keep_on=keep_on, substitute=substitute)
+        return self.transcribe(model, _named(cleaned.audio, _cleaned_name(name)), language=language, prompt=prompt,
+                               response_format=response_format, temperature=temperature, session_id=session_id,
+                               read_timeout_s=read_timeout_s, priority=priority, keep_on=keep_on,
+                               substitute=substitute, cache=cache)
+
     # --- video, as a job (S25, D256 to D259) ---
 
     def create_video(self, model: str, prompt: Optional[str] = None, *, seconds: Optional[int] = None,
@@ -1638,6 +1720,30 @@ class AsyncPoolClient:
         body = _sound_body(model, prompt, seconds, format, seed, negative_prompt, steps, guidance, extra)
         response = await self._client.post(_SOUND_PATH, json=body, headers=headers, timeout=await self._whole(model))
         return _sound_from_response(response, seed)
+
+    async def enhance(self, model: str, file: Source, *, format: Optional[str] = None,
+                      session_id: Optional[str] = None, priority: Optional[str] = None,
+                      keep_on: Optional[str] = None, substitute: Optional[bool] = None) -> Enhanced:
+        """See `PoolClient.enhance`."""
+        upload = _transcription_upload(model, file, response_format=format)
+        headers = await self._headers(session_id, priority, keep_on, substitute)
+        response = await self._client.post(_ENHANCE_PATH, headers=headers, timeout=await self._whole(model), **upload)
+        return _enhanced_from_response(response)
+
+    async def transcribe_cleaned(self, model: str, file: Source, *, enhance_model: str,
+                                 language: Optional[str] = None, prompt: Optional[str] = None,
+                                 response_format: Optional[str] = None, temperature: Optional[float] = None,
+                                 session_id: Optional[str] = None, read_timeout_s: Optional[float] = None,
+                                 priority: Optional[str] = None, keep_on: Optional[str] = None,
+                                 substitute: Optional[bool] = None, cache: Optional[str] = None) -> Transcript:
+        """See `PoolClient.transcribe_cleaned`."""
+        name, data = _read_source(file)
+        cleaned = await self.enhance(enhance_model, _named(data, name), format="wav", session_id=session_id, priority=priority,
+                                     keep_on=keep_on, substitute=substitute)
+        return await self.transcribe(model, _named(cleaned.audio, _cleaned_name(name)), language=language,
+                                     prompt=prompt, response_format=response_format, temperature=temperature,
+                                     session_id=session_id, read_timeout_s=read_timeout_s, priority=priority,
+                                     keep_on=keep_on, substitute=substitute, cache=cache)
 
     # --- video, as a job (S25, D256 to D259) ---
 

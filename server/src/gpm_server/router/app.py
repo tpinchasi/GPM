@@ -43,6 +43,7 @@ from ..contract import CONTRACT_VERSION
 from ..db import Database, RequestRecord
 from ..directory import read_directory
 from ..engines import (
+    ENHANCE,
     IMAGE,
     PREDICT,
     SOUND,
@@ -270,7 +271,7 @@ _ANTHROPIC_READER = AnthropicHostedEngine()
 #: pool whose pictures come from its own text-to-image builds alone (S21), and every sound request:
 #: no hosted API serves the pool's sound path (D346).
 _OPENAI_MEDIA_READER = HostedOpenAIEngine()
-_MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS | openai_api.SOUND_PATHS
+_MEDIA_PATHS = openai_api.IMAGE_PATHS | openai_api.SPEECH_PATHS | openai_api.SOUND_PATHS | openai_api.ENHANCE_PATHS
 
 
 async def _who(state: RouterState, request: Request) -> Optional[Identity]:
@@ -1809,7 +1810,7 @@ def create_app(
             refused = ("media_not_inline", f"{inline.what}: send pictures and sound inside the request")
         except InvalidField as invalid:
             refused = ("invalid_field", f"`{invalid.field}` is {invalid.expected}" + (
-                "" if invalid.field == "read_as" or facts.kind == SOUND
+                "" if invalid.field == "read_as" or facts.kind in (SOUND, ENHANCE)
                 else "; the most the request may cost is held from it"))
         except BadUpload as upload:
             refused = ("bad_upload", f"the upload could not be read as one clean form: {upload.why}")
@@ -1894,6 +1895,22 @@ def create_app(
             await record("rejected", status_code=400, reason="invalid_field")
             return _error(400, "bad_request", "invalid_field",
                           f"`seconds` is at most {longest_sound:g} on this pool (sounds.max_seconds)")
+
+        if facts.kind == ENHANCE:
+            # A recording made better (D358): off unless the operator turned it on for this
+            # key's workload — it hands the recording to the engine's audio decoder — and no longer
+            # than the pool's bound; both held before any host is chosen.
+            enhancements = state.config.pool.enhancements
+            if not enhancements.allows(who.workload):
+                await record("rejected", status_code=403, reason="enhancements_off")
+                return _error(403, "forbidden", "enhancements_off",
+                              "this pool cleans no recording for this key's workload: "
+                              + enhancements.why_off(who.workload))
+            if facts.seconds is not None and facts.seconds > enhancements.max_seconds:
+                await record("rejected", status_code=400, reason="invalid_field")
+                return _error(400, "bad_request", "invalid_field",
+                              f"`file` is a recording of at most {enhancements.max_seconds:g} s on this pool "
+                              f"(enhancements.max_seconds); it is {facts.seconds:.1f} s")
 
         if unknown_option is not None:
             await record("rejected", status_code=400, reason="unknown_option")
@@ -2563,13 +2580,16 @@ def create_app(
                 if voice is not None:
                     # The opened sample, handed to the speech build's translation alone (D269).
                     translation.speaks_in(voice.sample, voice.transcript)
-                if isinstance(translation, (translate.Translation, translate.SoundTranslation)):
+                if isinstance(translation, translate.EnhanceTranslation):
+                    # The form is carried by its own Content-Type, its boundary in it (D358).
+                    translation.content_type = content_type
+                elif isinstance(translation, (translate.Translation, translate.SoundTranslation)):
                     # The steps the build's entry draws at where the request names none (D327):
                     # this build's own, so a request sent again to another build draws at that one's.
                     translation.default_steps = state.steps_of(assignment.variant.tag)
-                if isinstance(translation, translate.SoundTranslation):
-                    # The length a sound naming none is made at: the pool's (D346).
-                    translation.default_seconds = state.config.pool.sounds.default_seconds
+                    if isinstance(translation, translate.SoundTranslation):
+                        # The length a sound naming none is made at: the pool's (D346).
+                        translation.default_seconds = state.config.pool.sounds.default_seconds
                 source = body
                 if own is not None and state.thinking_of(assignment.variant.tag) == "off":
                     # The build's default, said in the app's format where the app said nothing
@@ -2780,9 +2800,10 @@ def create_app(
                 # A whole answer is held, so its cost is said with it; a stream goes as it comes,
                 # its cost settled when it ends (D165).
                 delivery = "stream" if asks_stream else "buffered"
-            if facts.kind == SOUND:
+            if facts.kind in (SOUND, ENHANCE):
                 # A sound is held whole (D346): what its build says of it — its length,
-                # rate and seed — is said in the answer's headers, which go before its bytes.
+                # rate and seed — is said in the answer's headers, which go before its bytes. A
+                # cleaned recording too (D358): its length, rate and one channel.
                 delivery = "buffered"
             if delivery != "buffered" or upstream.status_code >= 400:
                 # Streamed as the engine generates it, which is also how an error answer goes
@@ -2798,7 +2819,8 @@ def create_app(
             # A picture answer is held whole up to its own limit (S21): its pictures are counted
             # for its cost, and any given by link fetched into it. A sound is held to the same limit
             # (D346): what its build says of it goes in headers, sent before its bytes.
-            most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000) if facts.kind in (IMAGE, SOUND)
+            most_held = (int(state.config.pool.delivery.max_picture_mb * 1_000_000)
+                         if facts.kind in (IMAGE, SOUND, ENHANCE)
                          else max_buffer_bytes)
 
             async def fill(raw: Any = raw, buffered: list = buffered, most_held: int = most_held) -> bool:
@@ -2866,7 +2888,7 @@ def create_app(
                     queue_deadline = min(queue_deadline, request_deadline)
                 continue
 
-            if overflowed and facts.kind == SOUND:
+            if overflowed and facts.kind in (SOUND, ENHANCE):
                 # A sound is answered whole or not at all (D346): streamed on, the app would
                 # be sent its build's own answer with none of what is said of the sound. Said, not run again.
                 with anyio.CancelScope(shield=True):
@@ -2876,8 +2898,9 @@ def create_app(
                                  host_id=assignment.host.host_id, model_served=assignment.variant.tag,
                                  runtime_class=assignment.variant.runtime_class, queue_wait_ms=wait_s * 1000,
                                  latency_ms=(time.monotonic() - dispatched_at) * 1000)
+                what = "the cleaned recording" if facts.kind == ENHANCE else "the sound"
                 return _error(502, "bad_gateway", "answer_too_large",
-                              "the sound is larger than this pool holds whole (delivery.max_picture_mb): "
+                              f"{what} is larger than this pool holds whole (delivery.max_picture_mb): "
                               "ask a shorter one, or a compressed format")
             if overflowed:
                 delivery = "stream-after-overflow"

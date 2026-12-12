@@ -7675,6 +7675,7 @@ const TRY_KINDS = {
   transcribe: { label: "Transcribe a recording", path: "/v1/audio/transcriptions" },
   speech: { label: "Speak text", path: "/v1/audio/speech" },
   sound: { label: "Make a sound", path: "/v1/audio/generations" },
+  enhance: { label: "Clean a recording", path: "/v1/audio/enhancements" },
   predict: { label: "Predict (a trained model's own inputs)", path: "/v1/predict" },
   embed: { label: "Embeddings", path: "/v1/embeddings" },
   rerank: { label: "Rank documents", path: "/v1/rerank" },
@@ -7959,6 +7960,10 @@ function tryForm(status) {
           el("div", { class: "form-grid" },
             text("seconds", "Seconds (optional)", { type: "number", min: "0.5", step: "0.5", placeholder: "the pool's default" }),
             choice("format", "Format", [["wav", "wav"], ["flac", "flac"], ["mp3", "mp3"], ["opus", "opus (Ogg)"]], "wav"))]
+      // A recording made better (S29): a WAV, FLAC or MP3 file, answered in one channel in the format chosen.
+      : kind === "enhance" ? el("div", { class: "form-grid" },
+          text("file", "A recording (WAV, FLAC or MP3)", { type: "file", accept: "audio/wav,audio/x-wav,audio/flac,audio/mpeg" }),
+          choice("format", "Format", [["wav", "wav"], ["flac", "flac"], ["mp3", "mp3"], ["opus", "opus (Ogg)"]], "wav"))
       : kind === "embed" ? text("prompt", "Text", { rows: 3 })
       : kind === "rerank" ? [text("query", "The question", {}), text("documents", "Documents, one a line", { rows: 5 })]
       : kind === "predict" ? text("inputs", "inputs, as JSON", { rows: 6, class: "mono", spellcheck: "false" })
@@ -8051,6 +8056,16 @@ function tryForm(status) {
         form.append("file", file, file.name);
         if (value("language")) form.append("language", value("language"));
         return { form };
+      }
+      case "enhance": {
+        const file = fields.file.files[0];
+        if (!file) throw new Error("Choose a recording first.");
+        const format = value("format") || "wav";
+        const form = new FormData();
+        form.append("model", model);
+        form.append("file", file, file.name);
+        form.append("response_format", format);
+        return { form, download: `cleaned.${format}` };
       }
       default: throw new Error("Nothing to ask of this model from here.");
     }

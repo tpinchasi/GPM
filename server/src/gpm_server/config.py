@@ -213,6 +213,10 @@ TEXT_TO_AUDIO = "text-to-audio"
 #: sound that fits what it shows — served as a video job naming its source (`source_video`,
 #: D354), the clip decoded only inside the operator's image.
 VIDEO_TO_AUDIO = "video-to-audio"
+#: The pytorch task that makes a recording better (S29 (c)): served on the pool's own enhancement path
+#: alone, by translation (D358) — never on `predict`, so its bounds and switch are held on
+#: one path (D359).
+ENHANCE_AUDIO = "enhance-audio"
 #: The most a container build's `example` input may be, written out (D331): one small input,
 #: kept in the pool's file and sent once to each rented machine before it serves.
 MOST_EXAMPLE_BYTES = 64 * 1024
@@ -596,9 +600,10 @@ class Variant(BaseModel):
     #: `image`, `speech` and `realtime` are hosted APIs' (S21) — and `image` a `pytorch`
     #: text-to-image build's too, asked in OpenAI's format and translated to its `predict`. `video`
     #: is a hosted API's (D340): a `pytorch` text-to-video build serves it by its task. `sound` is a
-    #: `pytorch` text-to-audio build's alone (D346), served by its task.
+    #: `pytorch` text-to-audio build's alone (D346), served by its task; `enhance` a `pytorch`
+    #: enhance-audio build's alone (D358).
     serves: Optional[list[Literal["chat", "embed", "transcribe", "rerank", "predict", "image", "speech",
-                                  "realtime", "video", "sound"]]] = None
+                                  "realtime", "video", "sound", "enhance"]]] = None
     #: What it accepts besides text (D143). Three-valued, like `enforces_schema`: unset states
     #: nothing, and the build may still be sent a picture when none that lists one is free; a
     #: list refuses what it leaves out. A build that transcribes takes audio without saying so.
@@ -761,6 +766,16 @@ class Variant(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _enhance_is_an_enhancement_builds_to_say(self) -> "Variant":
+        # A recording made better is a `pytorch` enhance-audio build's alone (D358): no hosted
+        # API the pool speaks serves it, and a recording is never sent to one by this path.
+        if self.serves is not None and "enhance" in self.serves and not (
+                self.engine == PYTORCH_ENGINE and self.task == ENHANCE_AUDIO):
+            raise ValueError(f"{self.tag!r}: `serves: [enhance]` is a pytorch enhance-audio build's (D358); "
+                             "no hosted API the pool speaks cleans a recording")
+        return self
+
+    @model_validator(mode="after")
     def _thinking_is_a_chat_builds(self) -> "Variant":
         if self.thinking is not None and "chat" not in self.kinds():
             raise ValueError(f"{self.tag!r}: `thinking` is a chat build's (D187); this one does not serve chat")
@@ -808,6 +823,11 @@ class Variant(BaseModel):
             if self.serves is not None and set(self.serves) != {"video"}:
                 raise ValueError(f"{self.tag!r}: a container build of `task: video-to-audio` serves `[video]` alone "
                                  "(D355): its clip is a video job's source, never a predict request's")
+        elif self.engine == PYTORCH_ENGINE and self.task == ENHANCE_AUDIO:
+            if self.serves is not None and set(self.serves) != {"enhance"}:
+                raise ValueError(f"{self.tag!r}: a pytorch enhance-audio build serves `[enhance]` alone "
+                                 "(D359): never `predict`, so its bounds and its switch are held on its one "
+                                 "path")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
@@ -879,6 +899,9 @@ class Variant(BaseModel):
         if self.task == TEXT_TO_SPEECH and (self.dtype != "float32" or self.variant is not None):
             raise ValueError(f"{self.tag!r}: a text-to-speech build loads in float32 and takes no `variant` (D265): "
                              "its package's model drifts in half precision on the Mac's GPU")
+        if self.task == ENHANCE_AUDIO and (self.dtype != "float32" or self.variant is not None):
+            raise ValueError(f"{self.tag!r}: an enhance-audio build loads in float32 and takes no `variant` "
+                             "(D360): its network is GPM's own code, made in float32 from its one weights file")
         given = [k for k in ("spec", "max_batch", "port", "start") if getattr(self, k) is not None]
         if given:
             raise ValueError(f"{self.tag!r}: {given} are not a pytorch build's: the agent's own server prepares "
@@ -977,6 +1000,9 @@ class Variant(BaseModel):
         if self.video_to_audio:
             # A clip given sound, asked as a video job naming its source (D355).
             return frozenset({"video"})
+        if self.engine == PYTORCH_ENGINE and self.task == ENHANCE_AUDIO:
+            # Asked on the pool's enhancement path alone, translated to the build's own (D358).
+            return frozenset({"enhance"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
         # Anthropic's Messages format is chat alone (S12); every other build, chat and embeddings.
@@ -992,7 +1018,8 @@ class Variant(BaseModel):
         a source clip and nothing else (D354), by its entry's word alone."""
         if self.video_to_audio:
             return frozenset({"source_video"})
-        hears = frozenset({"audio"}) if "transcribe" in self.kinds() else frozenset()
+        # A build that transcribes, or cleans a recording (D358), takes audio without saying so.
+        hears = frozenset({"audio"}) if self.kinds() & {"transcribe", "enhance"} else frozenset()
         if self.inputs is None:
             return hears or None
         return frozenset(self.inputs) | hears
@@ -1846,6 +1873,37 @@ class FoleyConfig(BaseModel):
     max_mb: float = Field(default=32.0, gt=0, le=2048)
 
 
+class EnhancementsConfig(BaseModel):
+    """A recording made better (S29 (c), D358): asked on `POST /v1/audio/enhancements` and
+    served by a `pytorch` enhance-audio build. **Off unless the operator turns it on**, and then for
+    the keys `shared` and `workloads` name — the scope voices have (D253): it hands any key's
+    recording to the engine's audio decoder, which no other path reaches without a switch (D349).
+    Nothing is attested, and nothing of a recording is kept or cached."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Whether a recording may be cleaned at all.
+    enabled: bool = False
+    #: Whether the shared workload's keys — the app key and every named app key — may.
+    shared: bool = False
+    #: The workloads whose keys may, by name.
+    workloads: list[str] = Field(default_factory=list)
+    #: The longest recording a request may send, in seconds; one longer is refused `invalid_field`.
+    #: The engine's own bound (600 s) still holds; the body's, `pool.max_request_mb`, is read first.
+    max_seconds: float = Field(default=120.0, ge=0.5, le=600)
+
+    def allows(self, workload: Optional[str]) -> bool:
+        """Whether a key of this workload (None: the shared one) may clean a recording now."""
+        return self.enabled and (self.shared if workload is None else workload in self.workloads)
+
+    def why_off(self, workload: Optional[str]) -> str:
+        """The setting that keeps a key of this workload from it: said in the refusal."""
+        if not self.enabled:
+            return "pool.enhancements.enabled is off"
+        named = "pool.enhancements.shared" if workload is None else "pool.enhancements.workloads"
+        return f"pool.enhancements.enabled is on, but {named} does not name this key's workload"
+
+
 class VideoJobsConfig(BaseModel):
     """Video as a job (S25, D256, D257): accepted on `POST /v1/videos`, run off the request
     path by the router's job runner, its clip sealed to the app key that asked (D258) and kept
@@ -1953,6 +2011,8 @@ class PoolSettings(BaseModel):
     voices: VoicesConfig = Field(default_factory=VoicesConfig)
     #: Sound from words (S29, D346): how long a sound may be asked, and is where unsaid.
     sounds: SoundsConfig = Field(default_factory=SoundsConfig)
+    #: A recording made better (S29 (c), D358): off by default; who may, and how long a recording.
+    enhancements: EnhancementsConfig = Field(default_factory=EnhancementsConfig)
     #: Video as a job (S25): its limits per key, its runner and the store its clips are kept in.
     videos: VideoJobsConfig = Field(default_factory=VideoJobsConfig)
     #: How long one run of each of the shared workload's models may take on its engine (D314):

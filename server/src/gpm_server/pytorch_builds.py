@@ -158,6 +158,24 @@ def task_names() -> tuple[str, ...]:
     return tuple(tasks())
 
 
+def _networks(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """A task's networks whose code GPM's server carries (S29 (c), D360), by name."""
+    return {name: network for name, network in (spec.get("networks") or {}).items() if isinstance(network, dict)}
+
+
+def tolerates_code(task: str) -> bool:
+    """Whether a repository holding Python files may still be a build of `task`: only a task of
+    networks GPM carries (D360), whose builds fetch their config and weights alone, never a
+    `.py` file, and whose server reads no code from a build's folder."""
+    return bool(_networks(tasks().get(task) or {}))
+
+
+def network_marks(task: str, class_name: str) -> bool:
+    """Whether a network re-synthesises the voice, so its every answer carries the speech watermark
+    (D266; D349's question 15) — as the task's own list says of it, decided at its admission."""
+    return bool(_networks(tasks().get(task) or {}).get(class_name, {}).get("resynthesises"))
+
+
 def shown(text: Any, pattern: re.Pattern[str] = _IDENTIFIER) -> str:
     """`text` where it matches a plain pattern, else words that say one was not shown."""
     return text if isinstance(text, str) and pattern.match(text) else "(a name not shown)"
@@ -185,11 +203,14 @@ def check_repository(task: str, files: Mapping[str, int], json_texts: Mapping[st
         raise Refused("the variant is not one the engine takes (fp16)")
     spec = tasks()[task]
     _paths_are_plain(files)
-    if any(path.lower().endswith(CODE_SUFFIXES) for path in files):
+    if any(path.lower().endswith(CODE_SUFFIXES) for path in files) and not _a_networks_repository(task, files,
+                                                                                                    json_texts):
         raise Refused("the repository holds Python code (a .py file); a pytorch build runs none")
     found, class_name = task_of(files, json_texts)
     if found != task:
         raise Refused(f"the repository's classes are of the task {found}, not {task}")
+    if class_name in _networks(spec):
+        return _check_network(task, spec, class_name, files, json_texts, variant, include)
     if class_name in _package_models(spec):
         return _check_package(task, spec, class_name, files, json_texts, variant, include)
     modular = None
@@ -520,6 +541,13 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
                 package = (spec.get("packages") or {}).get(architecture)
                 if isinstance(package, dict):
                     return task, package["model"]
+        # A network whose code GPM's server carries (D360): its config.json names no class,
+        # and is told by the settings objects the task says it holds.
+        for task, spec in tasks().items():
+            for name, network in _networks(spec).items():
+                if isinstance(config, dict) and all(isinstance(config.get(key), dict)
+                                                    for key in network.get("recognised_by") or ("",)):
+                    return task, name
         names = config.get("architectures") if isinstance(config, dict) else None
         for name in names if isinstance(names, list) else []:
             for task, spec in tasks().items():
@@ -726,6 +754,58 @@ def _check_package(task: str, spec: dict[str, Any], class_name: str, files: Mapp
     return Checked(task=task, class_name=class_name,
                    files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()), components=(),
                    file_sizes=tuple(sorted(chosen.items())))
+
+
+def _a_networks_repository(task: str, files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> bool:
+    """Whether a repository is a build of one of `task`'s networks GPM carries (D360) — the
+    one kind of build whose repository may hold Python files beside the two it fetches."""
+    if not tolerates_code(task):
+        return False
+    try:
+        found, class_name = task_of(files, json_texts)
+    except Refused:
+        return False
+    return found == task and class_name in _networks(tasks()[task])
+
+
+#: The speech watermark's files (D266), which a network that re-synthesises the voice is fetched
+#: with, in its repository's `watermark/` folder (D349's question 15).
+WATERMARK_FILES = ("watermark/config.json", "watermark/generator.safetensors")
+
+
+def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapping[str, int],
+                   json_texts: Mapping[str, str | bytes], variant: Optional[str],
+                   include: Optional[list[str]]) -> Checked:
+    """A repository of a network whose code GPM's server carries (S29 (c), D360): its
+    config.json and its weights at the root, as safetensors, are all a machine fetches — and, for a
+    network that re-synthesises the voice, the speech watermark's folder (D266). Anything else in the
+    repository — its makers' scripts, sample recordings, documents — is never fetched; a pickle in
+    the place of its weights is refused. No variant; an `include` may name only those files, and
+    must keep each."""
+    network = _networks(spec)[class_name]
+    if variant is not None:
+        raise Refused("a network's build takes no variant")
+    needed = [network["config"], *network["weights"]]
+    if network.get("resynthesises"):
+        needed += WATERMARK_FILES
+    for path in needed:
+        if path not in files:
+            raise _missing(path, files, "the network")
+    for pattern in include or []:
+        if not any(fnmatch.fnmatchcase(path, pattern) for path in needed):
+            raise Refused(f"the include pattern {shown(pattern, _PLAIN_PATTERN)} matches no file the task fetches")
+    for path in needed:
+        if include is not None and not any(fnmatch.fnmatchcase(path, p) for p in include):
+            raise Refused(f"the include leaves out {shown(path, _PLAIN_PATH)}, which the network needs")
+    for path in needed:
+        if path.endswith(".json"):
+            _check_classes(_read(json_texts, path), path)
+    config = _read(json_texts, network["config"])
+    if not isinstance(config, dict) or not set(config) <= set(network.get("config_keys") or ()):
+        raise Refused(f"the network's {shown(network['config'], _PLAIN_PATH)} holds settings it is not built from")
+    chosen = {path: int(files[path]) for path in needed}
+    return Checked(task=task, class_name=class_name, files=tuple(sorted(chosen)), size_bytes=sum(chosen.values()),
+                   components=(), file_sizes=tuple(sorted(chosen.items())))
 
 
 def _variant_of(name: str) -> Optional[str]:

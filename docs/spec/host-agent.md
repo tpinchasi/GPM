@@ -1017,7 +1017,32 @@ after its caller goes or its deadline passes (D312's rule). It answers `audio` (
 `format`: `wav`, `flac`, `mp3` or `opus`), `format`, `sample_rate`, `channels` (one or two, the
 model's own), `audio_seconds`, `seed`, `steps` and `seconds`. The speech writer serves both: samples
 in one channel or two, held `(frames, channels)`, each channel resampled along time where needed;
-Opus always at 48 kHz. `progress` is refused on `/v1/sound`: a sound comes whole. **A load started by a request naming its picture's size** needs, of the machine's
+Opus always at 48 kHz. `progress` is refused on `/v1/sound`: a sound comes whole.
+
+**An enhancement build (D359) is asked on `POST /v1/enhance` alone** and refused on every
+other path before it is loaded; a build of another task asked there is `400`. Its task names its
+networks, each code GPM's server carries (D360: RE-USE's `SEMamba`, under the OpenMDW
+licence reproduced at the end of the server's file), and the build is one repository at one commit
+whose `config.json` and safetensors weights at the root are the only files fetched — its makers'
+scripts beside them never are, and only for this task is a repository holding `.py` files a build; a
+network that re-synthesises the voice is fetched with `watermark/` and never loaded without it.
+Float32, no variant. The network's `config.json` is read as data, each field it is built from held to
+bounds and nothing else allowed; its weights fill it by name, every tensor its own and every one of
+its own there. Its plan entry carries an `enhancements` shape, `deadline_s` and `marks` (whether its
+answers carry the watermark), and no predict shape. `audio` is a WAV, FLAC or MP3 file as base64 —
+read from its header, 0.5 to 600 s, at most 54 MB — decoded as the kind its header says, mixed to one
+channel, cleaned at its own rate and length (windows of 5 s, or 80,000 samples where fewer, half a
+window apart, joined by a Hann window's weighted sum), marked where `marks`, and written in `format`
+(`wav`, `flac`, `mp3` or `opus`) in one channel — Opus at 48 kHz, an MP3 at 48 kHz where MP3 holds no
+such rate. It answers `audio`, `format`, `sample_rate`, `channels` (1), `channels_in`,
+`audio_seconds`, `watermarked` and `seconds`; it is stopped between the network's blocks when its
+caller goes or its deadline passes, and warmed up by a whole window of silence at 16 kHz, so what it
+is measured at loading is the most a request's window takes. A recording it could not clean by its
+deadline, its windows counted at what a whole window last took, is refused before it starts; the
+recording decoded and three copies of its length are counted beside the build. A marked answer says
+`watermarked: true`, which the pool says as `X-GPM-Watermarked`. `progress` is refused on `/v1/enhance`.
+
+**A load started by a request naming its picture's size** needs, of the machine's
 available memory, the larger of the load's own peak and what the build holds plus what that size
 takes, where both load figures were measured (kept in the sizes file); else, and always against the
 GPU budget, its whole figure. A load that was not measured is taken to hold what an earlier load was

@@ -18,6 +18,7 @@ from . import multipart
 from .base import (
     CHAT,
     EMBED,
+    ENHANCE,
     GUIDANCE,
     IMAGE,
     RERANK,
@@ -55,6 +56,9 @@ SPEECH_PATHS = frozenset({SPEECH_PATH})
 #: none — named as pictures' is, beside OpenAI's other audio paths.
 SOUND_PATH = "/v1/audio/generations"
 SOUND_PATHS = frozenset({SOUND_PATH})
+#: A recording made better (S29 (c), D358): the pool's own path, a form as transcription's.
+ENHANCE_PATH = "/v1/audio/enhancements"
+ENHANCE_PATHS = frozenset({ENHANCE_PATH})
 
 _KIND_BY_PATH = {
     **{path: CHAT for path in STREAMING_PATHS},
@@ -64,6 +68,7 @@ _KIND_BY_PATH = {
     **{path: IMAGE for path in IMAGE_PATHS},
     **{path: SPEECH for path in SPEECH_PATHS},
     **{path: SOUND for path in SOUND_PATHS},
+    **{path: ENHANCE for path in ENHANCE_PATHS},
 }
 
 
@@ -551,6 +556,48 @@ def sound_facts(body: bytes) -> RequestFacts:
                         seconds=float(seconds) if seconds is not None else None)
 
 
+#: The fields of an enhancement's form (D358), each once: the recording as a file, the
+#: model and the format of the answer. Any other is refused by name, never passed over.
+ENHANCE_FIELDS = ("file", "model", "response_format")
+#: Its formats, and its shortest recording — its longest is the pool's `enhancements.max_seconds`,
+#: held by the router.
+ENHANCE_FORMATS = ("wav", "flac", "mp3", "opus")
+ENHANCE_LEAST_SECONDS = 0.5
+#: A form field's name the pool repeats in a refusal: plain letters, digits and `_-[]` only.
+_PLAIN_FIELD = re.compile(r"^[A-Za-z0-9_\-\[\]]{1,64}$")
+
+
+def enhance_facts(content_type: str, body: bytes) -> RequestFacts:
+    """A recording to make better (D358), read from its form as transcription's is
+    (strictly, D144): its model, and its recording — a file, read from its header and never decoded
+    (D253's reader): WAV, FLAC or MP3 by its first bytes, 8 to 48 kHz, one or two channels, at least
+    `ENHANCE_LEAST_SECONDS` long. Each refused `InvalidField` naming the field — a link sent in the
+    file's place, or any field the form does not take, among them — before any host is chosen."""
+    from .. import audio_header
+
+    parts = multipart.parse(content_type, body, max_parts=len(ENHANCE_FIELDS))
+    model = multipart.field(parts, "model")
+    for part in parts:
+        if part.name not in ENHANCE_FIELDS:
+            raise InvalidField(part.name if _PLAIN_FIELD.match(part.name) else "(a field not shown)",
+                               f"not a field of an enhancement: it takes {', '.join(ENHANCE_FIELDS)}")
+    response_format = multipart.field(parts, "response_format")
+    if response_format is not None and response_format not in ENHANCE_FORMATS:
+        raise InvalidField("response_format", f"one of {', '.join(ENHANCE_FORMATS)}")
+    recording = next((part for part in parts if part.name == "file"), None)
+    if recording is None or recording.filename is None:
+        raise InvalidField("file", "the recording, sent as a file in the form — never a link")
+    try:
+        heard = audio_header.read(recording.data)
+    except audio_header.AudioRefused as refused:
+        # The reader's own fixed words, said of a recording rather than a voice's sample.
+        raise InvalidField("file", "a WAV, FLAC or MP3 recording of one or two channels at 8 to 48 kHz: "
+                           + refused.why.replace("the sample", "the recording")) from None
+    if heard.seconds < ENHANCE_LEAST_SECONDS:
+        raise InvalidField("file", f"a recording of at least {ENHANCE_LEAST_SECONDS:g} s; it is {heard.seconds:.2f} s")
+    return RequestFacts(model=model, kind=ENHANCE, inputs=frozenset({"audio"}), seconds=heard.seconds)
+
+
 def is_form(content_type: str) -> bool:
     return (content_type or "").split(";", 1)[0].strip().lower() == "multipart/form-data"
 
@@ -576,6 +623,8 @@ def facts(path: str, content_type: str, body: bytes) -> RequestFacts:
         return speech_facts(body)
     if path in SOUND_PATHS:
         return sound_facts(body)
+    if path in ENHANCE_PATHS:
+        return enhance_facts(content_type, body)
     return json_facts(path, body)
 
 
@@ -604,6 +653,8 @@ def is_streaming(path: str, body: bytes) -> bool:
         return decode(body).get("stream_format") == "sse"
     if path in SOUND_PATHS:
         return False  # a sound comes whole (D346); a stream asked for is refused by its translation
+    if path in ENHANCE_PATHS:
+        return False  # a cleaned recording comes whole (D358); its form takes no `stream`
     return path in STREAMING_PATHS and bool(decode(body).get("stream", False))
 
 
