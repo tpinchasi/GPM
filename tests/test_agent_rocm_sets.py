@@ -750,7 +750,8 @@ def test_the_rocm_sets_carried_are_whole_for_every_python_the_cuda_sets_are_and_
     for every target, each target's wheel pinned to the digest read from AMD's index, the same file
     and digest for every Python."""
     carried = pytorch_install.load_sets()
-    rocm = [s for s in carried if s.accelerator == "rocm"]
+    # A set holding a package not yet published (DPH-SEMAMBA-OUT) is never chosen: held by its own test.
+    rocm = [s for s in carried if s.accelerator == "rocm" and not s.pending()]
     assert rocm, "this release carries PyTorch's ROCm sets"
     for release in {s.version for s in rocm}:
         cuda = {s.python for s in carried if (s.version, s.platform, s.accelerator) == (release, "x86_64", "cuda")}

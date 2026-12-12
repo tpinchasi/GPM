@@ -159,13 +159,13 @@ def task_names() -> tuple[str, ...]:
 
 
 def _networks(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """A task's networks whose code GPM's server carries (S29 (c), D360), by name."""
+    """A task's networks, each from a package a locked set pins (S29 (c), D360, DPH-SEMAMBA-OUT), by name."""
     return {name: network for name, network in (spec.get("networks") or {}).items() if isinstance(network, dict)}
 
 
 def tolerates_code(task: str) -> bool:
     """Whether a repository holding Python files may still be a build of `task`: only a task of
-    networks GPM carries (D360), whose builds fetch their config and weights alone, never a
+    networks (D360), whose builds fetch their config and weights alone, never a
     `.py` file, and whose server reads no code from a build's folder."""
     return bool(_networks(tasks().get(task) or {}))
 
@@ -541,7 +541,7 @@ def task_of(files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> 
                 package = (spec.get("packages") or {}).get(architecture)
                 if isinstance(package, dict):
                     return task, package["model"]
-        # A network whose code GPM's server carries (D360): its config.json names no class,
+        # A network of the task's (D360): its config.json names no class,
         # and is told by the settings objects the task says it holds.
         for task, spec in tasks().items():
             for name, network in _networks(spec).items():
@@ -757,7 +757,7 @@ def _check_package(task: str, spec: dict[str, Any], class_name: str, files: Mapp
 
 
 def _a_networks_repository(task: str, files: Mapping[str, int], json_texts: Mapping[str, str | bytes]) -> bool:
-    """Whether a repository is a build of one of `task`'s networks GPM carries (D360) — the
+    """Whether a repository is a build of one of `task`'s networks (D360) — the
     one kind of build whose repository may hold Python files beside the two it fetches."""
     if not tolerates_code(task):
         return False
@@ -776,7 +776,7 @@ WATERMARK_FILES = ("watermark/config.json", "watermark/generator.safetensors")
 def _check_network(task: str, spec: dict[str, Any], class_name: str, files: Mapping[str, int],
                    json_texts: Mapping[str, str | bytes], variant: Optional[str],
                    include: Optional[list[str]]) -> Checked:
-    """A repository of a network whose code GPM's server carries (S29 (c), D360): its
+    """A repository of one of a task's networks (S29 (c), D360): its
     config.json and its weights at the root, as safetensors, are all a machine fetches — and, for a
     network that re-synthesises the voice, the speech watermark's folder (D266). Anything else in the
     repository — its makers' scripts, sample recordings, documents — is never fetched; a pickle in

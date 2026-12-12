@@ -1055,8 +1055,9 @@ catalog:
     weights: { hub: owner/sound-model, revision: 0123456789abcdef0123456789abcdef01234567 }
   ```
 - **`enhance-audio`** (S29, D359) makes a recording better. **Its networks are named on the
-  task, each a decision, and their code is GPM's own**, carried in the engine's server (D360:
-  RE-USE's `SEMamba`, NVIDIA's, OpenMDW-1.1); each says whether it **re-synthesises** the voice —
+  task, each a decision, each from a package of its own that the locked PyTorch set pins** —
+  GPM carries no network's code (D360, DPH-SEMAMBA-OUT: RE-USE's `SEMamba`, NVIDIA's, OpenMDW-1.1,
+  from `semamba-torch`); each says whether it **re-synthesises** the voice —
   one that does is fetched with the speech watermark (`watermark/`, D266) and marks every answer, a
   denoiser's answers carry no mark (RE-USE is a denoiser). A build is one repository at one commit
   whose root holds the network's `config.json` and safetensors weights — the only files fetched; for

@@ -136,6 +136,10 @@ PACKAGES = {
     # AudioSeal's watermark generator (D266): every dependency it declares is imported — omegaconf
     # by its builder, at the package's import — so none is left out.
     "audioseal": ("0.2.1", ()),
+    # RE-USE's network for `enhance-audio` (DPH-SEMAMBA-OUT), `semamba-torch`, joins here once it is on
+    # PyPI — `"semamba-torch": ("<version>", ())`, its dependencies (torch, safetensors) already in the set —
+    # and 2.15.0.5 is written again (`--release 2.15.0.5 --keep-versions`, then the Linux targets and
+    # `tools/rocm-lock`), replacing the sets that say PENDING-PUBLISH.
 }
 
 

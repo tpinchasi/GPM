@@ -839,7 +839,9 @@ def test_every_set_is_hash_locked_from_one_index_holds_what_the_tasks_load_with_
         lines = [line for line in locked["requirements"].splitlines() if line.strip()]
         pins = [line.split("==")[0] for line in lines if "==" in line]
         assert len(pins) == locked["wheels"] and len(lines) == 2 * len(pins)
-        assert all(line.strip().startswith("--hash=sha256:") and len(line.strip()) == len("--hash=sha256:") + 64
+        # A package not yet published says PENDING-PUBLISH for its digest (DPH-SEMAMBA-OUT): its set is never chosen.
+        assert all(line.strip().startswith("--hash=sha256:") and (len(line.strip()) == len("--hash=sha256:") + 64
+                                                                  or line.strip().endswith(pytorch_install.PENDING))
                    for line in lines if "==" not in line), "one digest per pin: the one wheel it may take"
         assert {"torch", "diffusers", "transformers", "safetensors", "accelerate", "scipy", "sentencepiece",
                 "protobuf", "pillow"} <= set(pins)
@@ -1517,6 +1519,45 @@ def test_the_scheduler_set_adds_torchsde_and_trampoline_on_every_target_and_move
             assert locked.get("devices") == before.get("devices"), "AMD's per-card wheels unchanged"
     assert "torchsde" in TOOL.ALSO
     assert pytorch_builds.library()["classes"]["diffusers"]["CosineDPMSolverMultistepScheduler"] == "scheduler"
+
+
+def test_the_network_package_set_pins_semamba_torch_pending_and_is_never_chosen_until_published():
+    """DPH-SEMAMBA-OUT, by D240's rule: 2.15.0.5 is 2.15.0.4 with semamba-torch — RE-USE's
+    network, now outside GPM — whose version and digest say `PENDING-PUBLISH` until the package is
+    published; a set holding such a pin is never chosen, so a machine stays on 2.15.0.4, and one
+    asked for 2.15.0.5 is told why."""
+    sets = ROOT / "agent/src/gpm_agent/pytorch_sets"
+    for target in ("macos-aarch64-mps", "linux-x86_64-cuda", "linux-aarch64-cuda", "linux-x86_64-rocm"):
+        for python in ("3.11", "3.12", "3.13", "3.14"):
+            before = json.loads((sets / f"pytorch-2.15.0.4-py{python}-{target}.json").read_text())
+            locked = json.loads((sets / f"pytorch-2.15.0.5-py{python}-{target}.json").read_text())
+            old, new = (TOOL.V.parse_compiled(s["requirements"]) for s in (before, locked))
+            assert {k: new.get(k) for k in old} == old, (target, python)
+            assert set(new) - set(old) == {"semamba-torch"}, (target, python)
+            assert locked["release"] == "2.15.0.5" and locked.get("devices") == before.get("devices")
+            if locked["versions"]["semamba-torch"] == pytorch_install.PENDING:
+                assert pytorch_install.PytorchSet.from_json(locked).pending() == ["semamba-torch"]
+    waiting = [s for s in pytorch_install.load_sets() if s.pending()]
+    assert {name for s in waiting for name in s.pending()} <= {"semamba-torch"}
+    assert not any(s.pending() for s in pytorch_install.sets_for("3.12", "macos", "aarch64"))
+    if waiting:
+        mac = pytorch_install.PytorchSource(Target(MACOS, "arm64"), python="3.12", macos=lambda: "15.1")
+        assert mac.latest_here() == "2.15.0.4"
+        with pytest.raises(InstallRefused, match="pins semamba-torch, not yet published"):
+            await_(mac.release(None, "2.15.0.5"))
+
+
+def await_(coroutine):
+    import asyncio
+
+    return asyncio.run(coroutine)
+
+
+def test_an_install_is_refused_where_the_network_package_does_not_import():
+    argv = pytorch_install.check_argv(pathlib.Path("/v"))[-1]
+    assert "__import__('semamba_torch.inference')" in argv
+    source = (ROOT / "agent/src/gpm_agent/pytorch_engine.py").read_text()
+    assert "__import__('semamba_torch.inference')" in source, "checked again before the server starts"
 
 
 def test_an_install_is_refused_where_torchsde_does_not_import():

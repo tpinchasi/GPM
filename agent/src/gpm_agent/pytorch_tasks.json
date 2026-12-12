@@ -213,7 +213,7 @@
       }
     },
     "enhance-audio": {
-      "about": "A recording made better — noise, echo and a narrow band taken out of speech — by a network whose code GPM carries in its own server (S29 (c); D359, D360). Its networks are named here, each a decision with what it is: whether it re-synthesises the voice — a re-synthesising network's every answer carries the speech watermark (D266), a denoiser's does not (D349's question 15). A build is one repository at one commit: its network's config.json and safetensors weights at the root, the only files ever fetched — the repository's scripts, recordings and documents beside them are never fetched, and a .py file among them is tolerated for this task alone, since none is fetched and no code is read from a build's folder. Served on the pool's enhancement path alone (`enhancements`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
+      "about": "A recording made better — noise, echo and a narrow band taken out of speech — by a network whose code comes from a package of its own, which the locked PyTorch set pins by version and digest; GPM carries no network's code (S29 (c); D359, D360, DPH-SEMAMBA-OUT). Its networks are named here, each a decision with the package and module it comes from and what it is: whether it re-synthesises the voice — a re-synthesising network's every answer carries the speech watermark (D266), a denoiser's does not (D349's question 15). A build is one repository at one commit: its network's config.json and safetensors weights at the root, the only files ever fetched — the repository's scripts, recordings and documents beside them are never fetched, and a .py file among them is tolerated for this task alone, since none is fetched and no code is read from a build's folder. Served on the pool's enhancement path alone (`enhancements`): no predict shape. Each request runs to `deadline_s` where the pool says no limit of its own (D324).",
       "library": "gpm",
       "roles": ["main"],
       "models": [],
@@ -221,6 +221,8 @@
       "networks": {
         "SEMamba": {
           "about": "NVIDIA NemotronLabs RE-USE's time–frequency Mamba network (weights and code OpenMDW-1.1): it maps a recording's own spectrum, frame by frame, to a cleaned magnitude and phase at the rate sent (8–48 kHz) — no vocoder, no speech units, no speaker embedding — so it is a denoiser and restorer, not a re-synthesiser.",
+          "package": "semamba-torch",
+          "module": "semamba_torch",
           "config": "config.json",
           "recognised_by": ["model_cfg", "stft_cfg"],
           "config_keys": ["model_cfg", "stft_cfg", "env_setting"],
