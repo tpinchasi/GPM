@@ -253,8 +253,8 @@ supervisor — never the router — frees the room:
   (2 s) for new `does_not_fit` refusals and their figures (`needs`, `available`, `reserved`, `kept
   for other requests`, D261). The shortfall is what the request needs less what was free of the
   reserve and of what was kept, and less what the engine's own idle builds would give back (the
-  `pytorch` server's `of which idle builds could yield`: their figures, which it unloads itself once
-  the rest is there; D305); a refusal with no figures, or none short of free memory once that is
+  `pytorch` server's `of which idle builds could yield`: their figures for a refused load, what they
+  hold for a refused request, which it unloads itself once the rest is there; D305, D361); a refusal with no figures, or none short of free memory once that is
   counted, starts nothing — nor one whose engine's own budget would not have the request even with
   that engine's idle builds gone (the `pytorch` server's `budget`, `counted for loaded builds` and
   `of which idle builds could yield`), since no other engine's memory counts in it.
@@ -290,7 +290,8 @@ supervisor — never the router — frees the room:
   frees less than the shortfall says what it left loaded and why (`room_not_made`: pinned, busy, loaded just now, or an engine that cannot unload one model
   alone).
 
-**Timing.** The `pytorch` server writes its refusal only after waiting up to 30 s for room (D222);
+**Timing.** The `pytorch` server writes its refusal only after unloading its own idle builds where that would make
+room and waiting up to 30 s for room (D222, D361);
 the watcher sees it within 2 s and the unload takes seconds more. The client SDK retries a 503
 after about 1–3 s and again 2–6 s later: the first retry may be refused at once in the 5 s after a
 refusal (D222), and the next enters the server's 30 s wait, which sees the freed memory. A client

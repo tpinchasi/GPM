@@ -921,6 +921,30 @@ def test_a_clips_frames_are_counted_beside_what_it_takes_on_the_gpu():
                                      "reserve_bytes": 4 * GB, "kept_bytes": 0}
 
 
+def test_a_clip_short_of_memory_unloads_an_idle_build_that_may_yield_first():
+    """As a picture's request does (D361): never a pinned build, and only where it makes room."""
+    made, machine = server(available=40 * GB, reserve=4 * GB)
+    original = made._unload
+
+    def frees(build):
+        if build.pipeline is not None:
+            machine.free += build.pipeline.size
+        original(build)
+
+    made._unload = frees
+    made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB), idle=picture_entry("idle", 6 * GB, pinned=False),
+                         kept=picture_entry("kept", 6 * GB)))
+    made.predict("idle", {"prompt": "x", "steps": 1}, never_gone)
+    build = made.builds["clip"]
+    build.peak = build.held + 20 * GB
+    build.by_clip[(1280 * 704, 121)] = 10 * GB
+    frames = pytorch_server.clip_frames_bytes(1280 * 704, 121)
+    machine.free = 4 * GB + 10 * GB + frames - 5 * GB  # 5 GB short; the idle build gives back 6
+    answer = made.predict("clip", ask(width=1280, height=704, frames=121), never_gone)
+    assert answer["frames"] == 121
+    assert not made.builds["idle"].loaded and made.builds["kept"].loaded and build.loaded
+
+
 def test_a_clip_below_a_size_measured_is_counted_at_that_figure_scaled_by_pixels_and_frames():
     made, _ = server()
     made.apply_plan(plan(clip=clip_entry("clip", need=13 * GB)))

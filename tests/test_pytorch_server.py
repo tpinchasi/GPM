@@ -16,6 +16,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 import types
 import weakref
 
@@ -1161,8 +1162,9 @@ def test_past_the_requests_deadline_nothing_more_is_unloaded(monkeypatch):
 
 
 def test_a_request_is_still_let_in_by_the_level_less_what_the_builds_hold(monkeypatch):
-    """The request's check is unchanged (D251): a build the level counts used is still taken off it,
-    which errs toward refusing — and nothing is unloaded for a request (D220)."""
+    """The request's check is the level less what the builds hold (D251), which errs toward refusing;
+    an idle build that may yield is unloaded for it (D361), and what that gives back is read:
+    here the level counted the small build free, so its unload gives back what it holds and no more."""
     kernel = Kernel(81)
     made = on_a_mac(monkeypatch, kernel)
     small, picture = idle_and_picture(made, idle=3 * GB)
@@ -1170,10 +1172,27 @@ def test_a_request_is_still_let_in_by_the_level_less_what_the_builds_hold(monkey
     calls = len(picture.pipeline.calls)
     kernel.compressed("picture", 23)
     with pytest.raises(DoesNotFit, match=r"does_not_fit: a request to picture needs 8.3 GB beyond what the build holds "
-                                         r"for a 1024x1024 picture; the machine has 3.8 GB available beyond its reserve "
-                                         r"\(5.8 GB available, 2.0 GB reserved\)$"):
+                                         r"for a 1024x1024 picture; the machine has 6.8 GB available beyond its reserve "
+                                         r"\(8.8 GB available, 2.0 GB reserved\); 1 idle build unloaded for it first$"):
         made.predict("picture", BIG, never_gone)
-    assert len(picture.pipeline.calls) == calls and small.loaded and picture.loaded
+    assert len(picture.pipeline.calls) == calls and not small.loaded and picture.loaded
+
+
+def test_an_idle_build_the_kernel_counts_used_is_unloaded_for_a_request_that_then_runs(monkeypatch):
+    """The 2026-12-12 check: a sound build already loaded was refused six times — 9.2 GB needed beyond
+    what it holds, 6.5 GB available beyond the reserve — while two idle speech builds held on demand
+    stayed loaded. Unloaded, the one macOS compressed gives back what it holds twice over (D305)."""
+    settling = Settling(types.SimpleNamespace(free=0), back_after=0, to=0)
+    kernel = Kernel(81, lag=3)
+    made = on_a_mac(monkeypatch, kernel, settle_s=30.0, clock=settling.clock, sleep=settling.sleep)
+    small, picture = idle_and_picture(made, idle=3 * GB)
+    made.predict("picture", BIG, never_gone)
+    calls = len(picture.pipeline.calls)
+    kernel.compressed("picture", 18)
+    kernel.compressed("idle", 6)  # 3.2 GB beyond the reserve: 5.1 GB short of the picture's 8.3
+    made.predict("picture", BIG, never_gone)
+    assert len(picture.pipeline.calls) == calls + 1 and not small.loaded and picture.loaded
+    assert settling.sleeps == 3, "read again each second until the level showed what the unload gave back"
 
 
 def test_a_load_refused_says_what_its_picture_needs_and_what_unloading_would_give_back(monkeypatch):
@@ -1635,6 +1654,296 @@ def test_requests_queued_behind_one_refused_after_the_whole_wait_are_refused_at_
     with pytest.raises(DoesNotFit):
         made.predict("a", BIG, never_gone)
     assert settling.now == pytest.approx(waited + 6.0 + 30.0)
+
+
+# --- a request short of memory unloads the server's idle builds first (D361) ---
+
+
+def beside_idle_builds(**pins):
+    """`a`, a build whose request needs 11 GB beyond the 7 GB it holds, beside two idle builds held
+    on demand — `b` (6 GB), the least recently used, then `c` (5 GB) — or pinned where `pins` says."""
+    made, machine = server(budget=100 * GB, available=60 * GB, reserve=8 * GB)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB),
+                         b=entry("b", 6 * GB, pinned=pins.get("b", False)),
+                         c=entry("c", 5 * GB, pinned=pins.get("c", False))))
+    made.predict("a", BIG, never_gone)
+    for tag in ("b", "c"):
+        if not made.builds[tag].loaded:
+            made.predict(tag, {"prompt": "x", "steps": 1}, never_gone)
+    return made, machine
+
+
+def test_a_request_short_of_memory_unloads_the_least_recently_used_idle_build_and_runs():
+    made, machine = beside_idle_builds()
+    machine.free = 15 * GB  # 7 GB beyond the reserve: 4 GB short of a's 11
+    calls = len(made.builds["a"].pipeline.calls)
+    made.predict("a", BIG, never_gone)
+    assert len(made.builds["a"].pipeline.calls) == calls + 1, "run"
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "b, the least recently used, was enough"
+    assert made.builds["a"].loaded, "never the build the request is for"
+
+
+def test_idle_builds_are_unloaded_one_at_a_time_until_the_request_fits():
+    made, machine = beside_idle_builds()
+    machine.free = 10 * GB  # 2 GB beyond the reserve: 9 GB short; b and c give back 11 together
+    made.predict("a", BIG, never_gone)
+    assert not made.builds["b"].loaded and not made.builds["c"].loaded and made.builds["a"].loaded
+
+
+def test_a_pinned_build_or_one_with_a_request_in_it_is_never_unloaded_for_a_request():
+    made, machine = beside_idle_builds(b=True)
+    inside, release = threading.Event(), threading.Event()
+    original = made.builds["c"].pipeline
+
+    def held(**kwargs):
+        inside.set()
+        release.wait(5)
+        return original(**kwargs)
+
+    made.builds["c"].pipeline = HeldPipeline(held)
+    beside = threading.Thread(target=made.predict, args=("c", {"prompt": "x", "steps": 1}, never_gone))
+    beside.start()
+    assert inside.wait(5)
+    try:
+        machine.free = 15 * GB
+        with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 7.0 GB "
+                                             r"available beyond its reserve \(15.0 GB available, 8.0 GB reserved\)$") \
+                as refused:
+            made.predict("a", BIG, never_gone)
+    finally:
+        release.set()
+        beside.join(5)
+    assert made.builds["b"].loaded and made.builds["c"].loaded and made.builds["a"].loaded
+    assert "yielding_bytes" not in refused.value.figures
+
+
+def test_idle_builds_that_would_not_make_room_are_not_unloaded_and_the_refusal_says_what_they_hold():
+    made, machine = beside_idle_builds()
+    machine.free = 7 * GB  # 1 GB below the reserve: b and c's 11 GB would leave the request 1 GB short
+    with pytest.raises(DoesNotFit) as refused:
+        made.predict("a", BIG, never_gone)
+    assert made.builds["b"].loaded and made.builds["c"].loaded, "not unloaded for nothing"
+    assert str(refused.value) == (
+        "does_not_fit: a request to a needs 11.0 GB beyond what the build holds; the machine has 0.0 GB available "
+        "beyond its reserve (7.0 GB available, 8.0 GB reserved); unloading the idle 2 builds that may yield would "
+        "give back 11.0 GB to what the machine has beyond its reserve")
+    assert refused.value.figures["yielding_bytes"] == 11 * GB, "netted out of the pool's shortfall (D273)"
+
+
+def test_with_nothing_to_unload_a_request_is_refused_as_before():
+    made, machine, settling = settling_server(back_after=10**6, to=0)
+    machine.free = 15 * GB
+    with pytest.raises(DoesNotFit, match=r"needs 11.0 GB beyond what the build holds; the machine has 7.0 GB "
+                                         r"available beyond its reserve \(15.0 GB available, 8.0 GB reserved\)$") \
+            as refused:
+        made.predict("a", BIG, never_gone)
+    assert set(refused.value.figures) == {"need_bytes", "available_bytes", "reserve_bytes", "kept_bytes"}
+    assert settling.now == pytest.approx(30.0)
+
+
+def test_after_an_unload_for_a_request_the_figure_is_read_again_before_the_next_is_unloaded():
+    """On memory the machine shares, its count lags what an unload gave back (D222, D305): the next
+    build is unloaded only once the wait for the first's room has ended."""
+    box = {}
+    made, machine = server(budget=100 * GB, available=60 * GB, reserve=8 * GB, clock=lambda: box["s"].clock(),
+                           sleep=lambda t: box["s"].sleep(t), settle_s=30.0)
+    box["s"] = settling = Settling(machine, back_after=10**6, to=0)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB), b=entry("b", 6 * GB),
+                         c=entry("c", 5 * GB)))
+    made.predict("a", BIG, never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    made.predict("c", {"prompt": "x", "steps": 1}, never_gone)
+    original = made._unload
+
+    def lags(build):
+        size = build.pipeline.size if build.pipeline is not None else 0
+        original(build)
+        machine.free -= size  # not yet shown
+        settling.back_after, settling.to = settling.sleeps + 3, machine.free + size
+
+    made._unload = lags
+    machine.free = 10 * GB  # 9 GB short: b (6) and c (5) together cover it
+    made.predict("a", BIG, never_gone)
+    assert not made.builds["b"].loaded and not made.builds["c"].loaded
+    assert settling.now == pytest.approx(30.0 + 3.0), "b's room awaited its whole 30 s, then c unloaded and read"
+
+
+def test_past_a_requests_deadline_nothing_more_is_unloaded_for_it():
+    box = {}
+    made, machine = server(budget=100 * GB, available=60 * GB, reserve=8 * GB, clock=lambda: box["s"].clock(),
+                           sleep=lambda t: box["s"].sleep(t), settle_s=30.0, deadline_s=5.0)
+    box["s"] = settling = Settling(machine, back_after=10**6, to=0)
+    made.apply_plan(plan(a=entry("a", 7 * GB, size=7 * GB, grows=11 * GB), b=entry("b", 6 * GB),
+                         c=entry("c", 5 * GB)))
+    made.predict("a", BIG, never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, never_gone)
+    made.predict("c", {"prompt": "x", "steps": 1}, never_gone)
+    original = made._unload
+
+    def shows_some(build):
+        original(build)
+        machine.free -= 2 * GB  # of b's 6 GB, 4 shown: 5 GB short, which c's would cover
+
+    made._unload = shows_some
+    machine.free = 10 * GB
+    start = settling.now
+    with pytest.raises(DoesNotFit, match="; 1 idle build unloaded for it first; the request's deadline came before "
+                                         "more could be unloaded; unloading the idle build that may yield would give "
+                                         "back 5.0 GB to what the machine has beyond its reserve$"):
+        made.predict("a", BIG, never_gone)
+    assert not made.builds["b"].loaded and made.builds["c"].loaded
+    assert settling.now - start <= 5.0, "never past the request's deadline"
+
+
+def test_the_wait_after_an_unload_for_a_request_ends_when_the_caller_goes():
+    made, machine = beside_idle_builds()
+    made.settle_s = 30.0
+    original = made._unload
+
+    def shows_nothing(build):
+        size = build.pipeline.size if build.pipeline is not None else 0
+        original(build)
+        machine.free -= size
+
+    made._unload = shows_nothing
+    made.sleep = lambda _: None
+    machine.free = 15 * GB
+    asked = {"n": 0}
+
+    def goes_after_three():
+        asked["n"] += 1
+        return asked["n"] > 3
+
+    with pytest.raises(Cancelled, match="the caller went"):
+        made.predict("a", BIG, goes_after_three)
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "c not unloaded once the caller went"
+
+
+class Lagging:
+    """A server whose clock stands still and whose machine shows nothing an unload gives back until
+    `show()`: what a request's 30 s wait for an unload's room looks like to a second caller arriving
+    within it. Every reading counted, so a test knows a caller has looked."""
+
+    def __init__(self, **builds):
+        self.made, self.machine = server(budget=100 * GB, available=60 * GB, reserve=8 * GB, clock=lambda: 100.0,
+                                         sleep=lambda _: time.sleep(0.002), settle_s=30.0)
+        self.made.apply_plan(plan(**builds))
+        self.hidden, self.reads = 0, 0
+        frees, read = self.made._unload, self.machine.available
+
+        def unload(build):
+            size = build.pipeline.size if build.pipeline is not None else 0
+            frees(build)
+            self.machine.free -= size
+            self.hidden += size
+
+        def counted():
+            self.reads += 1
+            return read()
+
+        self.made._unload, self.made.available = unload, counted
+        self.made._reading = lambda: (counted(), False)
+
+    def show(self):
+        self.machine.free, self.hidden = self.machine.free + self.hidden, 0
+
+    def looked(self, times=20):
+        """Until `times` more readings were taken."""
+        start = self.reads
+        for _ in range(5000):
+            if self.reads >= start + times:
+                return
+            time.sleep(0.001)
+        raise AssertionError("no caller looked")
+
+
+def in_thread(call, *args):
+    failed = []
+
+    def run():
+        try:
+            call(*args)
+        except Exception as exc:  # noqa: BLE001 — said by the test
+            failed.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, failed
+
+
+def until_true(check):
+    for _ in range(5000):
+        if check():
+            return
+        time.sleep(0.001)
+    raise AssertionError("never")
+
+
+def test_two_requests_short_at_once_unload_one_build_where_one_is_enough():
+    """From review: a second request arriving within the first's wait for its unload's room read the
+    lagging figure and unloaded another build too. No build is unloaded, by anyone, until what the
+    last unload gave back may show (D361)."""
+    lag = Lagging(a=entry("a", 7 * GB, size=7 * GB, grows=2 * GB), d=entry("d", 7 * GB, size=7 * GB, grows=2 * GB),
+                  b=entry("b", 6 * GB), c=entry("c", 5 * GB))
+    made = lag.made
+    for tag, ask in (("a", BIG), ("d", BIG), ("b", {"prompt": "x", "steps": 1}), ("c", {"prompt": "x", "steps": 1})):
+        made.predict(tag, ask, never_gone)
+    for at, tag in enumerate(("b", "c", "d")):
+        made.builds[tag].last_used = float(at)  # b the least recently used; the clock stands still
+    lag.machine.free = 9 * GB  # 1 GB beyond the reserve: each request needs 2
+    first, first_failed = in_thread(made.predict, "a", BIG, never_gone)
+    until_true(lambda: not made.builds["b"].loaded)
+    second, second_failed = in_thread(made.predict, "d", BIG, never_gone)
+    lag.looked()
+    assert made.builds["c"].loaded, "c not unloaded while b's room may not show yet"
+    lag.show()
+    first.join(5)
+    second.join(5)
+    assert not first_failed and not second_failed
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "b alone was enough for both"
+
+
+def test_a_load_beside_a_requests_unload_waits_for_its_room_rather_than_unload_another():
+    lag = Lagging(a=entry("a", 7 * GB, size=7 * GB, grows=2 * GB), b=entry("b", 6 * GB), c=entry("c", 5 * GB),
+                  n=entry("n", 3 * GB))
+    made = lag.made
+    for tag, ask in (("a", BIG), ("b", {"prompt": "x", "steps": 1}), ("c", {"prompt": "x", "steps": 1})):
+        made.predict(tag, ask, never_gone)
+    made.builds["b"].last_used, made.builds["c"].last_used = 0.0, 1.0
+    lag.machine.free = 9 * GB
+    request, request_failed = in_thread(made.predict, "a", BIG, never_gone)
+    until_true(lambda: not made.builds["b"].loaded)
+    load, load_failed = in_thread(made.predict, "n", {"prompt": "x", "steps": 1}, never_gone)
+    lag.looked()
+    assert made.builds["c"].loaded and not made.builds["n"].loaded
+    lag.show()
+    request.join(5)
+    load.join(5)
+    assert not request_failed and not load_failed
+    assert made.builds["n"].loaded and made.builds["c"].loaded, "the room b gave back was enough"
+
+
+def test_on_a_card_a_reading_taken_before_another_callers_unload_is_read_again():
+    """On a card nothing waits after an unload, but a reading taken before another caller's unload is
+    stale: it is read again before anything more is unloaded."""
+    made, machine = beside_idle_builds()
+    made.own_memory = True
+    original = machine.available
+    unloaded_meanwhile = {"done": False}
+
+    def reads_then_another_unloads():
+        figure = original()
+        if not unloaded_meanwhile["done"]:
+            # Another caller unloads b between this reading and the check under the state lock.
+            unloaded_meanwhile["done"] = True
+            with made._state:
+                made._unload(made.builds["b"])
+        return figure
+
+    made._reading = lambda: (reads_then_another_unloads(), False)
+    machine.free = 15 * GB  # 4 GB short of a's 11: b's 6 cover it
+    made.predict("a", BIG, never_gone)
+    assert not made.builds["b"].loaded and made.builds["c"].loaded, "c not unloaded on the stale reading"
 
 
 # --- a request counted for the size of picture it asks for (D233) ---
