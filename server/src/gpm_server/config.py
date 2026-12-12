@@ -209,9 +209,9 @@ TEXT_TO_SPEECH = "text-to-speech"
 #: sound path alone, by translation (D346) — never on `predict`, so its bounds are held on one
 #: path (D347).
 TEXT_TO_AUDIO = "text-to-audio"
-#: A container build's one task (D-CONTAINER-CLIP): a finished clip in, the same clip back with
+#: A container build's one task (D355): a finished clip in, the same clip back with
 #: sound that fits what it shows — served as a video job naming its source (`source_video`,
-#: D-SOURCE-VIDEO), the clip decoded only inside the operator's image.
+#: D354), the clip decoded only inside the operator's image.
 VIDEO_TO_AUDIO = "video-to-audio"
 #: The most a container build's `example` input may be, written out (D331): one small input,
 #: kept in the pool's file and sent once to each rented machine before it serves.
@@ -741,7 +741,7 @@ class Variant(BaseModel):
     @model_validator(mode="after")
     def _video_is_a_hosted_builds_to_say(self) -> "Variant":
         # A hosted API's clip model says it serves video (D340), and so does a container build
-        # that gives a finished clip sound (D-CONTAINER-CLIP); the pool's own engine makes clips by
+        # that gives a finished clip sound (D355); the pool's own engine makes clips by
         # a `pytorch` build's task, and a build named for no engine could land on any.
         if self.serves is not None and "video" in self.serves and self.engine not in HOSTED_ENGINES and not (
                 self.engine == CONTAINER_ENGINE and self.task == VIDEO_TO_AUDIO):
@@ -800,14 +800,14 @@ class Variant(BaseModel):
                 raise ValueError(f"{self.tag!r}: a pytorch text-to-audio build serves `[sound]` alone (D347): "
                                  "never `predict`, so its bounds are held on its one path")
         elif self.engine == CONTAINER_ENGINE and self.task is not None:
-            # A container build's one task (D-CONTAINER-CLIP): a clip given sound, asked as a video
+            # A container build's one task (D355): a clip given sound, asked as a video
             # job alone — never `predict`, where an app would send it a clip of any size, unbounded.
             if self.task != VIDEO_TO_AUDIO:
                 raise ValueError(f"{self.tag!r}: a container build's `task` is `video-to-audio` alone "
-                                 f"(D-CONTAINER-CLIP); {self.task!r} is a pytorch build's")
+                                 f"(D355); {self.task!r} is a pytorch build's")
             if self.serves is not None and set(self.serves) != {"video"}:
                 raise ValueError(f"{self.tag!r}: a container build of `task: video-to-audio` serves `[video]` alone "
-                                 "(D-CONTAINER-CLIP): its clip is a video job's source, never a predict request's")
+                                 "(D355): its clip is a video job's source, never a predict request's")
         elif self.serves is not None and set(self.serves) != {"predict"} and not (
                 self.engine == PYTORCH_ENGINE and self.task == TEXT_TO_IMAGE
                 and set(self.serves) in ({"predict", "image"}, {"predict", "image", "chat"})):
@@ -975,7 +975,7 @@ class Variant(BaseModel):
             # Asked on the pool's sound path alone, translated to the build's own (D346).
             return frozenset({"sound"})
         if self.video_to_audio:
-            # A clip given sound, asked as a video job naming its source (D-CONTAINER-CLIP).
+            # A clip given sound, asked as a video job naming its source (D355).
             return frozenset({"video"})
         if self.engine in TRAINED_ENGINES:
             return frozenset({"predict"})
@@ -984,12 +984,12 @@ class Variant(BaseModel):
 
     @property
     def video_to_audio(self) -> bool:
-        """A container build that gives a finished clip sound (D-CONTAINER-CLIP)."""
+        """A container build that gives a finished clip sound (D355)."""
         return self.engine == CONTAINER_ENGINE and self.task == VIDEO_TO_AUDIO
 
     def accepts(self) -> Optional[frozenset[str]]:
         """What it takes besides text, or None where nobody has said. A video-to-audio build takes
-        a source clip and nothing else (D-SOURCE-VIDEO), by its entry's word alone."""
+        a source clip and nothing else (D354), by its entry's word alone."""
         if self.video_to_audio:
             return frozenset({"source_video"})
         hears = frozenset({"audio"}) if "transcribe" in self.kinds() else frozenset()
@@ -1832,7 +1832,7 @@ class SoundsConfig(BaseModel):
 
 
 class FoleyConfig(BaseModel):
-    """A finished clip given sound (S29 (b), D-SOURCE-VIDEO, D-CONTAINER-CLIP): a video job
+    """A finished clip given sound (S29 (b), D354, D355): a video job
     naming its source, `source_video`, run by a container build of `task: video-to-audio`."""
 
     model_config = ConfigDict(extra="forbid")
@@ -1903,7 +1903,7 @@ class VideoJobsConfig(BaseModel):
     poll_s: float = Field(default=1.0, ge=0.02, le=60)
     #: Clips that follow a speech track the job carries (D337): off unless turned on.
     speech_driven: SpeechDrivenConfig = Field(default_factory=SpeechDrivenConfig)
-    #: A finished clip given sound (D-SOURCE-VIDEO): its bounds.
+    #: A finished clip given sound (D354): its bounds.
     foley: FoleyConfig = Field(default_factory=FoleyConfig)
 
     @field_validator("default_size")
@@ -5112,7 +5112,7 @@ class PoolConfig(BaseModel):
                                  "kind, whose sizes and lengths its jobs are read against")
 
     def _clips_given_sound_by_their_own_models(self) -> None:
-        """A model that gives a finished clip sound has no other build (D-SOURCE-VIDEO): a job
+        """A model that gives a finished clip sound has no other build (D354): a job
         names its source when it is accepted, before any build is chosen, so every build of the
         model it names takes a source clip, or none does — never one the source would be sent to
         that draws a clip from words instead, nor the reverse."""
@@ -5124,7 +5124,7 @@ class PoolConfig(BaseModel):
                     "that gives a finished clip sound has no other build — give the other a name of its own")
 
     def video_to_audio(self, name: str) -> bool:
-        """Whether a job naming `name` gives a finished clip sound (D-SOURCE-VIDEO): its builds
+        """Whether a job naming `name` gives a finished clip sound (D354): its builds
         are video-to-audio builds — found as `video_fps` finds a name's builds, a catalogued name's
         own, else the one build a tag names."""
         entry = self.catalog.get(name)

@@ -824,7 +824,7 @@ records an attestation — asks the shared lease for no machine (D315), since th
 catalog, which never says it. A build whose agent reports nothing of what it takes (an older agent)
 is never judged to take a track.
 
-**A finished clip a video job gives sound** (`source_video`, D-SOURCE-VIDEO) is the one input only a
+**A finished clip a video job gives sound** (`source_video`, D354) is the one input only a
 build's **catalog entry** says it takes, whatever its engine says: a container build of `task:
 video-to-audio` takes it and nothing else (its `inputs` are not written — its task says it), and
 every other build refuses it. A model with such a build has no other build, so the model a job names
@@ -902,10 +902,10 @@ it is never sent to an owned machine, nor to the host's agent. The image itself 
 its registry at the console's Test and Add, and in `gpm config validate` and `plan`
 ([console-and-control-api.md](console-and-control-api.md), `POST /pool/models/test`).
 
-**A container build that gives a finished clip sound** (D-CONTAINER-CLIP) says `task: video-to-audio`
+**A container build that gives a finished clip sound** (D355) says `task: video-to-audio`
 — a container build's one task — and serves `video` alone (`serves: [video]`, or unset): never
 `predict`, so no app reaches it on `/v1/predict`. It is asked only by the router's job runner, for a
-video job naming its source clip (`source_video`, D-SOURCE-VIDEO; app-contract §2): `POST
+video job naming its source clip (`source_video`, D354; app-contract §2): `POST
 /v1/predict` with `{"model": <its tag>, "inputs": {"video": <the source clip, base64>, "format": "mp4"
 | "webm" | "mov", "prompt"?, "seed"?, "steps"?}}`, answered whole with `{"outputs": {"video": <the
 finished clip, base64>}}` — the same clip, its video stream copied, with sound that fits what it shows,

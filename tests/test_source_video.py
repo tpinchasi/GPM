@@ -1,5 +1,5 @@
 """A finished clip given sound (S29 (b), stage 5): a video job naming its source, `source_video`
-(D-SOURCE-VIDEO), run by a container build of `task: video-to-audio` (D-CONTAINER-CLIP).
+(D354), run by a container build of `task: video-to-audio` (D355).
 
 The source is a clip the pool made — the fake predict server standing in for a `pytorch` text-to-video
 build — and the operator's image is the same fake answering a clip given sound: what it was sent

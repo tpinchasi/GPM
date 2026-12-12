@@ -17,7 +17,7 @@ from starlette.routing import Route
 
 #: The bytes a fake text-to-video build hands back as its clip.
 FAKE_CLIP = b"\x00\x00\x00\x18ftypmp42" + b"a fake clip " * 64
-#: What a fake container build giving a clip sound puts after the clip it was sent (D-CONTAINER-CLIP),
+#: What a fake container build giving a clip sound puts after the clip it was sent (D355),
 #: as a muxer that copies the video stream and adds a sound stream would leave the frames as they were.
 FAKE_SOUND = b" and a fake sound track"
 
@@ -54,7 +54,7 @@ class FakePredictServer:
         self.models_answer: Optional[tuple[int, Any]] = None
         #: How long each predict takes before it is answered, in seconds.
         self.predict_delay_s = 0.0
-        #: A container build giving a finished clip sound (D-CONTAINER-CLIP), asked with `inputs.video`:
+        #: A container build giving a finished clip sound (D355), asked with `inputs.video`:
         #: `ok` answers the clip it was sent with `FAKE_SOUND` after it — or `foley_clip`, where set —
         #: whole, as the predict contract answers; `none` answers outputs with no clip; `refuse` a 400.
         self.foley_mode = "ok"

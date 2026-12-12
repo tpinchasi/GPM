@@ -1298,7 +1298,7 @@ class Supervisor:
                 n = int(row["n"])
                 if self.config.video_to_audio(row["model"]):
                     # A job giving a finished clip sound carries its source clip and nothing else
-                    # (D-SOURCE-VIDEO): asked once for them all, its row's clip — megabytes — never read.
+                    # (D354): asked once for them all, its row's clip — megabytes — never read.
                     if not self.config.every_rented_machine_does(model, VIDEO, row["model"], frozenset({SOURCE_VIDEO})):
                         continue
                 elif not self.config.every_rented_machine_does(model, VIDEO, row["model"], video_jobs.CARRIED):

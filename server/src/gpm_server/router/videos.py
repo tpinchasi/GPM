@@ -133,7 +133,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
                  lenient: bool, fetching: Optional[asyncio.Semaphore] = None) -> Response:
     """`POST /v1/videos`: read once, held to every bound, written down queued — or refused, with
     nothing written. The job's key pair is derived here, from the key presented, and only its
-    public half kept. A job naming a finished clip to give sound (`source_video`, D-SOURCE-VIDEO)
+    public half kept. A job naming a finished clip to give sound (`source_video`, D354)
     has that clip opened here with the key presented — among `fetching`'s places, as a clip
     fetched is — and kept in its row while it may run."""
     settings = state.config.pool.videos
@@ -159,7 +159,7 @@ async def create(state: Any, token: str, app: Optional[str], content_type: str, 
                                         fps_of=state.config.video_fps, limits_of=limits_of, source_of=source_of)
     except video_jobs.VideoRefused as refused:
         # A speech track where the operator has not turned them on is this key's to be refused (403);
-        # a source clip not found, not finished or gone, the key's own to know (D-SOURCE-VIDEO).
+        # a source clip not found, not finished or gone, the key's own to know (D354).
         return _error(refused.status, _REFUSED_AS.get(refused.status, "bad_request"), refused.reason, refused.detail)
     if not (asked.model in state.config.pool.model_set or state.dispatcher.knows_model(asked.model)):
         return _error(404, "model_not_in_pool", "model_not_in_pool",
@@ -224,7 +224,7 @@ _FORMATS = {"video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov"}
 
 
 async def _with_source_clip(state: Any, token: str, asked: video_jobs.VideoRequest) -> Any:
-    """The job with its source clip in its inputs (D-SOURCE-VIDEO): opened with the key presented —
+    """The job with its source clip in its inputs (D354): opened with the key presented —
     the only key it opens with (D258) — as base64, with its format from the source's row; nothing
     is read from the clip. A clip no longer in the store, or that no longer opens, is
     `410 source_video_gone`; one past `videos.foley.max_mb` is refused as its row would have been."""
@@ -625,7 +625,7 @@ class VideoRunner:
             return
         if state.config.video_to_audio(row["model"]) != (inputs.get("video") is not None):
             # Its model's builds changed while it waited — to builds that give a clip sound, or from them:
-            # a job is sent only to a build of its own kind (D-SOURCE-VIDEO), so it fails, said.
+            # a job is sent only to a build of its own kind (D354), so it fails, said.
             log.info("video %s: its model no longer serves its kind of job", job_id)
             await asyncio.to_thread(self.jobs.fail, job_id, self.router, "input_not_accepted",
                                     f"{row['model']!r} " + ("no longer gives a finished clip sound" if inputs.get("video")
@@ -719,7 +719,7 @@ class VideoRunner:
             # The steps this build's entry draws at where the job named none (D327): the
             # build's own, read as it is sent, so a job queued again onto another build draws at that one's.
             inputs = {**inputs, "steps": steps}
-        # A finished clip given sound (D-CONTAINER-CLIP): asked of a container build's predict as its
+        # A finished clip given sound (D355): asked of a container build's predict as its
         # contract has it — the model and its inputs, the clip among them as base64 — answered whole
         # with the clip back, within `videos.foley.max_mb`. A clip made from words streams its steps.
         foley = inputs.get("video") is not None
@@ -920,7 +920,7 @@ class VideoRunner:
 
 
 #: The setting a clip handed back is bounded by, as a failure names it: a clip made, and a clip given
-#: sound (D-CONTAINER-CLIP).
+#: sound (D355).
 _CLIP_BOUND = "videos.max_clip_mb"
 _FOLEY_BOUND = "videos.foley.max_mb"
 #: How an MP4 (or MOV) starts — ISO base media: a box's size, then `ftyp` — and a WebM: an EBML
@@ -930,7 +930,7 @@ _EBML = b"\x1a\x45\xdf\xa3"
 
 def given_sound_type(clip: bytes, source_format: str) -> str:
     """What a clip given sound is served as, told by its first bytes alone and never parsed past
-    them (D-CONTAINER-CLIP): it comes back in its source's container — MP4 or MOV (ISO base media,
+    them (D355): it comes back in its source's container — MP4 or MOV (ISO base media,
     `ftyp` at its fifth byte; MOV where its brand is `qt  `) for an MP4 or MOV, WebM (an EBML header
     whose document type is `webm`) for a WebM — or the job fails `bad_output`."""
     if source_format in ("mp4", "mov") and len(clip) >= 12 and clip[4:8] == b"ftyp":

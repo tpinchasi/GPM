@@ -59,12 +59,12 @@ _PNG_MOST_CHUNKS = 1_000
 #: The fields a job reads; any other is refused by name, or dropped where the app allows drops.
 FIELDS = frozenset({"model", "prompt", "seconds", "size", "input_reference", "reference_images", "seed",
                     "negative_prompt", "steps", "guidance", "input_audio", "consent", "source_video"})
-#: A job's id, as `source_video` names one (D-SOURCE-VIDEO): `new_id`'s shape.
+#: A job's id, as `source_video` names one (D354): `new_id`'s shape.
 _JOB_ID = re.compile(r"^video_[0-9a-f]{32}$")
 #: The most a source clip may be, in bytes, whatever `videos.foley.max_mb` says: D334's bound for a
 #: clip read, within a pool's default request.
 SOURCE_MOST_BYTES = 16_000_000
-#: The fields a job giving a clip sound may not name with `source_video` (D-SOURCE-VIDEO): its
+#: The fields a job giving a clip sound may not name with `source_video` (D354): its
 #: length and size are its source's, and it draws nothing from a picture, a track or guidance.
 _NOT_WITH_SOURCE = ("seconds", "size", "input_reference", "reference_images", "input_audio", "consent",
                     "negative_prompt", "guidance")
@@ -124,7 +124,7 @@ _ALWAYS = frozenset({"model", "prompt", "seconds", "size"})
 
 @dataclasses.dataclass(frozen=True)
 class SourceClip:
-    """What the pool knows of a job a new one names as its source (D-SOURCE-VIDEO), from its row
+    """What the pool knows of a job a new one names as its source (D354), from its row
     alone — nothing is read from the clip: its state, when it goes, the length and size it was asked
     at, what its clip is served as, and how many bytes the clip is (as sealed, less the seal's)."""
 
@@ -159,21 +159,21 @@ class VideoRequest:
     track_seconds: Optional[float] = None
     #: What the job's row records of its app's attestation, where it carries a speech track.
     consent: Optional[str] = None
-    #: The finished job whose clip it gives sound to, where it names one (D-SOURCE-VIDEO): its
+    #: The finished job whose clip it gives sound to, where it names one (D354): its
     #: clip is opened, and put in `inputs`, by the router once the job is otherwise accepted.
     source_video: Optional[str] = None
 
     @property
     def carries(self) -> frozenset[str]:
         """What it carries besides text (D143): a picture to bring to life, reference pictures to draw
-        from (D284), guidance (D326), a speech track (D337), a source clip (D-SOURCE-VIDEO), or
+        from (D284), guidance (D326), a speech track (D337), a source clip (D354), or
         nothing."""
         return carried(self.inputs) | (frozenset({SOURCE_VIDEO}) if self.source_video is not None else frozenset())
 
 
 #: Everything a job may carry besides text, as `carried` names it.
 #: A source clip is not among them: a job carrying one is for a video-to-audio model alone, whose
-#: jobs carry nothing else (D-SOURCE-VIDEO).
+#: jobs carry nothing else (D354).
 CARRIED = frozenset({"image", "reference_images", GUIDANCE, SPEECH_TRACK})
 
 
@@ -184,7 +184,7 @@ def carried(inputs: dict[str, Any]) -> frozenset[str]:
     guidance refuses (D297), so the job goes to a build that takes it (D326); `speech_track`, the
     speech its clip follows (`audio`), sent only to a build whose engine says it takes one
     (D337); `source_video`, a finished clip given sound (`video`), sent only to a video-to-audio
-    build (D-SOURCE-VIDEO)."""
+    build (D354)."""
     found = set()
     if inputs.get("video") is not None:
         found.add(SOURCE_VIDEO)
@@ -517,7 +517,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     — so a job it could not make is refused here, before any call, and never held or charged. It
     takes no speech track: one sent is refused, never dropped.
 
-    A job naming `source_video` gives that finished clip sound (D-SOURCE-VIDEO): `source_of(id)`
+    A job naming `source_video` gives that finished clip sound (D354): `source_of(id)`
     is the job of the key presented by that id, past its time or not (None: no such job of this
     key's), and the bounds are held on what it says (`_giving_sound`)."""
     kind = content_type.split(";")[0].strip().lower()
@@ -535,7 +535,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
     if limits is not None:
         if fields.get("source_video") is not None:
             raise VideoRefused(400, "input_not_accepted", f"{model!r}'s clips are made by a hosted API, which gives no "
-                                                          "finished clip sound (`source_video`, D-SOURCE-VIDEO)")
+                                                          "finished clip sound (`source_video`, D354)")
         if fields.get("input_audio") is not None:
             raise VideoRefused(400, "input_not_accepted", f"{model!r}'s clips are made by a hosted API, which takes no "
                                                           "speech track (D337)")
@@ -636,7 +636,7 @@ def read_request(content_type: str, body: bytes, settings: Any, *, lenient: bool
 
 def _giving_sound(model: str, fields: dict[str, Any], settings: Any, dropped: tuple[str, ...],
                   source_of: Optional[Callable[[str], Optional[SourceClip]]], now: float) -> VideoRequest:
-    """A job that gives a finished clip of its own key's sound (D-SOURCE-VIDEO): `source_video`,
+    """A job that gives a finished clip of its own key's sound (D354): `source_video`,
     `prompt` (optional: the model's own where left out), `seed` and `steps` — nothing else it is
     drawn from, and no length or size of its own, which are its source's. The source is the key's
     own job, completed and not past its time, its clip within `videos.foley.max_seconds` (the length
@@ -775,7 +775,7 @@ class VideoJobs:
 
     def room_for(self, owner: str, settings: Any, now: Optional[float] = None) -> None:
         """`JobsFull` where a job of this key would be refused now for its limits or the store —
-        asked before a source clip is opened for it (D-SOURCE-VIDEO); `create` asks again as it writes."""
+        asked before a source clip is opened for it (D354); `create` asks again as it writes."""
         now = time.time() if now is None else now
         with self.db.transaction() as conn:
             self._room(conn, owner, settings, now)
@@ -849,7 +849,7 @@ class VideoJobs:
         return dict(rows[0]) if rows else None
 
     def source_for(self, owner: str, job_id: str) -> Optional[dict[str, Any]]:
-        """The job a new one names as its source (D-SOURCE-VIDEO), where it is this key's —
+        """The job a new one names as its source (D354), where it is this key's —
         past its time too, so that is said rather than taken for one that never was; None otherwise."""
         rows = self.db.query("SELECT id, status, seconds, size, expires_at, media_type, clip_bytes FROM video_jobs "
                              "WHERE id = ? AND owner = ?", (job_id, owner))

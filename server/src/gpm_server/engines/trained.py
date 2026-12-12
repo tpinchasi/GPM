@@ -229,7 +229,7 @@ class ContainerEngine(TrainedModelEngine):
     name: ClassVar[str] = "container"
     #: Its builds serve `predict` (D180) — and a build of `task: video-to-audio` gives a finished
     #: clip sound as a video job, the router's job runner asking its `predict` with the source clip
-    #: (D-CONTAINER-CLIP). Never a video path of its own: the kind is the build's to say.
+    #: (D355). Never a video path of its own: the kind is the build's to say.
     kinds: ClassVar[frozenset[str]] = frozenset({PREDICT, VIDEO})
     default_port: ClassVar[int] = 8191
     builds_on_hub: ClassVar[bool] = False

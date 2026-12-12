@@ -139,7 +139,7 @@ def takes(inputs: frozenset[str], accepts: Optional[frozenset[str]], unguided: b
     and where it is not, nothing is said of it (None, unless the rest is refused).
 
     What only a build's catalog entry may say it takes (`CATALOG_SAID_INPUTS`: a source clip a
-    job gives sound to, D-SOURCE-VIDEO) needs that word, whatever its engine says: without it,
+    job gives sound to, D354) needs that word, whatever its engine says: without it,
     False; with it, the rest is judged as ever."""
     catalog_only = inputs & CATALOG_SAID_INPUTS
     if catalog_only:

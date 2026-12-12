@@ -419,7 +419,7 @@ cannot hold is refused there as any clip is (`does_not_fit`), never cut. The poo
 makes no speech for a job: **an app chains two requests**, speech (`POST /v1/audio/speech`, in a
 registered voice or a sample sent with it, D253, D319) and then the job carrying it.
 
-**A finished clip given sound** (S29, D-SOURCE-VIDEO, D-CONTAINER-CLIP; an addition — the contract
+**A finished clip given sound** (S29, D354, D355; an addition — the contract
 version is unchanged). A job may name **`source_video`**, the id of a video job this key started,
 with `model` a model that gives a clip sound (one whose operator gave it a container build of `task:
 video-to-audio`). Its clip is that job's clip, with sound that fits what it shows — the same frames,
@@ -494,7 +494,7 @@ It is served from a cached copy, never by asking a third party while the app wai
 | `429` | `video_limit` | A video job past its key's limit (D256): `limit` names it — `jobs_per_key` (queued and running, `videos.max_jobs_per_key`), `clips_per_key` (finished clips kept, `videos.max_clips_per_key`) or `speech_driven_per_day` (jobs carrying a speech track this app started today, UTC, `videos.speech_driven.max_per_day`, D337) | raise `PoolRequestError`; wait for a job to finish, or remove a kept clip |
 | `507` | `store_full` | A video job refused because the pool's store of clips is at `videos.store_max_mb` (D259); nothing kept is evicted to make room | raise `PoolRequestError`; try again once clips are fetched and removed, or expire |
 | `409` | `video_not_ready` | A video job's clip asked for before the job is `completed` | poll `GET /v1/videos/{id}` |
-| `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D-SOURCE-VIDEO) | raise `PoolRequestError` |
+| `404` | `source_video_not_found` | A video job naming `source_video` that is not a job of this key's (D354) | raise `PoolRequestError` |
 | `409` | `source_video_not_ready` | A video job naming a source job that is queued, running or failed | raise `PoolRequestError`; wait for the source to complete |
 | `410` | `source_video_expired`, `source_video_gone` | A video job naming a source job past its time, or whose clip is no longer kept | raise `PoolRequestError` |
 | `403` | `workload_key` | A video job's path reached with a workload's key; jobs are started with an app key in this release | raise `PoolRequestError` |
@@ -657,7 +657,7 @@ SDK waits out like any other.
 negative_prompt=, steps=, guidance=, source_video=)` starts one on `POST /v1/videos` as JSON — each picture a path,
 bytes, an open binary file or a base64 `data:` address, sent inside it as a `data:` address named by
 its own first bytes (PNG, JPEG or WebP; any other refused before anything is sent), what is not
-given left out; `source_video` a job or its id, a finished clip to give sound (D-SOURCE-VIDEO), with
+given left out; `source_video` a job or its id, a finished clip to give sound (D354), with
 which `prompt` may be left out (without it, a missing `prompt` is a `TypeError` before anything is
 sent) — and returns
 the job, `queued`, as a `VideoJob` (OpenAI's video object; `seconds` a number). `video_status()`,

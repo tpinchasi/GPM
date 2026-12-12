@@ -755,7 +755,7 @@ def _video_body(model: str, prompt: Optional[str], *, seconds: Optional[int], si
                 steps: Optional[int], guidance: Optional[float], source_video: Any = None) -> dict[str, Any]:
     """A job's request as JSON (D256): what is not given is left out — the pool's own default, or
     the build's — and every picture goes inside it, never as a link. A finished clip to give sound
-    is named by its job (`source_video`, D-SOURCE-VIDEO), never sent: the pool holds it."""
+    is named by its job (`source_video`, D354), never sent: the pool holds it."""
     if prompt is None and source_video is None:
         raise TypeError("create_video needs a prompt, unless it names a finished clip to give sound (source_video)")
     body: dict[str, Any] = {"model": model}
@@ -1251,7 +1251,7 @@ class PoolClient:
         a bound passed (`invalid_field`), too many jobs or clips for this key (`429 video_limit`,
         which in `.body["limit"]`), the pool's store full (`507 store_full`).
 
-        **A finished clip given sound** (D-SOURCE-VIDEO): `source_video` — a completed job of
+        **A finished clip given sound** (D354): `source_video` — a completed job of
         this client's key, or its id — and `model` a model that gives a clip sound. The new job's clip
         is that clip with sound that fits what it shows; `prompt` may describe the sound, or be left
         out, and `seed` and `steps` go with it — nothing else: its length and size are its source's.
