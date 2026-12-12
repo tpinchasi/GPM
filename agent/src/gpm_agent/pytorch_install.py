@@ -113,14 +113,10 @@ IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('vo
 #: And torchsde, where a set holds it (D356): diffusers exports the scheduler that needs it only
 #: where it imports, so a version where it does not is refused at its install, not at a sound build's load.
 IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
-#: And each network package a set holds (DPH-SEMAMBA-OUT: semamba-torch, RE-USE's network for
+#: And each network package a set holds (D363: semamba-torch, RE-USE's network for
 #: `enhance-audio`): imported with the modules a build loads from, so one that does not load beside
 #: its PyTorch is refused at its install, not at an enhancement build's load.
 IMPORTS_TORCHVISION += ("; importlib.util.find_spec('semamba_torch') and __import__('semamba_torch.inference')")
-#: What a set says in place of a package's version and digest until that package is published
-#: (DPH-SEMAMBA-OUT): a set holding it is never chosen, so never installed — `tools/pytorch-lock`
-#: writes the set again, whole, once the version is published.
-PENDING = "PENDING-PUBLISH"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -161,12 +157,6 @@ class PytorchSet:
     @property
     def version(self) -> str:
         return self.release or self.torch
-
-    def pending(self) -> list[str]:
-        """The packages this set pins at `PENDING` — a version or a digest not yet published — by
-        name: a set with any is never chosen (`sets_for`)."""
-        logical = re.sub(r"\\\n", " ", self.requirements)
-        return sorted({line.split("==", 1)[0].strip() for line in logical.splitlines() if PENDING in line})
 
     def targets(self) -> tuple[str, ...]:
         """The LLVM targets a ROCm set has AMD's libraries for — none on any other set."""
@@ -486,13 +476,12 @@ def sets_for(python: str, system: str, processor: str, sets: Optional[Sequence[P
              *, accelerator: Optional[str] = None) -> list[PytorchSet]:
     """The sets for this Python minor version, system and processor — and accelerator, where one is
     named — newest version first, and of one version in the order a machine takes them
-    (`ACCELERATORS`); of the systems the agent installs on only, and never one holding a package
-    not yet published (`PytorchSet.pending`)."""
+    (`ACCELERATORS`); of the systems the agent installs on only."""
     from .installs import version_key  # the one ordering of versions every engine uses
 
     chosen = [s for s in (load_sets() if sets is None else sets)
               if s.system in INSTALLED_ON and s.python == python and s.system == system and s.platform == processor
-              and (accelerator is None or s.accelerator == accelerator) and not s.pending()]
+              and (accelerator is None or s.accelerator == accelerator)]
     chosen.sort(key=lambda s: ACCELERATORS.index(s.accelerator))
     return sorted(chosen, key=lambda s: version_key(s.version), reverse=True)
 
@@ -567,10 +556,6 @@ class PytorchSource:
         carried = self._carried()
         if version is not None and not any(s.version == version for s in carried):
             return f"PyTorch {version} is not a version this agent carries a locked set for"
-        waiting = sorted({name for s in carried if s.version == version for name in s.pending()})
-        if version is not None and waiting:
-            return (f"PyTorch {version}'s set pins {', '.join(waiting)}, not yet published ({PENDING}): "
-                    "it is not installed until the set is written with the published version")
         if version is not None:
             return f"PyTorch {version} has no locked set for {here}"
         pythons = sorted({s.python for s in carried})

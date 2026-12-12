@@ -1,5 +1,5 @@
 """The server's enhancement build with its network's real package, `semamba-torch` (D360,
-DPH-SEMAMBA-OUT), on the processor: tiny random weights, no download.
+D363), on the processor: tiny random weights, no download.
 
 Skipped where PyTorch or the package is not installed — the pool's own environment holds neither;
 run it in an engine's environment that holds both. The network's own code (its scan held to

@@ -1026,7 +1026,7 @@ Opus always at 48 kHz. `progress` is refused on `/v1/sound`: a sound comes whole
 **An enhancement build (D359) is asked on `POST /v1/enhance` alone** and refused on every
 other path before it is loaded; a build of another task asked there is `400`. Its task names its
 networks, each from a package of its own that the locked set pins, named on the task with the
-module it is imported as (D360, DPH-SEMAMBA-OUT: RE-USE's `SEMamba` from `semamba-torch`) — GPM
+module it is imported as (D360, D363: RE-USE's `SEMamba` from `semamba-torch`) — GPM
 carries no network's code; the server imports a network's package by its own closed table, held
 equal to the task's, and an engine whose Python does not hold it refuses the build at its load, by
 name — and the build is one repository at one commit
@@ -1337,11 +1337,8 @@ torchvision (transformers' video processors, which some text processors hold, D2
 (without which diffusers does not export its SDE schedulers, `CosineDPMSolverMultistepScheduler`
 among them: from 2.15.0.4, D356), and PyAV (`av`, a clip's encoder, D264) — with what those
 depend on — and the **model packages** admitted each by its own decision (D265, D266: `voxcpm` from PyTorch 2.15.0.2, `audioseal` and PyAV from 2.15.0.3;
-DPH-SEMAMBA-OUT: `semamba-torch`, the `enhance-audio` task's network, from 2.15.0.5), each without the
-dependencies it declares and never imports (left out of the resolution; installed `--no-deps`).
-**A set that pins a package not yet published** says `PENDING-PUBLISH` for its version and digest
-and is never chosen — not the newest version, not installed when asked for, said so by name —
-until it is written again with the published version (2.15.0.5, until `semamba-torch` is on PyPI);
+D363: `semamba-torch`, the `enhance-audio` task's network, from 2.15.0.5), each without the
+dependencies it declares and never imports (left out of the resolution; installed `--no-deps`);
 **never** `kernels`, `bitsandbytes`, a quantiser or `peft` (D218): the tool
 refuses a resolution that pulls one in. Sets are made for Linux on x86_64 and aarch64 too, with
 CUDA 13 (D294): from PyPI alone, CUDA's libraries as wheels, at the oldest glibc every wheel is

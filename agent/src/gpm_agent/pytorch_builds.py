@@ -159,7 +159,7 @@ def task_names() -> tuple[str, ...]:
 
 
 def _networks(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """A task's networks, each from a package a locked set pins (S29 (c), D360, DPH-SEMAMBA-OUT), by name."""
+    """A task's networks, each from a package a locked set pins (S29 (c), D360, D363), by name."""
     return {name: network for name, network in (spec.get("networks") or {}).items() if isinstance(network, dict)}
 
 

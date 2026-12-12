@@ -22,9 +22,9 @@
 > `transcribe_cleaned()` in both clients and Try a model (D358, D359) — tested
 > against fakes, the network against its definition with tiny random weights; the live check (a
 > noisy Hebrew voice note, cleaned then transcribed) still to run, on the owner's word.
-> The network then moved out of GPM (DPH-SEMAMBA-OUT, owner, 2026-12-12): it is the package
-> `semamba-torch`, which PyTorch 2.15.0.5 pins once it is published; until then that set is never chosen
-> and an enhancement build is refused at its load.
+> The network then moved out of GPM (D363, owner, 2026-12-12): it is the package
+> `semamba-torch` (0.1.0 on PyPI), which PyTorch 2.15.0.5 pins by digest; on an engine of an older
+> set an enhancement build is refused at its load.
 > Part of the [feature list](README.md). Builds on S20 (the `pytorch` engine: D216, D236,
 > D265), S21 (hosted pictures and speech: D224, D225, D228), S24 (speech: D253, D266, D268, D269,
 > D319), S25 (video as a job: D256 to D259, D264, D297, D340), S27 (a speech track on a job: D337,

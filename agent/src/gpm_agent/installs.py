@@ -899,9 +899,7 @@ def _carried_sets(engine: str, system: str, processor: str) -> Optional[list[tup
     if table.engine == "pytorch":
         from .pytorch_install import load_sets as pytorch_sets
 
-        # A set pinning a package not yet published is never chosen (DPH-SEMAMBA-OUT): not carried here either.
-        return [(s.version, s.accelerator, s) for s in pytorch_sets()
-                if s.system == system and s.platform == processor and not s.pending()]
+        return [(s.version, s.accelerator, s) for s in pytorch_sets() if s.system == system and s.platform == processor]
     if table.engine == "onnx":
         from .onnx_install import load_sets as onnx_sets
 

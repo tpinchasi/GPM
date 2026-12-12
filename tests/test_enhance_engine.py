@@ -1,4 +1,4 @@
-"""A recording made better on the `pytorch` engine's server (S29 (c): D358, D359, DPH-SEMAMBA-OUT).
+"""A recording made better on the `pytorch` engine's server (S29 (c): D358, D359, D363).
 
 No PyTorch, no model, no network: the build's network is a stand-in that answers a known transform
 of what it is handed — half of each sample — at its own rate and length, and its package
@@ -293,7 +293,7 @@ def test_the_http_server_answers_on_its_own_path_and_refuses_predict_and_progres
         http.server_close()
 
 
-# --- the network's package (DPH-SEMAMBA-OUT): GPM carries none of its code ---
+# --- the network's package (D363): GPM carries none of its code ---
 
 
 class Cleaned(list):
@@ -376,7 +376,7 @@ def test_each_network_the_task_names_comes_from_the_package_the_server_imports_i
 
 
 def test_gpm_carries_no_networks_code_and_no_licence_of_one():
-    """The owner's rule (DPH-SEMAMBA-OUT): a model's network code lives outside GPM."""
+    """The owner's rule (D363): a model's network code lives outside GPM."""
     source = (ROOT / "agent/src/gpm_agent/pytorch_server.py").read_text()
     for carried in ("class SEMamba", "def selective_scan", "class Mamba", "OPENMDW_1_1", "OpenMDW License"):
         assert carried not in source, carried

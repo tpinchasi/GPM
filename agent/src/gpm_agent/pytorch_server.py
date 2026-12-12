@@ -24,7 +24,7 @@ plan again whenever the agent rewrites it, and answers
   no audio, and no wait on a generation running (D280).
 - `POST /v1/enhance` — the same body, for an enhancement build alone (S29 (c)): a recording made
   better — read from its header, decoded as the kind it says, mixed to one channel, cleaned by a
-  network from a package its locked set pins (RE-USE's, `semamba-torch`: DPH-SEMAMBA-OUT), and
+  network from a package its locked set pins (RE-USE's, `semamba-torch`: D363), and
   encoded in one channel (D359, D360).
 
 **No code from the pool or the hub runs** (D216 (3)): a build is loaded from its local directory
@@ -4499,7 +4499,7 @@ def text_to_audio(pipeline: Any, inputs: dict[str, Any], runtime: Any, step: Cal
 
 
 # --- a recording made better, by a network from a package a locked set pins (S29 (c): D359, D360,
-# DPH-SEMAMBA-OUT) ---
+# D363) ---
 
 #: The task an enhancement build is of: served on `ENHANCE_PATH` alone, never on `/v1/predict`.
 ENHANCE_TASK = "enhance-audio"
@@ -4517,7 +4517,7 @@ ENHANCE_FORMATS = ("wav", "flac", "mp3", "opus")
 ENHANCE_WINDOW_SAMPLES = 80_000
 #: The rates an MP3 holds: a cleaned recording at any other is written to MP3 at 48 kHz.
 MP3_RATES = (8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000)
-#: Each network an enhancement build loads by — each a decision (D359, D360, DPH-SEMAMBA-OUT) — with
+#: Each network an enhancement build loads by — each a decision (D359, D360, D363) — with
 #: the package that carries its code, as its locked set pins it, and the module it is imported as.
 #: GPM carries no network's code: the task's file names the same package for each (`pytorch_tasks.json`).
 ENHANCE_NETWORKS: dict[str, tuple[str, str]] = {"SEMamba": ("semamba-torch", "semamba_torch")}
@@ -4592,7 +4592,7 @@ def enhance_fits(enhancer: Any, recording: Any, left_s: float) -> None:
 
 
 def load_semamba(entry: dict[str, Any], runtime: Any) -> Enhancer:
-    """RE-USE's network from its build's folder (D360, DPH-SEMAMBA-OUT): its `config.json` read as
+    """RE-USE's network from its build's folder (D360, D363): its `config.json` read as
     data and held by its package to what the package builds, the network made by the package on the
     device in float32, and filled by this server from `model.safetensors` one tensor at a time —
     every weight the network's and every one of the network's there. A network that re-synthesises

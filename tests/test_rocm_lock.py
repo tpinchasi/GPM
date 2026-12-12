@@ -31,7 +31,7 @@ def load_tool():
 
 TOOL = load_tool()
 SETS = ROOT / "agent/src/gpm_agent/pytorch_sets"
-MAC = TOOL.P.matched_versions(SETS, "2.15.0.4", "3.12", "macos-aarch64-mps")
+MAC = TOOL.P.matched_versions(SETS, "2.15.0.5", "3.12", "macos-aarch64-mps")
 OWN = ("torch", "torchvision", "torchaudio")
 SIZES = {"rocm-sdk-core": 900_000_000, "rocm-sdk-libraries": 1_500_000_000,
          "rocm-sdk-device-gfx942": 1_600_000_000, "rocm-sdk-device-gfx1100": 228_000_000}
@@ -109,7 +109,7 @@ def indexes(*, hash_unlisted=True, targets=TOOL.TARGETS, plugin=PLUGIN):
 def test_pytorchs_rocm_set_is_held_to_the_mac_set_and_holds_amds_libraries_one_target_apart():
     compile, asked = resolver(from_level="2.31")
     make, fetched = indexes()
-    locked = TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.4", sets_dir=SETS, compile=compile,
+    locked = TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.5", sets_dir=SETS, compile=compile,
                                wheels=lambda level: make("pytorch", "3.12", level))
     assert [a["level"] for a in asked] == ["2.28", "2.31"], "the oldest glibc it resolves at"
     first = asked[-1]
@@ -136,7 +136,7 @@ def test_pytorchs_rocm_set_is_held_to_the_mac_set_and_holds_amds_libraries_one_t
     assert locked["size_bytes"] == pypi + torchs + common + SIZES["rocm-sdk-device-gfx942"], "with the largest target's"
     assert locked["wheels"] == len(MAC) + 1 + 2
     assert all("index.example/rocm-sdk-" in url for url in fetched), "only AMD's files, which have no digest"
-    assert TOOL.file_name("pytorch", locked) == "pytorch-2.15.0.4-py3.12-linux-x86_64-rocm.json"
+    assert TOOL.file_name("pytorch", locked) == "pytorch-2.15.0.5-py3.12-linux-x86_64-rocm.json"
 
     made = pytorch_install.PytorchSet.from_json(json.loads(json.dumps(locked)))
     assert made.targets() == tuple(sorted(TOOL.TARGETS)) and made.extra_indexes == (TOOL.ENGINES["pytorch"]["indexes"][0],)
@@ -146,14 +146,14 @@ def test_pytorchs_rocm_set_is_held_to_the_mac_set_and_holds_amds_libraries_one_t
 @pytest.mark.parametrize(("change", "says"), [
     ({"extra": {"nvidia-nccl-cu13": "2.28.9"}}, "holds nvidia-nccl-cu13, which it may not"),
     ({"extra": {"bitsandbytes": "0.49.0"}}, "holds bitsandbytes, which it may not"),
-    ({"moved": {"diffusers": "0.44.0"}}, "moves diffusers 0.44.0 (not 0.43.0) from the Mac set of 2.15.0.4"),
+    ({"moved": {"diffusers": "0.44.0"}}, "moves diffusers 0.44.0 (not 0.43.0) from the Mac set of 2.15.0.5"),
     ({"moved": {"torch": "2.15.0"}}, "does not pin torch==2.15.0+rocm10.0"),
 ])
 def test_a_resolution_that_is_not_the_mac_sets_on_amds_cards_is_refused(change, says):
     compile, _ = resolver(**change)
     make, _ = indexes()
     with pytest.raises(TOOL.LockFailed, match=re.escape(says)):
-        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.4", sets_dir=SETS, compile=compile,
+        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.5", sets_dir=SETS, compile=compile,
                           wheels=lambda level: make("pytorch", "3.12", level))
 
 
@@ -162,15 +162,15 @@ def test_without_leave_to_download_the_tool_says_which_of_amds_wheels_it_would_a
     make, fetched = indexes(hash_unlisted=False)
     with pytest.raises(TOOL.LockFailed, match=rf"{2 + len(TOOL.TARGETS)} wheels are published with no digest .*rocm_sdk_core-10\.0\.0-py3-none-"
                                               r"linux_x86_64\.whl.*: run again with --hash-unlisted"):
-        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.4", sets_dir=SETS, compile=compile,
+        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.5", sets_dir=SETS, compile=compile,
                           wheels=lambda level: make("pytorch", "3.12", level))
     assert fetched == [], "nothing downloaded"
 
     # And the command: a set directory with the Mac set it is held to, left as it was.
     (tmp_path / "pytorch_sets").mkdir()
-    mac = SETS / "pytorch-2.15.0.4-py3.12-macos-aarch64-mps.json"
+    mac = SETS / "pytorch-2.15.0.5-py3.12-macos-aarch64-mps.json"
     (tmp_path / "pytorch_sets" / mac.name).write_bytes(mac.read_bytes())
-    code = TOOL.main(["pytorch", "2.15.0", "--release", "2.15.0.4", "--python", "3.12", "--out",
+    code = TOOL.main(["pytorch", "2.15.0", "--release", "2.15.0.5", "--python", "3.12", "--out",
                       str(tmp_path / "pytorch_sets")], compile=compile,
                      wheels=lambda engine, python, level, **options: make(engine, python, level, **options),
                      clock=lambda: "2026-12-11T00:00:00Z")
@@ -180,7 +180,7 @@ def test_without_leave_to_download_the_tool_says_which_of_amds_wheels_it_would_a
 def test_resolving_alone_fetches_no_file_and_writes_nothing(tmp_path, capsys):
     compile, _ = resolver()
     make, fetched = indexes()
-    code = TOOL.main(["pytorch", "2.15.0", "--release", "2.15.0.4", "--python", "3.12", "--resolve-only"],
+    code = TOOL.main(["pytorch", "2.15.0", "--release", "2.15.0.5", "--python", "3.12", "--resolve-only"],
                      compile=compile, wheels=lambda *a, **k: pytest.fail("no wheel is looked up"),
                      clock=lambda: "2026-12-11T00:00:00Z")
     assert code == 0 and fetched == []
@@ -323,7 +323,7 @@ def test_a_set_missing_a_targets_libraries_is_not_written():
     compile, _ = resolver()
     make, _ = indexes(targets=tuple(t for t in TOOL.TARGETS if t != "gfx1201"))
     with pytest.raises(TOOL.LockFailed, match="no runtime wheel of AMD's is found for gfx1201: no set is written"):
-        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.4", sets_dir=SETS, compile=compile,
+        TOOL.lock_pytorch("2.15.0", "3.12", "2.15.0.5", sets_dir=SETS, compile=compile,
                           wheels=lambda level: make("pytorch", "3.12", level))
 
 
