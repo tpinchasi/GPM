@@ -391,6 +391,19 @@ async def test_a_status_not_read_at_the_call_leaves_the_last_word_standing(stand
     assert [json.loads(c["body"])["model"] for c in stand_in.inference()] == ["big"]
 
 
+async def test_a_model_said_at_start_and_gone_since_is_still_never_named(stand_in, folder):
+    """The status read at the call no longer lists `big`; a refusal quoting it still has it taken out."""
+    gone = {"contract_version": "1", "model_set": ["small"], "models": {
+        "small": {"kinds": ["chat"], "inputs": [], "ready": True, "best_for": {"chat": ["default"]}}}}
+    stand_in.answers["/pool/status"] = [said_now(True), (200, gone)]
+    stand_in.answers["/v1/chat/completions"] = [(404, {"reason": "model_gone", "detail": "'big' is no longer here"})]
+    async with Client(server_for(stand_in.url, folder)) as client:
+        result = await client.call_tool("ask", {"prompt": "?"})
+    assert result.is_error
+    assert [json.loads(c["body"])["model"] for c in stand_in.inference()] == ["small"]
+    assert "'big'" not in said(result) and "the pool's model" in texts(result)
+
+
 async def test_with_no_model_for_the_language_and_none_for_every_language_the_capability_is_named(stand_in, folder):
     only_for_hebrew(stand_in)
     (folder / "call.wav").write_bytes(WAV)
