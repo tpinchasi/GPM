@@ -7,74 +7,92 @@
 > why things are as they are is in [docs/decisions.md](docs/decisions.md). Earlier versions of this
 > file, with the day-by-day narrative they held, are in git history (cleaned 2026-11-24).
 
-## Current state — 2026-12-09
+## Current state — 2026-12-12
 
 **Released: v0.45.0** (2026-11-24, marked Latest, PR #104): gpm-server 0.45.0, gpm-client 0.9.0,
 gpm-agent 0.19.0, wheels and `SHA256SUMS` attached, checked after download and installed from the
 links. Install commands in the README point at it. Older releases kept: v0.44.0, v0.43.0, v0.42.1,
-v0.37.4, v0.37.3 and earlier.
+v0.37.4, v0.37.3 and earlier. What v0.45.0 carried is in [CHANGELOG.md](CHANGELOG.md).
 
 **What GPM does today:** one endpoint and key for apps, in OpenAI's and Anthropic's formats, over
-the operator's own machines (agents that install and keep current Ollama, whisper.cpp, vLLM and
-ONNX Runtime on macOS, Linux and Windows), fixed remote hosts, hosted model APIs paid per token
-from budgets, and machines rented on Vast, RunPod or Verda under leases with dollar caps.
-Workloads give an app its own key, latency target and budget; trained models (ONNX files and
-container images) are served on `POST /v1/predict`. The console and the control API manage all of
-it. Stories S1, S2 and S4–S19 are built; S20 (the pool's own `pytorch` engine) has stages 1 and 2
-merged (#127, #128: an Apple-silicon Mac serves hub models on its GPU), and its memory fix D220 (#129);
-S21 and S22 merged; S23 step 1 merged (#163); **S24 stages 2–4 merged** (the voice registry #167,
-speech from text on `/v1/audio/speech` #174; stage 5 dropped); **S25 stages 1 and 2 merged** (video
-as a job #168, the `text-to-video` task #173); Models on this machine (D260, #170).
-**S20 stage 8's first part merged** (#200: the `pytorch` engine on Linux with an NVIDIA card, D294 and D295).
-**S20 stage 3 built on `feat/agent-several-engines`, not pushed** (one agent running several engines, the agent's side: D214 (1), (4), (5); gpm-agent 0.57.0; what D214 left open is D298).
-**D315 merged** (gpm-server 0.118.0: a request or clip job for a model only a rented machine serves rents a machine for it, `503 machine_starting` meanwhile).
-**D317 merged (#223) and deployed** (gpm-server 0.119.0: a provider the search does not ask — it sells none of the listings searched for — is said not to have been asked, and why).
-**D318 merged (#224) and deployed** (gpm-server 0.120.0: each provider holds back its own share of a lease's cap; a lease says where it stops when opened; reported charges remembered 30 days across a restart; RunPod's charge read fixed; a failed read said once).
-**D319 merged (#225) and deployed** (gpm-server 0.121.0: a speech request may carry its voice's sample, kept nowhere, under `pool.voices.inline_samples`; gpm-chat bcc0a9d keeps its users' voices itself and sends them).
-**D320 merged (#227) and deployed** (gpm-server 0.122.0: `rented.mode` left unset is `cheaper` — the owner, 2026-12-09 — so a pool whose file names no mode searches bid, spot and on-demand listings and rents the cheapest expected; supersedes in part D52 and D317). Live on the owner's pool: mode `cheaper`, and the market view asks RunPod (`asked: true`, 4 offers seen); no lease is open, so nothing rents until one is.
-**D321 merged (#228) and deployed** (gpm-server 0.123.0, gpm-client 0.21.0: how long a whole answer is waited for is set per model and per host, or learned — below).
-**D322 merged (#230) and deployed** (gpm-agent 0.68.0: the agent's router in front of several engines — D96, and Ollama's per card, D190 — waits for an inference answer as long as its caller, the pool's router, does: no read limit of its own, so a whole answer past an hour is no longer cut there with a `502`; a relayed answer now ends the engine's request however its caller goes. It changes a machine whose agent runs that router — a rented one with several vLLM models or several cards — once its agent is 0.68.0; none of the laptop's agents runs it. Left, and said in D322 (4): the `pytorch` engine's own deadline, 10 minutes for a picture, still ends one there before a longer D321 wait — D314 (7) raises it for clips alone; answered by D324, below).
-**D323 merged (#231) and deployed** (gpm-server 0.124.0: a rented machine's charge is still read for 48 h after its release, every 10 minutes — the owner's "yes" — so a short RunPod rental gets its charge and RunPod can earn the narrow margin; below).
-**D324 merged (#233) and deployed** (gpm-server 0.125.0, gpm-agent 0.69.0: the owner's "the model/host combination should drive deadline … even locally" — the router tells every engine the pool runs how long a request may run there, in `X-GPM-Run-Limit-S`: a limit set (host entry or model), or a whole answer's D321 wait — learned here, learned elsewhere, first run — each and 5 s more so the router answers first; `none` for a stream with no limit set; never to a hosted API. The `pytorch` engine's 600 s for a picture and 300 s for speech are now the fallback behind a pool that says none. The agent's router in front of several engines passes the header on. On the laptop the header is read by every agent since 0.67.0, and every agent now runs 0.69.0; nothing on the laptop runs the agent's router).
-`main` is at **gpm-server 0.125.0, gpm-client 0.21.0, gpm-agent 0.69.0** (after D317 #223, D318 #224, D319 #225, D320 #227, D321 #228, D322 #230, D323 #231 and D324 #233),
-unreleased since v0.45.0 ([docs/stories/README.md](docs/stories/README.md)). S24 stage 6's console
-part (D270, gpm-server 0.92.0) is on branch `feat/speech-console`, not pushed.
+the operator's own machines (agents that install and keep current Ollama, whisper.cpp, vLLM, ONNX
+Runtime and the pool's own `pytorch` engine on macOS, Linux and Windows — NVIDIA's cards, and, built
+against fakes, AMD's), fixed remote hosts, hosted model APIs paid per token from budgets, and
+machines rented on Vast, RunPod or Verda under leases with dollar caps. Workloads give an app its own
+key, latency target and budget; trained models (ONNX files and container images) are served on
+`POST /v1/predict`. Beyond chat: pictures and edits, speech in a built-in, registered or carried
+voice, transcription, questions about pictures and clips, video as a job (from words, a picture,
+reference pictures or a speech track, or made by a hosted API), sound from words, a recording made
+better, and the operator's best model per operation and language. `gpm-mcp` offers the pool's
+abilities to any MCP client. The console and the control API manage all of it. Stories S1, S2,
+S4–S19, S21 and S22 are built; S20 (the `pytorch` engine) in stages; S23 steps 1 and 2; S24 stages
+2–4 and stage 6's console part; S25 stages 1–4, 6 and 7; S26 stage 1; S27 stages 1 and 2; S28
+stages 1 and 3; S29 stages 1 and 3, and stage 5's pool side ([docs/stories/README.md](docs/stories/README.md)).
 
-**AMD support, stage 1 — merged** (2026-12-07; #206; **D303**, gpm-server **0.108.0**): a machine is rented only where its offer says its
-cards are the maker's its engine's image is built for — every engine, every image path — and a
-rented host's platform is its offer's. The first AMD machine was rented on 2026-12-08 (below).
+**Merged and deployed before 2026-12-10** (through D324: S18–S22, the `pytorch` engine's stages, S23
+step 1, S24, S25 stages 1–4, AMD stages 1 and 2 with the first AMD machine rented live, renting for
+`pytorch` builds, Stop mid-flight, run limits and learned waits, charges read after a release):
+what each version carries is in [CHANGELOG.md](CHANGELOG.md), why in
+[docs/decisions.md](docs/decisions.md), and the day-by-day narrative this file held in git history
+(STATUS.md at 61642d6).
 
-**AMD support, stage 2: Ollama on AMD's cards — merged (#212) and run live** (2026-12-08; **D309**,
-gpm-server 0.112.0). `offer_policy.accelerators: [rocm]` rents an Ollama machine on AMD's cards from
-`ollama/ollama:<version>-rocm`; every file that loaded before rents as it did. Live the same day: an
-MI300X on RunPod ($2.39 an hour) started `ollama/ollama:0.40.21-rocm`, was ready 2.3 minutes after the
-rent and held Gemma 4 E4B wholly in the card's memory (`size_vram` equal to `size`); $0.15.
+**Merged 2026-12-10 to 2026-12-12** (#235–#261):
 
-**In v0.45.0** (CI green on the pull request; full local suite 2996 passed):
-
-| Branch | What | Decisions |
+| PR | What | Decisions |
 |---|---|---|
-| `fix/small-items` | The supervisor stops with its router; a build's thinking default; a download-price ceiling proposed when renting is set up (and set on the laptop pool); RunPod's and Verda's refusals kept whole, avoided machines remembered across a restart, a refused create that made an instance avoids its machine; the adopter-internal files moved out; this file cleaned | D186, D187, D189 |
-| `feature/provider-balances` | An account's balance on each provider card, read where the provider reports it, typed (standing until cleared) and counted down where not; no routing to a hosted API at $0, no new rental an account could not pay an hour for; running machines never stopped | D188 |
-| `story/s18-stats-and-dashboards` | S18: hourly stats with retention, `GET /pool/stats`, a Dashboards screen, named app keys for the shared pool | D193–D197 |
-| `story/s17-ollama-per-card` | S17: one Ollama server per card on a machine with several, where the models fit one card | D190–D192 |
+| #235, #236 | S25 stage 7: the SDK's video calls, the console's Videos screen, Try a model makes a clip (gpm-server 0.126.0, gpm-client 0.22.0 and 0.22.1) | D325 |
+| #237 | A build that draws without guidance is known to the pool; a build may state its own steps (gpm-server 0.127.0, gpm-agent 0.70.0) | D326, D327 |
+| #238, #243, #251, #255, #256 | Stories: S26 (a pool over an on-premises data center, answered 2026-12-11), S27 (a talking picture), S28 (the pool's abilities as MCP tools), S29 (sound) and S29 §6's pick (HunyuanVideo-Foley XXL for a finished clip's sound) | — |
+| #239 | AMD: each kind of rented machine searched for on its own platforms, AMD's in the same pass where no NVIDIA machine passes (gpm-server 0.128.0) | D328 |
+| #240 | AMD: a server per AMD card; probe output capped at 1 MiB and read off the facts call (gpm-agent 0.71.0, gpm-server 0.129.0) | D329, D330 |
+| #241 | A container image checked against its registry before money is spent; a rented container machine ready once it serves; a failed image not rented for again (gpm-server 0.130.0) | D331 |
+| #242 | AMD: vLLM rented on AMD's cards from vLLM's own ROCm image (gpm-agent 0.72.0, gpm-server 0.131.0) | D332 |
+| #244 | S26 stage 1: an agent's sources (hub, package index, releases, CA, proxy) in its own settings, asked at setup; the on-prem guide (gpm-agent 0.73.0) | D333 |
+| #245 | S23 step 2: a clip read as video by a build that reads one (gpm-agent 0.74.0, gpm-server 0.132.0, gpm-client 0.23.0) | D334 |
+| #246, #253 | AMD: the `pytorch` and `onnx` engines on AMD's cards, then their locked ROCm sets carried (gpm-agent 0.75.0 and 0.77.0, gpm-server 0.133.0) | D335, D336 |
+| #247 | Three flaky tests made reliable, two of them console bugs (gpm-server 0.134.0) | — |
+| #248 | S27 stages 1 and 2: a video job may carry a speech track (`input_audio`); Kandinsky S2V makes a picture speak (gpm-server 0.135.0, gpm-agent 0.76.0) | D337, D338 |
+| #249 | RunPod machines judged by the CUDA they are placed at; `gpm host resize` prints its answer (gpm-server 0.136.0) | D339 |
+| #250 | S25 stage 6: a clip for a hosted model made by the hosted API (Gemini Omni) (gpm-server 0.137.0) | D340 |
+| #252 | vLLM's `-cu129` image pinned to `v0.32.0-cu129`, no longer followed (gpm-server 0.138.0) | D341 |
+| #254 | S28 stage 1: `gpm-mcp` 0.1.0, a stdio MCP server; gpm-client 0.24.0 `status()` | D342–D345 |
+| #257 | S29 stage 1: sound from words — kind `sound`, `POST /v1/audio/generations`, the `text-to-audio` task (gpm-server 0.139.0, gpm-agent 0.78.0, gpm-client 0.25.0) | D346–D349 |
+| #258 | S28 stage 3: the operator's best model per operation and language (`pool.best`, `workloads.best`); `gpm-mcp` 0.2.0 shows capabilities only and takes a workload's key (gpm-server 0.140.0) | D350–D353 |
+| #259 | S29 stage 5, the pool side: `source_video` gives a finished clip sound; a container build serving a clip (gpm-server 0.141.0, gpm-client 0.26.0) | D354, D355 |
+| #260 | `torchsde` in every locked `pytorch` set (PyTorch 2.15.0.4), Stable Audio Open's scheduler admitted and its `RecursionError` at the last step mended; S29 answers 16, 17 and 19 (gpm-agent 0.79.0, gpm-server 0.142.0) | D356, D357 |
+| #261 | S29 stage 3: a recording made better — kind `enhance`, `POST /v1/audio/enhancements`, RE-USE's network carried as GPM's own code (gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0) | D358–D360 |
 
-Where two of them meet, fixed on the integration branch: the prune keeps what an account's
-balance is counted down from (a typed balance can be older than the retention).
+`main` is at **631f988: gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0, gpm-mcp 0.2.0**,
+unreleased since v0.45.0.
+
+**Run live, 2026-12-11 and 2026-12-12** (through the owner's pool):
+- **S27, a talking picture on the Mac — passed** (2026-12-11): `kandinsky-s2v-lite`, a 4.8 s clip at
+  512x768 in 3,624 s, peak 40 GB.
+- **D340, a hosted Gemini Omni clip — passed** (2026-12-11): 47 s to make, 4 s at 1280x720 with stereo
+  sound, charged $0.283 of a $0.352 hold. The preview model is refused with `403`.
+- **`gpm-mcp` live smoke — passed** (2026-12-11): `list_models`, and `ask` to Gemma answered "pong".
+- **S29 (a), sound from words on the Mac — passed** (2026-12-12): `sound-open`, 10 s of 44.1 kHz stereo
+  WAV in 125 s, the Mac's free memory never below 63%. The first try was refused `not_loaded` by D356's
+  check of a stand-in class while the engine was still on PyTorch set 2.15.0.3.
+- **Disk** cleaned on 2026-12-11: 22 GB free → 33 GB, every model kept.
 
 **Running on the owner's laptop:**
-- **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), hosts
-  `mac-gemma` (Gemma 4 E4B pinned), `mac-whisper`, `mac-onnx`, `mac-container`, `mac-pytorch` (FLUX 3
-  Klein, VoxCPM2, Wan 2.2 TI2V-5B and Wan 2.1 VACE 14B in 8 bits on the `pytorch` engine, `on_demand`;
-  reserve 2 GB; `videos: { fps: 16, max_run_s: 43200 }` for VACE),
-  `anthropic`, `gemini`, `openai` and `ollama-cloud`, the two-engine rented config (no lease open);
-  on main b0f8b2b (gpm-server 0.125.0, gpm-client 0.21.0; every agent 0.69.0, restarted at the owner's
-  word) since 23:50 on 2026-12-09; rented mode `cheaper` (D320), whole-answer waits learned (D321), `pool.voices.inline_samples: true`. `mac-onnx` and `mac-container` are out of service
-  (`disabled`); `mac-whisper` serves: the owner's file restored at 08:42 said `disabled: true`; by 10:35 it said
-  `disabled: false` — the owner's own edit of the file (the owner said so on 2026-12-09), not through
-  `gpm config apply` — which the 10:36 restart took up. The agents are
-  launchd jobs that start at login; the router and supervisor are started and stopped by the pool's
-  own `start.sh` / `stop.sh`.
+- **`~/gpm-pool`** — a pool from this repository's `main` (router 8100, console 8101), on **631f988**
+  (gpm-server 0.143.0; all five agents 0.80.0), deployed 2026-12-12 at about 10:00. Earlier deploys
+  this period: 2026-12-11 at 14:00, 15:35 and 18:5x (gpm-server 0.140.0), and 2026-12-12 at 09:30
+  (0.142.0). Hosts: `mac-gemma` (Gemma 4 E4B pinned), `mac-pytorch` and `mac-whisper` ready;
+  `mac-onnx` and `mac-container` out of service (`disabled`); hosted `gemini`, `openai` and
+  `ollama-cloud` ready, `anthropic` unreachable (the owner's key, left to the owner). `mac-pytorch`
+  (the `pytorch` engine, `on_demand`, reserve 2 GB) holds `flux3-klein`, `voxcpm2`, `voxcpm2-plain`,
+  `wan22-5b`, `wan21-vace-14b` (8 bits), `kandinsky6-lite`, `kandinsky-s2v-lite` and `sound-open`
+  (Stable Audio Open 1.0 at revision f21265c1e2710b3bd2386596943f0007f55f802e, float32, 100 steps);
+  its engine runs PyTorch set 2.15.0.4, switched to automatically after 600 s idle. Added to the pool's
+  file this period: `kandinsky-s2v-lite` and `videos.speech_driven` on (S27), `gemini-omni-video` on
+  `models/gemini-omni-1.2-flash` (D340), `sound-open` (S29). **`pool.best` is not set** (a draft
+  awaits the owner, below); **`enhancements` is off**. Kept from before: `rented.mode` unset, so
+  `cheaper` (D320); whole-answer waits learned (D321); `pool.voices.inline_samples: true`; the
+  two-engine rented config, no lease open. The agents are launchd jobs that start at login; the
+  router and supervisor are started and stopped by the pool's own `start.sh` / `stop.sh`.
 - **SpaceGarage's pool** — gpm-server 0.37.4 pinned by that app (router 8090, console 8091),
   **stopped since 2026-12-01 at the owner's word** and left stopped (its launchd jobs booted out) to
   give FLUX room. It is not this repository's code; its console lacks everything
@@ -82,752 +100,145 @@ balance is counted down from (a typed balance can be older than the retention).
 
 ## Next actions, in order
 
-- **D324 — every engine the pool runs told how long a request may run (merged, #233, and deployed 2026-12-09; gpm-server 0.125.0, gpm-agent 0.69.0)** — the owner, 2026-12-09: "the model/host combination should drive deadline … even locally". The router sends `X-GPM-Run-Limit-S` beside `X-GPM-Model` (never to a hosted API): a limit set, or a whole answer's D321 wait, and 5 s more, so the router answers first and its close ends the run; `none` for a stream with no limit set or past 7 days. A `/v1/predict` asking `progress` is no longer learned as a whole answer. The agent's router in front of several engines passes the header on (vLLM and Ollama ignore it). Next, live: a FLUX 3 picture or edit past 600 s drawn to its end (a long job on the owner's Mac, on the owner's word).
+1. **The owner's answers** to the open decisions below: S29 question 18, the `pool.best` draft,
+   `enhancements.max_seconds`, the live enhance check, and the vLLM rerun's plan and cost.
+2. **Build the HunyuanVideo-Foley XXL image** (about 20 GB; D357) once question 18 says where and
+   to which private registry, then a capped rented check of S29 (b): a finished clip given sound
+   through `source_video` (D354, D355).
+3. **S28 stage 2**: the video, speech and consent tools in `gpm-mcp` (D344).
+4. **gpm-chat's one video tool**: a picture and lines or a voice → speech → a talking clip (S27's
+   two calls in one tool of the chat app's own).
+5. **D323's late-charge check, before 2026-12-13 00:40**: RunPod pods 0ujvigr1rs7nf0 and
+   4h7sv09rwm46u6 (lease-6bde883c) should show a late `reported` row, and RunPod's margin narrow.
+6. **The vLLM benchmark rerun on RunPod**: approved within about $7 left of the $8 cap; the exact plan
+   and cost confirmed with the owner before anything rents. The question it answers: one machine,
+   Ollama at 7 workers against vLLM at 7 and at its own maximum, aggregate tokens a second;
+   pre-registered rule ≥6× Ollama's figure, build on it; 2–6×, correct
+   [docs/economics.md](docs/economics.md); below 2×, the estimate was wrong.
+7. **`uv cache prune`** on the laptop when no agent runs.
+8. Optional, at the owner's word: register `gpm-mcp` with Claude Code.
 
-- **D323 — a rented machine's charge read after its release (merged, #231, and deployed 2026-12-09;
-  gpm-server 0.124.0)** — the owner, 2026-12-09, asked whether the pool should keep reading charges
-  after a machine is released: "yes". Once released (destroyed, found gone in a pass or at a restart), a machine
-  whose plug-in reports charges is asked for its charge every 10 minutes for 48 h, or until the plug-in says the
-  figure is whole (`Charges.final`; neither RunPod nor Vast can say), kept in a new table `charges_awaited` across
-  restarts; one call per connection each time for RunPod and Vast. A figure is the machine's `reported` row on its
-  lease, written spread over the hours the machine ran with `read_at` (a new spend column) when read: the lease's
-  and the day's spend take it when the machine ran (a burst's day and month now sum each total's rises, as the
-  stats do). The connection counts as reported, so every lease open on it gets the narrow margin at once, as
-  after a live read, and may rent within its cap; a late figure never itself starts a rental or reopens a closed
-  lease. Over the estimate by more than `drift_alert` and a cent, `spend_drift` (`after_release: true`) once per
-  machine and lease, again only a further step up; a failed read `charges_unreadable` once; no figure by the end,
-  `charges_not_reported`. `GET /pool/leases` and the Leases screen say `reported_after_release` and
-  `charges_awaited`. A second review's findings are fixed in a second commit on the branch (a burst's day falling
-  after a late figure, a moved machine's share, the drift event's noise, the window's last read, the order at a
-  release); a third makes the burst reader read only the period's rows (new index `spend_period`; 0.24 s against
-  3.3 s, and 0.57 s before D323, on a month of four burst hosts' rows). Known limits in D323: a machine found gone at a restart takes the restart as its release; a late
-  figure's rise is spread over the machine's whole life. The live `spend_drift`, said every pass while its gap
-  lasts, is unchanged (below). Merged (#231) and deployed 2026-12-09. Next, live: the first RunPod rental after the deploy
-  should show a late `reported` row within a day and RunPod's margin narrowing to 10%.
-
-- **D320 — `rented.mode` left unset is `cheaper` (merged, #227; gpm-server 0.122.0)** — the owner, 2026-12-09: "cheaper is good default",
-  answering the open decision D317 left. A file that names no mode searches bid, spot and on-demand
-  listings for the shared lease, recovery, a model asked for (D315) and a host prepared without a
-  kind, and rents the offer expected to cost least; a file naming `interruptible` or `on_demand`
-  keeps it, and no file is rewritten. Every cap, lease and ceiling still applies. Tests about bids
-  now name `mode: interruptible`; new tests show an unset mode asks a provider selling on demand
-  alone and rents there, rents whichever listing is cheaper, still refuses a fixed price above the
-  ceiling, and is not warned. CI's one failure was the timing flake below. Deployed 2026-12-09:
-  the owner's pool (mode unset) asks RunPod — `asked: true`, 4 offers seen — and a lease opened
-  there may rent on demand.
-
-- **D317 — a provider the search does not ask is said not to have been asked, and why (branch
-  merged as #223; gpm-server 0.119.0)** — found live on 2026-12-09:
-  with `rented.mode` unset (`interruptible`) the shared lease's searches never asked RunPod, which
-  sells on demand only, from 2026-12-08 14:24 to 2026-12-09 08:33, while the market view, `no_offer`
-  and D315's `rent_refused` said the market was searched and empty; with `rented.mode: on_demand`
-  the next pass rented an L40S (Verified facts). Built against the fake provider: what a provider
-  sells is read from its capabilities, and a search for listings it sells none of no longer calls
-  it; the market view says `asked: false` and why, the `no_offer` event, the rental's refusal and
-  the plan's acquire step name it, a workload's plan counts it without naming it; the event is
-  judged for each demand; a parked machine is looked for in its own listing alone, and only where its
-  demand rents its kind (a workload's by its own kind, no longer the pool's mode); `gpm config
-  plan`/`validate` say a warning (`warnings`, shown by the console's Validate and Plan) where no
-  enabled provider sells what `rented.mode` searches for — a plan's change line only where the change
-  causes it. Reviewed independently; full suite 5850 passed, 2 skipped. Deployed 2026-12-09 10:36; checked
-  live: the owner's pool (mode unset) shows RunPod `asked: false` with the reason in the market view. The owner chose `cheaper` as `rented.mode`'s default: D320, above.
-
-- **D318 (each provider's own cap margin, the stop line at opening) — merged (#224), deployed 2026-12-09 10:36**: checked live — a lease opened with $5 and no renting (then closed) said vast $4.50 (10%, its reports remembered from the ledger), runpod $3.75 (not reported in 30 days) and verda $3.75 (reports none). Still to see live: a RunPod host's charges arriving as `reported` rows on a rental (RunPod's records lag the pod's use; read only while the pod was still rented, a pod released before its record appeared earned RunPod nothing — D323 reads them for 48 h after the release, below).
-- **A voice's sample sent with each speech request, kept nowhere (D319, gpm-server 0.121.0) — merged
-  (#225), deployed 2026-12-09 10:36 and checked live** (the owner, 2026-12-09: a voice an
-  app's users add "should be kept in the chat itself"). Off unless `pool.voices.inline_samples` is on —
-  its own switch, so `enabled` (registering) may stay off and the pool keep no voices; scoped by
-  `shared`/`workloads`; capped per app and UTC day (`max_inline_per_day`, 500). `inline_samples: true` is on in the owner's pool file
-  (backup `pool.yaml.before-inline-samples-1209`); gpm-chat bcc0a9d (its users' voices kept in its own
-  folder) restarted on it. Live check in Verified facts.
-- **A run's limit per model (D314, #219, gpm-server 0.117.0, gpm-agent 0.67.0, gpm-client 0.20.0) —
-  merged, deployed and run live on 2026-12-08**: `X-GPM-Deadline` bounds the wait and nothing more, as it
-  always did — the contract's §5 rule 5 and the header's row corrected to say so — and each model of
-  a workload may carry `max_run_s` (the shared workload's in `pool.max_run_s`), past which the router
-  ends the engine's request as Stop does and answers `504 run_limit_exceeded`, or cuts a stream
-  begun. A clip under the shared workload keeps `videos.max_run_s` and its task's 24 h unless
-  `pool.max_run_s` raises, lifts or lowers its model's; the `pytorch` engine takes the pool's
-  `X-GPM-Run-Limit-S`. A whole answer (a picture) was still cut at `pool.upstream_read_timeout_s`
-  (300 s by default) — the longest an engine may stay silent — whatever its limit: a FLUX 3 edit on
-  the owner's Mac was cut there on 2026-12-08 (one the same morning took 288 s); D321 answers
-  it. Run live on the owner's Mac (Verified facts): a FLUX 3 picture under a 30 s limit answered
-  `504 run_limit_exceeded` at 30.0 s, the GPU idle 10 s later; a Gemma chat stream cut at 4.0 s,
-  read by httpx as an error. Not tried: the OpenAI and Anthropic SDKs and a browser's `fetch` on a
-  cut stream (still an unverified assumption).
-- **How long a whole answer is waited for, per model and host (D321, gpm-server 0.123.0, gpm-client
-  0.21.0) — merged (#228) and deployed on 2026-12-09** (the owner's answer
-  to the open decision of 2026-12-08: "the default should be per model / per host … how can one
-  number fix that?"). A host's `models` entry may say `max_run_s` (wins there over the model's limit,
-  ends runs as D314's does); unset, the router waits 3× the build's slowest recent whole answer on
-  that host (30 days, newest 200), else 3× its slowest anywhere — never under
-  `upstream_read_timeout_s` — else `pool.first_run_wait_s` (1 h). The supervisor learns it every
-  60 s into `whole_answer_runs`; the router reads only that. A stream keeps the 300 s silence limit
-  and no learned total. Status publishes `limits.whole_answer_wait_s`; the SDK waits as long (plus
-  the queue limit and 30 s). Learning starts after the upgrade (a new log column), so each build's
-  first whole answers on a host get the first-run hour. Live on the owner's pool: at start every
-  model published 3600 s (first run); one non-streamed Gemma chat (0.5 s) was learned within a
-  pass — `gemma-4-e4b` 300 s, source `learned`, 1 run, in `/pool/status` and the control API's
-  host view — while `flux3-klein` stays at 3600 s until it draws once. The agent's router in front of
-  several engines (D96) cut a wait past an hour there (`502`): D322 lifts it (gpm-agent 0.68.0, above).
-- **A release judged per card maker (D316, #218, gpm-server 0.116.0) — merged and deployed on the
-  owner's pool on 2026-12-08** (the owner's choice on D309 (e)).
-  The release tracker follows Ollama's `-rocm` image as AMD's own line: the newest release whose
-  `-rocm` is listed for x86-64, on trial until an AMD host serves, dropped for AMD's machines alone
-  after two that never answered (back to the last release that served on them, else the release
-  before or the shipped version's `-rocm`, the registry asked again at once); NVIDIA's line never
-  waits on it, and the reverse — and every line's drop now goes back to its last release that served. State saved by 0.113.0 is read with AMD's
-  machines on the release they started from, now on trial for them. Not run live: that would be an
-  AMD machine on a release of its own.
-
-- **Merged on 2026-12-08 and run live the same day** (main 5dabe4d: gpm-server 0.113.0, gpm-agent
-  0.66.0; deployed on the owner's pool at 14:09). The checks of D309 and D311–D313 are in Verified
-  facts (decisions).
-  - **Stop stops the model mid-flight, every model** (D310 #213, D311 #214, D312 #215; the owner: "this
-    should be for all model"). On the Mac a FLUX 3 picture, a VoxCPM2 speech request and a Gemma 4 E4B
-    answer, each dropped mid-way, left the GPU idle 2 s later, the router's record `cancelled`; a Wan
-    2.2 5B clip deleted after its first step ended at that step's end, the GPU idle 26 s after the
-    delete. On an NVIDIA card (a rented L4): a dropped SDXL picture let the next one, sent at the drop,
-    run as fast as one alone — a stop within about a step with no wait for the device, as D311
-    assumed. Not run live: ONNX (`mac-onnx` is out of service), a clip on CUDA.
-  - **A rented machine's disk sized per volume; the same preparation failure twice stops the
-    renting** (D313, #216). SDXL (a 6.9 GB `pytorch` build) on a RunPod L4 at $0.71 an hour: container
-    disk 25 GB and volume 77 GB (the two meeting `min_disk_gb: 100`), its engine installed and the
-    build fetched, ready 5.2 minutes after the rent, a picture in 21.9 s; $0.12 in all. The stop after
-    two like failures was not exercised (nothing failed).
-  - **Ollama on AMD's cards** (D309, #212): above, under Current state. Three of its unverified
-    assumptions are now Verified facts; the agent's card count on an AMD pod was not read and stays
-    unverified.
-  - **The hub's token from a file the owner names** (D307, #210): in use on the owner's Mac since the
-    morning's deploy.
-- **VACE 14B in 8 bits on a 48 GB card (the owner's, $5 cap) — run on 2026-12-09, and D315's first live run**:
-  with `rented.mode: on_demand` in the check's config (without it RunPod was never asked: D317) and
-  `mac-pytorch` out of service, a queued 1 s clip of `wan21-vace-14b` (4 steps, 832x480) made the
-  shared lease (`lease-f062fdbc`, `workers: 1`) rent at once: `rent_refused` for the model at 08:31,
-  a RunPod L40S on demand at $1.107/h at 08:33 ("renting one machine for wan21-vace-14b now"), ready
-  at 08:39 (29.1 GB of weights at 1.3 Gbps), the clip done at 08:39:51 by `wan21-vace-14b-int8` (28.8 s
-  on the machine; the frames show the 4 steps' streaks), released and verified at 08:40, about $0.12.
-  The owner's file was restored after it (`cmp` clean). Config kept as `~/gpm-pool/pool.yaml.vace-48gb-1209`.
-- **D315 — a model only a rented machine serves gets a machine when asked for** (owner's option (2),
-  2026-12-08; #220, gpm-server 0.118.0) — merged and deployed on 2026-12-08; run live on 2026-12-09
-  (the VACE check above).
-- **Merged before 2026-12-08's checks, each with a check still to run on the laptop's pool:** D306
-  (#209), out of service gives the machine's memory back — seen in part on 2026-12-08, when
-  `mac-pytorch` was taken out of service for a rented check and the pool said its engine's server
-  stopped with nothing loaded; still to run: one host out and back, its pinned model loading again.
-  D305 (#208), a `pytorch` load on a Mac unloads an idle build macOS compressed — still to see live.
-  D304 (#207), a rented machine waits for its agent's engine install — run live in D313's SDXL check.
-
-- **AMD (ROCm) support, stage 1: the cards' maker is matched for every engine rented today** (D303,
-  built 2026-12-07 against fakes and the recorded catalogs; the owner: "we need to support AMD all
-  across. If AMD is supported, do we still have a gap; if so, close it"). The gap was that only a
-  `pytorch` machine was held to NVIDIA's cards (D301): Ollama, vLLM, `onnx` and `container` machines
-  were searched for with no maker, so RunPod's AMD type (in stock, on demand) could be rented and a
-  CUDA image started on it. Now every engine class says the platforms its rented image runs on
-  (`accelerators`; each `("cuda",)`, and `cuda` for a plug-in that says none), every search for a
-  new machine names one, an offer of another maker or of none is refused in D301's fixed words
-  (*accelerator: rocm, not cuda*), and the image choice refuses it again. D301's refusal at load
-  of an `offer_policy.accelerators` (or a search profile's) that leaves an engine no platform now
-  holds for every engine — a file whose list is `[rocm]` no longer loads for an Ollama, vLLM,
-  `onnx` or `container` pool, where D301 let it load — and a list sent with a preview request
-  (`POST /pool/market/preview`; the renting screen's form carries none), which that check never
-  sees, asks no market: with today's engines that refusal before the market is a backstop
-  nothing a loaded file reaches. `OfferQuery.accelerators` lets a provider leave the others out
-  (Vast by `gpu_arch`, RunPod and Verda in code). A rented host's capabilities are
-  `rented.capabilities` less any platform, plus its offer's, fixed at the rent (`platform` in its
-  record) — so a machine rented from here on has the by-platform runtime class `cuda-<engine>`
-  where it was `unknown-<engine>`; a host alive across the upgrade keeps the builds it has. No
-  schema change, nothing on the request path.
-  **Numbered at the merge of main into the branch** (2026-12-07, after renting merged as #204):
-  this is **D303** and gpm-server **0.108.0**; D302, gpm-agent 0.58.0 and gpm-server 0.107.0 are
-  the AMD card facts', merged first (#205) and merged into this branch at 2b89732. The two do not
-  meet in code: D302's platform is the one a configured host's agent finds (`platform_of`,
-  `platform_found`), this one a rented host's offer's (`RentedHost.platform`) — a rented
-  machine's agent may now list an AMD card beside its NVIDIA ones (a processor's graphics), and
-  the pool still resolves its builds by its offer and counts its `cuda` cards alone. The renting
-  decisions it amends are main's D299–D301 (numbered 296 to 298 when the
-  branch was written). **Vast, checked** (read-only searches by the main session, 2026-12-07,
-  through this branch's `VastProvider`; nothing rented): `gpu_arch: {"in": ["nvidia"]}` is
-  accepted, and at the floors Ollama machines are searched at (8 GB, 40 GB of disk; on demand and
-  interruptible) and vLLM's (24 GB, 60 GB; on demand), unverified machines included, 64 rows
-  each, 192 of 192 rows said `gpu_arch: nvidia` with no condition asked and the same counts came
-  back with it — no NVIDIA machine is passed over (decisions, Verified facts). A search for
-  `gpu_arch` `amd` answered 0 rows: Vast lists no AMD machine today or names them otherwise,
-  unverified, for the stage that first rents one. The tests still hold no recorded Vast catalog.
-  **Later stages, each on the owner's word**: an image and a container build saying a
-  platform of their own (`accelerator:` on an image entry; a build's `requires: [rocm]` choosing the
-  search); an image track per maker (`ollama/ollama:X.Y.Z-rocm`, vLLM's ROCm line) and a driver
-  floor per maker (Vast's `driver_version` is the maker's own numbering); the engines on an AMD card,
-  whose facts the agent gives since D302, read on no real card yet
-  (D152's card check, per-card sizing that counts only `cuda` cards today); RunPod's create for an
-  AMD type, never called.
-  **Stage 2** (D309, above) builds Ollama's: its `-rocm` image track, the driver floor
-  per maker, the per-card count by the host's platform and RunPod's create for an AMD type — against
-  fakes and the recorded catalog.
-
-- **AMD cards, first stage — the facts (D302; gpm-agent 0.58.0, gpm-server 0.107.0): built against
-  fakes** (2026-12-07), on branch `feat/amd-card-facts`, committed locally, **not pushed**, with
-  `main` at 4d79668 merged into it (one agent of several engines, D298; renting for `pytorch`
-  builds, D299–D301 and gpm-server 0.106.0, #204). The
-  agent's facts list each AMD card the `amdgpu` driver holds, and that the agent was given, with its
-  memory from the kernel's own files (`/sys/bus/pci/devices`), its name and LLVM target from
-  `amd-smi` where it is installed (`rocm-smi` for a name where it is not), in the order of the PCI
-  addresses; an AMD card that cannot be read is told from none (D289 (7) amended for cards of two
-  makes; what was read before is the machine's, kept in every engine's state file); `ROCR_*` now
-  reaches an engine. **Nothing runs an engine on an AMD card yet** — the engines' installs, launch,
-  one-Ollama-per-card and renting are the stages after, and the first of them settles how a build
-  is chosen on a machine whose processor's graphics makes it `rocm` (D302's named limit), and
-  tells an AMD card's machine from an NVIDIA one where a `pytorch` build's memory is kept by
-  platform (D299 reads the system and the processor alone, the engine running on no AMD card yet).
-  Before merging: the owner's word to push. **Before a pool with an AMD machine takes this
-  agent: its facts read once on a real AMD machine** — an agent just upgraded has never itself read
-  an AMD card, and where this probe lists less than `rocm-smi` did, a supervisor started after the
-  upgrade takes the machine for one with no card and its agent deletes the builds for it (D302's
-  named limit; a supervisor that found `rocm` before keeps it). **And on a partitioned card, in a
-  container given only the render node of a partition after the first**: such a container may
-  list no AMD card at all — those nodes are believed to lie below platform devices, not the card's
-  PCI device (`amdxcp`; unverified, D302's named limit) — so that layout is to be read there
-  before a pool counts on a partition's agent.
-- **A frame rate per model, and sound in clips — built against fakes** (2026-12-07; worktree branch
-  `feat/video-sound`, two local commits, not pushed). **D296** (the owner's "yes" to a
-  frame rate per model): a `pytorch` text-to-video build's catalog entry may state `fps`; a job for
-  that model asks its seconds at it and its clip is encoded at it (gpm-server 0.105.0). **D297**
-  (the owner's "lets go with what you propose"): `Kandinsky6TI2VAPipeline` on the task's list — in turns (Qwen2.5-VL and CLIP its text
-  half, each prompt cut to its own tokens), a picture or none by its own call (`start_picture.optional`),
-  its distilled builds drawn at a guidance of 1 (`unguided`), and its sound put in the clip as AAC
-  (Opus in a WebM), cut to the frames and fed after each frame so the file interleaves them; a build
-  without its `audio_vae` or `vocoder` refused at the check (gpm-agent 0.56.0). Nothing new in the API. Checked on the
-  CPU with stock diffusers 0.43.0: every class matches the published weights' headers (the audio
-  VAE's file carries an unused copy of the vocoder), the mask cut draws as the mask does, and a tiny
-  random pipeline made an MP4 with sound through the server's own code. Next: renumber D296/D297
-  (another branch holds D2aa/D2bb) and bump versions at merge; then, at the owner's word, the
-  catalog entry (`kandinskylab/Kandinsky-6.0-Lite-distill-5s-Diffusers` @ `4c487e8…`, 26.7 GB,
-  `fps: 24`; in turns about 21.7 GB, its text half the larger) and a first 1 s clip on the Mac.
-
-- **VACE 14B on the Mac in 8 bits: it runs** (2026-12-06). The bfloat16 build ran out of memory on
-  its first 1 s clip (its drawing half 36.58 GB, about 3 GiB of Metal's 40.2 GB budget left). The
-  owner chose 8-bit weights first: **D292** (`quantized: int8`) and **D293** (a clip's task deadline
-  24 hours), #199. The copy (`tools/pytorch-int8`, 489 linear layers, transformer 34.68 → 17.65 GB,
-  each layer within half a step of its source) is the owner's private
-  `tpinchasi/wan21-vace-14b-int8` @ `d9aed5d…` (29.6 GB). The bfloat16 build was removed from the
-  pool and the disk; its hub repository is kept until the room is needed (owner: "ok"). Deployed at
-  the owner's "deploy" (abda605), the entry `wan21-vace-14b-int8` added (no stated memory figure;
-  the agent's estimate 22.9 GB, in turns), `videos: { fps: 16, max_run_s: 43200 }`. Runs through the
-  pool at 480×832 with one reference picture:
-  - **1 s, 4 steps:** 682 s, about 140 s a step; the drawing half held 18.34 GB as loaded; the
-    engine's footprint 28 GB through the steps, 31 GB at its peak.
-  - **5 s, 2 steps:** 1,876 s (about 14 minutes a step, about 90 s to decode); the engine's footprint
-    32 GB at its peak, the Mac's free memory never below 19%.
-  - **5 s, 20 steps:** started 22:39, about 14 minutes a step, due about 03:30 on 2026-12-07
-    (`video_b259aa47…`; the run's script and logs in this session's scratchpad `vace-live/`).
-  Next: judge the 20-step clip by eye against the 5B's; consider stating `memory_in_turns_gb` in
-  the entry from the measured figure (32.3 GB in turns); then decide whether `videos.fps` and
-  `max_run_s` stay as VACE needs or go back to the 5B's defaults.
-
-- **S20 stage 8, the `pytorch` engine on Linux with an NVIDIA card — first part merged** (#200,
-  2026-12-06, gpm-agent 0.55.0; the owner: "lets in parallel work on pytorch for NVidia cards", then
-  "go"). **D294**: locked CUDA 13 sets from PyPI alone (2.15.0.3, Python 3.11–3.14, x86_64 and
-  aarch64; each held to the Mac set of its release), floors by processor (7.5 on x86_64, 8.0 on
-  aarch64), the agent's install refusing an unfit machine before anything is fetched and proving a
-  kernel runs on the card after, `gpm-agent prerequisites`. **D295**: the server on one card (the
-  card's memory as budget, 1 GB reserve a card, a clip's frames against the machine's memory,
-  bfloat16 refused below 8.0, pinned to the first qualifying card by PCI order, the owner's
-  `CUDA_VISIBLE_DEVICES` read as CUDA reads it). The owner's choices: packages on a plain Python
-  image (not provider images), CUDA 13 only (97% of Vast's single-card offers have drivers ≥ 580.65;
-  RunPod's types are on 13.x), Turing allowed with bfloat16 refused there, the frames against host
-  memory, memory measured per platform, Vast and RunPod (not Verda for now), and every multi-card
-  way is wanted. **The owner has no Linux machine**, so nothing of it has run on a card: its first
-  live run is the rented check after the renting stage. Next stages, each on the owner's word:
-  (4) measurements kept per platform (`db.build_measurements` has no platform today); (5) renting
-  on Vast and RunPod — a sizing rule for `pytorch` (today `sizing.needs_for` is vLLM's), one-card
-  offers, `PytorchEngine.default_image` (a plain Python image), `--models-path /opt/gpm/models`
-  (RunPod's container disk is 20 GB), lifting `PoolConfig._no_rented_machine_runs_pytorch_yet`;
-  (6) RunPod's driver vouched for; then one server per card, a model split across cards, and one
-  clip across cards. Live checks after (5), each with its cap and the owner's word: SDXL on a Vast
-  card ($2 cap), then VACE in 8 bits on a 48 GB card ($5 cap).
-
-- **Attention on the Mac is memory-efficient — checked** (2026-12-06, PyTorch 2.15.0 on macOS,
-  random bf16 tensors [1, 40, N, 128], one call each in a fresh process): extra peak 0 GB at N =
-  2,000–16,000 and 1.07 GB at N = 32,760 (a 5 s clip at 480×832), 3.9 s a call; the whole matrix
-  would be 86 GB there. The process's footprint counter was first shown to see a 4 GB GPU tensor.
-  Chunked attention (proposed in the A14B plan) is not needed; attention does not keep long clips off the Mac.
-
-- **Wan 2.2 I2V-A14B on the Mac: planned, not built** (2026-12-06; the owner: "start planning for the
-  GPM change + the download", then "choose different paths automatically" on rented hosts). The plan:
-  (0) **an attention check first** — PyTorch 2.15 on Metal offers only the math kernel for
-  `scaled_dot_product_attention`; if it builds the whole matrix, a 5 s clip at 480×832 (32,760 tokens,
-  40 heads) needs ~86 GB and cannot run, VACE 14B's 5 s clip included; ~2 minutes on random tensors,
-  pool idle, the owner's word; if it does, chunked attention (exact, ~10–30 % slower);
-  (1) **one expert held at a time** (proposed, unnumbered: D292 and D293 went to 8-bit builds and
-  the clip deadline) — the pipeline loaded without `transformer_2`, the expert
-  swapped in place at the boundary step from the step callback (moved to the meta device, memory checked
-  to fall before the second loads), the held half counted as one expert and the VAE (28.8 GB loaded,
-  ~34.9 GB estimated); `ENCODED_BY["WanImageToVideoPipeline"] = "WanPipeline"` (its prompt cleaning
-  calls `ftfy`, not installed); a per-build frame rate (the A14B is a 16 fps model; `videos.fps` is
-  pool-wide at 24); the task's `deadline_s` and `videos.max_run_s` raised for clips of hours;
-  (2) the weights: a private bf16 copy (`tpinchasi/wan22-i2v-a14b-bf16`, ~69 GB, from
-  Wan-AI/Wan2.2-I2V-A14B-Diffusers @ 596658fd9ca6b7b71d5057529bbf319ecbc61d74; the Hugging Face account
-  is on the free plan — check its private-storage limit before uploading, VACE's copy is already 46.6
-  GB); the text encoder's shards are byte-identical across the 5B, A14B and VACE (an APFS clone saves
-  11.4 GB each). Estimated (unverified): 5 s at 480×832, 81 frames: 2.5–4 h at 20 steps, 5–8 h at 40;
-  720p does not fit. (R) **On rented hosts, the way of running chosen per offer** (whole on an 80 GB
-  card vs experts in turns on a 48 GB one) by expected cost per job — needs the `pytorch` engine on
-  NVIDIA first (S20's rented plan); a story of its own. Each step waits for the owner's word.
-
-- **The Wan 2.2 TI2V-5B clip from the owner's photo** (2026-12-06, through the pool, `wan22-5b`,
-  `input_reference`, 480×832): 5.04 s, 121 frames at 24 fps, 50 steps, 59 minutes (about 70 s a step);
-  eyebrows, tongue and head turns as asked, the face held from the first frame. Sent to the owner.
-
-- **A model the agent fetched itself is deleted once the pool no longer names it — merged and
-  deployed** (D289, #193, gpm-agent 0.50.0, gpm-server 0.102.0, 2026-12-06; the owner: "i want it
-  automatically"). The agent records what it fetched (`fetched_by_agent`) and deletes only that, ten
-  minutes after every set has left it out; models fetched before 0.50.0 have no record and stay surplus
-  for the console's **Delete**. Next: the live check — take a model the agent pulls after 0.50.0 off
-  `mac-gemma` and see the plan's `agent_delete` line and the files go ten minutes later. Unverified:
-  that Ollama's `DELETE /api/delete` keeps blobs another model shares.
-
-- **Speech without stress marks — merged and deployed** (D291, #194, gpm-agent 0.51.0, 2026-12-06; the
-  owner's blind listening in their own cloned voice: no marks best on two sentences, near accent-free on
-  one, tied on the third). The model, `read_as` and a voice's transcript get the Hebrew in Latin letters
-  with no acute accents; an app's own Latin keeps its accents. Next: one sentence in the owner's voice to
-  hear it live. Left stale (each needs another package's version): the `text-to-speech` task's
-  descriptions of `hebrew` and `read_as` in both copies of `pytorch_tasks.json`, and the gpm-client
-  docstrings of `ReadAs` and `read_as()`, still say "with its stress".
-- **What a build needs loaded in turns, stated in its catalog entry: `memory_in_turns_gb` — merged and
-  deployed** (D290, #196, gpm-agent 0.53.0, gpm-server 0.103.0, 2026-12-06; the owner: "keep only the
-  video model"). The entry may state the held half's figure in place of D207's estimate (VACE 14B:
-  37.5 GB, within Metal's 40.2 GB less the 2 GB reserve); never below the half's weights; raised by what
-  the Mac measures in turns. A clip of 81 frames is counted at about 3.5 GB beside the half, so the count
-  refuses neither 1 s nor 5 s; **whether the GPU work fits** the ~5 GB left is not known (see the
-  attention check below). Next: the live check under "Not yet run on real hardware" — 1 s first, then
-  5 s with `videos.fps: 16` — after the owner's word on the order (attention check first).
-
-- **Reference pictures for a clip, on Wan 2.1 VACE 14B, merged untried** (D284, #190, gpm-agent
-  0.49.0, gpm-server 0.101.0, 2026-12-06; the owner: reference-to-video at the best quality — particular
-  people from photos placed into a new scene). **The 14B build cannot load on the Mac by the estimate**:
-  by the agent's own rule its image half (transformer 34.7 GB + VAE 0.5 GB as stored) needs 35.2 × 1.10
-  + 3.2 = 42.0 GB, over the 40.2 GB Metal budget before any reserve, so it is refused before download
-  whatever the reserve — unless its entry states `memory_in_turns_gb` (D290, above). `POST /v1/videos` takes `reference_images` (1 to 3
-  pictures: `data:` addresses in JSON, file parts in a form), and the router now holds every job
-  picture to the size its header says (16 MP, 8:1; a reference at least 16 px on its shorter side).
-  The `text-to-video` task lists `WanVACEPipeline` (in turns only: its own prompt cleaning needs
-  `ftfy`, so its prompts are encoded by `WanPipeline` built from its text half); the agent reports
-  `inputs: ["reference_images"]`, the router sends reference jobs only there or answers `400
-  input_not_accepted`, and each reference is counted as four more frames drawn. Next: the live check
-  under "Not yet run on real hardware", on whichever build the owner picks.
-
-- **Ollama's `/api/ps` under-reports a Gemma 4 build's memory — fixed, merged and deployed** (D288,
-  #195, gpm-agent 0.52.0, gpm-server 0.102.1, 2026-12-06). On a Mac the agent counts a loaded model at its
-  runner's physical footprint, elsewhere at its size on disk where Ollama's figure is under half of it,
-  and says which (`size_from`, `reported_bytes`, `freed_from`). **Checked live after the deploy**: Gemma 4
-  E4B counted 2,080,118,136 bytes, `size_from: footprint`, against Ollama's 647,327,906 (Activity
-  Monitor: 1.9 GB). D207 keeps only Ollama's own figure. Next: the unload half of the live check (an
-  idle model and one used within the minute, against `kern.memorystatus_level`).
-
-- **Wan 2.2 TI2V-5B animates a photo too, from the same loaded build, built against fakes** (D282,
-  gpm-agent 0.47.0, gpm-server 0.99.0, 2026-12-06, branch `feat/wan-photo-to-video`, committed
-  locally, not pushed): a text-to-video build whose files say its model takes a picture as its first
-  frame (`start_picture.built_from` in the task file: `expand_timesteps` true, transformer `image_dim`
-  null) takes a picture or none; with one, the server builds `WanImageToVideoPipeline` from the
-  loaded build's own components for that clip (not `from_pipe`, which casts the shared modules). The
-  agent reports each clip build's `inputs`; the router routes picture jobs only to builds that take
-  one, refuses `400 input_not_accepted` where none could, and the console's Models screen shows it.
-  Next: review, push and merge on the owner's word; then, once the pool is idle, install gpm-agent
-  0.47.0 on the Mac and run one short clip from a photo through `/v1/videos` with `input_reference`
-  and `size` of the photo's shape (832×480), and one from words after it on the same load.
-
-- **How a speech request's text is read aloud, `"read_as": true`, built against fakes** (D280,
-  gpm-server 0.98.0, gpm-agent 0.46.0, gpm-client 0.19.0, 2026-12-06, branch `feat/speech-read-as`,
-  on the owner's "add to the steps how the hebrew in latin looks like" and "yes build 1a and 2, merge
-  when green"): `/v1/audio/speech` with `read_as: true` answers JSON `{object: speech.read_as, model, input,
-  read_as, hebrew}` — the Latin with stress the speech model would be handed — from the Hebrew step
-  alone, beside any generation in the engine's server; a hosted-only model is answered by the pool
-  with the text unchanged; `PoolClient.read_as()`. Next: install gpm-agent 0.46.0 on the Mac once idle
-  and check one Hebrew sentence's `read_as` equals what the speech then reads. Named limit: in the
-  router it takes a host worker, so a host of one worker makes it wait behind a clip.
-- **A Hebrew word an app pointed keeps its pointing, every other word is Phonikud's, built against
-  fakes** (D279, gpm-agent 0.45.0, gpm-server 0.97.0, 2026-12-06, branch
-  `feat/hebrew-word-pointing`, on the owner's "yes build 1a and 2, merge when green"). Next: once merged and the pool
-  restarted idle, send `תודה לָךְ` and `תודה לְךָ` through `/v1/audio/speech` and hear "lakh" and
-  "lekhá".
-- **Each model pinned or on demand from the console** (D278, gpm-server 0.96.0, 2026-12-06, branch
-  `feat/model-residency-toggle`, on the owner's "yes, add the toggle too and merge when green"): a
-  **Held** column on Hosts → Models on this machine with **Pin it** / **Hold on demand** per model;
-  `PUT /pool/config/hosts/{id}/models` takes `model_residency`. Next: restart the pool on it once
-  idle and pin or release a model on `mac-pytorch` from the console.
-- **A machine serves the models it has ready while another downloads or has failed, merged**
-  (D277, gpm-server 0.95.0, #182, 2026-12-06; the pool restarted on it while idle, every enabled
-  host `ready`): a configured host is
-  `ready` while any of its builds can be served under its own residency, each model routed only where
-  it can be; `models_not_ready` per host in the status, a line per model in the console, events
-  `model_not_servable` / `model_servable`. Rented hosts, and hosts whose engine takes a model only by
-  restarting (vLLM, ONNX), keep the whole-set rule; capacity counts a host only on its whole set.
-  Next: restart the pool on it once idle and check `mac-pytorch` serves voice and pictures while
-  `wan22-5b` downloads (see "Not yet run on real hardware").
-- **Per-model residency and room made across engines, built against fakes** (D272 to D274,
-  gpm-server 0.93.0, gpm-agent 0.43.0, 2026-12-05, branch `feat/model-residency-make-room`,
-  merged on the owner's "build it and merge when green"; owner: "pinned should be in the model level, not engine level", and the supervisor in
-  charge of unloading across engines): a `models` entry may be `{name, residency}`, the host's
-  residency the default; the supervisor reads `does_not_fit` refusals from the request log and
-  unloads idle on-demand models of the other hosts on the same machine (`machine_id` from the
-  agents) through the new verb `POST /agent/v1/models/unload`. Next: restart the pool on it and
-  check a room made on the Mac (see "Not yet run on real hardware").
-  Left for later: per-model residency where every host holds the whole set (the console's
-  per-model toggle is D278), and `gpm hostcheck`'s
-  residency check, still per host.
-- **S24's live check on the Mac — done** (2026-12-05): VoxCPM2 speaks through the pool, voices on,
-  and Hebrew with D275's romanization reads back through ivrit.ai's Whisper word for word (below).
-  **S25 stage 3 — done** (2026-12-05): Wan 2.2 TI2V-5B made a clip through the pool on the Mac
-  (below). **The chat app's "make a video" (S25 stage 4)** is on in gpm-chat with `wan22-5b`; a
-  clip of the pool's default 4 s on the Mac has not been timed yet.
-- **S24 stage 6, the console part, built against fakes** (D270, gpm-server 0.92.0, 2026-12-05,
-  branch `feat/speech-console`, not pushed): Try a model speaks — the text, a voice by name (each
-  build's `voices` now in the status: a `pytorch` speech build's from its task's packages, OpenAI's
-  names for an `openai-api` build) or one the typed key registered (listed from the router's `GET
-  /v1/audio/voices` with that key), mp3/opus/wav/flac and a speed — and plays the answer with a
-  download link; a refusal shows the pool's `reason`. A **Voices** screen lists and removes voices
-  over D254's control API (no verb added). Review, then merge on the owner's word. The chat app's
-  part of stage 6 (a "speak this" tool, a registration form with consent) is open.
-- **Models on this machine, merged** (#170; D260, gpm-server 0.89.0, 2026-12-05; owner: "where do i select which models i want to load/support on my local?"): a panel per configured machine on the Hosts screen — what it holds with build, size and state; Add from the catalog, a hub or library search, or a named build, each saying whether it fits; Take off; residency toggled — through `GET`/`PUT /pool/config/hosts/{id}/models`, one write after the plan. A model taken off that nothing else holds leaves the set *and its catalog entry* (the file refuses an entry outside the set; keeping it as `workloads_only` would let a workload rent for it). Not yet run against the owner's pool.
-- **Edits from a photo counted by pixels, and remembered** (D252, gpm-agent 0.40.0, 2026-12-05; owner: "build 1 and 2"): after the D251 restart a FLUX edit was refused, counted by the square at 22–40 GB beyond what the build holds against 18.6 GB free, though the same edit was measured at 9.5 GB the day before — a figure kept only for the server's run. Now counted as the picture alone plus its references at the rate measured for edits (a picture's rate until one is: about 16.6 GB), and kept in the sizes file.
-- **S24 stages 2 and 4 built against fakes** (2026-12-05, branch `feat/speech`, D265 to D269, gpm-server 0.91.0, gpm-agent 0.42.0; rebased on #172 and #173 as `feat/speech-rebased`): VoxCPM2's package admitted (D265, supersedes the experiment's D-VOX-1 to D-VOX-3; PyTorch 2.15.0.2), AudioSeal's watermark on every local answer (D266; PyTorch 2.15.0.3 adds audioseal 0.2.1 and omegaconf 2.4.0), Phonikud's vowel points for unpointed Hebrew by the server's own class (D267; no ONNX), a speech build that serves `speech` alone and refuses `/v1/predict` by construction (D268), and OpenAI's `/v1/audio/speech` answered by translation with built-in or registered voices, mp3/opus/wav/flac/pcm, no aac (D269). Stage 5 (hosted Gemini fallback) dropped at the owner's word. **Before a live check**: done — the speech build's private repository holds `watermark/` (AudioSeal's generator converted, 58.7 MB) and `hebrew/` (Phonikud's 1.22 GB safetensors, its tokenizer, a config without `auto_map`) at 17deaafc…; the Mac then moves to PyTorch 2.15.0.3 (a new environment, about 292 MB of wheels, the first set holding PyAV for S25's clips too, a server restart; picture builds keep their measured figures). Merged as #174; stage 6's console part built (above). Stage 3 (the voice registry, D253 to D255) merged as #167.
-- **S25 stage 1, video as a job, built against fakes** (2026-12-05; D256 to D259, gpm-server 0.88.0): `/v1/videos` on OpenAI's video paths, the `video_jobs` table with its atomic claim, the router's job runner reading step events, requeue on a lost host, per-key limits, and clips sealed to a key pair whose public half the job keeps, in a store of their own kept 24 h. **Stage 2 built against a fake pipeline, merged as #173** (2026-12-05; D262 to D264, gpm-server 0.90.0, gpm-agent 0.41.0): the `pytorch` engine's `text-to-video` task — Wan's pipelines named by the task, bounded inputs and one starting picture under D242's bounds, its own 4-hour deadline (the runner sends and waits the shorter of it and `videos.max_run_s`), steps streamed as NDJSON with keep-alives, cancel between steps and frames (the decode pass cannot be stopped), the text encoder in turns, memory by pixels and frames with the frames' own memory counted, a never-measured size run alone, and frames encoded in-process by PyAV to H.264/MP4 (`CLIP_CODEC`). Run end to end through stage 1's runner against the real server and a fake Wan, the clip decoded back. **Before the Mac test**: the engine's set holding PyAV is PyTorch 2.15.0.3, generated with S24's packages (merged in #174) — on a live pool that is one engine upgrade (the whole set downloaded again, about 240 MB — pip keeps no cache; the server restarted when idle, so loaded builds load again; measured sizes kept, since `_stack()` leaves PyAV out); and the codec's licence question below. Open: workload keys refused in this release (`403 workload_key`); the chat app's "make a video" is stage 4, right after the Mac test (the owner moved it, 2026-12-05); the supervisor reading the job table is stage 5; hosted video and its budget hold wait for stage 6; the SDK's video calls, the console's jobs and Try a model are stage 7. Next: stage 3, the Mac test (approved), after S24's live check.
-- **On a Mac, available memory is what macOS counts free** (D251, gpm-agent 0.39.0, 2026-12-05; owner: "fix the pool to count what macOS can free"): `kern.memorystatus_level` × total, less what the `pytorch` server's own builds hold, `vm_stat` only as a fallback. Found when FLUX 3 Image Klein (measured at 30.7 GB) was refused against 22–24 GB counted, then ran when let past the check once (25 GB process peak, 3.3 GB more swap, nothing killed). The level counts other processes' memory as free, so the reserve is the only margin against them — worth watching beside Gemma. `~/gpm-pool` takes it at its next restart from main. Open: whether a build's figure should be PyTorch's driver allocation (30.7 GB) or the process footprint (25 GB).
-- **S23 step 1 merged** (#163, 2026-12-04; `~/gpm-pool` restarted on it, gpm-server 0.86.0, gpm-agent 0.38.0): D249 (an answer request shows up to 16 pictures, held together to four of 1 MP as counted) and D250 (`ask_about_video` and the SDK's optional video decoder). gpm-chat asks about an attached video with it (its commit a02863c). Live through the pool: the clip's sound transcribed with times in English and Hebrew (`speech-he`, 1.2 s); **the frames half not yet** — FLUX 3's reader needs 26.3 GB and the Mac had 21.8 GB beyond its reserve even with Gemma unloaded (it held 0.6 GB; the rest is the owner's open apps). Rerun `ask_about_video` with 4 and 16 frames when the owner has made room. Gemma's host `mac-gemma` was set to `residency: on_demand` for the check, at the owner's word (`pool.yaml.before-video-check` is the file before it). Then S23's comparison (Qwen3.5-4B and MiniCPM-V downloads need the owner's word).
-- **S23–S25 proposed and answered** (2026-12-04, merged as #162): [S23](docs/stories/S23-questions-about-a-video.md) questions about a video (frames as pictures first, then video decoded by PyAV in a child process of the engine; Qwen3.5-4B proposed beside the FLUX 3 reader; the soundtrack's timed transcript in the same question), [S24](docs/stories/S24-speech-from-text.md) speech in a registered voice (on the GPU: VoxCPM2's package admitted to the engine by a decision widening D216; consent attested; Gemini only if no local model is good enough), [S25](docs/stories/S25-video-from-words-and-pictures.md) video as a job on `/v1/videos` (job path first, then the `text-to-video` task, then the approved Mac test of Wan 2.2 5B through the pool, a capped rental check, Gemini Omni through the existing Gemini account, clips kept 24 h). The order of the three is still the owner's.
-- **S22 (#139) and D232 (#140) merged**; `~/gpm-pool` (then on main 6bb1cfa, gpm-server 0.73.0) with the Gemini host
-  moved to the native `gemini-api` engine, its key kept. **The owner's two `gemini-3-pro-image` pictures
-  passed** (2026-12-01): a bedtime story and a plane over a sunset sea, 1024², $0.138 and $0.137 —
-  each charged exactly Google's counts; one earlier try met Google's `503` "high demand", passed on
-  in its words, $0 (Verified facts). The same prompts on the Mac's SDXL (1024², $0): 144 s and 122 s,
-  the scene right but the people and the plane wrong. At 15.8 GB available SDXL was refused
-  `does_not_fit` until an app was closed — and at 768² too: the check counted a build at the most
-  it was ever seen to take, whatever size was asked. **D233** (gpm-agent 0.29.0) counts a request
-  for its picture's size. After the restart SDXL's cold load still asked for its whole 18.9 GB with
-  18.3 GB to spare; with more memory free later both 768² pictures went through (80 s and 68 s; 768²
-  took 6.79 GB, 0.43 GB more than D233's estimate). **D234** (gpm-agent 0.30.0) counts a load for the
-  size asked. **D235** (#145, gpm-agent 0.31.0, gpm-server 0.74.0) loads FLUX.1-schnell in turns;
-  `~/gpm-pool` runs on it. SDXL's first cold load there still asks for its whole 18.9 GB (nothing
-  measured on it yet); after that a cold load for 768² needs about 14 GB. **FLUX through the pool**
-  (2026-12-01, Verified facts): it holds 24.75 GB and a 1024² picture 7.71 GB more; 131–132 s from
-  a cold load, 80–89 s after, with the machine's other engines
-  stopped and the reserve at 2 GB for the run. The bedtime picture matched the prompt (an adult
-  dad, the child asleep); the plane from behind did not in four tries — the tail fin drawn at the
-  front, then, with the prompt spelling out the anatomy, three seeds seen from the front, one with
-  an extra plane and one with four engines. Gemini drew the plane from behind correctly from the
-  first, shorter wording. FLUX.1-schnell was then removed from the Mac (2026-12-02, owner's word).
-- **D236 built on `feat/flux2-klein`** (owner, 2026-12-02: a model must not need code): a `pytorch`
-  build is accepted by what the locked diffusers and transformers ship — `pytorch_classes.json`,
-  written by `tools/pytorch-classes`, 56 text-to-image pipelines — not by hand-kept lists. gpm-agent
-  0.32.0, gpm-server 0.75.0. **Checked through the pool** on the branch: FLUX.2 [klein] 4B added by a
-  catalog entry alone (`flux2-klein` on `mac-pytorch`), 17.0 GB held, 25.7 GB at a 1024² picture, 47 s
-  with its load and 29 s after, beside the pool's other engines. Both of the owner's pictures right:
-  the dad an adult, and **the plane seen from behind** — the first local model to draw it.
-- **CI: docs-only pull requests skip the jobs that test code** (#147, merged).
-- **The console's Try a model screen, D241 (#152, merged 2026-12-03)**; `~/gpm-pool` on main d8b87a2
-  (gpm-server 0.78.0). One request sent as an app from the operator's browser to the router, with an app
-  key typed into the page, its answer drawn as a picture, a sound or text; the router answers a browser
-  from `console.try_models.console_origins` only and no longer relays an engine's own `Access-Control-*`
-  headers. The review found a listener on `::` or an empty host taken for loopback (no TLS asked): fixed
-  in the same change. **Checked live**: the preflight and a real chat request from the console's origin;
-  the page in a headless browser with the router stood in for. **Not checked**: the screen driven by hand
-  against the real pool — the owner's to try (an app key is typed in) — and a set-up beyond loopback.
-  **On the Mac since 2026-12-03 (owner's word)**: `mac-pytorch` holds FLUX 3 Image Klein alone; SDXL,
-  FLUX.2 [klein] 4B and Z-Image-Turbo were taken out of the catalog and deleted by the agent on apply
-  (the owner's pick after comparing all of them). **Found, not fixed**: `gpm host show mac-pytorch` says
-  FLUX 3 is "not here yet" though it is on disk and serves; a parallel run of the suite can fail
-  `test_agent_vllm_run` on a busy port (it passes alone); `mac-whisper` was disabled in the pool's file, so
-  `speech-he` answered `no_lease` — enabled at the owner's word later that day (a configuration apply, no
-  restart), and a Hebrew recording was then transcribed through the pool and through an app built on it
-  outside this repository (a chat agent over chat, transcription and pictures); with Gemma and FLUX 3
-  both loaded a 1024² picture is refused `does_not_fit` on the 48 GB Mac (768² fits).
-- **D248 — the console shows what the answer cache did** (2026-12-03, owner). The request log records
-  each request's cache `hit` or `miss`; the hourly stats count them (a hit is no machine's time); the
-  dashboards' new Answer cache tab shows hits, misses, hit rate and estimated savings per model.
-  gpm-server 0.85.0 (0.84.0 is the SDK local cache's, #160).
-- **D247 — the SDK may keep answers on the app's own machine** (2026-12-03, owner). In the transport
-  (`pool_transport(cache_dir=...)`), so it serves the OpenAI client as much as `PoolClient`; plain files,
-  the user's alone; no session needed; cannot know a model's build changed. gpm-client 0.17.0. Documented
-  with examples for both clients in `client/README.md`.
-- **D246 — the SDK says "the same picture again" and "another one"** (2026-12-03, owner). `repeatable=True`
-  on `images()` and `edit_image()` sends a seed worked out from the request (words, pictures, a variation
-  number); `variation=` is another picture; every call takes `cache=`; every answer says `cached` and
-  `affinity`. gpm-client 0.16.0. Documented with examples in `client/README.md` and
-  `examples/same_answer_again.py`. **Not checked**: that one seed draws the same picture twice on real
-  hardware (to be drawn twice on the owner's Mac with the cache off).
-- **D245 — an answer cache kept apart by session** (2026-12-03, owner). Off unless
-  `pool.answer_cache.enabled`. The same request of a session whose kind answers the same every time (or
-  that the app marks `X-GPM-Cache: use`) is given again from what was kept, by no host. Names and seals
-  are derived from the app's own key and the session's name (the owner's word: "encode/decode it with the
-  app key"), so nothing on disk opens without that key. On the router's machine, hours at most, a size
-  cap. A predict and chat are kept only where the app says `X-GPM-Cache: use`. **Not built**: the saving shown in the console (a hit is in the request log with reason
-  `answer_cache`); a store other than the router's disk; coalescing of identical requests in flight.
-- **D244 — session affinity, on by default** (2026-12-03, owner: "on by default, start on affinity and
-  continue to cache"). A request naming a session (`X-GPM-Session`) is offered the machine that last
-  answered that session for the model, among the hosts it would be given anyway; `X-GPM-Affinity` says
-  `kept`, `moved` or `new`. Supersedes D5. Measured first on the Mac: a 17,500-token conversation read in
-  20 s cold and 0.25 s on later turns (the engine's own prefix cache; `cached_tokens` in the usage).
-  **Not checked**: on a pool of several real machines of one model — the owner's has one. **Next, same
-  word of the owner's**: an answer cache kept apart by session.
-- **D243 — a build answers in words from a model its pipeline already holds** (2026-12-03, owner: "i want
-  gemma to delegate image comprehention to qwen-vl", "the same engine have all the needed APIs"). A
-  `pytorch` text-to-image build that says `serves: [predict, image, chat]` answers chat requests, pictures
-  inside them, from the vision-language model it already holds as its text encoder: `ask: answer` on its
-  `predict`, by the engine's own translation of OpenAI's chat path; one request at a time in the build;
-  without sampling. gpm-server 0.80.0, gpm-agent 0.37.0. **Checked live** on the Mac with FLUX 3 (its
-  encoder a 4B Qwen3-VL): a picture question answered in 5 s through the router, a plain one in under a
-  second, and the same build drew after. **Not checked**: Hebrew — it misread Hebrew lettering twice; a
-  long conversation; more than one picture. **Found on the way**: a build's remembered figures were kept
-  under a digest that a new plan field changed — twice in one day — so the Mac forgot what it had measured
-  and refused a drawing; the digest is now of how a build is loaded alone. **Seen, not fixed**: for a few
-  seconds while a build loads on its first request, the host goes `ready -> preparing (model set not on
-  disk)` and every request for it is answered `no_eligible_host`.
-- **D242 — a text-to-image build draws from pictures sent in** (2026-12-03, owner: "build it for both flux
-  3 and gemini"; Gemini's already did, D231). **Merged** (#154):
-  `/v1/images/edits` as JSON reaches a `pytorch` build as its `predict` with an `images` input, for the
-  pipelines listed as drawing from pictures (FLUX 3's two modular ones); pictures are read on the machine
-  under bounds (three formats, 16 megapixels, scaled to one) and counted with the picture drawn; the Try
-  a model screen takes pictures to draw from. gpm-server 0.79.0, gpm-agent 0.36.0. Reviewed independently
-  (nine findings, fixed in the change). **Checked live** on the Mac: a 512x512 picture from a 512x512
-  reference in 77 s, and through the chat app at 768x768. **Not checked**: Gemini's edit path live (paid,
-  the owner's word needed); the Try screen's picture field by hand; more than one reference; a reference
-  beyond what the Mac fits beside its other models (a megapixel reference with a megapixel picture is
-  counted at about 33 GB and refused there). **Known gap**: a model with a hosted build and a `pytorch`
-  build that takes no pictures may have an edit sent to the latter and answered `400`. The owner's pool was
-  restarted on main after the merge and draws from a reference picture there.
-- **Image models by catalog entry alone** (2026-12-02, owner away, all approved beforehand): D236
-  merged (#148); **D237** (FLUX.2 [klein] in turns) and **D238** (weights counted as they load; the
-  pool sends no stored-size estimate for `pytorch` builds) merged (#149); **D239** (a modular pipeline
-  from its own repository's components) and **D240** (torchvision in the set; a revised set is a newer
-  version, 2.15.0.1) merged (#150). `~/gpm-pool` runs main 3b063a9 (gpm-server 0.77.0, gpm-agent
-  0.35.0); the Mac's engine runs PyTorch 2.15.0.1, 2.15.0 kept for a rollback. Pictures through the
-  pool, the owner's two prompts (`…/scratchpad/pictures-app/*-zimage.png`, `*-flux2-9b.png`,
-  `*-flux3.png`): **all three draw the plane from behind**, and the bedtime picture right —
-  Z-Image-Turbo (106 s, 29.6 GB peak), FLUX.2 [klein] 9B in turns (82 s, 27.8 GB), FLUX 3 Image Klein
-  (131 s, 29.4 GB; its engines drawn on top of the wings). The 9B was removed after its test for disk,
-  as approved; FLUX.2 [klein] 4B, Z-Image-Turbo and FLUX 3 stay on `mac-pytorch` with SDXL.
-  **Found, not fixed:** OpenAI's picture path carries no `guidance` (Z-Image-Turbo needs 0: use
-  `/v1/predict`); a `.DS_Store` Finder wrote into `provider-credentials/` stopped the supervisor
-  (permissions fixed by hand; the check should pass a file the system writes); the pool cannot tell a
-  build that needs torchvision from one that does not.
-- **S21 merged (#132)** (2026-12-01): hosted pictures, speech and live voice on OpenAI's paths,
-  each held to a budget by its own price; links fetched into answers; the pool's own text-to-image
-  builds on the same path; console and SDK. D224–D228; gpm-server 0.67.0, gpm-client 0.15.0. Video
-  is not served (OpenAI's video API shut down on 2026-09-24). **Live check** on `~/gpm-pool`
-  (restarted on merged main 35def2a): SDXL answered `/v1/images/generations` by translation (1024²,
-  125 s from a cold load, $0); a Gemini picture was refused 404 by Google — its compatible picture
-  path is Imagen's `predict`, and the key lists no Imagen model — $0 (Verified facts). **To do:**
-  OpenAI's pictures, speech and live voice need an OpenAI key on the pool, typed by the owner on the
-  Providers screen; then one low `gpt-image-1-mini` square (about half a cent), one short `tts-1`
-  sentence, a few `gpt-realtime-mini` answers (a session needs about $1.36 of budget room).
-- **D223 (#134), D229 (#135) and D230 (#136) merged**; `~/gpm-pool` on main 076335d (gpm-server
-  0.70.0). **Gemini's chat check passed** (2026-12-01, after the owner added credit): ids under
-  `models/`, a plain answer charged exactly by its counts, streams charged from their last chunk
-  (Google sends usage in every chunk), an embedding charged its hold (Google says no usage) —
-  $0.00025 in all (Verified facts). **OpenAI's checks wait for API credit** (platform.openai.com →
-  Billing; ChatGPT's free tier is not the API), then *Money is back* on its card: one
-  `openai-picture`, one `openai-voice` sentence, an `openai-live` session — the models are in
-  `~/gpm-pool`. The key lists the GPT-6 family (`gpt-6-luna` … `gpt-6.2-astra`), priced from the list.
-- **D222 merged (#131) and checked**: two SDXL pictures each right after a cold load went through on
-  the first request (load 5–10 s, then 61 s).
-
-- **D220 merged (#129) and re-checked on the owner's Mac** (2026-11-30, reserve 6 GB): SDXL's figure
-  rose to 18.9 GB after its first 1024² picture and it holds 7.6 GB between pictures; available
-  memory went back to about 25 GB after each; two pictures back to back (61.4 s, 61.5 s); swap
-  unchanged. With the default reserve (10.3 GB on that Mac) a second picture would be refused while
-  only ~25 GB is available — the reserve is the owner's dial.
-- **D221 merged (#130)**: the agent makes an installed version's server copy its own before every
-  start (ONNX Runtime's and PyTorch's) and restarts a server started from another file; on
-  `~/gpm-pool`'s restart onto 0.27.0 it replaced the 0.26.0-started PyTorch server by itself.
-- **D222 (this change):** the first SDXL request after a cold load on the owner's Mac was refused
-  (16.2 GB available, 11.3 GB needed beyond the 6 GB reserve); sampling showed macOS's count settles
-  about 20 s after a load (17.6 → 20.4 GB) as pages age from active to inactive. A request short of
-  memory now waits up to 30 s for it before `503 does_not_fit`. **To do:** restart `~/gpm-pool` on
-  agent 0.28.0 when the owner says, then confirm a first picture after a cold load runs.
-- **Known minor issue, not fixed:** after `gpm config apply`, `/pool/status` shows `models: null`
-  for every agent host for a while (until the supervisor reads each agent again; cause not traced),
-  while serving is unaffected.
-- **S20 stages 3–10 still to do** ([docs/stories/S20-pytorch-engine.md](docs/stories/S20-pytorch-engine.md)):
-  3, the agent made per engine inside (D214) — built on `feat/agent-several-engines` (local commits, not
-  pushed; the owner's word for a PR, and D298's answers, wanted); 4, the pool's side (several hosts on one agent);
-  5, memory across engines (the router's check of cold models); 6, adding an engine from the
-  console; 7, the Add model card (D217); 8, Linux with an NVIDIA card and rented machines (its first
-  part, one card on Linux, merged as #200; renting next, above); 9, the
-  owner's live checks (the Mac's part done 2026-11-30); 10, Windows and embeddings.
-- **D211 is merged (#121) and rented side by side live (2026-11-29)** on `~/gpm-pool` under a $2 lease: Gemma on Ollama on a Vast RTX 3090 answered chat, FLUX in a container on a Vast RTX A6000 drew a 1024×1024 picture in 3.8 s; about $0.20 spent, both machines destroyed and verified. `limits.max_rented_hosts` was raised to 2 for the test and put back to 1. The guide is [docs/several-engines.md](docs/several-engines.md).
-- **D213 is merged (#124, gpm-server 0.63.0) and `~/gpm-pool` runs it**: with several profiles, `one_at_a_time` holds per profile, so machines of different profiles rent in the same pass (the live test above waited ~12 minutes for the first before renting the second). Not yet run against a real provider.
-- **D212 is merged (#122, 2026-11-29; gpm-server 0.62.0, gpm-client 0.14.0)** and `~/gpm-pool` runs it: a workload names its profile from the SDK and the console; the console sets a rented-only model's profile, the pool's SSH key and the hub's tokens, and shows the Profiles plan; the router sends `503 no_lease`. Two owner calls in it, built as the first option: a program may name any defined profile, ticked in `rent_profiles` or not (a one-line check would limit it to `rent_profiles`); before `no_lease` the router reads the lease table once more (at most every 0.25 s, off the event loop, only where an open lease could change the answer), so a lease opened a moment earlier is seen.
-- **Known limits, documented in docs/several-engines.md §3–§4, not gaps to close**: a shared lease rents to its `workers` count against every ready host's workers (the operator's own and hosted ones included), not to requests, and which profile each machine is follows D111's order — a workload with a profile is the way to rent for one model; one workload cannot span two engines (it names at most one profile), so an app needing two engines' models on one key is served by a shared lease.
-- **Found while closing them, older, not done**: an untouched console save of a block-style `rent_profiles` rewrites it on one line (comments lost); the registry-login *Pull-only token* field keeps the typed password in the page's state and an HTML attribute on redraw; `credentialDialog` can close a newer dialog when a slow save finishes; a workloads-only model held only by a profile is refused at load in a pool without `rent_profiles`; `profile` is not checked for a workload that rents nothing; `.model-row` is defined twice in console.css (the workload form's model row misaligned); `Keep-On: owned` for a model only rented machines hold gets a retried 503 before any rented host exists, not `no_allowed_source`.
-- **Follow-ups found in D211's review, older than D211, not done there** (the console's file editor, D51):
-  - an untouched console save re-quotes `engine:` and `image:`, and writes `model_profiles` / `rent_profiles` back on one line, losing comments inside them;
-  - `set_values` leaves a garbage tail when a value contains ` #`;
-  - a named `rented.image` cannot be cleared from the console without switching engines.
-- **Merged on 2026-11-29: #119 (live-check findings, 0.59.0), #120 (container weights from the hub, D208–D210), #121 (D211), #122 (D212), #123 (a STATUS update), #124 (D213) and #125 (S20).** Earlier, #105–#115 (S19), #117 (D206) and #118 (the catalog size lookup) were merged too. Pull request #116 (`status/s19-merged`, an out-of-date STATUS update) was closed; this file supersedes it.
-
-1. **S19, a serving plan per workload** — built and merged (#105–#115,
-   [docs/stories/S19-serving-plan.md](docs/stories/S19-serving-plan.md)); its live checks passed.
-   Known small gaps, not done: the Now line does not show each source's busy workers; a request
-   waiting for a substitute is not seen by reservation yielding; `substituted_for` was added
-   before `raw` in the SDK's result dataclasses, which breaks code that builds them by position.
-2. **Owner:** commit `docs/gpm-adoption/` in the Aletheia repository (copied there uncommitted on
-   2026-11-24, D189).
-3. **Live checks, when the owner chooses to spend** (each small and capped): the list under
-   "Not yet run on real hardware or a real provider" below.
-4. **The benchmark** that decides whether the vLLM work paid off: one machine, Ollama at 7 workers
-   against vLLM at 7 and at its own maximum, aggregate tokens a second. About $6. Pre-registered
-   rule: ≥6× Ollama's figure, build on it; 2–6×, correct [docs/economics.md](docs/economics.md);
-   below 2×, the estimate was wrong. **The spend has not been asked for.**
-5. **S3, the advisor model** that picks among offers the rules accept (D70). The machine history
-   it reads is built (D69).
-6. **More providers:** Shadeform, then Lambda Cloud (D140, the owner's order). Verda is built,
-   never rented live.
-7. **Smaller, known:**
-   - A model still loads while the next download waits (D57 half-delivered): the network idles
-     during each load. Measuring it needs a couple of rentals.
-   - The engines' occupancy figures (`Engine.occupancy()`) are reported, and nothing ranks, scales
-     or gives up hosts by them yet.
-   - `spend_drift` is recorded on every pass while the drift lasts, not once (seen on the laptop
-     pool: 29 in one rental).
-   - A type-check in CI is deferred; `NOTICE` names the copyright holder without a legal suffix.
-   - `tests/test_provisioning.py::test_a_create_sent_twice_is_one_workload` fails now and then in a
-     full run (about one run in five on `main`), never alone.
-   - `tests/test_console_try_models.py::test_a_browser_draws_each_answer_as_what_it_is` failed in a
-     parallel full run on two branches on 2026-12-09, never alone and never on CI.
-   - `tests/unit/test_dispatch_workloads.py::test_under_a_storm_of_requests_no_host_ever_exceeds_a_models_share`
-     failed on CI for #227 on 2026-12-09 (294 served, over 300 asked; a timing bound), passed alone 3/3.
-   - `tests/test_sdk_local_cache.py::test_the_directory_is_swept_once_in_a_while_and_never_on_the_callers_time`
-     failed on CI for #231 on 2026-12-09 (a swept file still there; a background sweep's timing), passed alone 3/3;
-     #231 changed nothing in the SDK.
+**Older, still open** (the per-decision entries this list held for D186–D324 are in git history;
+their live checks still to run are under "Not yet run on real hardware" below):
+- **S19's small gaps**: the Now line does not show each source's busy workers; a request waiting for
+  a substitute is not seen by reservation yielding; `substituted_for` was added before `raw` in the
+  SDK's result dataclasses, which breaks code that builds them by position.
+- **Owner:** commit `docs/gpm-adoption/` in the Aletheia repository (copied there uncommitted on
+  2026-11-24, D189).
+- **S3, the advisor model** that picks among offers the rules accept (D70); the machine history it
+  reads is built (D69). **More providers:** Shadeform, then Lambda Cloud (D140, the owner's order).
+- **S20's later stages** ([docs/stories/S20-pytorch-engine.md](docs/stories/S20-pytorch-engine.md)):
+  the pool's side of several hosts on one agent, memory across engines, adding an engine and the Add
+  model card from the console, one server per card and a model or clip across cards, Windows and
+  embeddings.
+- **Smaller, known:** a model still loads while the next download waits (D57 half-delivered); the
+  engines' occupancy figures are reported and nothing acts on them; `spend_drift` is recorded on every
+  pass while the drift lasts, not once; after `gpm config apply`, `/pool/status` shows `models: null`
+  for agent hosts for a while; D291 left the `text-to-speech` task's descriptions and gpm-client's
+  `ReadAs` docstrings saying "with its stress"; a type-check in CI is deferred; `NOTICE` names the
+  copyright holder without a legal suffix.
+- **The console's file editor (D51), found in D211's review and after**: an untouched save re-quotes
+  `engine:` and `image:` and writes `model_profiles` / `rent_profiles` on one line, losing comments;
+  `set_values` leaves a garbage tail when a value contains ` #`; a named `rented.image` cannot be
+  cleared without switching engines; the registry-login *Pull-only token* field keeps the typed
+  password in the page's state on redraw; `credentialDialog` can close a newer dialog when a slow save
+  finishes; `.model-row` is defined twice in console.css.
+- **Renting configuration, found 2026-11-29**: a workloads-only model held only by a profile is refused
+  at load in a pool without `rent_profiles`; `profile` is not checked for a workload that rents
+  nothing; `Keep-On: owned` for a model only rented machines hold gets a retried 503 before any rented
+  host exists, not `no_allowed_source`.
+- **Tests that fail now and then in a full run, never alone**:
+  `tests/test_provisioning.py::test_a_create_sent_twice_is_one_workload`;
+  `tests/test_console_try_models.py::test_a_browser_draws_each_answer_as_what_it_is`;
+  `tests/unit/test_dispatch_workloads.py::test_under_a_storm_of_requests_no_host_ever_exceeds_a_models_share`
+  (a timing bound, on CI). The SDK cache's sweep test and two console tests were made reliable in #247.
 
 ## Open owner decisions
 
-- **D309, Ollama on AMD's cards** (asked 2026-12-08, with the build): (a) **which
-  platform is searched**: the engine's order, so `[rocm]` alone (or `rented.capabilities: [rocm]`)
-  rents AMD's and a list naming both rents NVIDIA's — or the list's order (a `[rocm, cuda]` file
-  that loaded would start renting AMD's silently). (b) **AMD's when no NVIDIA machine passes** —
-  not built: a second search a pass and builds per platform. (c) **A platform per engine in a pool
-  of profiles** — not built: a pool of Ollama beside vLLM cannot put Ollama on AMD's cards (the
-  search is the pool's, and `[rocm]` is refused for vLLM). Met live on 2026-12-08: the owner's file,
-  whose rented profiles include a `container` build, cannot search `[rocm]` at all; the AMD check ran
-  with Ollama's profiles alone. (d) `min_rocm_driver_version` is unset
-  by default: RunPod says no driver, so a default would rent no AMD pod; nothing holds an AMD pod's
-  driver (ROCm v7) before the bid. (e) **Decided (D316, owner 2026-12-08: "recommended"):
-  a release is judged per card maker** — merged as #218 (gpm-server 0.116.0) and deployed on
-  2026-12-08. AMD's machines follow their own `-rocm` release, proven and dropped by AMD's
-  hosts alone, back to their last good release (or the shipped version's `-rocm`); NVIDIA's line
-  untouched, and the reverse; the two makers' machines may run different versions, and the Engine
-  tab, `renting.images` and the image events say so. (f) **A server per AMD card**
-  — not built: the agent's launcher pins by `CUDA_VISIBLE_DEVICES`; pinning AMD's needs
-  `ROCR_VISIBLE_DEVICES`' order checked (D302 (5)) and an agent change. (g) D303 (e) changes for
-  Ollama: `rented.capabilities: [rocm]` loads and rents AMD's. (h) The next engines on AMD's cards:
-  vLLM's ROCm image (a separate repository and line) and the agent's ROCm installs for `onnx` and
-  `pytorch` — each a stage of its own.
-- **D303, the cards' maker matched for every rented engine** (asked 2026-12-07, with the build):
-  (a) a rented host's by-platform runtime class becomes `cuda-<engine>` where it was
-  `unknown-<engine>` — an app pinning `X-GPM-Runtime-Class: unknown-vllm` for a rented host must
-  change its pin; the alternative keeps the old name by leaving the offer's platform out of what
-  builds resolve against, which is the gap in another place. (b) A plug-in engine that says no
-  `accelerators` is taken to run on `cuda` — or it rents nothing until it says. (c) An operator's
-  own image built for AMD's cards has no rented machine until an image can say its platform — the
-  next stage, or now. (d) Vast's source filter (`gpu_arch` as `in`) stays: checked live on
-  2026-12-07, accepted, and every row seen says its maker — without it the day's search quota is
-  spent on rows the pool refuses, and they show in the rejected counts. (e)
-  `rented.capabilities: [rocm]` is refused at load for today's engines (none runs on it) rather than
-  loading and renting nothing. (f) A host alive across the upgrade keeps the builds it was rented
-  with (its record names no platform) — or every host is resolved by its offer at once, one rule,
-  at the price of a ready host re-preparing where the file typed no `cuda` and the catalog lists a
-  build requiring it first. (g) Raised by the merge with D301 (2026-12-07): D301 let an
-  `offer_policy.accelerators` of `[rocm]` load for an engine that said no platform (Ollama, vLLM,
-  `onnx`, `container`) and took the list as it was; with every engine saying one, that file is now
-  refused at load, in D301's words — or it loads and the pool rents nothing, saying why before
-  any market is asked, which is how this was first built. As D301's check does, it holds whether
-  or not renting is set up (D172): a pool that names no `rented.engine` and is not set up is
-  refused for `[rocm]` naming `vllm`, the default it never wrote — or the check waits for
-  set-up, as the one on `rented.capabilities` does, which would loosen D301's for `pytorch`.
-- **AMD cards in the facts (D302, asked 2026-12-07)** — three choices made in the build, kept as
-  built when the branch was prepared for merging and stated in D302; the owner may reverse any.
-  (1) **A processor's own AMD graphics is listed as a card**, so outside a
-  container a machine with an NVIDIA card and a Ryzen's graphics derives `["cuda", "rocm"]`: a host
-  typed `capabilities: [cuda]` gets a `capability_conflict` line in its plan, a catalog's `rocm`
-  builds become eligible there after those listed before them, and a machine with that graphics
-  alone has the console judge its models against a card of half a gigabyte. Kept: every card is
-  listed (the owner's "all AMD cards") and the plan's line is left as it is — what it says is true;
-  the stage that runs engines on AMD is to choose a build by the card's memory, not by the
-  platform's name alone (D302's named limit). (2) **In a container only the cards given to it are listed** (by
-  `/dev/kfd` and the card's render node), which is not the literal "every card the kernel lists":
-  without it an NVIDIA container on a host whose processor has AMD graphics would call itself
-  `rocm`. It gives up listing a card on a machine whose kernel has no `/dev/kfd`. (3)
-  **`memory_used_bytes` is given for an AMD card and not for an NVIDIA one**; proposed to leave
-  NVIDIA's entry alone until something reads it. And two from the second review, also the
-  owner's to reverse or take up: (4) **a kind in `cards_unread_by_kind` is `null`, not `false`,
-  where its driver is there and this agent never read a card of it** — which changes D289 (7)
-  for NVIDIA's too: an agent that has never read an NVIDIA card (its state lost, say) no longer
-  has its "none" taken for the driver removed while the driver is installed; it gives up
-  narrowing such a machine until the driver goes or the supervisor restarts. (5) **Every probe's
-  output is read whole, with no limit on its size** (`facts._run`, `nvidia-smi`'s as AMD's
-  tools'), and a tool that prints without end grows the agent by gigabytes within its five
-  seconds; proposed: read at most 1 MiB and stop the tool past it, as a change of its own to
-  every probe — and with it the asking of card tools off the facts call, which they block today.
-  And one from the third review: (6) **the supervisor judges each platform it found on its own**
-  — given up only by an answer from Linux that says `cards_unread: false` and that platform's
-  driver not there, kept beside whatever else is named otherwise — which changes D289 twice:
-  another platform named is added to the one found, not put in its place (an agent from before
-  gpm-agent 0.50.0 that names another keeps both until the supervisor is started again), and
-  "none" after both makes from an agent without the map gives `cuda` up and keeps `rocm`, where
-  both were kept.
-- **D298, what D214's agent side left open** (proposed 2026-12-07, S20 stage 3, in [docs/decisions.md](docs/decisions.md)): the port bands' numbers and that an owner's port outside them is kept; `models_root`; an agent of several engines refusing to start on an old pins file it cannot place, and merging one an older agent wrote again since; `GET /agent/v1/facts` kept on such an agent so an older pool refuses it in words; the unload verb scoped by engine; the agent ID minted only by `init`/`--rotate`; `container_in_place` refused beside `engines:`; one large write at a time for pulls, installs and files the pool sends on an agent of several engines (a file refused `busy` after 2 s; an agent of one engine as before), each stopped after 5 minutes moving no further (Ollama's pull by bytes and steps, its digest check 30 s more per GB); an engine whose models were kept elsewhere, by the `models_path` its state file records, refused until its owner names where; the v2 facts' shape; `init` writing today's shape only. Each built as the first option; numbered at merge.
-- **Kandinsky 6 and sound** (2026-12-07, D297): whether to add the Lite distilled build
-  (26.7 GB download); its steps — its pipeline's own default is 50, its card says 10, and an app
-  that sends none (gpm-chat) gets 50: a per-model `steps` default beside `fps` would fix that, or
-  apps send 10; whether a distilled build should refuse a `negative_prompt` (as built) or ignore it;
-  the name `start_picture.optional`; LTX-2 later or not (its pipelines name the wrong rate for their
-  sound, its text encoder is about 24 GB). **The pool is not told a build is unguided** (a stated
-  limit): a job with a `guidance` over 1 or a `negative_prompt` for a distilled build is accepted,
-  then fails `engine_refused`, and with a guided and a distilled build of one model it may land on
-  the distilled one. Options: the agent reports `unguided: true` per tag and the pool treats
-  guidance as something a job carries (D143's machinery: refused `400` at creation where no ready
-  build takes it, steered to a guided build otherwise; an agent that says nothing read as taking
-  it), or the operator states it in the catalog, or the engine ignores guidance rather than refusing.
-- **S24's live check** (asked 2026-12-05): the weights are prepared — the speech build's private repository holds `watermark/` (AudioSeal's generator, converted bit-identically) and `hebrew/` (Phonikud) at 17deaafc… — so what is left is one check on the Mac (PyTorch 2.15.0.3): English and Hebrew, built-in and registered voice, each format, the watermark read back by AudioSeal's detector. The cloned voice of stage 1 is still to be judged by ear. Also: Phonikud's weight licence — checked 2026-12-05, still not explicit (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
-- **VACE 14B and Wan 2.2 I2V-A14B** (2026-12-06): VACE 14B runs in 8 bits (above). The bfloat16
-  hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the owner's "ok";
-  the account's private storage is 100 GB, about 82.5 GB used, 46.6 of them that copy). Whether to go on
-  with the A14B (one expert at a time and its ~69 GB copy, which fits the account only if the
-  bfloat16 VACE copy goes; its held half, one expert, leaves ~11 GB beside it), which the owner put
-  on hold after the 5B's clip looked good.
-- **S23–S25** (2026-12-04): which of the three to build first; downloading Qwen3.5-4B and MiniCPM-V for S23's comparison; the dollar cap for S25's rental check (set when it is run).
-- **Checking a container image before money is spent on it** (asked 2026-11-30). Today a container
-  build is checked as text only; a rented host is ready when `GET /health` answers, and a failed
-  image is remembered by machine, not by image, so a broken one is rented again until the lease's
-  cap. Proposed: a free registry check at Test/Add (the digest exists, the login pulls it, the
-  rented machines' platform, its size), and on a rented host readiness by `/v1/models` (and an
-  example input to `/v1/predict` where given), a failed image remembered by digest and not rented
-  for again. S15's planned run on an owned machine helps only for images that run there.
-- **D213's live check**: one lease on `~/gpm-pool` with `max_rented_hosts` raised to 2, both profiles should rent in one pass; needs the owner's word and a cap.
-- **One image per provider for a build?** A build names one image for every provider; Vast's own image is likely cached on Vast, RunPod's on RunPod. For S20's engine the owner answered per provider, kept current daily; for container builds still a finding.
-- **The benchmark's spend** (next action 4).
-- **S21's OpenAI live check** (above): an OpenAI key on the pool.
-- **Checking a container image before renting for it** (proposed 2026-11-30): a free registry check at
-  Test/Add, readiness by `/v1/models` and an example `/v1/predict`, a failed image remembered by
-  digest. Waiting for the owner's "build it".
+- **S29 question 18**: where to build the ~20 GB HunyuanVideo-Foley image — on the Mac under amd64
+  emulation, or on a rented machine — and which private registry holds it. To be priced first.
+- **The `pool.best` draft** (D350, D351): chat `gemma-4-e4b`; image `flux3-klein` with
+  `languages: [en]`; transcribe default and Hebrew `speech-he`; speech default and Hebrew
+  `voxcpm2-plain`; video and sound left unset for now. And whether Hebrew chat should go to a stronger
+  model.
+- **`enhancements.max_seconds`** (D358, 120 by default): whether to lower it. The Mac cleans about 4 s
+  for each second of recording at 16 kHz and about 13 s per second at 48 kHz; a recording that cannot
+  finish is refused before it starts.
+- **The live enhance check**: a noisy Hebrew voice note cleaned, then transcribed (whether cleaning
+  helps transcription is an unverified assumption, D358).
+- **The vLLM benchmark rerun on RunPod**: approved within about $7 left of the $8 cap; the plan and
+  its cost to be confirmed before renting (next action 6).
+- **Left to the owner**: `mac-whisper`'s state and the Anthropic key (the `anthropic` host is
+  unreachable).
+- **Wan 2.2 I2V-A14B: on hold** (the owner, after the 5B's clip looked good). VACE 14B runs in 8 bits;
+  the bfloat16 hub repository `tpinchasi/wan21-vace-14b-bf16` is kept until the room is needed (the
+  owner's "ok"; the account's private storage is 100 GB, about 82.5 GB used, 46.6 of them that copy).
+  Going on with the A14B means one expert at a time and its ~69 GB copy, which fits the account only
+  if the bfloat16 VACE copy goes.
+- **AMD's choices made in the builds** (D302, D303, D309): the owner's "we need to support AMD all
+  across" and "all of AMD features - build" (2026-12-10) were built as D328–D336, which answer D309's
+  (b), (c), (f) and (h) and D302's (5). The other choices stand as built and stated in those decisions,
+  each the owner's to reverse: D309 (a) the engine's order picks the platform, (d)
+  `min_rocm_driver_version` unset, (g) `rented.capabilities: [rocm]` loading and renting AMD's for Ollama; D303 (a)–(g), among them a rented host's runtime class
+  `cuda-<engine>` where it was `unknown-<engine>`; D302 (1)–(4) and (6), among them a processor's own
+  AMD graphics listed as a card.
+- **D298, what D214's agent side left open**: each point built as the first option and numbered at
+  merge (in [docs/decisions.md](docs/decisions.md)); the owner's to reverse.
+- **Kandinsky 6** (D297): LTX-2 later or not (its pipelines name the wrong rate for their sound, its
+  text encoder is about 24 GB); the name `start_picture.optional`. Guidance and a build's steps were
+  answered by D326 and D327 (the owner's "unguided - go").
+- **S24's remaining checks** (asked 2026-12-05): the watermark read back by AudioSeal's detector and
+  the cloned voice judged by ear; Phonikud's weight licence — checked 2026-12-05, still not explicit
+  (card `cc`; ONNX export and data MIT; the GitHub CC BY 4.0 covers only the code; the Dicta base model
+  CC-BY-4.0, so attribution to Dicta and Phonikud is owed): the private repository is fine, publishing
+  `hebrew/` waits for the authors — and whether the Hebrew step should be on in the build.
+- **S23's comparison and S25's rental check**: downloading Qwen3.5-4B and MiniCPM-V for S23's
+  comparison (D334 built so it can run); the dollar cap for S25's rental check (set when it is run).
+- **D213's live check**: one lease on `~/gpm-pool` with `max_rented_hosts` raised to 2, both profiles
+  should rent in one pass; needs the owner's word and a cap.
+- **One image per provider for a build?** A build names one image for every provider; Vast's own
+  image is likely cached on Vast, RunPod's on RunPod. For S20's engine the owner answered per
+  provider, kept current daily; for container builds still a finding.
+- **S21's OpenAI live check**: one low `gpt-image-1-mini` square, one short `tts-1` sentence, a few
+  `gpt-realtime-mini` answers, on the owner's word.
 - **Which live checks to pay for, and when** (below).
-- Nothing else is waiting on the owner. Let go on 2026-11-24: a lease counted in workers rather
-  than hosts (D186).
+- Decided this period, for the record: S28's twelve questions and S29's fifteen accepted, then S29's
+  16 (HunyuanVideo-Foley XXL, rented), 17 (no country filter) and 19 (yes); "home use: use the best
+  model for sound on a finished clip, whatever its licence"; the models allowed are per key ("the API
+  key is basically the workload key"), the best of breed per operation within it, shown as
+  capabilities, never model names, with the language identified (Hebrew and English may use
+  different models); `torchsde` added ("you can add the pkg if needed"); the ROCm sets and the
+  `-cu129` pin approved. The owner accepted Stable Audio Open's licence on the hub.
 
 ## Not yet run on real hardware or a real provider
 
 Built and tested against fakes only. Each would be checked on the smallest case first.
 
+- **D341 (vLLM's `-cu129` image pinned):** never started on a rented machine (a driver of 550–579).
+- **D339 (a machine judged by the CUDA its offer says):** RunPod's CUDA-13.0 hosts' drivers are taken
+  to be at least 580.65.06, and vLLM's plain release image to run there — unverified (decisions.md).
+- **AMD across the engines (D328, D329, D332, D335, D336):** tested against fakes and the recorded
+  catalogs; none has run on an AMD card — a server per AMD card, vLLM's ROCm image, and the
+  `pytorch` and `onnx` ROCm sets' install and run on a card (their assumptions in decisions.md's
+  unverified table). Ollama's `-rocm` image is the only engine run on an AMD card (D309, 2026-12-08).
+- **D354 and D355 (a finished clip given sound by a container build):** never run with a real
+  container; the HunyuanVideo-Foley image is not built (open decisions).
+- **D358–D360 (a recording made better):** not run live through the pool on a real recording; whether
+  cleaning helps transcription of a noisy Hebrew voice note, and RE-USE's carried network's speed on a
+  CUDA card, are unverified.
+- **`gpm-mcp` (D342–D345, D350–D353):** smoke-tested live against the owner's pool (above), never in
+  Claude Desktop or Claude Code: whether a client shows a server's progress messages, and the folder a
+  project's stdio server starts in, are unverified.
 - **D324 (every engine told the pool's wait):** tested against a fake engine, a fake provider and the agent's real PyTorch server with a stand-in pipeline and its own deadline scaled to 0.5 s. Not run: a FLUX 3 picture or edit past 600 s on mac-pytorch drawn to its end, and the router's `504 generation_timeout` (or `run_limit_exceeded`) stopping one past its wait there, the engine idle after.
 - **D323 (a machine's charge read after its release):** tested against the fake provider and RunPod's plug-in
   over a scripted billing API. Not seen: a RunPod record arriving after a pod's release, and how long after
   (Unverified assumptions: within 48 h, and whole by then).
-- **D309 (Ollama on AMD's cards):** run live on 2026-12-08 (Current state). Not read: the agent's
+- **D309 (Ollama on AMD's cards):** run live on 2026-12-08 (an MI300X on RunPod; git history). Not read: the agent's
   facts on the AMD pod (how many cards it lists; Unverified assumptions). Not seen: a Vast machine
   named `gpu_arch: amd`.
 - **D312 (every runner stops when its caller goes):** run live on 2026-12-08 on the Mac (a picture, a
-  speech request, an Ollama answer, a clip deleted) and on a rented L4 (a whole-pipeline SDXL picture):
-  Next actions. Not run: a slow ONNX request dropped (`mac-onnx` is out of service), a clip deleted on
+  speech request, an Ollama answer, a clip deleted) and on a rented L4 (a whole-pipeline SDXL picture).
+  Not run: a slow ONNX request dropped (`mac-onnx` is out of service), a clip deleted on
   CUDA; vLLM's and whisper.cpp's own stops are read from their source only.
 - **D310 (a modular pipeline's picture stopped within a step):** tested against a stand-in modular
   pipeline, and checked by hand on the processor with diffusers 0.43.0's own FLUX 3 timestep and denoise blocks, its
@@ -856,7 +267,7 @@ Built and tested against fakes only. Each would be checked on the smallest case 
   the recorded RunPod and Verda catalogs; Vast's `gpu_arch` condition and its rows' maker checked
   by read-only searches on 2026-12-07 (above; nothing rented). Not seen: an AMD row on Vast, so
   the value Vast names AMD's cards by is unverified. Started on an AMD card: Ollama's `-rocm` image
-  (D309, 2026-12-08); every other engine still says `cuda` alone.
+  (D309, 2026-12-08); every other engine's AMD path is built against fakes only (above).
 - **D302 (AMD cards in the agent's facts):** tested only against made-up kernel files and made-up
   `amd-smi` and `rocm-smi` output, written from the kernel's and AMD's documentation and the tools'
   source; no machine with an AMD card was at hand. First run: `gpm-agent`'s facts on any Linux
@@ -872,9 +283,10 @@ Built and tested against fakes only. Each would be checked on the smallest case 
 - **D296 and D297 (a frame rate per model; sound in clips, Kandinsky 6):** against fakes, and D297 on
   the CPU with tiny random weights of the stock classes; never on Kandinsky 6's real weights. Unverified:
   its quality, its Hebrew speech, its memory on MPS, and its processor's load (decisions.md).
-- **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** tested only against a fake
-  `nvidia-smi` and a fake `torch.cuda`; the owner has no Linux machine. First run: the rented check
-  after S20's renting stage (above). Unverified there: how much host memory a load takes before
+- **D294 and D295 (the `pytorch` engine on Linux with an NVIDIA card):** built against a fake
+  `nvidia-smi` and a fake `torch.cuda` (the owner has no Linux machine), and run since on rented
+  NVIDIA cards: SDXL on a RunPod L4 (2026-12-08, D313's check) and VACE 14B in 8 bits on a RunPod
+  L40S (2026-12-09). Still unverified: how much host memory a load takes before
   its weights move to the card, whether `mem_get_info`'s free figure behaves as D295 assumes, MIG
   cards, and Tegra (decisions.md's unverified assumptions).
 - **D293 (a clip's 24-hour deadline):** VACE's clips so far ran under 4 hours; the 20-step 5 s clip
@@ -985,7 +397,7 @@ these rest on.
 ## What is decided
 
 Every decision, numbered with why and what was rejected, is in
-[docs/decisions.md](docs/decisions.md) (D1–D213 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
+[docs/decisions.md](docs/decisions.md) (D1–D360 at this writing). The specification in [docs/spec/](docs/spec/) says how things are, without the history.
 
 ## The adopter-internal files (decided 2026-11-24, D189)
 
@@ -1027,6 +439,7 @@ In `~/workspace/Aletheia`: the adoption guide and history in `docs/gpm-adoption/
 
 | Date | What happened |
 |---|---|
+| 2026-12-12 | **Sessions of 2026-12-10 to 2026-12-12: #235–#261 merged** (main 631f988: gpm-server 0.143.0, gpm-agent 0.80.0, gpm-client 0.27.0, gpm-mcp 0.2.0; D325–D360). S25 stage 7 (the SDK's video calls, the Videos screen; D325); unguided builds and a build's steps (D326, D327); AMD across the engines at the owner's "all of AMD features - build" — per-profile platforms, a server per AMD card, probe limits, vLLM on AMD, `pytorch` and `onnx` on AMD and their ROCm sets (D328–D330, D332, D335, D336); the container image check (D331); S26 stage 1, an agent's sources (D333); S23 step 2, a clip read as video (D334); S27 stages 1–2, a talking picture (D337, D338); RunPod judged by its CUDA (D339); a hosted Gemini Omni clip (D340); vLLM's `-cu129` pinned (D341); S28 stage 1, `gpm-mcp` 0.1.0 (D342–D345), and stage 3, the best model per operation and language with `gpm-mcp` 0.2.0 speaking capabilities (D350–D353); S29 stage 1, sound from words (D346–D349), stage 5's pool side, `source_video` (D354, D355), and stage 3, a recording made better with RE-USE's network carried (D358–D360); `torchsde` in PyTorch set 2.15.0.4 and the scheduler mend (D356); S29 answers 16, 17 and 19 (D357). The owner accepted S28's twelve and S29's fifteen recommendations. Live through the owner's pool: S27 on the Mac (`kandinsky-s2v-lite`, 4.8 s at 512x768 in 3,624 s, peak 40 GB); D340 (4 s at 1280x720 with sound in 47 s, $0.283 of a $0.352 hold); the `gpm-mcp` smoke; S29 (a) on the Mac (`sound-open`, 10 s of 44.1 kHz stereo in 125 s, free memory never below 63%; the first try refused `not_loaded` while the engine was on 2.15.0.3). Deployed 2026-12-11 at 14:00, 15:35 and 18:5x, and 2026-12-12 at 09:30 and about 10:00 (631f988; all five agents 0.80.0; mac-pytorch's engine on 2.15.0.4 after 600 s idle). Disk cleaned 22 → 33 GB free. This file condensed: the pre-2026-12-10 entries point to CHANGELOG.md, docs/decisions.md and git history. Open: S29 question 18, the `pool.best` draft, `enhancements.max_seconds`, the live enhance check, the vLLM rerun's plan; D323's late-charge check due before 2026-12-13 00:40. |
 | 2026-12-09 | **D324 merged (#233) and deployed** (main b0f8b2b: gpm-server 0.125.0, gpm-agent 0.69.0; CI green). The pool restarted idle (no request in 15 minutes, no lease open, nothing rented), then all five agents kickstarted — the owner: "go for a restart"; they had been kickstarted to 0.68.0 at 23:18 the same way. Every laptop host as before (mac-gemma, mac-whisper, mac-pytorch ready; onnx and container out of service). Not run live: the check is a FLUX 3 picture past 600 s drawn to its end, a long job not started without the owner's word. |
 | 2026-12-09 | **D324: every engine the pool runs is told how long a request may run there** (the owner: "but didnt we say the model/host combination should drive deadline? we should rely on the history runs even locally", answering the open decision D322's sweep found; gpm-server 0.125.0, gpm-agent 0.69.0; amends D314 (7) and D322 (4)). Merged as #233 on green CI. The router sends `X-GPM-Run-Limit-S` beside `X-GPM-Model`, under the same gate (never a hosted API): a limit set (host entry or model) or a whole answer's D321 wait, each and 5 s more, whole seconds rounded up; `none` for a stream with no limit set, past 7 days, or a wait with no end. The router answers first (`generation_timeout` / `run_limit_exceeded` naming the wait), its close ends the run; the engine's own end is the backstop 5 s later. Rejected: clips alone, raising the engine's defaults, and giving the engine the wait and rewriting its `504 deadline`. The agent's router in front of several engines passes the header on (vLLM and Ollama ignore it). From an independent review: a `/v1/predict` asking `progress` (keep-alives, so the engine's told end ends it) is no longer learned as a whole answer — its end would have tripled the next wait each time; an unbounded `upstream_read_timeout_s` is told `none` and no longer a 500; records tightened (no stream reaches the `pytorch` engine today; the guarantee is for engines that read the header). Tests: `tests/test_engine_deadline_from_the_pool.py` (20 — the value per case against a fake engine, nothing at a fake provider, the agent's real PyTorch server behind the pool with its own deadline scaled to 0.5 s: a picture past it within its learned wait answered whole, one past its wait answered by the router naming the wait and stopped at the engine) and 3 in `tests/test_proxy.py`; each fails on the old code or a mutant (header sent to the provider; progress learned). Related files 1375 passed; full suite 6001 passed, 2 skipped; ruff clean. Not run on real hardware. |
 | 2026-12-09 | **D322 and D323 merged (#230, #231) and deployed** (main 6a4e473: gpm-server 0.124.0, gpm-agent 0.68.0, gpm-client 0.21.0; the pool restarted idle at 22:02 — no lease open, nothing rented; the laptop's agents left running 0.67.0, since D322 changes only the router none of them runs, and the next rental's packed agent is 0.68.0). Live: `charges_awaited` and the `spend_period` index created on the pool's database, `GET /pool/leases` carries `reported_after_release` and `charges_awaited`. D323 went through independent reviews before merge (its row below says which found what): a burst's day spend falling after a late figure, the base of a machine moved between leases, drift noise, overstated wording, a prune unsafe for the new reading and a burst reader too slow (3.3 s a pass on 1.38M rows; now 0.24 s, against 0.57 s before D323, and exact against the whole-ledger reading in a test of 1,200 random comparisons) — all fixed. #230's CI green; #231's one failure the SDK cache-sweep timing flake, green alone. The owner enabled mac-whisper themselves (the direct edit of the morning). Open, asked: should the router pass its limit to the `pytorch` engine on every request (it stops a picture at 600 s and speech at 300 s, whatever the pool waits)? |
