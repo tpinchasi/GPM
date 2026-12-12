@@ -1500,7 +1500,7 @@ def test_an_install_is_refused_where_audioseal_does_not_import():
 
 
 def test_the_scheduler_set_adds_torchsde_and_trampoline_on_every_target_and_moves_nothing():
-    """D-TORCHSDE, by D240's rule: 2.15.0.4 is 2.15.0.3 with torchsde — without which diffusers
+    """D356, by D240's rule: 2.15.0.4 is 2.15.0.3 with torchsde — without which diffusers
     does not export `CosineDPMSolverMultistepScheduler`, Stable Audio Open 1.0's own — and
     trampoline, its one dependency the set did not hold; on the Mac's, CUDA's and ROCm's sets alike,
     nothing that was there moved and nothing else added, and the class file admits the scheduler."""
@@ -1559,7 +1559,7 @@ async def test_a_speech_builds_plan_is_its_speech_shape_its_parts_and_voices_and
 def sound_repository() -> dict[str, bytes]:
     """A small pipeline shaped like Stable Audio Open's (D347): a T5 encoder and its
     projection, a DiT and an Oobleck decoder, the scheduler its own `model_index.json` names
-    (D-TORCHSDE), and a pickle at the root that is never fetched."""
+    (D356), and a pickle at the root that is never fetched."""
     return {
         "model_index.json": json.dumps({
             "_class_name": "StableAudioPipeline", "_diffusers_version": "0.43.0",

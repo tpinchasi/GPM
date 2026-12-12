@@ -1634,7 +1634,7 @@ def stable_audio_pipeline():
     model, a DiT transformer and an Oobleck autoencoder, and single-file checkpoints at the root —
     a pickle among them, which is never fetched. Its scheduler is the one its own `model_index.json`
     names (read 2026-12-12), `CosineDPMSolverMultistepScheduler`, which diffusers exports only with
-    torchsde installed — in every locked set since 2.15.0.4 (D-TORCHSDE)."""
+    torchsde installed — in every locked set since 2.15.0.4 (D356)."""
     files = {
         "model_index.json": 528, "model.ckpt": 4850997000, "model.safetensors": 4850000000, "README.md": 7000,
         "model_config.json": 3000, "projection_model/config.json": 300,

@@ -110,7 +110,7 @@ IMPORTS_TORCHVISION = IMPORTS + "; import importlib.util; importlib.util.find_sp
 #: the set, or does not load beside its PyTorch, is refused at its install.
 IMPORTS_TORCHVISION += ("; importlib.util.find_spec('voxcpm') and __import__('voxcpm.model.voxcpm2')"
                         "; importlib.util.find_spec('audioseal') and __import__('audioseal.builder')")
-#: And torchsde, where a set holds it (D-TORCHSDE): diffusers exports the scheduler that needs it only
+#: And torchsde, where a set holds it (D356): diffusers exports the scheduler that needs it only
 #: where it imports, so a version where it does not is refused at its install, not at a sound build's load.
 IMPORTS_TORCHVISION += "; importlib.util.find_spec('torchsde') and __import__('torchsde')"
 

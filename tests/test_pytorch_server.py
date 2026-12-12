@@ -587,7 +587,7 @@ def test_the_loader_refuses_a_model_index_naming_another_pipeline_or_an_unlisted
         pytorch_server.load_pipeline({**entry("a", GB), "path": str(tmp_path)}, Runtime())
 
 
-# --- a scheduler that draws its noise from torchsde (D-TORCHSDE) ---
+# --- a scheduler that draws its noise from torchsde (D356) ---
 
 
 def test_a_build_whose_scheduler_this_python_holds_only_as_a_stand_in_is_refused_by_name_before_it_loads(

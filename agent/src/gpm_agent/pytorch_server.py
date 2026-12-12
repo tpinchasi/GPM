@@ -2236,7 +2236,7 @@ def missing_backends(diffusers: Any, index: dict[str, Any], find: Optional[Calla
     loaded — that this Python holds only as the library's stand-in: a class diffusers exports only
     beside packages it can import at a version it takes (its SDE schedulers beside torchsde), each
     said with what it needs — those of them not found here first — so the build is refused before
-    any weights are read, not at the class's load (D-TORCHSDE)."""
+    any weights are read, not at the class's load (D356)."""
     import importlib.util
 
     find = find or importlib.util.find_spec
@@ -2261,7 +2261,7 @@ def empty_brownian_query(start: float, end: float, tol: float, ta: Any, tb: Any)
     torchsde holds and rounds them, but only after its own check for an empty interval. Such an
     increment is zero; torchsde 0.2.6 instead halves toward the point for ever (`RecursionError`)
     where the unrounded times differ: an SDE scheduler's last step asks from sigma 0 to its least
-    sigma, which a 32-bit float can hold a hair above the tree's start (D-TORCHSDE). Times given in
+    sigma, which a 32-bit float can hold a hair above the tree's start (D356). Times given in
     the wrong order are never called empty here: they are left to torchsde."""
     if float(ta) > float(tb):
         return False
@@ -3007,7 +3007,7 @@ def load_speech_clip(entry: dict[str, Any], runtime: Any) -> SpeechClip:
 def load_build(entry: dict[str, Any], runtime: Any) -> Any:
     """A build as its plan says: a modular pipeline (D239) — a speech-driven clip's among them
     (D338) — in turns where the agent planned it so (D235), else whole. torchsde's empty increments are
-    mended first, for any build whose scheduler draws its noise from it (D-TORCHSDE)."""
+    mended first, for any build whose scheduler draws its noise from it (D356)."""
     mend_brownian_interval()
     if entry.get("task") == SPEECH_TASK:
         return load_speech(entry, runtime)
