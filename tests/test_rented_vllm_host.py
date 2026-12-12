@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fakes.fake_vllm import FakeHub
 from fakes.harness import EngineSpec, ServerHandle, pool_harness
 from gpm_agent import engine_control, vllm_launch
@@ -747,3 +748,16 @@ def test_a_process_that_dies_at_start_gives_the_host_up_with_the_reason(monkeypa
             assert not machines.raised
         finally:
             hub_server.stop()
+
+
+@pytest.mark.parametrize("length", [255, 1_048_577])
+def test_a_context_length_no_agent_would_take_is_refused_when_the_file_loads(length):
+    """Every restart carries `rented.context_length` (an agent takes 256 to 1,048,576 tokens), so a
+    length outside that is refused when the file loads rather than dropped from restarts."""
+    from gpm_server.config import RentedConfig
+    from pydantic import ValidationError
+
+    providers = {"fake": {"type": "fake"}}
+    with pytest.raises(ValidationError, match="context_length"):
+        RentedConfig(providers=providers, context_length=length)
+    assert RentedConfig(providers=providers, context_length=256).context_length == 256
