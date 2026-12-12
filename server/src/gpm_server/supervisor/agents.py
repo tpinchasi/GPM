@@ -376,16 +376,27 @@ def install_stands(status: int, install: Any) -> tuple[str, str]:
     return "installing", f"its agent is about to install {engine}"
 
 
-def wanted_engine_settings(workers: int, models_held: int, cards_per_copy: int = 1) -> dict[str, int]:
+#: The context lengths an agent takes in a restart's settings (its `engine` verb's bounds).
+CONTEXT_BOUNDS = (256, 1_048_576)
+
+
+def wanted_engine_settings(
+    workers: int, models_held: int, cards_per_copy: int = 1, context: Optional[int] = None
+) -> dict[str, int]:
     """What this host's engine must run with for the pool's numbers to be true: as many
-    requests at once as the host has workers, the whole model set held together, and each
-    model split across as many cards as it was bought for (D114).
+    requests at once as the host has workers, the whole model set held together, each model
+    split across as many cards as it was bought for (D114), and the context it was started with.
 
     `cards_per_copy` is sent only when it is more than one: an agent from before it existed
-    refuses a name it does not know, and one card per copy is what every agent already does."""
+    refuses a name it does not know, and one card per copy is what every agent already does.
+    `context` is sent when given and inside the agent's bounds: a restart writes the engine's
+    numbers afresh, so one sent without it starts the engine at the model's own length — on a
+    long-context model, more memory than the card has, and the engine exits."""
     wanted = {"workers": workers, "models_held": max(1, models_held)}
     if cards_per_copy > 1:
         wanted["cards_per_copy"] = cards_per_copy
+    if context is not None and not isinstance(context, bool) and CONTEXT_BOUNDS[0] <= context <= CONTEXT_BOUNDS[1]:
+        wanted["context"] = int(context)
     return wanted
 
 

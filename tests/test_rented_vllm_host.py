@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fakes.fake_vllm import FakeHub
 from fakes.harness import EngineSpec, ServerHandle, pool_harness
 from gpm_agent import engine_control, vllm_launch
@@ -272,6 +273,63 @@ def test_a_model_to_a_host_downloads_starts_and_serves(monkeypatch, tmp_path):
                 })
                 assert native.status_code == 503, native.text
                 assert all(path.startswith("/v1/") for path, _ in vllm.received)
+        finally:
+            hub_server.stop()
+
+
+def test_the_restart_once_the_weights_land_keeps_the_pools_context(monkeypatch, tmp_path):
+    """The restart that starts the engine on the downloaded weights carries the pool's
+    `rented.context_length`, as the host's creation did. Found live: without it the agent wrote
+    no length, vLLM started at the model's own 262,144 tokens, needed more cache than the 48 GB
+    card had, and exited — on a machine with every weight safely downloaded."""
+    hub = FakeHub(HUB)
+    with pool_harness(
+        [EngineSpec(id="laptop", resident={EMBED}, kind="local", workers=1)],
+        host_overrides={"laptop": {"models": [EMBED]}},
+        rentable=[EngineSpec(id="market-1", resident=set(), workers=2, engine="vllm")],
+        model_set=[BIG, EMBED], catalog=CATALOG,
+        rented=rented(models=[BIG], context_length=12288),
+        pool_settings={"models_per_host": "declared"},
+    ) as pool:
+        hub_server = ServerHandle(hub.app, pool.loop)
+        monkeypatch.setenv("HF_ENDPOINT", hub_server.base_url)
+        try:
+            machines = Machines(pool, tmp_path, monkeypatch)
+            # What the pool asks of the agent's restart verb, read on its way to the real agent.
+            asked: list = []
+            to_agents = machines.fleet._agent_transport
+
+            async def watching(scope, receive, send):
+                if scope["type"] == "http" and scope["path"] == "/agent/v1/engine":
+                    body = b""
+                    while True:
+                        message = await receive()
+                        body += message.get("body", b"")
+                        if not message.get("more_body"):
+                            break
+                    asked.append(json.loads(body))
+                    sent = False
+
+                    async def replay():
+                        nonlocal sent
+                        if sent:
+                            return {"type": "http.disconnect"}
+                        sent = True
+                        return {"type": "http.request", "body": body, "more_body": False}
+
+                    return await to_agents.app(scope, replay, send)
+                return await to_agents.app(scope, receive, send)
+
+            machines.fleet._agent_transport = httpx.ASGITransport(app=watching)
+            machines.fleet.open_lease(workers=2, max_hours=2, max_spend=2.00, allow_rent=True)
+            machines.until_ready(1)
+            machines.check_no_failures()
+
+            assert asked == [{"settings": {"workers": 2, "models_held": 1, "context": 12288}}]
+            written = engine_control.read_applied(str(tmp_path / "market-1" / "engine.env"))
+            assert written["GPM_VLLM_MAX_MODEL_LEN"] == "12288"
+            ((argv, _card),) = machines.commands
+            assert argv[argv.index("--max-model-len") + 1] == "12288"
         finally:
             hub_server.stop()
 
@@ -690,3 +748,16 @@ def test_a_process_that_dies_at_start_gives_the_host_up_with_the_reason(monkeypa
             assert not machines.raised
         finally:
             hub_server.stop()
+
+
+@pytest.mark.parametrize("length", [255, 1_048_577])
+def test_a_context_length_no_agent_would_take_is_refused_when_the_file_loads(length):
+    """Every restart carries `rented.context_length` (an agent takes 256 to 1,048,576 tokens), so a
+    length outside that is refused when the file loads rather than dropped from restarts."""
+    from gpm_server.config import RentedConfig
+    from pydantic import ValidationError
+
+    providers = {"fake": {"type": "fake"}}
+    with pytest.raises(ValidationError, match="context_length"):
+        RentedConfig(providers=providers, context_length=length)
+    assert RentedConfig(providers=providers, context_length=256).context_length == 256

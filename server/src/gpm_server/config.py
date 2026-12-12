@@ -3122,8 +3122,9 @@ class RentedConfig(BaseModel):
     #: Where the engine listens inside the instance. Unset means the engine's own default —
     #: 11434 for Ollama, 8000 for vLLM — so a pool need not state a port it cannot choose.
     engine_port: Optional[int] = None
-    #: Context length the engine is launched with on hosts the pool creates.
-    context_length: int = 8192
+    #: Context length the engine is launched with on hosts the pool creates, and every restart of it
+    #: carries; held to what an agent takes (256 to 1,048,576 tokens), so none is ever dropped.
+    context_length: int = Field(default=8192, ge=256, le=1_048_576)
     #: Runs after the dead-man timer is armed, for images whose entrypoint the provider's
     #: launch mode does not run. Image-specific, so it lives next to `image`.
     engine_start: Optional[str] = None

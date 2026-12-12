@@ -258,7 +258,11 @@ A worker is only real if the engine can run that many requests at once.
 
 - **Hosts the pool creates**: engine parallelism and context length are set at creation to match,
   and stay in step afterwards — a resize relaunches the engine rather than changing the count
-  alone (§2.3).
+  alone (§2.3). Every restart of such a host's engine the pool asks for — the start once its
+  weights are on disk, a resize, Ollama's start per card — carries the pool's
+  `rented.context_length`, the length it was created with: the agent writes the engine's numbers
+  afresh, and an engine given no length starts at the model's own, which on a long-context model
+  needs more cache than the card has.
 - **Hosts the pool does not create**: the pool cannot set engine parallelism and engines often do
   not report it. Left at a lower default, extra requests silently queue *inside the engine* and
   every latency figure lies. So **test connection** includes a concurrency check — *n* short
@@ -285,7 +289,7 @@ directions are not symmetric, because only one of them needs the engine to chang
   any other preparation.
 
 What reaches the host is a closed set of bounded whole numbers — `workers`, `models_held`, and
-optionally `context` — exactly as for a delegated host (D41). The relaunch is performed by the
+`context` (the pool's `rented.context_length`, §3.1) — exactly as for a delegated host (D41). The relaunch is performed by the
 start-up script the pool installed when it created the host; the pool never sends a command, a
 path or a URL. The operator asks with `gpm host resize <id> --workers N`; a **raise** relaunches
 that host's engine, so the host id is typed again, and the host holds its model set once more

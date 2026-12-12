@@ -259,7 +259,9 @@ whole preparation in, and folding them into one number would hide it (D97):
   stops the helper first, and the helper drops its own number from the record once it has
   started everything. Each start is marked in the engine's log, and a process that has exited
   without being reaped counts as gone. On a host the pool created, the pool asks
-  for that restart once every model the host was bought for is on disk (§4).
+  for that restart once every model the host was bought for is on disk (§4), with the host's own
+  numbers — its workers, its set, and the pool's context length, so vLLM is not started at the
+  model's own.
 - With the router, each model is given **its weights plus a cache reserve** of the card the driver
   reports, the rest spread by weight; a set that needs more than nine tenths of the card is
   **refused before anything starts**, and the refusal is reported for every model (D104). What
