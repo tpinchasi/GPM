@@ -413,6 +413,31 @@ def test_on_a_card_a_clip_the_card_cannot_take_is_refused_in_the_cards_words():
                                      "reserve_bytes": 1 * GB, "kept_bytes": 0}
 
 
+def test_on_a_card_idle_builds_are_unloaded_for_a_request_one_after_another_without_a_wait():
+    """A card's free memory shows an unload at once (D295): where one idle build is not enough, the
+    next is unloaded at once, not after the 30 s a shared memory's lagging count is given (DPH-UNLOAD)."""
+    now = {"t": 0.0}
+    made, runtime, _ = card_server(card=Card(total=48 * GB), settle_s=30.0, clock=lambda: now["t"])
+    made.sleep = lambda s: now.__setitem__("t", now["t"] + s)
+    original = made._unload
+
+    def frees(build):
+        if build.pipeline is not None:
+            runtime.allocated_now -= build.pipeline.size
+        original(build)
+
+    made._unload = frees
+    made.apply_plan(mac.plan(reserve=1 * GB, a=mac.entry("a", 7 * GB, size=7 * GB, grows=11 * GB),
+                             b=mac.entry("b", 6 * GB), c=mac.entry("c", 5 * GB)))
+    made.predict("a", mac.BIG, mac.never_gone)
+    made.predict("b", {"prompt": "x", "steps": 1}, mac.never_gone)
+    made.predict("c", {"prompt": "x", "steps": 1}, mac.never_gone)
+    runtime.torch.cuda.free = 3 * GB  # 2 GB beyond the reserve: 9 GB short of a's 11
+    made.predict("a", mac.BIG, mac.never_gone)
+    assert not made.builds["b"].loaded and not made.builds["c"].loaded and made.builds["a"].loaded
+    assert now["t"] == 0.0, "read again at once after each unload"
+
+
 def test_the_margin_kept_of_the_machines_memory_is_a_fifth_and_at_least_4_gb():
     assert card_server(host_total=64 * GB)[0].host_margin() == int(12.8 * GB)
     assert card_server(host_total=16 * GB)[0].host_margin() == 4 * GB

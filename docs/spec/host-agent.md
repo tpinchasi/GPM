@@ -1056,15 +1056,27 @@ size took; for a larger size, or a request naming no width and height, the build
 memory. The figures are kept across a restart in `pytorch-plan.json.sizes.json` beside the plan,
 for a build only while it is the same build loaded the same way on the same libraries' versions — what a request may ask of it (its inputs) is no part of that (D242). Beyond that, it must have the
 working memory of every other build with a request running, counted whole, since what each has
-taken cannot be told apart. Where it has not, the figure is read again each second for up to 30 s
-(D222): macOS counts memory a load or a request just used available only once it has aged those
-pages from active to inactive, some 20 seconds later. Only then, or when the request's deadline
-comes, is it answered `503 does_not_fit` with the numbers rather than run into swap — in words, and as
-figures under `error.memory` (`need_bytes`, `available_bytes`, `reserve_bytes`, `kept_bytes`; a refused
-load adds `budget_bytes`, `counted_bytes` and `yielding_bytes`), which the router writes into the request log (D261); a caller that
-goes meanwhile ends the wait as `504 cancelled`. Nothing is unloaded meanwhile. For 5 seconds after
+taken cannot be told apart. Where it has not, this server's builds that may yield — the same as
+for a load: loaded, not pinned by the pool (D272), no request in it, and never the build the request
+is for — are unloaded, least recently used first, one at a time, where unloading all of them would
+cover the shortfall: each gives back what it holds, up to twice that where what is available is the
+kernel's level less what the builds hold (D305); where they would not cover it, none is (DPH-UNLOAD).
+The figure is read again each second for up to 30 s (D222): macOS counts memory a load, a request or
+an unload just gave back available only once it has aged those pages from active to inactive, some
+20 seconds later. On memory the machine shares the next build is unloaded only once that wait for the
+last one's room ends; on a card, whose free memory shows an unload at once, the next is unloaded at
+once; past the request's deadline none is. A clip's check unloads the same way where the device is
+short (not for its frames on a card, which are the machine's memory). Only when the wait ends with no
+room, or when the request's deadline comes, is it answered `503 does_not_fit` with the numbers rather
+than run into swap — in words, saying how many idle builds were unloaded for it first and what
+unloading those still loaded would give back, and as figures under `error.memory` (`need_bytes`,
+`available_bytes`, `reserve_bytes`, `kept_bytes`, and `yielding_bytes` — what the idle builds that may
+yield hold — where any may; a refused load adds `budget_bytes` and `counted_bytes`, its
+`yielding_bytes` their figures), which the router writes into the request log (D261); a caller that
+goes meanwhile ends the wait as `504 cancelled`. For 5 seconds after
 a request was refused at the end of a whole wait, the requests queued behind it on the same build
-are checked once and refused at once, not made to wait in turn. A build with no request seen goes
+are checked once and refused at once, not made to wait in turn, unless an idle build is unloaded for
+one, which waits again for its room. A build with no request seen goes
 by its load's figure or the plan's (D220). **After a request** — answered, failed or cancelled — its peak
 is read, kept for its picture's size where it ran alone (D233), and the cache emptied, and emptied again once a failure's exception has been handled. Each
 request
