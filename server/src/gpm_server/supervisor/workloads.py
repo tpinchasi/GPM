@@ -657,7 +657,10 @@ class Workloads:
         # The loosest needs of any group it may price: the provider is asked to filter (D123), and
         # a search sized for every model on one card would hide the cards that hold one model.
         candidates = [models] + ([(m,) for m in models] if len(models) > 1 else [])
-        needs = [fleet.policy_for(g, {m: builds[m] for m in g}, cards_per_copy=cards) for g in candidates]
+        # A workload naming a profile has its image chosen as that profile's machine has (D366):
+        # the plan and the rental ask the same questions.
+        profile = req.profile
+        needs = [fleet.workload_policy(g, {m: builds[m] for m in g}, cards, profile) for g in candidates]
         # The cards' platform likewise (D303): every platform any group is searched for, so the
         # provider leaves out no card a group would take — and each group's own is checked again
         # where it is priced.
@@ -679,7 +682,7 @@ class Workloads:
             # Nor one whose image failed on a rented machine before (D331).
             fleet.failed_image_refusal(models, dict(builds))) or (
             # Nor one whose every image is known not to load a build's architecture (D366).
-            fleet.architecture_refusal(models, dict(builds)))
+            fleet.architecture_refusal(models, dict(builds), profile, fleet.workload_platform(models, builds, cards)))
         found = await fleet._offers(search, kinds) if cannot is None else []
         # What this search alone did (D317): read off its answer, never the fleet's last search,
         # which a search run meanwhile replaces — and which may say where the pool rents.
@@ -693,6 +696,8 @@ class Workloads:
             "name": req.name, "model": targets[0].model, "build": builds[targets[0].model], "cards_per_copy": cards,
             "latency_s": targets[0].latency_s, "parallel": req.total_parallel, "hours": req.hours, "kind": req.kind,
             "models": [t.as_dict() for t in targets], "builds": builds,
+            # Kept with the workload: its machines start from this profile's image, with its options (D366).
+            "profile": profile,
             "offers_seen": len(offers), "refused": None, "reasons": [],
         }
         if cannot is not None:
@@ -818,7 +823,7 @@ class Workloads:
         groups = []
         for models in placement:
             group_builds = {m: builds[m] for m in models}
-            policy = fleet.policy_for(models, group_builds, cards_per_copy=cards)
+            policy = fleet.workload_policy(models, group_builds, cards, req.profile)
             policy = policy.model_copy(update={"min_reliability": max(policy.min_reliability, self.config.workloads.min_reliability)})
             ranked, rejected = rank_offers(
                 [o.priced_for(policy.min_disk_gb) for o in offers], fleet._policy_with_avoided(policy),

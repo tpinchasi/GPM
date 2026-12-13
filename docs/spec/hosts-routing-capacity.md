@@ -492,7 +492,8 @@ rented:
   and drops a removed or renamed profile's. A workload renting as the profile is searched for on
   the platform its plan priced, not by this list.
 - **A profile may have its own image and engine options** (D366): `profile_images`
-  gives the shared lease's machines of it one image, pinned by digest (`repo:tag@sha256:…` or
+  gives the machines of it — the shared lease's, and a workload's created naming it
+  (DPH-WORKLOAD-PROFILE-IMAGE) — one image, pinned by digest (`repo:tag@sha256:…` or
   `repo@sha256:…`), with optional `capabilities` — for a model whose architecture the engine's
   tracked release does not load yet; every other profile keeps its engine's image, the tracked
   release still tracked. `profile_engine_options` gives its machines named options of the engine's

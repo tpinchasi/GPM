@@ -1334,6 +1334,31 @@ class Fleet:
         """A workload host's group is the models it was bought for (D118)."""
         return group_key(host.models) if host.workload is not None else None
 
+    def workload_profile(self, spec: Any) -> Optional[str]:
+        """The model profile a workload was created naming, where the file still has it (D211,
+        D366): its machines start from that profile's image, with its engine options — through
+        the same `image_for`, `architecture_refusal` and `engine_start_command` as the shared
+        lease's machines of the profile — and are still the workload's own. None for one that named
+        none, or whose profile is gone."""
+        named = (getattr(spec, "plan", None) or {}).get("profile")
+        return named if isinstance(named, str) and named in self.rented.model_profiles else None
+
+    def workload_platform(self, models: Sequence[str], builds: Optional[Mapping[str, str]],
+                          cards_per_copy: int) -> Optional[str]:
+        """The one platform a workload's machine holding these builds is planned and searched for
+        on: the first its builds fit, by the pool's lists but no profile's (D328 (4))."""
+        return next(iter(self.accelerators_for(models, dict(builds) if builds else None,
+                                               cards_per_copy=cards_per_copy)), None)
+
+    def workload_policy(self, models: Sequence[str], builds: Optional[Mapping[str, str]], cards_per_copy: int,
+                        profile: Optional[str] = None) -> OfferPolicy:
+        """The search a workload's plan prices a machine of these builds by: on its one platform
+        (`workload_platform`), placed at the CUDA its image runs at (D339) — the image of the profile
+        it named, where it named one (D366)."""
+        platform = self.workload_platform(models, builds, cards_per_copy)
+        return self.policy_for(models, dict(builds) if builds else None, cards_per_copy=cards_per_copy,
+                               profile=profile if platform is not None else None, platform=platform)
+
     def group_spec(self, workload: Optional[str], group: Optional[tuple[str, ...]]) -> Any:
         spec = self.workloads.get(workload) if workload is not None else None
         if spec is None:
@@ -7078,8 +7103,11 @@ class Fleet:
             return None
         if spec is not None:
             # A workload's host holds exactly its group's models, as the builds it was created
-            # with (D115, D118).
+            # with (D115, D118). It is no machine of the shared lease's profile — none of its holds,
+            # stops or replacements, nor the profile's platform list (D328 (4)) — but one created
+            # naming a profile starts from that profile's image, with its engine options (D366).
             profile = None
+            shaped_by = self.workload_profile(spec)
             for_this_host: tuple[str, ...] = tuple(chosen_group.models)
             builds = dict(chosen_group.builds)
             cards_per_copy = chosen_group.cards_per_copy
@@ -7098,6 +7126,7 @@ class Fleet:
                                  else self.models_for_new_host())
             builds = dict(self.rented.model_profiles[profile]) if profile is not None else {}
             cards_per_copy = self.rented.cards_per_copy(profile)
+            shaped_by = profile
         # The platforms the machine is searched for on, in turn (D303, D328): the shared
         # lease's machine of a profile by the profile's own list too. A workload's machine is
         # searched for on the one its plan priced it on, as before.
@@ -7153,7 +7182,7 @@ class Fleet:
                                             "workload": workload, "profile": profile},
                                    lease_id=lease.lease_id)
             return None
-        architecture = self.architecture_refusal(for_this_host, builds, profile, next(iter(platforms), None))
+        architecture = self.architecture_refusal(for_this_host, builds, shaped_by, next(iter(platforms), None))
         if architecture is not None:
             # Stay paused, before any market is asked (D366): every image the machine could
             # start from is known not to load a build's architecture, and the machine would download
@@ -7191,7 +7220,7 @@ class Fleet:
         every: list[PlatformSearch] = []  # each platform searched in this pass, in order
 
         async def search(platform: str) -> PlatformSearch:
-            policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy, profile=profile,
+            policy = self.policy_for(for_this_host, builds, cards_per_copy=cards_per_copy, profile=shaped_by,
                                      platform=platform)
             if spec is not None:
                 policy = policy.model_copy(
@@ -7408,7 +7437,7 @@ class Fleet:
 
             image, image_why = self.image_for(
                 offer, list(self.builds_of(for_this_host, builds, platform=platform).values()), builds, platform,
-                profile)
+                shaped_by)
             if image is None:
                 # Refused *before* the bid: renting a machine whose driver cannot run any build
                 # of the engine buys a host that can never answer, and pays for it until the
@@ -7464,7 +7493,7 @@ class Fleet:
                 # Launched at what it may be asked for, used at what it is given (D68).
                 env=self.instance_env(launch_workers, for_this_host, builds),
                 # Armed before anything else runs, and carrying no account credential.
-                onstart=self.deadman_onstart(for_this_host, offer.connection, builds, profile),
+                onstart=self.deadman_onstart(for_this_host, offer.connection, builds, shaped_by),
                 volume=self._volume_for(spec, offer, here, for_this_host, builds) if spec is not None else None,
                 # Placed on a host at the CUDA and with the memory the offer was searched at (D301),
                 # where the provider places by them: the offer said them on that word. A machine
