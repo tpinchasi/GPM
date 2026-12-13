@@ -122,3 +122,18 @@ def test_a_profile_no_longer_in_the_file_shapes_nothing(supervisor):
     Spec.plan = {}
     assert sup.fleet.workload_profile(Spec()) is None
     assert sup.fleet.workload_profile(object()) is None, "no plan at all"
+
+
+def test_a_profile_edited_to_another_engine_shapes_nothing_for_the_workloads_old_builds(supervisor, monkeypatch):
+    """The profile's image and options are for its engine now: a workload's machine of the builds
+    it was created with, for another engine, starts from that engine's own image and options."""
+    sup = supervisor(pool(**ONE_PROFILE))
+
+    class Spec:
+        plan = {"profile": "big"}
+
+    engine = sup.config.profile_engine("big")
+    monkeypatch.setattr(sup.fleet, "engine_name_for", lambda builds=None: engine)
+    assert sup.fleet.workload_profile(Spec(), {"m": "t"}) == "big"
+    monkeypatch.setattr(sup.fleet, "engine_name_for", lambda builds=None: engine + "-other")
+    assert sup.fleet.workload_profile(Spec(), {"m": "t"}) is None

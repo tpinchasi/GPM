@@ -1334,14 +1334,19 @@ class Fleet:
         """A workload host's group is the models it was bought for (D118)."""
         return group_key(host.models) if host.workload is not None else None
 
-    def workload_profile(self, spec: Any) -> Optional[str]:
+    def workload_profile(self, spec: Any, builds: Optional[Mapping[str, str]] = None) -> Optional[str]:
         """The model profile a workload was created naming, where the file still has it (D211,
         D366): its machines start from that profile's image, with its engine options — through
         the same `image_for`, `architecture_refusal` and `engine_start_command` as the shared
         lease's machines of the profile — and are still the workload's own. None for one that named
-        none, or whose profile is gone."""
+        none, whose profile is gone, or whose profile now runs another engine than these builds
+        (edited since): its image and options are for that engine, so the engine's own are used."""
         named = (getattr(spec, "plan", None) or {}).get("profile")
-        return named if isinstance(named, str) and named in self.rented.model_profiles else None
+        if not isinstance(named, str) or named not in self.rented.model_profiles:
+            return None
+        if builds is not None and self.config.profile_engine(named) != self.engine_name_for(builds):
+            return None
+        return named
 
     def workload_platform(self, models: Sequence[str], builds: Optional[Mapping[str, str]],
                           cards_per_copy: int) -> Optional[str]:
@@ -7107,9 +7112,9 @@ class Fleet:
             # stops or replacements, nor the profile's platform list (D328 (4)) — but one created
             # naming a profile starts from that profile's image, with its engine options (D366).
             profile = None
-            shaped_by = self.workload_profile(spec)
             for_this_host: tuple[str, ...] = tuple(chosen_group.models)
             builds = dict(chosen_group.builds)
+            shaped_by = self.workload_profile(spec, builds)
             cards_per_copy = chosen_group.cards_per_copy
             if kind is None and offer_id is None:
                 kind = self.kinds_rented_for(workload)
