@@ -1181,6 +1181,9 @@ async def test_an_engine_is_installed_only_in_the_machines_turn_at_its_disk(tmp_
 
     await turn.acquire()  # vLLM's pull has the disk
     await installer.want("1.0.0", False)
+    async with asyncio.timeout(10):  # the install starts in the background: wait until it waits its turn
+        while (installer.state()["working"] or {}).get("step") != "waiting":
+            await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     assert source.stages == [] and installer.state()["working"]["step"] == "waiting"
     turn.release()
