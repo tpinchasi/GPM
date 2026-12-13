@@ -350,7 +350,7 @@ can switch on. vLLM offers three:
 | `expert_parallel` | a mixture-of-experts model's experts spread across the machine's cards (`--enable-expert-parallel`, no value; nothing for a model with no experts) | every family (`*`) |
 
 `rented.engine_options` names the ones in force, and `rented.profile_engine_options.<profile>` more
-for one profile's machines (DPH-PROFILE-IMAGE), held to the same rules; a name the engine does not offer is refused at
+for one profile's machines (D366), held to the same rules; a name the engine does not offer is refused at
 load, and so is naming any beside an `engine_start` (which replaces the engine's own start). The
 pool writes each **name** into the machine's start (`vllm-start … --option tool_calling`); the
 agent's launcher holds the flags, and chooses them per model by the family in that model's own
@@ -455,7 +455,7 @@ A machine that can run none is refused **before it is bid on**. `image:` alone s
 build for every machine, and the driver floor in the offer policy is then what keeps an unusable
 machine out.
 
-**A profile may name its own image** (`rented.profile_images.<profile>`, DPH-PROFILE-IMAGE): the
+**A profile may name its own image** (`rented.profile_images.<profile>`, D366): the
 shared lease's machines of that profile start from it instead of their engine's — the tracked line,
 `image:` or `images:` — while every other profile keeps its engine's, the tracked release still
 tracked. It is one image, **pinned by digest** (`repo:tag@sha256:<64 hex>` or `repo@sha256:…`; a
@@ -473,7 +473,7 @@ no experts). A rented host's record keeps the image it was started from, so a re
 follows the machine, not the file.
 
 **An image is not chosen for builds whose architecture it is known not to load**
-(DPH-PROFILE-IMAGE; vLLM's images). Two facts are read off every request path, by the supervisor:
+(D366; vLLM's images). Two facts are read off every request path, by the supervisor:
 what a build needs — the architectures its hub repository's configuration names (the hub's
 `/api/models/<repo>?expand[]=config`, `config.architectures`), asked without a credential at the
 directory's pace and kept by repository, read again after a week — and what an image loads — for an image whose tag names a

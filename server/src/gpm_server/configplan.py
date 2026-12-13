@@ -867,7 +867,7 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
         if candidate.rented_image() != current.rented_image():
             changes.append(Change("image", f"the engine image changes to {candidate.rented_image()}; it applies to hosts rented from now on"))
         changes.extend(_engine_setup_changes(current, candidate))
-        # A profile's own image and engine options (DPH-PROFILE-IMAGE): for its machines rented from now on.
+        # A profile's own image and engine options (D366): for its machines rented from now on.
         for name in sorted(set(old_rented.profile_images) | set(new_rented.profile_images)):
             was, now = old_rented.profile_images.get(name), new_rented.profile_images.get(name)
             if was != now:

@@ -71,7 +71,7 @@ def _no_image_registry(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_architecture_reads(monkeypatch):
-    """Every test runs without the network (CLAUDE.md): the architecture check (DPH-PROFILE-IMAGE)
+    """Every test runs without the network (CLAUDE.md): the architecture check (D366)
     finds the hub and the engine's registry away, and says it could not check. A test of the check
     hands it a fake transport of its own."""
     import httpx

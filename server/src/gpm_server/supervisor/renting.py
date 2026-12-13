@@ -1194,12 +1194,12 @@ class Fleet:
         from ..engine_images import ImageTracker
 
         self.image_tracker = ImageTracker(self.leases.db, self.events)
-        #: What each engine release's images load and each build needs, where read (DPH-PROFILE-IMAGE).
+        #: What each engine release's images load and each build needs, where read (D366).
         from ..architectures import Architectures
 
         self.architectures = Architectures(self.leases.db)
         #: Each profile whose own image was said removable, with the image that would now do: said
-        #: once a pair (DPH-PROFILE-IMAGE).
+        #: once a pair (D366).
         self._said_image_unneeded: dict[str, str] = {}
         #: The machine history, rebuilt from the logs every few seconds (D69).
         self._history: Optional[dict] = None
@@ -2109,7 +2109,7 @@ class Fleet:
         launcher — because starting it means reading what the agent fetched, which is not a
         line an operator should have to get exactly right. For the engine of the builds the
         machine is bought to fetch, with that engine's setup (D211) — and, for the shared lease's
-        machine of a profile, the profile's own options beside the engine's (DPH-PROFILE-IMAGE)."""
+        machine of a profile, the profile's own options beside the engine's (D366)."""
         engine = self.engine_name_for(builds)
         setup = self.config.rented_setup(engine)
         if setup.engine_start:
@@ -2549,7 +2549,7 @@ class Fleet:
                 return [], {}
             left = [p for p in left if p in base.accelerators]
         container = self.container_build_for(builds)
-        # An image the operator pinned — for the engine, or the profile's own (DPH-PROFILE-IMAGE).
+        # An image the operator pinned — for the engine, or the profile's own (D366).
         pinned = container is None and (not self.config.rented_setup(engine_name).tracks_latest
                                         or self.config.profile_image(profile) is not None)
         cards = cards_per_copy if cards_per_copy is not None else self.rented.cards_per_copy(profile)
@@ -3101,7 +3101,7 @@ class Fleet:
         """Is a machine of this profile one no machine is rented as: its builds' size not known
         (D301), no accelerator platform left to search for it on (D303), or its image one that
         failed on a rented machine (D331), or every image it could start from one known not to load a
-        build's architecture (DPH-PROFILE-IMAGE)?"""
+        build's architecture (D366)?"""
         return (self._profile_cannot_be_sized(name, builds)
                 or self.no_platform_refusal(tuple(builds), dict(builds), profile=name) is not None
                 or self.failed_image_refusal(tuple(builds), builds) is not None
@@ -3251,7 +3251,7 @@ class Fleet:
         of its platforms that search was for; else the first its engine's machines may be.
 
         `profile`: the shared lease's machine of a profile, which starts from the profile's own image
-        where it names one (DPH-PROFILE-IMAGE) — the operator's pin, never second-guessed. Any other
+        where it names one (D366) — the operator's pin, never second-guessed. Any other
         image is not chosen where it is known not to list a build's architecture: both the image's
         release registry and the build's configuration read, and the build's architecture missing.
         """
@@ -3300,7 +3300,7 @@ class Fleet:
             if lacking is not None:
                 return None, f"architecture: {refusal_words(engine, image, *lacking, profile)}"
             return image, "the pool's only image"
-        # Nor one known not to list a build's architecture (DPH-PROFILE-IMAGE): it would download
+        # Nor one known not to list a build's architecture (D366): it would download
         # the build and fail to load it.
         loadable = [i for i in images if self.architectures.lacking(engine, i.image, tags) is None]
         if images and not loadable:
@@ -3644,7 +3644,7 @@ class Fleet:
         """The engine's newest release this machine can run (D177): a line with no driver floor
         is taken as it is, the offer policy's floor keeping unusable machines out; lines with one
         are matched to the machine's driver as `rented.images` are (D92). A line whose release is
-        known not to list a build's architecture is not one (DPH-PROFILE-IMAGE)."""
+        known not to list a build's architecture is not one (D366)."""
         from ..config import EngineImage
 
         engine = engine or self.config.rented_engine()
@@ -3702,7 +3702,7 @@ class Fleet:
 
     def _profile_image_for(self, own: Any, profile: Optional[str], engine: str, searched: Sequence[str],
                            needs: frozenset[str]) -> tuple[Optional[str], str]:
-        """A profile's own image (DPH-PROFILE-IMAGE), as an image the operator pinned is taken: for the
+        """A profile's own image (D366), as an image the operator pinned is taken: for the
         engine's first platform alone (D303, D309), carrying what its builds need where it says it
         does (D146), and not again for a need a host's agent found it lacks. No driver is matched — it
         says no floor, and the search's `min_driver_version` keeps unusable machines out — and no
@@ -3722,7 +3722,7 @@ class Fleet:
     def architecture_refusal(self, models: Sequence[str], builds: Optional[Mapping[str, str]] = None,
                              profile: Optional[str] = None, platform: Optional[str] = None) -> Optional[str]:
         """Why no machine is rented to hold these builds, where every image it could start from is
-        known not to list one of their architectures (DPH-PROFILE-IMAGE) — or None. Said before any
+        known not to list one of their architectures (D366) — or None. Said before any
         market is asked: a machine would download the build — hundreds of gigabytes, for the models
         this is for — and then fail to load it. Unknown on either side never refuses."""
         from ..architectures import images_for, known_lacking
@@ -3743,12 +3743,12 @@ class Fleet:
                 f"{refusal_words(engine, image, architecture, tag, profile)}")
 
     def workload_builds(self) -> list[str]:
-        """Every build a workload's machines fetch, for what the supervisor reads of them (DPH-PROFILE-IMAGE)."""
+        """Every build a workload's machines fetch, for what the supervisor reads of them (D366)."""
         return [tag for spec in list(self.workloads.values()) for group in getattr(spec, "groups", ())
                 for tag in dict(getattr(group, "builds", None) or {}).values()]
 
     def profile_images_unneeded(self) -> dict[str, str]:
-        """Each rented profile whose own image the engine's would now do (DPH-PROFILE-IMAGE), with words."""
+        """Each rented profile whose own image the engine's would now do (D366), with words."""
         from ..architectures import unneeded_profile_images
 
         try:
@@ -3759,7 +3759,7 @@ class Fleet:
 
     def say_profile_images_unneeded(self) -> None:
         """Say once, for each profile and the image that would now do, that its own image may be
-        removed (DPH-PROFILE-IMAGE). Never removed here: the pin is the operator's."""
+        removed (D366). Never removed here: the pin is the operator's."""
         found = self.profile_images_unneeded()
         for profile, words in found.items():
             if self._said_image_unneeded.get(profile) == words:
@@ -4058,7 +4058,7 @@ class Fleet:
         # Nor one whose image failed on a rented machine before (D331).
         failed_image = (self.failed_image_refusal(next_models, next_builds)
                         if decision.rent and refusal is None and unsized is None and no_platform is None else None)
-        # Nor one whose every image is known not to load a build's architecture (DPH-PROFILE-IMAGE).
+        # Nor one whose every image is known not to load a build's architecture (D366).
         architecture = (self.architecture_refusal(next_models, next_builds, next_profile, next(iter(platforms), None))
                         if decision.rent and refusal is None and unsized is None and no_platform is None
                         and failed_image is None else None)
@@ -4421,7 +4421,7 @@ class Fleet:
                 # (D331); else None.
                 "failed_image": self.failed_image_refusal(next_models, next_builds),
                 # Why nothing is rented for it, where every image it could start from is known not to
-                # load a build's architecture (DPH-PROFILE-IMAGE); else None.
+                # load a build's architecture (D366); else None.
                 "architecture": self.architecture_refusal(next_models, next_builds, next_profile, shown),
                 # The cards' platform beside them (D303): the one its engine's image runs on, which
                 # the operator's own list — None where there is none — only narrows.
@@ -5551,7 +5551,7 @@ class Fleet:
             "engine": host.engine,
             "engine_port": host.engine_port,
             "platform": host.platform,
-            # The image it was started from (DPH-PROFILE-IMAGE): a restarted supervisor follows the
+            # The image it was started from (D366): a restarted supervisor follows the
             # machine, never what the file names now.
             "image": host.image,
             # What it was bought to hold. Left out once, so a restarted supervisor read every
@@ -7155,7 +7155,7 @@ class Fleet:
             return None
         architecture = self.architecture_refusal(for_this_host, builds, profile, next(iter(platforms), None))
         if architecture is not None:
-            # Stay paused, before any market is asked (DPH-PROFILE-IMAGE): every image the machine could
+            # Stay paused, before any market is asked (D366): every image the machine could
             # start from is known not to load a build's architecture, and the machine would download
             # the build before failing. Written down when it changes.
             self.last_refusal = architecture

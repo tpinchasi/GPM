@@ -1,5 +1,5 @@
 """A model profile's own image and engine options, and the architecture check before money is spent
-(DPH-PROFILE-IMAGE).
+(D366).
 
 - `rented.profile_images.<profile>`: the image that profile's machines start from instead of their
   engine's — pinned by digest, refused for a container profile and an engine its agent installs —

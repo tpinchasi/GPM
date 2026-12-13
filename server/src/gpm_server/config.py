@@ -2845,7 +2845,7 @@ IMAGE_BY_DIGEST = re.compile(
 
 
 class ProfileImage(BaseModel):
-    """The image one profile's rented machines start from instead of their engine's (DPH-PROFILE-IMAGE):
+    """The image one profile's rented machines start from instead of their engine's (D366):
     for a model the engine's tracked release cannot load yet. Pinned by digest; it says no platform
     (taken for the engine's first) and no driver floor (the search's `min_driver_version` keeps
     unusable machines out); what it carries beyond the engine is said as `rented.images` says it."""
@@ -2986,14 +2986,14 @@ class RentedConfig(BaseModel):
     #: not this.
     profile_accelerators: dict[str, list[Literal["cuda", "rocm"]]] = Field(default_factory=dict)
     #: The image a profile's machines start from instead of their engine's, by profile
-    #: (DPH-PROFILE-IMAGE): `{image: repo:tag@sha256:…, capabilities: [...]}`, pinned by digest. For a
+    #: (D366): `{image: repo:tag@sha256:…, capabilities: [...]}`, pinned by digest. For a
     #: model whose architecture the engine's tracked release does not load yet; every other profile
     #: keeps its engine's image (the tracked release stays tracked). Not for a container profile
     #: (its build is its image) nor one whose engine runs no image of its own. The shared lease's
     #: machines of the profile; a workload's machines start from its engine's image.
     profile_images: dict[str, ProfileImage] = Field(default_factory=dict)
     #: Named options of the engine's own start for a profile's machines, beside `engine_options`
-    #: (DPH-PROFILE-IMAGE): from the same closed list the engine declares (D100), held to the same
+    #: (D366): from the same closed list the engine declares (D100), held to the same
     #: rules — vLLM's `expert_parallel` for a mixture-of-experts model spread across its cards.
     profile_engine_options: dict[str, list[str]] = Field(default_factory=dict)
 
@@ -4441,7 +4441,7 @@ class PoolConfig(BaseModel):
                 raise ValueError(
                     f"{said}, and rented.profile_images.{profile} pins {own.image}: a pinned image says no platform "
                     f"and is taken for the engine's first, {first[0] if first else 'cuda'} — search for "
-                    f"{first[0] if first else 'cuda'} machines for the profile, or remove its image (DPH-PROFILE-IMAGE)"
+                    f"{first[0] if first else 'cuda'} machines for the profile, or remove its image (D366)"
                 )
             setup = self.rented_setup(engine)
             if not setup.tracks_latest:
@@ -4895,20 +4895,20 @@ class PoolConfig(BaseModel):
                 )
 
     def profile_image(self, profile: Optional[str]) -> Optional["ProfileImage"]:
-        """The image a profile's machines start from instead of their engine's (DPH-PROFILE-IMAGE), or
+        """The image a profile's machines start from instead of their engine's (D366), or
         None — for no profile, or one that names none."""
         if not profile or self.rented is None:
             return None
         return self.rented.profile_images.get(profile)
 
     def profile_engine_options(self, profile: Optional[str]) -> list[str]:
-        """The engine options a profile's machines start with besides their engine's (DPH-PROFILE-IMAGE)."""
+        """The engine options a profile's machines start with besides their engine's (D366)."""
         if not profile or self.rented is None:
             return []
         return list(self.rented.profile_engine_options.get(profile) or [])
 
     def _profile_setups_fit_their_engines(self) -> None:
-        """A profile's own image and engine options (DPH-PROFILE-IMAGE) are for an engine that starts
+        """A profile's own image and engine options (D366) are for an engine that starts
         from an image the pool chooses: not a container profile, whose build is its image (D183), nor
         an engine whose agent installs it on the machine. The options are held to exactly what
         `engine_options` is held to (D100); the image must say it carries what the profile's builds
@@ -5327,7 +5327,7 @@ class PoolConfig(BaseModel):
         # `rented.engine`'s machines hold whatever the pool rents for; another engine's hold its
         # own profiles' models (D211).
         # A model the shared lease rents only as profiles with their own images is held to those
-        # images instead (`_profile_setups_fit_their_engines`, DPH-PROFILE-IMAGE); a workload's
+        # images instead (`_profile_setups_fit_their_engines`, D366); a workload's
         # machine for it is refused before its bid where no image of the engine carries what it needs.
         own_only = self._held_only_by_profiles_with_their_own_images()
         for engine, names in self._models_held_by_engine().items():
@@ -5348,7 +5348,7 @@ class PoolConfig(BaseModel):
 
     def _held_only_by_profiles_with_their_own_images(self) -> set[str]:
         """The models the shared lease rents for only as profiles that name their own image
-        (DPH-PROFILE-IMAGE), and that no workload alone holds."""
+        (D366), and that no workload alone holds."""
         if self.rented is None or not self.rented.rent_profiles or not self.rented.profile_images:
             return set()
         holders: dict[str, list[str]] = {}

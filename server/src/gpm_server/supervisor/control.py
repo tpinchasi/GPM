@@ -738,7 +738,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # before renting is set up, so the console shows what it will be.
                 "engine": supervisor.config.builds_engine(models),
                 # Its own image and engine options, where it names them; and, where the engine's own
-                # image would now do, that the image may be removed (DPH-PROFILE-IMAGE).
+                # image would now do, that the image may be removed (D366).
                 "image": (own.model_dump() if (own := rented.profile_images.get(name)) is not None else None),
                 "engine_options": list(rented.profile_engine_options.get(name) or []),
                 "image_unneeded": unneeded.get(name),
@@ -1438,7 +1438,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         candidate = None if errors else store().parse(text)
         warning = None if candidate is None else supervisor.accounts.rents_nothing(candidate)
         images = [] if candidate is None else await supervisor.image_check_warnings(candidate)
-        # And a rented build whose image is known not to load its architecture (DPH-PROFILE-IMAGE).
+        # And a rented build whose image is known not to load its architecture (D366).
         images += [] if candidate is None else await supervisor.architecture_warnings(candidate)
         return JSONResponse({"ok": not errors, "errors": errors, "warnings": ([warning] if warning else []) + images})
 
@@ -1457,7 +1457,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         # so; never a refusal (D317); and its container images, checked (D331).
         warning = supervisor.accounts.rents_nothing(candidate)
         images = await supervisor.image_check_warnings(candidate)
-        images += await supervisor.architecture_warnings(candidate)  # DPH-PROFILE-IMAGE
+        images += await supervisor.architecture_warnings(candidate)  # D366
         return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes],
                              "warnings": ([warning] if warning else []) + images})
 
@@ -2104,7 +2104,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         platforms = {name: list(said) for name, said in config.rented.profile_accelerators.items() if name in profiles}
         if platforms != config.rented.profile_accelerators:
             rented["profile_accelerators"] = platforms
-        # And each profile's own image and engine options (DPH-PROFILE-IMAGE), the same way.
+        # And each profile's own image and engine options (D366), the same way.
         images = {name: own.model_dump(exclude_defaults=True) for name, own in config.rented.profile_images.items()
                   if name in profiles}
         if set(images) != set(config.rented.profile_images):
@@ -2308,7 +2308,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if answer.status_code != 200:
             return answer
         # A rented build whose image is known not to load its architecture is said beside the answer,
-        # never refused (DPH-PROFILE-IMAGE).
+        # never refused (D366).
         warnings = await supervisor.architecture_warnings(supervisor.config)
         if not warnings:
             return answer

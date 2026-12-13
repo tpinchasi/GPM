@@ -331,7 +331,7 @@ class Supervisor:
         #: The registry being asked for the rented engine's newest release (D177), while it is.
         self._image_refresh: Optional[asyncio.Task] = None
         #: The hub and the engine's registry being read for what rented builds need and their images
-        #: load (DPH-PROFILE-IMAGE), while they are; and when the file was last looked over for it.
+        #: load (D366), while they are; and when the file was last looked over for it.
         self._architecture_refresh: Optional[asyncio.Task] = None
         self._architectures_checked_at = 0.0
         #: How the hub and the engine's registry are reached for it — only ever replaced by a test.
@@ -814,7 +814,7 @@ class Supervisor:
         self._refresh_images()
         self._refresh_architectures()
         if self.fleet is not None and self.config.rented is not None:
-            self.fleet.say_profile_images_unneeded()  # said once; never acted on (DPH-PROFILE-IMAGE)
+            self.fleet.say_profile_images_unneeded()  # said once; never acted on (D366)
         async with self.pass_lock:
             if self.config.provisioning.enabled:
                 await self.provisioning.answer_pending(limit=REQUESTS_PER_LOOK)
@@ -843,12 +843,12 @@ class Supervisor:
             self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also, platforms),
                                                       name="gpm:engine-images")
 
-    #: How often the file is looked over for an architecture fact not yet read (DPH-PROFILE-IMAGE).
+    #: How often the file is looked over for an architecture fact not yet read (D366).
     ARCHITECTURES_CHECK_S = 60.0
 
     def _refresh_architectures(self) -> None:
         """Read what the rented builds need and what their images load where not yet known
-        (DPH-PROFILE-IMAGE): in the background, never on a pass's way, never twice at once — the hub
+        (D366): in the background, never on a pass's way, never twice at once — the hub
         at the pool's pace, each release's registry once (its file never changes)."""
         from .. import architectures, hubbuilds
 
@@ -875,7 +875,7 @@ class Supervisor:
 
     async def architecture_warnings(self, candidate: Any) -> list[str]:
         """What `gpm config validate`, `plan` and a model's Add say of a file's rented builds whose
-        image is known not to load their architecture (DPH-PROFILE-IMAGE) — never a refusal — reading
+        image is known not to load their architecture (D366) — never a refusal — reading
         first, briefly, what is not yet known; and what could not be checked."""
         from .. import architectures, hubbuilds
         from ..engine_images import ImageTracker

@@ -1,5 +1,5 @@
 """Whether a rented machine's engine image can load the architecture its builds need — known
-before money is spent on the machine (DPH-PROFILE-IMAGE).
+before money is spent on the machine (D366).
 
 Two facts, each read off every request path and kept:
 

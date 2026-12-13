@@ -109,7 +109,7 @@ class VllmEngine:
             families=("gemma4", "qwen3", "qwen3_moe"),
         ),
         # Any family (`*`): the flag takes no value, and does nothing for a model with no experts
-        # (DPH-PROFILE-IMAGE) — for a mixture-of-experts model new enough that no family table names it.
+        # (D366) — for a mixture-of-experts model new enough that no family table names it.
         "expert_parallel": EngineOption(
             label="expert parallel — a mixture-of-experts model's experts spread across the machine's cards",
             families=("*",),
