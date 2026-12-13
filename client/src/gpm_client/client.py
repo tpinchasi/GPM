@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Optional, Union
 
 import httpx
 
-from .config import env_api_key, env_url, pool_root
+from .config import env_api_key, env_url, pool_root, tls_context
 from .errors import (
     PoolError,
     PoolOptionNotHonoured,
@@ -567,6 +567,13 @@ def _prediction_from_response(response: httpx.Response) -> Prediction:
 CACHE_USE, CACHE_OFF = "use", "off"
 
 
+def _checked(waiting: Any, retry_policy: Any, verify: Any, kind: Any) -> Any:
+    """The waiting transport, over a connection that checks the pool's certificate against a CA of
+    the caller's (`verify`, or `GPM_CA_FILE`) where one is given — else over httpx's own."""
+    context = tls_context(verify)
+    return waiting(retry_policy) if context is None else waiting(retry_policy, kind(verify=context))
+
+
 def _over(transport: Any, cache_dir: Any, ttl_s: float, max_mb: float, cached: Any) -> Any:
     """A transport the caller gave, with answers kept on this machine over it where a directory is named."""
     return transport if cache_dir is None else cached(transport, LocalAnswers(cache_dir, ttl_s=ttl_s, max_mb=max_mb))
@@ -1035,9 +1042,13 @@ class PoolClient:
         cache_dir: Union[str, os.PathLike, None] = None,
         cache_ttl_s: float = 4 * 3600.0,
         cache_max_mb: float = 512.0,
+        verify: Any = None,
     ):
         if api not in DIALECTS:
             raise ValueError(f"api must be one of {sorted(DIALECTS)}, not {api!r}")
+        if transport is not None and verify is not None:
+            raise ValueError("verify is for the client's own connection: a transport given checks the "
+                             "pool's certificate itself (an httpx transport made with verify=...)")
         #: The request options every call sends unless it says otherwise (S19, D201).
         self._options = _options(priority, keep_on, substitute)
         #: The options the pool says it honours, read from its status the first time one is sent.
@@ -1059,8 +1070,8 @@ class PoolClient:
             headers=headers,
             # Where a directory is named, answers are kept on this machine over the transport —
             # the pool's waiting one, or the caller's own — and given again without asking (D247).
-            transport=_over(transport or pool_transport(retry_policy), cache_dir, cache_ttl_s, cache_max_mb,
-                            CachedTransport),
+            transport=_over(transport or _checked(pool_transport, retry_policy, verify, httpx.HTTPTransport),
+                            cache_dir, cache_ttl_s, cache_max_mb, CachedTransport),
             timeout=timeout,
             event_hooks={"response": [self._substitution.seen]},
         )
@@ -1513,9 +1524,13 @@ class AsyncPoolClient:
         cache_dir: Union[str, os.PathLike, None] = None,
         cache_ttl_s: float = 4 * 3600.0,
         cache_max_mb: float = 512.0,
+        verify: Any = None,
     ):
         if api not in DIALECTS:
             raise ValueError(f"api must be one of {sorted(DIALECTS)}, not {api!r}")
+        if transport is not None and verify is not None:
+            raise ValueError("verify is for the client's own connection: a transport given checks the "
+                             "pool's certificate itself (an httpx transport made with verify=...)")
         #: The request options every call sends unless it says otherwise (S19, D201).
         self._options = _options(priority, keep_on, substitute)
         #: The options the pool says it honours, read from its status the first time one is sent.
@@ -1534,8 +1549,9 @@ class AsyncPoolClient:
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             headers=headers,
-            transport=_over(transport or async_pool_transport(retry_policy), cache_dir, cache_ttl_s, cache_max_mb,
-                            AsyncCachedTransport),
+            transport=_over(transport or _checked(async_pool_transport, retry_policy, verify,
+                                                     httpx.AsyncHTTPTransport),
+                            cache_dir, cache_ttl_s, cache_max_mb, AsyncCachedTransport),
             timeout=timeout,
             event_hooks={"response": [self._substitution.seen_async]},
         )

@@ -30,7 +30,7 @@ from typing import Any, Mapping, Optional, Union
 import httpx
 
 from .client import PoolClient
-from .config import env_url, pool_root
+from .config import env_ca_file, env_url, pool_root
 from .errors import PoolAuthError, PoolError, PoolRequestError
 from .transport import pool_transport
 
@@ -165,15 +165,21 @@ class WorkloadProvisioner:
     """Asks a pool for workloads with a provisioning key (`gpmp_…`), within its grant."""
 
     def __init__(self, base_url: Optional[str] = None, provisioning_key: Optional[str] = None, *,
-                 verify: Any = True, timeout: float = 30.0, poll_s: float = 1.0):
+                 verify: Any = None, timeout: float = 30.0, poll_s: float = 1.0):
         self.base_url = pool_root(base_url or env_url())
         self._key = provisioning_key or os.environ.get("GPM_PROVISIONING_KEY")
         if not self._key:
             raise PoolAuthError("a provisioning key is needed: pass it, or set GPM_PROVISIONING_KEY")
-        self._verify = verify
+        if verify is False:
+            raise ValueError("the pool's certificate is always checked: give the CA file that signed it "
+                             "(verify='/path/to/ca.pem' or GPM_CA_FILE), not verify=False")
+        # Unsaid, the CA file `GPM_CA_FILE` names, else the system's authorities.
+        self._verify = verify if verify is not None else (env_ca_file() or True)
+        if isinstance(self._verify, (str, os.PathLike)):  # a CA file: a path as PoolClient takes it
+            self._verify = os.path.expanduser(os.fspath(self._verify))
         self._poll_s = poll_s
         # A CA file is turned into a context here: httpx no longer takes the path itself.
-        http_verify = ssl.create_default_context(cafile=verify) if isinstance(verify, str) else verify
+        http_verify = ssl.create_default_context(cafile=self._verify) if isinstance(self._verify, str) else self._verify
         # No retry transport: `_until` tries again itself, only where that cannot make a second workload.
         self._http = httpx.Client(base_url=self.base_url, headers={"Authorization": f"Bearer {self._key}"},
                                   timeout=timeout, verify=http_verify)

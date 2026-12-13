@@ -63,7 +63,7 @@ The parts that matter, and what each decides:
 | `catalog` | Logical names (`my-model:7b`) and the per-capability builds they resolve to, so one request serves an Apple-silicon build on the laptop and a CUDA build on a rented host |
 | `hosts` | The machines you already have — local, or remote over `http`, `https` or an SSH `tunnel` — and hosted model APIs (`kind: hosted`) |
 | `pool.bursts.hosted` | When requests may go to a hosted API, and the budget they are paid from: per request, per day, per month ([docs/hosted-apis.md](docs/hosted-apis.md)) |
-| `listen` / `control` | Where the app-facing router and the operator control API listen. Loopback unless you give TLS |
+| `listen` / `control` | Where the app-facing router and the operator control API listen. Loopback unless you give TLS — in the file, or at startup with `--tls-certfile`/`--tls-keyfile` or `GPM_TLS_CERTFILE`/`GPM_TLS_KEYFILE` ([§1.1](docs/spec/console-and-control-api.md#11-https-on-the-router-and-the-control-api)) |
 | `auth` | Where the hashed key files live (below) |
 | `rented` | Everything about renting: the provider accounts, the engine (and an image, to pin one), the offer policy, bidding ceilings, teardown timings, and the opt-in features — `allocation: dynamic`, `workers_auto`, `agent_on_rented_hosts` |
 | `limits` | Pool-wide ceilings: how many rented hosts at once, and optionally an overall hourly burn |

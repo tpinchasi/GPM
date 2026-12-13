@@ -1606,6 +1606,9 @@ class ListenConfig(BaseModel):
     port: int = 8080
     tls_certfile: Optional[str] = None
     tls_keyfile: Optional[str] = None
+    #: A file holding the key's password, where the key is encrypted — never the password itself,
+    #: which in this file would be in its history. Also given at startup (D368).
+    tls_keyfile_password_file: Optional[str] = None
     #: The pool's client CA certificate (public), where workloads may be reached with a client
     #: certificate (D117): the listener then asks every client for one, verifies it against this
     #: CA, and the router checks it names the workload. Needs TLS.
@@ -1617,10 +1620,12 @@ class ListenConfig(BaseModel):
         if off_loopback and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "listening off loopback requires TLS: a bearer key over plain HTTP is a "
-                "published key. Set listen.tls_certfile and listen.tls_keyfile."
+                "published key. Set listen.tls_certfile and listen.tls_keyfile, or give "
+                "--tls-certfile and --tls-keyfile at startup."
             )
         if self.client_ca_certfile and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError("listen.client_ca_certfile needs TLS: a client certificate is asked for in the TLS handshake")
+        _password_needs_key("listen", self.tls_keyfile, self.tls_keyfile_password_file)
         return self
 
 
@@ -1634,15 +1639,24 @@ class ControlConfig(BaseModel):
     port: int = 8081
     tls_certfile: Optional[str] = None
     tls_keyfile: Optional[str] = None
+    #: As `listen.tls_keyfile_password_file`.
+    tls_keyfile_password_file: Optional[str] = None
 
     @model_validator(mode="after")
     def _tls_off_loopback(self) -> "ControlConfig":
         if not _listens_on_loopback(self.host) and not (self.tls_certfile and self.tls_keyfile):
             raise ValueError(
                 "the control API off loopback requires TLS: it carries the admin key, which "
-                "can spend money"
+                "can spend money. Set control.tls_certfile and control.tls_keyfile, or give "
+                "--tls-certfile and --tls-keyfile at startup."
             )
+        _password_needs_key("control", self.tls_keyfile, self.tls_keyfile_password_file)
         return self
+
+
+def _password_needs_key(section: str, keyfile: Optional[str], password_file: Optional[str]) -> None:
+    if password_file and not keyfile:
+        raise ValueError(f"{section}.tls_keyfile_password_file is the password of a key: give {section}.tls_keyfile too")
 
 
 class DeliveryConfig(BaseModel):
@@ -5609,6 +5623,11 @@ def load_config(path: str | Path) -> PoolConfig:
         raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must contain a mapping at the top level")
+    from . import tls
+
+    # A certificate given when the process started is laid over the file's each time it is read,
+    # so the same rules hold for it (D368).
+    raw = tls.startup().apply(raw)
     try:
         return PoolConfig.model_validate(raw)
     except Exception as exc:  # pydantic ValidationError, or a ValueError from a validator

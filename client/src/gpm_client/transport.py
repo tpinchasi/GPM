@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import ssl
 import time
 from typing import Any, Optional
 
@@ -42,6 +43,23 @@ UNSENT_ONLY = "gpm_resend_unsent_only"
 
 #: Transport errors raised before any of a request was written: it never reached the pool.
 _NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+def _refuse_untrusted(exc: BaseException) -> None:
+    """A pool whose certificate this client does not trust is said at once, never waited for:
+    no wait makes it trusted, and a wrong CA file would otherwise read as a pool that is down
+    for the whole of `max_wait_s`."""
+    seen: BaseException | None = exc
+    met: set[int] = set()
+    while seen is not None and id(seen) not in met:
+        met.add(id(seen))
+        if isinstance(seen, ssl.SSLCertVerificationError):
+            raise PoolUnavailable(
+                reason="certificate_untrusted",
+                detail=f"the pool's certificate is not trusted ({seen.verify_message or seen}): give the CA "
+                       "file that signed it — verify='/path/to/ca.pem', or GPM_CA_FILE",
+            ) from exc
+        seen = seen.__cause__ or seen.__context__
 
 
 def _policy_for(policy: RetryPolicy, request: httpx.Request) -> RetryPolicy:
@@ -231,6 +249,7 @@ class PoolTransport(httpx.BaseTransport):
             except httpx.ReadTimeout as exc:
                 raise _read_timed_out(request) from exc
             except httpx.TransportError as exc:
+                _refuse_untrusted(exc)
                 if request.extensions.get(UNSENT_ONLY) and not isinstance(exc, _NEVER_SENT):
                     raise _lost_after_sent(request, exc) from exc
                 wait_s = _next_wait(policy, start, attempt)
@@ -291,6 +310,7 @@ class AsyncPoolTransport(httpx.AsyncBaseTransport):
             except httpx.ReadTimeout as exc:
                 raise _read_timed_out(request) from exc
             except httpx.TransportError as exc:
+                _refuse_untrusted(exc)
                 if request.extensions.get(UNSENT_ONLY) and not isinstance(exc, _NEVER_SENT):
                     raise _lost_after_sent(request, exc) from exc
                 wait_s = _next_wait(policy, start, attempt)

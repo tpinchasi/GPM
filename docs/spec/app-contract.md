@@ -611,7 +611,7 @@ response headers are never relayed, to anyone: the router alone says which brows
 - The key is required **on loopback too**. Any web page open in a browser on the same machine
   can send requests to `127.0.0.1`; a required header closes that.
 - Off loopback the listener additionally requires TLS — a bearer key over plain HTTP is a
-  published key.
+  published key. Its certificate may be a private CA's: the SDK trusts one it is given (§4).
 
 **What each model does, and which the operator chose** (D345, D350, D351, D362; an
 addition — the contract version is unchanged). `GET /pool/status`, with an app key or a workload's,
@@ -771,6 +771,13 @@ look (`list_videos()`).
   library, the same facts are in the pool's request log, keyed by session id, for an offline
   join. (A context-local capture hook is a post-v1 item.)
 - Sync and async variants of everything.
+- **A pool whose certificate a private CA signed**: `PoolClient(verify="/path/to/ca.pem")` (and
+  `AsyncPoolClient`, `WorkloadProvisioner`) checks it against that CA file in place of the
+  system's authorities; unsaid, `GPM_CA_FILE` names it. An `ssl.SSLContext` may be given instead.
+  **Checking cannot be turned off** — `verify=False` is refused: a key sent to a server not checked
+  is handed to whoever answers. `verify` is for the client's own connection; given beside a
+  `transport`, it is refused (that transport checks for itself). A certificate the client does not
+  trust is `PoolUnavailable`, reason `certificate_untrusted`, at once — no wait makes it trusted.
 
 **What it never contains:** host lists, provider names, bids, tunnels, or lease management.
 

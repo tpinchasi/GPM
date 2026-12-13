@@ -440,7 +440,7 @@ def test_the_plan_warns_when_no_enabled_provider_sells_what_the_mode_searches_fo
     assert plan["warnings"] == [WARNED]
 
     checked = httpx.post(f"{base}/pool/config/validate", headers=AUTH, json={"text": bids_alone}).json()
-    assert checked == {"ok": True, "errors": [], "warnings": [WARNED]}
+    assert checked == {"ok": True, "errors": [], "warnings": [WARNED], "tls_sources": {}}
 
     # Applied, it is the pool's state: a plan of the same file is no change, and still warns.
     applied = httpx.put(f"{base}/pool/config", headers=AUTH, json={"text": bids_alone, "version": version})
