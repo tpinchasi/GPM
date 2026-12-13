@@ -718,6 +718,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         if rented is None:
             return []
         view = []
+        unneeded = fleet.profile_images_unneeded() if fleet is not None and rented.profile_images else {}
         for name, models in rented.model_profiles.items():
             cards = rented.cards_per_copy(name)
             # As on the platform its machines are searched for first (D328): its builds, and their
@@ -736,6 +737,11 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 # The engine a machine rented as it runs (D211): its builds', read from them even
                 # before renting is set up, so the console shows what it will be.
                 "engine": supervisor.config.builds_engine(models),
+                # Its own image and engine options, where it names them; and, where the engine's own
+                # image would now do, that the image may be removed (DPH-PROFILE-IMAGE).
+                "image": (own.model_dump() if (own := rented.profile_images.get(name)) is not None else None),
+                "engine_options": list(rented.profile_engine_options.get(name) or []),
+                "image_unneeded": unneeded.get(name),
             })
         return view
 
@@ -1432,6 +1438,8 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         candidate = None if errors else store().parse(text)
         warning = None if candidate is None else supervisor.accounts.rents_nothing(candidate)
         images = [] if candidate is None else await supervisor.image_check_warnings(candidate)
+        # And a rented build whose image is known not to load its architecture (DPH-PROFILE-IMAGE).
+        images += [] if candidate is None else await supervisor.architecture_warnings(candidate)
         return JSONResponse({"ok": not errors, "errors": errors, "warnings": ([warning] if warning else []) + images})
 
     @app.post("/pool/config/plan")
@@ -1449,6 +1457,7 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         # so; never a refusal (D317); and its container images, checked (D331).
         warning = supervisor.accounts.rents_nothing(candidate)
         images = await supervisor.image_check_warnings(candidate)
+        images += await supervisor.architecture_warnings(candidate)  # DPH-PROFILE-IMAGE
         return JSONResponse({"errors": [], "changes": [change.as_dict() for change in changes],
                              "warnings": ([warning] if warning else []) + images})
 
@@ -2095,6 +2104,14 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
         platforms = {name: list(said) for name, said in config.rented.profile_accelerators.items() if name in profiles}
         if platforms != config.rented.profile_accelerators:
             rented["profile_accelerators"] = platforms
+        # And each profile's own image and engine options (DPH-PROFILE-IMAGE), the same way.
+        images = {name: own.model_dump(exclude_defaults=True) for name, own in config.rented.profile_images.items()
+                  if name in profiles}
+        if set(images) != set(config.rented.profile_images):
+            rented["profile_images"] = images
+        options = {name: list(said) for name, said in config.rented.profile_engine_options.items() if name in profiles}
+        if options != config.rented.profile_engine_options:
+            rented["profile_engine_options"] = options
         # One way to say what rented hosts hold (D111); the router in front of several engine
         # processes follows each profile's size, not a switch for the whole pool.
         if config.rented.models is not None:
@@ -2287,7 +2304,15 @@ def create_control_app(supervisor: Supervisor, config: PoolConfig) -> FastAPI:
                 text = set_values(text, ("rented",), rented)
         except CannotEdit as exc:
             return _error(409, "cannot_edit", str(exc))
-        return _validate_plan_apply(text, version, body)
+        answer = _validate_plan_apply(text, version, body)
+        if answer.status_code != 200:
+            return answer
+        # A rented build whose image is known not to load its architecture is said beside the answer,
+        # never refused (DPH-PROFILE-IMAGE).
+        warnings = await supervisor.architecture_warnings(supervisor.config)
+        if not warnings:
+            return answer
+        return JSONResponse({**json.loads(answer.body), "warnings": warnings})
 
     def _configured_host(host_id: str) -> Optional[JSONResponse]:
         """None when `host_id` is a host this pool's file configures; otherwise why not."""

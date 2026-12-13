@@ -330,6 +330,14 @@ class Supervisor:
         self._request_watcher: Optional[asyncio.Task] = None
         #: The registry being asked for the rented engine's newest release (D177), while it is.
         self._image_refresh: Optional[asyncio.Task] = None
+        #: The hub and the engine's registry being read for what rented builds need and their images
+        #: load (DPH-PROFILE-IMAGE), while they are; and when the file was last looked over for it.
+        self._architecture_refresh: Optional[asyncio.Task] = None
+        self._architectures_checked_at = 0.0
+        #: How the hub and the engine's registry are reached for it — only ever replaced by a test.
+        self._architecture_transport: Optional[httpx.AsyncBaseTransport] = None
+        #: What a pool renting nothing yet keeps of it between validates.
+        self._architectures_alone: Optional[tuple[Any, Any]] = None
         self._requests_revision: Optional[float] = None
         #: Clients for hosts the pool rented, keyed by host id.
         self._rented_clients: dict[str, httpx.AsyncClient] = {}
@@ -786,6 +794,8 @@ class Supervisor:
                 host.restart_task.cancel()  # the agent carries the restart on; only the wait ends
         for task in [*self._preparing.values(), *self._serving_checks.values()]:
             task.cancel()
+        if self._architecture_refresh is not None and not self._architecture_refresh.done():
+            self._architecture_refresh.cancel()
         for client in self._rented_clients.values():
             await client.aclose()
         if self.fleet is not None:
@@ -802,6 +812,9 @@ class Supervisor:
         under the same lock the request watcher takes (D117).
         """
         self._refresh_images()
+        self._refresh_architectures()
+        if self.fleet is not None and self.config.rented is not None:
+            self.fleet.say_profile_images_unneeded()  # said once; never acted on (DPH-PROFILE-IMAGE)
         async with self.pass_lock:
             if self.config.provisioning.enabled:
                 await self.provisioning.answer_pending(limit=REQUESTS_PER_LOOK)
@@ -829,6 +842,64 @@ class Supervisor:
         if fleet.image_tracker.due(engines, also, platforms):
             self._image_refresh = asyncio.create_task(fleet.image_tracker.refresh(engines, also, platforms),
                                                       name="gpm:engine-images")
+
+    #: How often the file is looked over for an architecture fact not yet read (DPH-PROFILE-IMAGE).
+    ARCHITECTURES_CHECK_S = 60.0
+
+    def _refresh_architectures(self) -> None:
+        """Read what the rented builds need and what their images load where not yet known
+        (DPH-PROFILE-IMAGE): in the background, never on a pass's way, never twice at once — the hub
+        at the pool's pace, each release's registry once (its file never changes)."""
+        from .. import architectures, hubbuilds
+
+        fleet = self.fleet
+        if fleet is None or self.config.rented is None:
+            return
+        if self._architecture_refresh is not None and not self._architecture_refresh.done():
+            return
+        if self._architectures_checked_at and time.monotonic() - self._architectures_checked_at < self.ARCHITECTURES_CHECK_S:
+            return
+        self._architectures_checked_at = time.monotonic()
+        try:
+            releases, repos = architectures.to_read(self.config, fleet.image_tracker, fleet.architectures,
+                                                    also=fleet.workload_builds())
+        except Exception:  # noqa: BLE001 - a pass must never stop over a lookup
+            log.exception("the rented builds could not be looked over for their architectures")
+            return
+        if not releases and not repos:
+            return
+        self._architecture_refresh = asyncio.create_task(
+            fleet.architectures.refresh(releases, repos, hub=hubbuilds.hub_url(), transport=self._architecture_transport,
+                                        pace=self.directory._paced),
+            name="gpm:architectures")
+
+    async def architecture_warnings(self, candidate: Any) -> list[str]:
+        """What `gpm config validate`, `plan` and a model's Add say of a file's rented builds whose
+        image is known not to load their architecture (DPH-PROFILE-IMAGE) — never a refusal — reading
+        first, briefly, what is not yet known; and what could not be checked."""
+        from .. import architectures, hubbuilds
+        from ..engine_images import ImageTracker
+
+        if candidate.rented is None:
+            return []
+        if self.fleet is not None:
+            known, tracker = self.fleet.architectures, self.fleet.image_tracker
+        else:
+            if self._architectures_alone is None:
+                self._architectures_alone = (architectures.Architectures(self.db), ImageTracker(self.db, self.events))
+            known, tracker = self._architectures_alone
+        try:
+            releases, repos = architectures.to_read(candidate, tracker, known)
+            try:
+                # 8 s for the whole read, whatever the pace: what is left is read in the background.
+                await asyncio.wait_for(known.refresh(releases, repos, hub=hubbuilds.hub_url(),
+                                                     transport=self._architecture_transport,
+                                                     pace=self.directory._paced, timeout_s=8.0), 8.0)
+            except asyncio.TimeoutError:
+                pass
+            return architectures.warnings_for(candidate, tracker, known)
+        except Exception as exc:  # noqa: BLE001 - a check that broke only warns: its kind is said
+            return [f"architecture not checked: the check failed ({exc.__class__.__name__})"]
 
     async def _pass(self) -> None:
         self._follow_config_file()

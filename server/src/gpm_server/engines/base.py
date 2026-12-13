@@ -66,7 +66,11 @@ class EngineOption:
     """
 
     label: str
+    #: `*` alone: every family — an option whose flag means the same for any model.
     families: tuple[str, ...]
+
+    def applies_to(self, family: Optional[str]) -> bool:
+        return "*" in self.families or family in self.families
 
 
 @runtime_checkable

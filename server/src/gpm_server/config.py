@@ -2836,6 +2836,37 @@ class EngineImage(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
 
 
+#: An image named by its digest (threat model T10): `repo:tag@sha256:<64 hex>` or `repo@sha256:<64 hex>`,
+#: the repository with its registry (and port) where it names one. A tag alone can be moved; a digest
+#: cannot.
+IMAGE_BY_DIGEST = re.compile(
+    r"^[a-z0-9][a-z0-9._-]*(?::[0-9]{1,5})?(?:/[a-z0-9][a-z0-9._-]*)*"
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$")
+
+
+class ProfileImage(BaseModel):
+    """The image one profile's rented machines start from instead of their engine's (DPH-PROFILE-IMAGE):
+    for a model the engine's tracked release cannot load yet. Pinned by digest; it says no platform
+    (taken for the engine's first) and no driver floor (the search's `min_driver_version` keeps
+    unusable machines out); what it carries beyond the engine is said as `rented.images` says it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str
+    #: What the image carries beyond the engine (D146) — `audio-decoding` for vLLM's audio extra.
+    #: The host's agent checks the claim before the host serves.
+    capabilities: list[str] = Field(default_factory=list)
+
+    @field_validator("image")
+    @classmethod
+    def _by_digest(cls, image: str) -> str:
+        image = (image or "").strip()
+        if not IMAGE_BY_DIGEST.match(image):
+            raise ValueError(f"{image!r} is not named by its digest: write it as repo:tag@sha256:<64 hex> (or "
+                             "repo@sha256:…) — a tag alone can be moved to other bytes (threat model T10)")
+        return image
+
+
 class EngineSetup(BaseModel):
     """How rented machines of one engine start (D211): the image or images, the engine's own
     start replaced or given options, and its port — what `rented.image`, `rented.images`,
@@ -2954,6 +2985,17 @@ class RentedConfig(BaseModel):
     #: here is searched for as the pool's lists say. A workload naming a profile takes its builds,
     #: not this.
     profile_accelerators: dict[str, list[Literal["cuda", "rocm"]]] = Field(default_factory=dict)
+    #: The image a profile's machines start from instead of their engine's, by profile
+    #: (DPH-PROFILE-IMAGE): `{image: repo:tag@sha256:…, capabilities: [...]}`, pinned by digest. For a
+    #: model whose architecture the engine's tracked release does not load yet; every other profile
+    #: keeps its engine's image (the tracked release stays tracked). Not for a container profile
+    #: (its build is its image) nor one whose engine runs no image of its own. The shared lease's
+    #: machines of the profile; a workload's machines start from its engine's image.
+    profile_images: dict[str, ProfileImage] = Field(default_factory=dict)
+    #: Named options of the engine's own start for a profile's machines, beside `engine_options`
+    #: (DPH-PROFILE-IMAGE): from the same closed list the engine declares (D100), held to the same
+    #: rules — vLLM's `expert_parallel` for a mixture-of-experts model spread across its cards.
+    profile_engine_options: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _profiles_are_whole(self) -> "RentedConfig":
@@ -2999,6 +3041,18 @@ class RentedConfig(BaseModel):
                                  "(cuda, rocm), or remove it")
             if len(set(platforms)) != len(platforms):
                 raise ValueError(f"rented.profile_accelerators.{name} names a platform twice")
+        for field, said in (("profile_images", self.profile_images),
+                            ("profile_engine_options", self.profile_engine_options)):
+            for name in said:
+                if name not in self.model_profiles:
+                    known = ", ".join(sorted(self.model_profiles)) or "none are defined"
+                    raise ValueError(f"{field} names {name!r}, which is not among the model_profiles ({known})")
+        for name, options in self.profile_engine_options.items():
+            if not options:
+                raise ValueError(f"rented.profile_engine_options.{name} names no option: name one at least, or "
+                                 "remove it")
+            if len(set(options)) != len(options):
+                raise ValueError(f"rented.profile_engine_options.{name} names an option twice")
         if self.rent_profiles and self.models is not None:
             raise ValueError(
                 "rented.models and rented.rent_profiles both say what rented hosts hold; keep "
@@ -3368,6 +3422,7 @@ class PoolConfig(BaseModel):
         self._rented_hosts_have_a_build_of_what_they_rent_for()
         self._images_are_built_for_this_engine()
         self._engine_options_are_the_engines()
+        self._profile_setups_fit_their_engines()
         self._splits_are_the_engines()
         self._no_split_where_machines_hold_one_card()
         self._copy_fits_the_preparing_window()
@@ -4381,6 +4436,13 @@ class PoolConfig(BaseModel):
                     f"an image pinned says no platform — search for {first[0] if first else 'cuda'} machines, or "
                     f"leave {name!r} out of what they hold (D332)"
                 )
+            own = self.profile_image(profile)
+            if own is not None:
+                raise ValueError(
+                    f"{said}, and rented.profile_images.{profile} pins {own.image}: a pinned image says no platform "
+                    f"and is taken for the engine's first, {first[0] if first else 'cuda'} — search for "
+                    f"{first[0] if first else 'cuda'} machines for the profile, or remove its image (DPH-PROFILE-IMAGE)"
+                )
             setup = self.rented_setup(engine)
             if not setup.tracks_latest:
                 pinned = ", ".join(i.image for i in setup.images) or setup.image
@@ -4832,6 +4894,64 @@ class PoolConfig(BaseModel):
                     "replaces it; remove one of them"
                 )
 
+    def profile_image(self, profile: Optional[str]) -> Optional["ProfileImage"]:
+        """The image a profile's machines start from instead of their engine's (DPH-PROFILE-IMAGE), or
+        None — for no profile, or one that names none."""
+        if not profile or self.rented is None:
+            return None
+        return self.rented.profile_images.get(profile)
+
+    def profile_engine_options(self, profile: Optional[str]) -> list[str]:
+        """The engine options a profile's machines start with besides their engine's (DPH-PROFILE-IMAGE)."""
+        if not profile or self.rented is None:
+            return []
+        return list(self.rented.profile_engine_options.get(profile) or [])
+
+    def _profile_setups_fit_their_engines(self) -> None:
+        """A profile's own image and engine options (DPH-PROFILE-IMAGE) are for an engine that starts
+        from an image the pool chooses: not a container profile, whose build is its image (D183), nor
+        an engine whose agent installs it on the machine. The options are held to exactly what
+        `engine_options` is held to (D100); the image must say it carries what the profile's builds
+        need of it (D146), as `rented.images` must."""
+        if self.rented is None:
+            return
+        from .engines import EngineNotFound, get_engine
+
+        for field in ("profile_images", "profile_engine_options"):
+            for profile in getattr(self.rented, field):
+                where = f"rented.{field}.{profile}"
+                engine = self.profile_engine(profile)
+                if engine == CONTAINER_ENGINE:
+                    raise ValueError(f"{where}: the profile's machines start from its container build, whose image "
+                                     "is the build itself (D183); remove it")
+                try:
+                    found = get_engine(engine)
+                except EngineNotFound:
+                    continue
+                if field == "profile_images" and (getattr(found, "installed_by_agent", False)
+                                                  or not getattr(found, "default_image", None)):
+                    raise ValueError(f"{where}: the profile's machines run {engine}, which starts from no image of "
+                                     "its own on a rented machine — its agent installs it; remove it")
+                if field == "profile_engine_options":
+                    options = self.rented.profile_engine_options[profile]
+                    offered = getattr(found, "options", None) or {}
+                    unknown = [o for o in options if o not in offered]
+                    if unknown:
+                        raise ValueError(f"{where} names {unknown}, which {engine!r} does not offer; it offers "
+                                         f"{sorted(offered) or 'none'}")
+                    if self.rented_setup(engine).engine_start:
+                        raise ValueError(f"{where} apply to the engine's own start, and "
+                                         f"{self._setup_named(engine)}.engine_start replaces it; remove one of them")
+        for profile, own in self.rented.profile_images.items():
+            engine = self.profile_engine(profile)
+            for name, needs in self._builds_needing_of_the_image(profile, engine):
+                if not needs <= set(own.capabilities):
+                    raise ValueError(
+                        f"rented.profile_images.{profile} ({own.image}) is the image of machines holding {name!r}, "
+                        f"which {engine} serves only from an image carrying {sorted(needs)}, and it does not say it "
+                        f"does: write `capabilities: {sorted(needs)}` beside it if it carries it — the host's agent "
+                        "checks the claim before it serves (D146)")
+
     def _images_are_built_for_this_engine(self) -> None:
         """Refuse an image built for a *different* engine than the one configured (D92).
 
@@ -5206,10 +5326,16 @@ class PoolConfig(BaseModel):
             return
         # `rented.engine`'s machines hold whatever the pool rents for; another engine's hold its
         # own profiles' models (D211).
+        # A model the shared lease rents only as profiles with their own images is held to those
+        # images instead (`_profile_setups_fit_their_engines`, DPH-PROFILE-IMAGE); a workload's
+        # machine for it is refused before its bid where no image of the engine carries what it needs.
+        own_only = self._held_only_by_profiles_with_their_own_images()
         for engine, names in self._models_held_by_engine().items():
             setup, where = self.rented_setup(engine), self._setup_named(engine)
             carried = [frozenset(i.capabilities) for i in setup.images]  # `image:` alone carries nothing said
             for name in names:
+                if name in own_only:
+                    continue
                 needs = self._image_needs_of(name, engine)
                 if needs and not any(needs <= image for image in carried):
                     listed = ", ".join(i.image for i in setup.images) or self.rented_image(engine)
@@ -5219,6 +5345,19 @@ class PoolConfig(BaseModel):
                         f"`{where}.images` with `capabilities: {sorted(needs)}` — the host's agent checks the "
                         f"claim before it serves (D146)"
                     )
+
+    def _held_only_by_profiles_with_their_own_images(self) -> set[str]:
+        """The models the shared lease rents for only as profiles that name their own image
+        (DPH-PROFILE-IMAGE), and that no workload alone holds."""
+        if self.rented is None or not self.rented.rent_profiles or not self.rented.profile_images:
+            return set()
+        holders: dict[str, list[str]] = {}
+        for profile in self.rented.rent_profiles:
+            for model in _profile_mapping(self.rented.model_profiles.get(profile) or {}):
+                holders.setdefault(model, []).append(profile)
+        return {model for model, profiles in holders.items()
+                if all(p in self.rented.profile_images for p in profiles)
+                and not (self.catalog.get(model) is not None and self.catalog[model].workloads_only)}
 
     def _one_build_one_declaration(self) -> None:
         """A trained model's build is declared once: the agent is told one set of declarations per

@@ -867,6 +867,19 @@ def _limit_changes(current: PoolConfig, candidate: PoolConfig, rented: Sequence[
         if candidate.rented_image() != current.rented_image():
             changes.append(Change("image", f"the engine image changes to {candidate.rented_image()}; it applies to hosts rented from now on"))
         changes.extend(_engine_setup_changes(current, candidate))
+        # A profile's own image and engine options (DPH-PROFILE-IMAGE): for its machines rented from now on.
+        for name in sorted(set(old_rented.profile_images) | set(new_rented.profile_images)):
+            was, now = old_rented.profile_images.get(name), new_rented.profile_images.get(name)
+            if was != now:
+                changes.append(Change("profile_setup", (f"machines of profile {name} start from {now.image}" if now is not None
+                                                else f"machines of profile {name} start from their engine's image")
+                                      + "; it applies to hosts rented from now on"))
+        for name in sorted(set(old_rented.profile_engine_options) | set(new_rented.profile_engine_options)):
+            was, now = old_rented.profile_engine_options.get(name), new_rented.profile_engine_options.get(name)
+            if was != now:
+                changes.append(Change("profile_setup", f"machines of profile {name} start with the engine options "
+                                      f"{', '.join(now) if now else 'their engine has'}; it applies to hosts rented "
+                                      "from now on"))
         if new_rented.teardown.idle_minutes != old_rented.teardown.idle_minutes:
             changes.append(Change("idle_minutes", f"idle release changes from {old_rented.teardown.idle_minutes} to {new_rented.teardown.idle_minutes} minutes"))
         if new_rented.teardown.deadman_minutes != old_rented.teardown.deadman_minutes:

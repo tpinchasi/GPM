@@ -416,6 +416,9 @@ rented:
   rent_profiles: [chat, small-mix]      # what the pool may rent hosts as, in preference order
   split_across_cards: { chat-fp8: 2 }   # cards each copy spans (D114); unnamed profiles: 1
   profile_accelerators: { small-mix: [rocm] }   # the platforms a profile's machines are searched on; unnamed: the pool's
+  profile_images:                       # a profile's own image, pinned by digest; unnamed: its engine's
+    big-moe: { image: "vllm/vllm-openai:custom-moe@sha256:<64 hex>", capabilities: [] }
+  profile_engine_options: { big-moe: [expert_parallel] }   # beside engine_options, for its machines alone
 ```
 
 - **Each machine is bought as exactly one profile**, and holds exactly its builds — whatever the
@@ -488,6 +491,22 @@ rented:
   one of its builds' `requires` rules out. The console's profile save keeps each profile's list,
   and drops a removed or renamed profile's. A workload renting as the profile is searched for on
   the platform its plan priced, not by this list.
+- **A profile may have its own image and engine options** (DPH-PROFILE-IMAGE): `profile_images`
+  gives the shared lease's machines of it one image, pinned by digest (`repo:tag@sha256:…` or
+  `repo@sha256:…`), with optional `capabilities` — for a model whose architecture the engine's
+  tracked release does not load yet; every other profile keeps its engine's image, the tracked
+  release still tracked. `profile_engine_options` gives its machines named options of the engine's
+  start besides `engine_options`, from the engine's closed list (vLLM's `expert_parallel`). The file
+  refuses either for a profile not defined; an image not named by digest, one for a container profile
+  or an engine its agent installs, one whose profile's builds need of it what it does not say it
+  carries (D146), and one for a profile searched for first on a platform whose image the engine
+  names apart (it says no platform, D309); an option the engine does not offer, an empty or repeated
+  list, and options beside the engine's `engine_start`. The profile's image is the operator's word:
+  it is never checked against its builds' architectures (plugin-interfaces.md §"Choosing the build
+  per machine"); where the engine's own image would now load them, the pool says once that it may
+  be removed, and never removes it. The console's Profiles tab shows both, and its save keeps them
+  for the profiles still there, dropping a removed or renamed profile's. A workload's machines start
+  from their engine's image and options.
 - **Every build of a profile is one its engine fetches as written** (D211; the owner's choice,
   2026-11-29): its engine's own tag rule where it states one, a repository `owner/name` for an
   engine that builds from the hub, anything for Ollama. Where renting is set up, a profile holding

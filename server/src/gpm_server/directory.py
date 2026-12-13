@@ -610,7 +610,7 @@ def with_options(found: dict[str, Any], options: dict[str, Any]) -> dict[str, An
     """Each build with the engine options its family has — what the operator may tick for it."""
     for build in found.get("builds", []):
         build["options"] = sorted(
-            name for name, option in options.items() if build.get("family") in option.families
+            name for name, option in options.items() if option.applies_to(build.get("family"))
         )
     return found
 
