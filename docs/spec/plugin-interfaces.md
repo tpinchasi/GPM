@@ -466,7 +466,7 @@ refused at load, and a later such platform is not searched for it (D309) — and
 the search's `min_driver_version` keeps unusable machines out. Refused for a container profile (its
 build is its image) and for an engine whose agent installs it on the machine (no image of its own).
 A workload created naming the profile starts its machines from it too, through the same chooser
-(`plan.profile` keeps the name; DPH-WORKLOAD-PROFILE-IMAGE); one naming none keeps its engine's image.
+(`plan.profile` keeps the name; D369); one naming none keeps its engine's image.
 `rented.profile_engine_options.<profile>` adds named options of the engine's own start for that
 profile's machines — a workload's naming it included — from the same closed list `engine_options`
 takes and held to the same rules (refused beside an `engine_start`); vLLM offers

@@ -1,5 +1,5 @@
 """A workload created naming a model profile is rented as that profile's machine is (D366,
-DPH-WORKLOAD-PROFILE-IMAGE): from the profile's own image, with its engine's options, and refused
+D369): from the profile's own image, with its engine's options, and refused
 before any market is asked where every image it could start from is known not to load a build's
 architecture — through the same functions as the shared lease's machine of the profile, so the two
 never disagree. A workload naming no profile keeps the engine's image and options. Its machine is
